@@ -1,0 +1,12 @@
+[package]
+name = "focus"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+focus-model.workspace = true
+focus-store.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+unicode-segmentation = "=1.13.3"

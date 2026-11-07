@@ -1,0 +1,270 @@
+use std::time::{Duration, Instant};
+
+use focus_model::{Library, Page};
+use focus_store::{StoreEvent, Writer};
+use gpui::{
+    Action, AnyElement, App, Bounds, Context, Entity, KeyBinding, SharedString, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+};
+
+use crate::platform::UI_FONT;
+use crate::spaces::SpacesPage;
+use crate::theme::Theme;
+use crate::titlebar::title_bar;
+
+pub type AppLibrary = Library<Writer>;
+
+pub struct Startup {
+    pub started: Instant,
+    pub app_ready: Duration,
+    pub storage_ready: Duration,
+    pub exit_after_first_frame: bool,
+}
+
+/// One action for every page.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct Navigate(pub Page);
+
+/// The shortcut for each entry of `Page::ALL`, in the same order. The array
+/// length ties it to the page list at compile time.
+const PAGE_KEYS: [(&str, &str); Page::ALL.len()] = [
+    ("ctrl-1", "Ctrl+1"),
+    ("ctrl-2", "Ctrl+2"),
+    ("ctrl-3", "Ctrl+3"),
+    ("ctrl-4", "Ctrl+4"),
+];
+
+/// Binds `Ctrl+1` to `Ctrl+4` and handles `Navigate` at the app level. An
+/// app-level handler runs wherever focus is, including in the rename field
+/// and after a focused element leaves the screen, when GPUI dispatches from
+/// the root node and a view's own listeners would be skipped.
+pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
+    cx.bind_keys(
+        Page::ALL
+            .into_iter()
+            .zip(PAGE_KEYS)
+            .map(|(page, (keys, _))| KeyBinding::new(keys, Navigate(page), None)),
+    );
+    cx.on_action(move |Navigate(page): &Navigate, cx| {
+        library.update(cx, |library, cx| {
+            library.navigate(*page);
+            cx.notify();
+        });
+    });
+}
+
+pub fn open_main_window(
+    library: Entity<AppLibrary>,
+    writer: Writer,
+    startup: Startup,
+    cx: &mut App,
+) {
+    let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Focus".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_min_size: Some(size(px(640.), px(420.))),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Shell::new(library, writer, window, cx)),
+    )
+    .expect("open the main window");
+    report_first_frame(startup, cx);
+    cx.activate(true);
+}
+
+/// Prints the line `scripts/measure-startup.ps1` parses, then quits when
+/// asked to.
+fn report_first_frame(startup: Startup, cx: &mut App) {
+    if !startup.exit_after_first_frame {
+        return;
+    }
+    let Some(window) = cx.windows().into_iter().next() else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, _| {
+        window.on_next_frame(move |_, cx| {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            println!(
+                "app-ready-ms={:.1} storage-ready-ms={:.1} first-frame-ms={:.1}",
+                ms(startup.app_ready),
+                ms(startup.storage_ready),
+                ms(startup.started.elapsed())
+            );
+            cx.quit();
+        });
+    });
+}
+
+enum SaveHealth {
+    Saving,
+    Failing(String),
+    Stopped,
+}
+
+pub struct Shell {
+    library: Entity<AppLibrary>,
+    spaces: Entity<SpacesPage>,
+    save: SaveHealth,
+}
+
+impl Shell {
+    fn new(
+        library: Entity<AppLibrary>,
+        writer: Writer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        // GPUI handles WM_SETTINGCHANGE, so this fires when Windows switches
+        // between light and dark.
+        cx.observe_window_appearance(window, |_, window, cx| {
+            cx.set_global(Theme::for_appearance(window.appearance()));
+            window.refresh();
+        })
+        .detach();
+        cx.spawn(async move |shell, cx| {
+            while let Some(event) = writer.next_event().await {
+                let save = match event {
+                    StoreEvent::SaveFailing { reason } => SaveHealth::Failing(reason),
+                    StoreEvent::SaveRecovered => SaveHealth::Saving,
+                    StoreEvent::Stopped => SaveHealth::Stopped,
+                };
+                let updated = shell.update(cx, |shell, cx| {
+                    shell.save = save;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let spaces = cx.new(|cx| SpacesPage::new(library.clone(), cx));
+        Shell {
+            library,
+            spaces,
+            save: SaveHealth::Saving,
+        }
+    }
+
+    fn rail(&self, current: Page, theme: &Theme) -> impl IntoElement {
+        let hover = theme.hover;
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(184.))
+            .h_full()
+            .gap(px(2.))
+            .px(px(8.))
+            .py(px(12.))
+            .bg(theme.chrome)
+            .border_r_1()
+            .border_color(theme.border)
+            .children(
+                Page::ALL
+                    .into_iter()
+                    .zip(PAGE_KEYS)
+                    .map(|(page, (_, hint))| {
+                        let selected = page == current;
+                        div()
+                            .id(page.key())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(34.))
+                            .px(px(12.))
+                            .rounded(px(6.))
+                            .text_size(px(14.))
+                            .when(selected, |item| item.bg(theme.selected))
+                            .when(!selected, |item| {
+                                item.text_color(theme.muted).hover(move |s| s.bg(hover))
+                            })
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(Navigate(page).boxed_clone(), cx)
+                            })
+                            .child(page.label())
+                            .child(div().text_size(px(11.)).text_color(theme.muted).child(hint))
+                    }),
+            )
+    }
+
+    fn banner(&self, theme: &Theme) -> Option<impl IntoElement> {
+        let text: SharedString = match &self.save {
+            SaveHealth::Saving => return None,
+            SaveHealth::Failing(reason) => format!(
+                "Focus can't save right now. It keeps your changes and keeps trying. ({reason})"
+            )
+            .into(),
+            SaveHealth::Stopped => "Focus stopped saving. Changes from now on won't be kept. Restart Focus to save again.".into(),
+        };
+        Some(
+            div()
+                .flex_none()
+                .px(px(16.))
+                .py(px(8.))
+                .bg(theme.warning)
+                .text_color(theme.warning_text)
+                .text_size(px(13.))
+                .child(text),
+        )
+    }
+}
+
+fn placeholder(title: &'static str, note: &'static str, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(6.))
+        .p(px(32.))
+        .child(div().text_size(px(22.)).child(title))
+        .child(div().text_size(px(14.)).text_color(theme.muted).child(note))
+        .into_any_element()
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let page = self.library.read(cx).ui().page();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .font_family(UI_FONT)
+            .child(title_bar("Focus", true, window, &theme))
+            .children(self.banner(&theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.rail(page, &theme))
+                    .child(match page {
+                        Page::Spaces => self.spaces.clone().into_any_element(),
+                        Page::Home => placeholder(
+                            "Home",
+                            "Capture and your day at a glance arrive in a later version.",
+                            &theme,
+                        ),
+                        Page::Focus => placeholder(
+                            "Focus",
+                            "The focus timer arrives in a later version.",
+                            &theme,
+                        ),
+                        Page::Tasks => {
+                            placeholder("Tasks", "Tasks arrive in a later version.", &theme)
+                        }
+                    }),
+            )
+    }
+}

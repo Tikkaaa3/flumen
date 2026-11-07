@@ -1,0 +1,105 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod error_window;
+mod platform;
+mod shell;
+mod spaces;
+mod text_field;
+mod theme;
+mod titlebar;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use focus_model::Library;
+use gpui::{App, AppContext};
+use gpui_platform::application;
+
+use crate::shell::Startup;
+use crate::theme::Theme;
+
+struct Args {
+    data_dir: PathBuf,
+    exit_after_first_frame: bool,
+}
+
+impl Args {
+    /// `--data-dir <path>` replaces `%APPDATA%\Focus`, for tests and
+    /// measurements. `--exit-after-first-frame` prints startup timing and quits.
+    fn from_env() -> Result<Args, String> {
+        let mut data_dir = None;
+        let mut exit_after_first_frame = false;
+        let mut args = std::env::args_os().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--data-dir") => {
+                    let dir = args.next().ok_or("--data-dir needs a folder")?;
+                    data_dir = Some(PathBuf::from(dir));
+                }
+                Some("--exit-after-first-frame") => exit_after_first_frame = true,
+                _ => return Err(format!("unknown argument {}", arg.display())),
+            }
+        }
+        let data_dir = data_dir
+            .or_else(platform::default_data_dir)
+            .ok_or("APPDATA is not set, so pass --data-dir")?;
+        Ok(Args {
+            data_dir,
+            exit_after_first_frame,
+        })
+    }
+}
+
+fn main() {
+    let started = Instant::now();
+    let args = Args::from_env().unwrap_or_else(|problem| {
+        eprintln!("focus: {problem}");
+        std::process::exit(2);
+    });
+    // The storage thread opens and loads the file while GPUI spends about
+    // 105 ms on platform and DirectX setup.
+    let storage = focus_store::start(args.data_dir.join("focus.db"));
+
+    application().run(move |cx: &mut App| {
+        // The Windows backend keeps running after the last window closes.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        Theme::init(cx);
+
+        let app_ready = started.elapsed();
+        let (writer, snapshot) = match storage.wait() {
+            Ok(opened) => opened,
+            Err(error) => return error_window::open(error, &args.data_dir, cx),
+        };
+        let storage_ready = started.elapsed();
+
+        // GPUI runs this callback synchronously inside `App::shutdown` and
+        // limits only the returned future to 200 ms (gpui `app.rs:1233`), so
+        // the blocking flush always gets its full timeout.
+        let quit_writer = writer.clone();
+        cx.on_app_quit(move |_| {
+            let _ = quit_writer.flush(Duration::from_secs(2));
+            async {}
+        })
+        .detach();
+
+        text_field::bind_keys(cx);
+        let library = cx.new(|_| Library::open(snapshot, writer.clone()));
+        shell::bind_navigation(library.clone(), cx);
+        shell::open_main_window(
+            library,
+            writer,
+            Startup {
+                started,
+                app_ready,
+                storage_ready,
+                exit_after_first_frame: args.exit_after_first_frame,
+            },
+            cx,
+        );
+    });
+}
