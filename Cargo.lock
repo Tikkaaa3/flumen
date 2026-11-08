@@ -1456,6 +1456,7 @@ dependencies = [
  "focus-store",
  "gpui-pre",
  "gpui-pre-platform",
+ "serde_json",
  "unicode-segmentation",
 ]
 

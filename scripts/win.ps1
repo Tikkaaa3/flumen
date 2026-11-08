@@ -3,7 +3,8 @@
 #   $h = Wait-Window -ProcessId $p.Id
 #   Save-WindowShot $h out\shot.png
 #   Send-Text $h "hello"; Send-Key $h 'Ctrl+A'; Click-Client $h 100 200
-#   Send-Wheel $h 400 300 3; Resize-Window $h $p.Id 800 600
+#   Send-Wheel $h 400 300 3; Send-WheelRun $h 400 300 200 4
+#   Resize-Window $h $p.Id 800 600
 #
 # Someone may be using this desktop. Every input function brings $h forward
 # and throws, sending nothing, unless $h is the foreground window and owns
@@ -210,6 +211,33 @@ public static class FocusWin {
         Send(new INPUT[] { i });
     }
 
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+
+    // Turns the wheel one notch at a time, gapMs apart, over a client
+    // point. Positive notches scroll down. The foreground and the window
+    // under the point are checked before every notch, and the system timer
+    // runs at 1 ms meanwhile, so the gaps hold.
+    public static void WheelRun(IntPtr h, int x, int y, int notches, int gapMs) {
+        Own(h);
+        var c = ClientRect(h);
+        SetCursorPos(c[0] + x, c[1] + y);
+        System.Threading.Thread.Sleep(30);
+        timeBeginPeriod(1);
+        try {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int k = 0; k < Math.Abs(notches); k++) {
+                CheckPoint(h, c[0] + x, c[1] + y);
+                var i = new INPUT(); i.type = 0; i.u.mi.flags = 0x0800;
+                i.u.mi.data = unchecked((uint)(notches > 0 ? -120 : 120));
+                Send(new INPUT[] { i });
+                while (sw.ElapsedMilliseconds < (long)(k + 1) * gapMs) System.Threading.Thread.Sleep(1);
+            }
+        } finally {
+            timeEndPeriod(1);
+        }
+    }
+
     // Sets the outer size of h, which must belong to process pid, without
     // moving or activating it.
     public static void Resize(IntPtr h, uint pid, int width, int height) {
@@ -289,5 +317,7 @@ function Click-Client { param($Hwnd, [int]$X, [int]$Y) [FocusWin]::Click($Hwnd, 
 function Drag-Client { param($Hwnd, [int[]]$Points, [int]$StepMs = 8) [FocusWin]::Drag($Hwnd, $Points, $StepMs) }
 
 function Send-Wheel { param($Hwnd, [int]$X, [int]$Y, [int]$Notches) [FocusWin]::Wheel($Hwnd, $X, $Y, $Notches) }
+
+function Send-WheelRun { param($Hwnd, [int]$X, [int]$Y, [int]$Notches, [int]$GapMs = 4) [FocusWin]::WheelRun($Hwnd, $X, $Y, $Notches, $GapMs) }
 
 function Resize-Window { param($Hwnd, [int]$ProcessId, [int]$Width, [int]$Height) [FocusWin]::Resize($Hwnd, [uint32]$ProcessId, $Width, $Height) }

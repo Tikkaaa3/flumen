@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use focus_model::{BlockId, Marker};
 use gpui::{
-    Bounds, ContentMask, Corners, Hsla, Pixels, Point, ShapedLine, SharedString, Size, TextRun,
-    Window, black, fill, font, point, px, size,
+    Bounds, ContentMask, Corners, Hsla, Path, PathVertex, Pixels, Point, ShapedLine, SharedString,
+    Size, TextRun, Window, black, fill, font, point, px, size,
 };
 
 use super::layout::{Affinity, BlockLayout, BlockStyle, label_ink};
@@ -260,6 +260,11 @@ pub struct Frame {
     frontier: Option<(usize, Pixels)>,
 }
 
+/// A measured row on a sheet: its piece, its block's layout, its index in
+/// that layout, and its line box from the text's left edge to the row's
+/// end.
+type SheetRow<'a> = (&'a Piece, &'a BlockLayout, usize, Bounds<Pixels>);
+
 /// A caret position by block index, as the frame knows blocks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Spot {
@@ -271,9 +276,72 @@ pub struct Spot {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PagePoint(Point<Pixels>);
 
+impl PagePoint {
+    pub fn offset(self, by: [f32; 2]) -> PagePoint {
+        PagePoint(point(self.0.x + px(by[0]), self.0.y + px(by[1])))
+    }
+
+    /// How far this point is from `origin`, as a stroke stores it.
+    pub fn from(self, origin: PagePoint) -> [f32; 2] {
+        [
+            f32::from(self.0.x - origin.0.x),
+            f32::from(self.0.y - origin.0.y),
+        ]
+    }
+
+    #[cfg(test)]
+    pub fn new(x: f32, y: f32) -> PagePoint {
+        PagePoint(point(px(x), px(y)))
+    }
+}
+
 /// A rectangle in page units. Only `ViewMap` turns one into window pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PageRect(Bounds<Pixels>);
+
+impl PageRect {
+    /// The smallest rectangle holding every point, or `None` for none.
+    pub fn around(points: impl IntoIterator<Item = PagePoint>) -> Option<PageRect> {
+        let mut points = points.into_iter();
+        let first = points.next()?.0;
+        let (mut min, mut max) = (first, first);
+        for PagePoint(p) in points {
+            min = point(min.x.min(p.x), min.y.min(p.y));
+            max = point(max.x.max(p.x), max.y.max(p.y));
+        }
+        Some(PageRect(Bounds::from_corners(min, max)))
+    }
+
+    pub fn origin(self) -> PagePoint {
+        PagePoint(self.0.origin)
+    }
+
+    /// This rectangle with `by` more on every side.
+    pub fn grow(self, by: f32) -> PageRect {
+        PageRect(self.0.dilate(px(by)))
+    }
+
+    pub fn contains(self, at: PagePoint) -> bool {
+        self.0.contains(&at.0)
+    }
+}
+
+/// What a stroke attaches to, by block index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InkSpot {
+    /// Follows the character at the spot.
+    Text(Spot),
+    /// Follows the row that holds the spot, beside the text area.
+    Margin(Spot),
+}
+
+/// Where an anchor resolves in one frame: the sheet its ink is clipped to
+/// and the origin its points are measured from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InkOrigin {
+    pub page: usize,
+    pub at: PagePoint,
+}
 
 /// The scroll position. `Row` puts the viewport top `dy` below the line-box
 /// top of the block's visual row `row`, so it means the same thing in any
@@ -318,6 +386,16 @@ impl fmt::Display for PageNumber {
             None => write!(f, "Page {}", self.page + 1),
         }
     }
+}
+
+/// A stroke resolved for one frame: its sheet, its anchor's origin, and its
+/// path at zoom 1 in page units from that origin. Painted in the order
+/// given, over the sheet's text and clipped to the sheet.
+pub struct PlacedInk {
+    pub page: usize,
+    pub origin: PagePoint,
+    pub path: Rc<Path<Pixels>>,
+    pub color: Hsla,
 }
 
 /// What the frame paints on top of the text.
@@ -722,6 +800,182 @@ impl Frame {
             .map(|_| piece.block)
     }
 
+    /// The sheet under `at`, not counting the desk around and between them.
+    pub fn sheet_at(&self, at: PagePoint) -> Option<usize> {
+        let page = self.paper.page_at(at.0.y, self.pages);
+        let sheet = self.paper.sheet(page);
+        let inside = at.0.x >= sheet.left()
+            && at.0.x < sheet.right()
+            && at.0.y >= sheet.top()
+            && at.0.y < sheet.bottom();
+        inside.then_some(page)
+    }
+
+    /// The sheet under `at`, or the one above the gap or desk that holds
+    /// it.
+    pub fn sheet_near(&self, at: PagePoint) -> usize {
+        self.paper.page_at(at.0.y, self.pages)
+    }
+
+    /// The sheets `view` shows any part of.
+    pub fn pages_in(&self, view: &ViewMap) -> Range<usize> {
+        let first = self.paper.page_at(view.top, self.pages);
+        let last = self.paper.page_at(view.top + view.height(), self.pages);
+        first..last + 1
+    }
+
+    /// The blocks with a piece on any of `pages`.
+    pub fn blocks_on(&self, pages: Range<usize>) -> Range<usize> {
+        let from = self
+            .pieces
+            .partition_point(|piece| piece.page < pages.start);
+        let to = self.pieces.partition_point(|piece| piece.page < pages.end);
+        match (
+            self.pieces.get(from),
+            to.checked_sub(1).map(|ix| &self.pieces[ix]),
+        ) {
+            (Some(first), Some(last)) if from < to => first.block..last.block + 1,
+            _ => 0..0,
+        }
+    }
+
+    /// A point given from a sheet's top-left corner, as `--replay` names
+    /// one, or `None` past the last sheet.
+    pub fn sheet_point(&self, page: usize, x: f32, y: f32) -> Option<PagePoint> {
+        (page < self.pages).then(|| {
+            let sheet = self.paper.sheet(page);
+            PagePoint(point(sheet.left() + px(x), sheet.top() + px(y)))
+        })
+    }
+
+    /// `at` measured from the top-left corner of sheet `page`, as
+    /// `--report-ink` prints it.
+    pub fn on_sheet(&self, page: usize, at: PagePoint) -> [f32; 2] {
+        at.from(PagePoint(self.paper.sheet(page).origin))
+    }
+
+    /// The measured, settled rows on sheet `page` in flow order, each with
+    /// its piece and its line box from the text's left edge to the row's
+    /// end.
+    fn sheet_rows(&self, page: usize) -> impl Iterator<Item = SheetRow<'_>> + '_ {
+        let from = self.pieces.partition_point(|piece| piece.page < page);
+        let to = self.pieces.partition_point(|piece| piece.page <= page);
+        self.pieces[from..to]
+            .iter()
+            .filter(|piece| self.settled_block(piece.block))
+            .filter_map(|piece| Some((piece, self.blocks[piece.block].layout()?.as_ref())))
+            .flat_map(|(piece, layout)| {
+                piece.rows.clone().map(move |row| {
+                    let height = layout.line_height();
+                    let end = layout.rows()[row].stops.last().map_or(px(0.), |(_, x)| *x);
+                    let line = Bounds::new(
+                        point(
+                            piece.origin.x + layout.style.inset,
+                            piece.origin.y + height * (row - piece.rows.start) as f32,
+                        ),
+                        size(end, height),
+                    );
+                    (piece, layout, row, line)
+                })
+            })
+    }
+
+    /// The row on sheet `page` nearest `y`, by its line box. A tie goes to
+    /// the row above.
+    fn nearest_on_sheet(&self, page: usize, y: Pixels) -> Option<SheetRow<'_>> {
+        let distance = |line: &Bounds<Pixels>| {
+            if y < line.top() {
+                line.top() - y
+            } else if y > line.bottom() {
+                y - line.bottom()
+            } else {
+                px(0.)
+            }
+        };
+        let mut best: Option<(SheetRow<'_>, Pixels)> = None;
+        for found in self.sheet_rows(page) {
+            let d = distance(&found.3);
+            if best.as_ref().is_none_or(|(_, b)| d < *b) {
+                best = Some((found, d));
+            }
+        }
+        best.map(|(found, _)| found)
+    }
+
+    /// What a stroke drawn on sheet `page` with `bounds` attaches to: the
+    /// character nearest the centre when the bounds touch a row's line box
+    /// there, else the first character of the row nearest the centre. A
+    /// sheet without measured rows uses the last measured row.
+    pub fn anchor_ink(&self, page: usize, bounds: PageRect) -> Option<InkSpot> {
+        let bounds = bounds.0;
+        let centre = bounds.center();
+        let over_text = self
+            .sheet_rows(page)
+            .any(|(.., line)| line.intersects(&bounds));
+        let Some((piece, layout, row, line)) = self.nearest_on_sheet(page, centre.y) else {
+            let piece = self
+                .pieces
+                .iter()
+                .rev()
+                .find(|piece| self.blocks[piece.block].layout().is_some())?;
+            let layout = self.blocks[piece.block].layout()?;
+            return Some(InkSpot::Margin(Spot {
+                block: piece.block,
+                offset: layout.rows()[piece.rows.end - 1].bytes.start,
+            }));
+        };
+        let at = |offset| Spot {
+            block: piece.block,
+            offset,
+        };
+        let bytes = &layout.rows()[row].bytes;
+        if !over_text {
+            return Some(InkSpot::Margin(at(bytes.start)));
+        }
+        // A wrapping row's end is the next row's first character, so it
+        // would put the origin on the next row, maybe on the next sheet.
+        let wraps = layout
+            .rows()
+            .get(row + 1)
+            .is_some_and(|next| next.line == layout.rows()[row].line);
+        let x = centre.x - line.left();
+        let offset = layout.rows()[row]
+            .stops
+            .iter()
+            .filter(|(byte, _)| !wraps || *byte < bytes.end)
+            .min_by(|(_, a), (_, b)| {
+                f32::from((*a - x).abs()).total_cmp(&f32::from((*b - x).abs()))
+            })
+            .map_or(bytes.start, |(byte, _)| *byte);
+        Some(InkSpot::Text(at(offset)))
+    }
+
+    /// Where an anchor resolves: for `Text`, the caret's x at the
+    /// character's leading edge and the top of its row's line box; for
+    /// `Margin`, the text area's left edge and the top of the row that
+    /// holds the spot. `None` while the block isn't measured or sits at or
+    /// below the frontier, so ink waits for its text like the text does.
+    pub fn ink_origin(&self, spot: InkSpot) -> Option<InkOrigin> {
+        let (InkSpot::Text(at) | InkSpot::Margin(at)) = spot;
+        if !self.settled_block(at.block) {
+            return None;
+        }
+        let layout = self.blocks.get(at.block)?.layout()?;
+        let row = layout.row_of(at.offset, Affinity::Downstream);
+        let piece = self
+            .pieces_of(at.block)
+            .find(|piece| piece.rows.contains(&row))?;
+        let top = piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32;
+        let x = match spot {
+            InkSpot::Text(_) => piece.origin.x + layout.style.inset + layout.x_for(row, at.offset),
+            InkSpot::Margin(_) => self.paper.margin,
+        };
+        Some(InkOrigin {
+            page: piece.page,
+            at: PagePoint(point(x, top)),
+        })
+    }
+
     /// A code block's background on one piece: padded and rounded at the
     /// block's real ends, square and flush where a page break cuts it.
     fn code_panel(&self, piece: &Piece) -> Option<(Bounds<Pixels>, bool, bool)> {
@@ -745,15 +999,21 @@ impl Frame {
     }
 
     /// Paints the desk, the sheets in view, and on each sheet its code
-    /// panels, inline-code backgrounds, selection, and text, then the caret.
+    /// panels, inline-code backgrounds, selection, text, and the ink in
+    /// view, then the caret.
     /// Stale and estimated pieces paint as empty paper, and so does every
     /// piece at or below the frontier, whose place can still move.
-    pub fn paint(&self, view: &ViewMap, overlay: &Overlay, theme: &Theme, window: &mut Window) {
+    pub fn paint(
+        &self,
+        view: &ViewMap,
+        overlay: &Overlay,
+        ink: &[PlacedInk],
+        theme: &Theme,
+        window: &mut Window,
+    ) {
         window.paint_quad(fill(view.viewport, theme.desk));
         let (top, bottom) = (view.top, view.top + view.height());
-        let first = self.paper.page_at(top, self.pages);
-        let last = self.paper.page_at(bottom, self.pages);
-        for page in first..=last {
+        for page in self.pages_in(view) {
             let sheet = view.rect(self.paper.sheet(page));
             window.paint_quad(fill(sheet, theme.surface));
             let from = self.pieces.partition_point(|piece| piece.page < page);
@@ -769,6 +1029,13 @@ impl Frame {
                 .collect();
             window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
                 self.paint_sheet(&pieces, view, overlay, theme, window);
+                for ink in ink.iter().filter(|ink| ink.page == page) {
+                    let bounds = ink.path.bounds;
+                    let origin = ink.origin.0;
+                    if origin.y + bounds.bottom() >= top && origin.y + bounds.top() <= bottom {
+                        window.paint_path(view.path(origin, &ink.path), ink.color);
+                    }
+                }
             });
         }
         if let Some((at, affinity)) = overlay.caret
@@ -1010,6 +1277,22 @@ impl ViewMap {
         self.rect(rect.0)
     }
 
+    pub fn to_window(self, at: PagePoint) -> Point<Pixels> {
+        self.point(at.0)
+    }
+
+    /// Whether `at` is in the viewport, `REVEAL_MARGIN` from its top and
+    /// bottom edges.
+    pub fn shows(&self, at: PagePoint) -> bool {
+        let margin = self.page_length(REVEAL_MARGIN);
+        at.0.y >= self.top + margin && at.0.y <= self.top + self.height() - margin
+    }
+
+    /// The top that puts `at` in the middle of the viewport.
+    pub fn centred_on(&self, at: PagePoint) -> Pixels {
+        at.0.y - self.height() / 2.
+    }
+
     /// The top that shows `caret` with `REVEAL_MARGIN` to spare, moving as
     /// little as possible from this view's top.
     pub fn reveal(&self, caret: PageRect) -> Pixels {
@@ -1040,6 +1323,32 @@ impl ViewMap {
             self.point(rect.origin),
             size(rect.size.width * self.zoom, rect.size.height * self.zoom),
         )
+    }
+
+    /// `path`, in page units from `origin`, in window pixels: one multiply
+    /// and add per coordinate.
+    fn path(&self, origin: Point<Pixels>, path: &Path<Pixels>) -> Path<Pixels> {
+        let zoom = self.zoom;
+        let at = self.point(origin);
+        let map = |p: Point<Pixels>| point(at.x + p.x * zoom, at.y + p.y * zoom);
+        let mut out = Path::new(map(path.bounds.origin));
+        out.vertices = path
+            .vertices
+            .iter()
+            .map(|vertex| PathVertex {
+                xy_position: map(vertex.xy_position),
+                st_position: vertex.st_position,
+                content_mask: Default::default(),
+            })
+            .collect();
+        out.bounds = Bounds::new(
+            map(path.bounds.origin),
+            size(
+                path.bounds.size.width * zoom,
+                path.bounds.size.height * zoom,
+            ),
+        );
+        out
     }
 }
 
@@ -1524,6 +1833,176 @@ mod tests {
             (guess(BlockKind::Paragraph, 2), Marker::None),
         ]);
         assert_eq!(guessed.page_starts(), None);
+    }
+
+    fn origin(frame: &Frame, spot: InkSpot) -> Option<(usize, f32, f32)> {
+        frame
+            .ink_origin(spot)
+            .map(|o| (o.page, o.at.0.x.into(), o.at.0.y.into()))
+    }
+
+    fn bulleted(rows: u32) -> (Metrics, Marker) {
+        (layout(BlockKind::Bulleted, rows), Marker::Bullet)
+    }
+
+    #[test]
+    fn ink_origins_follow_the_piece_that_holds_their_row() {
+        let frame = place(vec![paragraph(4), bulleted(3)]);
+        assert_eq!(
+            pieces(&frame),
+            vec![(0, 0, 0..4, 30.), (1, 0, 0..1, 138.), (1, 1, 1..3, 236.)]
+        );
+        assert_eq!(
+            origin(&frame, InkSpot::Text(spot(1, 3))),
+            Some((1, 58., 236.)),
+            "row 1 of the bullet is on the second sheet: 20 margin, 28 inset, 10 into the row"
+        );
+        assert_eq!(
+            origin(&frame, InkSpot::Text(spot(1, 2))),
+            Some((1, 48., 236.)),
+            "a row's first character, where the row before wraps"
+        );
+        assert_eq!(
+            origin(&frame, InkSpot::Text(spot(1, 1))),
+            Some((0, 58., 138.)),
+            "the first piece"
+        );
+        assert_eq!(
+            origin(&frame, InkSpot::Margin(spot(1, 5))),
+            Some((1, 20., 262.)),
+            "the text area's left edge, beside the row holding byte 5"
+        );
+        let guessed = place(vec![
+            paragraph(2),
+            (guess(BlockKind::Paragraph, 2), Marker::None),
+            paragraph(1),
+        ]);
+        assert_eq!(origin(&guessed, InkSpot::Text(spot(1, 0))), None, "a guess");
+        assert_eq!(
+            origin(&guessed, InkSpot::Text(spot(2, 0))),
+            None,
+            "a measured block below the frontier"
+        );
+    }
+
+    #[test]
+    fn a_sheet_lists_its_rows_with_their_line_boxes() {
+        let frame = place(vec![paragraph(4), bulleted(3)]);
+        let rows = |page| -> Vec<(Spot, [f32; 4])> {
+            frame
+                .sheet_rows(page)
+                .map(|(piece, layout, row, b)| {
+                    let start = spot(piece.block, layout.rows()[row].bytes.start);
+                    let line = [b.left(), b.top(), b.size.width, b.size.height];
+                    (start, line.map(f32::from))
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(1),
+            vec![
+                (spot(1, 2), [48., 236., 20., 26.]),
+                (spot(1, 4), [48., 262., 20., 26.])
+            ]
+        );
+        assert_eq!(
+            rows(0).len(),
+            5,
+            "four paragraph rows and the bullet's first"
+        );
+        assert_eq!(rows(0)[4], (spot(1, 0), [48., 138., 20., 26.]));
+        assert_eq!(frame.sheet_at(at(100., 300.)), Some(1));
+        assert_eq!(frame.sheet_at(at(100., 210.)), None, "the gap");
+        assert_eq!(frame.sheet_at(at(-1., 100.)), None, "the desk left of it");
+        assert_eq!(frame.pages_in(&view(200., 100.)), 0..2);
+        assert_eq!(frame.blocks_on(1..2), 1..2);
+        assert_eq!(frame.blocks_on(0..2), 0..2);
+    }
+
+    fn view(top: f32, height: f32) -> ViewMap {
+        ViewMap {
+            viewport: Bounds::new(point(px(0.), px(0.)), size(px(300.), px(height))),
+            zoom: 1.,
+            width: px(300.),
+            top: px(top),
+        }
+    }
+
+    fn rect(left: f32, top: f32, right: f32, bottom: f32) -> PageRect {
+        PageRect(Bounds::from_corners(
+            point(px(left), px(top)),
+            point(px(right), px(bottom)),
+        ))
+    }
+
+    #[test]
+    fn a_stroke_over_text_follows_the_character_at_its_centre() {
+        let frame = place(vec![paragraph(8)]);
+        assert_eq!(
+            frame.anchor_ink(0, rect(22., 35., 38., 50.)),
+            Some(InkSpot::Text(spot(0, 1))),
+            "the centre 30, 42.5 is 10 into row 0"
+        );
+        assert_eq!(
+            frame.anchor_ink(0, rect(35., 35., 45., 50.)),
+            Some(InkSpot::Text(spot(0, 1))),
+            "nearest the wrapping row's end, which is the next row's first character"
+        );
+        assert_eq!(
+            frame.anchor_ink(1, rect(25., 240., 60., 300.)),
+            Some(InkSpot::Text(spot(0, 16))),
+            "the centre 42.5, 270 is past the end of row 7, which ends the text"
+        );
+        assert_eq!(
+            frame.anchor_ink(0, rect(30., 43., 30., 43.)),
+            Some(InkSpot::Text(spot(0, 1))),
+            "a dot"
+        );
+    }
+
+    #[test]
+    fn a_stroke_off_the_text_follows_the_nearest_row() {
+        let frame = place(vec![paragraph(8)]);
+        assert_eq!(
+            frame.anchor_ink(0, rect(2., 60., 15., 70.)),
+            Some(InkSpot::Margin(spot(0, 2))),
+            "the left margin beside row 1"
+        );
+        assert_eq!(
+            frame.anchor_ink(0, rect(50., 90., 80., 100.)),
+            Some(InkSpot::Margin(spot(0, 4))),
+            "blank space right of the text, centre 95 on row 2"
+        );
+        assert_eq!(
+            frame.anchor_ink(0, rect(2., 190., 15., 200.)),
+            Some(InkSpot::Margin(spot(0, 10))),
+            "the bottom margin goes to the sheet's last row, not the next sheet's first"
+        );
+        let two = place(vec![paragraph(1), paragraph(1)]);
+        assert_eq!(
+            pieces(&two),
+            vec![(0, 0, 0..1, 30.), (1, 0, 0..1, 64.)],
+            "8 before the second paragraph"
+        );
+        assert_eq!(
+            two.anchor_ink(0, rect(2., 55., 12., 65.)),
+            Some(InkSpot::Margin(spot(0, 0))),
+            "the centre 60 is 4 from both rows, and a tie goes up"
+        );
+        assert_eq!(
+            two.anchor_ink(0, rect(2., 56., 12., 66.)),
+            Some(InkSpot::Margin(spot(1, 0))),
+            "the centre 61 is nearer the second"
+        );
+        let guessed = place(vec![
+            paragraph(2),
+            (guess(BlockKind::Paragraph, 9), Marker::None),
+        ]);
+        assert_eq!(
+            guessed.anchor_ink(1, rect(2., 240., 12., 250.)),
+            Some(InkSpot::Margin(spot(0, 2))),
+            "a sheet with no measured rows uses the last measured row"
+        );
     }
 
     #[test]

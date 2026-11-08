@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    BlockKind, DeleteBy, HeadingLevel, InsertBy, Lifecycle, MarkSet, MarkSpan, Marks, OrderKey,
-    Point, TextRange,
+    BlockKind, DeleteBy, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Lifecycle, MarkSet,
+    MarkSpan, Marks, OrderKey, Point, TextRange,
 };
 
 pub(super) type Lib = Library<Vec<Vec<Change>>>;
@@ -52,19 +52,60 @@ pub(super) fn block(
 
 /// Block `n` has id `[n; 16]` and key `[n * 0x10]`.
 pub(super) fn lib_with(blocks: &[(BlockKind, &str)]) -> Lib {
+    lib_with_ink(blocks, &[])
+}
+
+/// Like `lib_with`, plus stroke `n` at `anchors[n - 1]` with seq `n - 1`.
+pub(super) fn lib_with_ink(blocks: &[(BlockKind, &str)], anchors: &[InkAnchor]) -> Lib {
     let blocks = blocks
         .iter()
         .zip(1u8..)
         .map(|((kind, text), n)| block(id(n), &[n * 0x10], *kind, text, &[]))
         .collect();
+    let strokes = anchors
+        .iter()
+        .zip(1u8..)
+        .map(|(anchor, n)| stroke(n, *anchor))
+        .collect();
     Library::open(
         Snapshot {
             spaces: vec![space_at(0)],
             ui: UiState::new(Page::Spaces, Some(space_id())),
-            open_document: Some(Document::from_stored(space_id(), blocks).unwrap()),
+            open_document: Some(Document::from_stored(space_id(), blocks, strokes).unwrap()),
         },
         vec![],
     )
+}
+
+pub(super) fn sid(n: u8) -> StrokeId {
+    StrokeId::from_bytes(&[0x50 + n; 16]).unwrap()
+}
+
+/// Stroke `n` as `lib_with_ink` stores it, at `anchor`.
+pub(super) fn stroke(n: u8, anchor: InkAnchor) -> Stroke {
+    Stroke::from_stored(
+        sid(n),
+        space_id(),
+        anchor,
+        InkWidth::Medium,
+        InkColor::Ink,
+        u64::from(n) - 1,
+        vec![[0.0, 0.0], [2.0, 1.0]],
+    )
+    .unwrap()
+}
+
+pub(super) fn text_ink(block: BlockId, at: u32) -> InkAnchor {
+    InkAnchor::Text { block, at }
+}
+
+pub(super) fn margin_ink(block: BlockId, at: u32) -> InkAnchor {
+    InkAnchor::Margin { block, at }
+}
+
+/// Every stroke's anchor, in stroke id order.
+pub(super) fn ink(lib: &Lib) -> Vec<(StrokeId, InkAnchor)> {
+    doc(lib).strokes().map(|s| (s.id(), s.anchor())).collect()
 }
 
 pub(super) fn changed(id: BlockId, order: &[u8], kind: BlockKind, text: &str) -> Change {

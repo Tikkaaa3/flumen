@@ -5,7 +5,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use focus_model::{Edit, InsertBy, Layout, Library, MarkSet, Selection, SpaceId, Timestamp};
+use focus_model::{
+    Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Selection, SpaceId,
+    Timestamp,
+};
 use focus_store::{AUTOSAVE_WINDOW, start};
 use rusqlite::Connection;
 
@@ -143,8 +146,9 @@ fn typed(n: usize) -> char {
 }
 
 /// Types into the open Pages Space every 5 ms and reports how many
-/// characters the document has after each. Returns at once without the
-/// variable.
+/// characters the document has after each. Every tenth character also gets
+/// a stroke on it, whose one point holds the stroke's number and the
+/// character's. Returns at once without the variable.
 #[test]
 fn typing_child() {
     let Some(path) = std::env::var_os(TYPING_CHILD_DB) else {
@@ -161,6 +165,7 @@ fn typing_child() {
         .text_in(document.range(document.start(), document.end()).unwrap())
         .chars()
         .count();
+    let mut strokes = document.strokes().len();
     let mut out = std::io::stdout().lock();
     loop {
         let document = library.document(space).unwrap();
@@ -175,11 +180,27 @@ fn typing_child() {
                 by: InsertBy::Typing,
             },
         };
-        library
+        let caret = library
             .edit(space, Selection::caret(end), edit, Timestamp::now())
-            .unwrap();
+            .unwrap()
+            .head;
         count += 1;
-        writeln!(out, "typed {count}").unwrap();
+        if count % 10 == 0 && caret.offset > 0 {
+            let edit = Edit::AddStroke {
+                anchor: InkAnchor::Text {
+                    block: caret.block,
+                    at: caret.offset - 1,
+                },
+                width: InkWidth::Medium,
+                color: InkColor::Blue,
+                points: vec![[strokes as f32, (count - 1) as f32]],
+            };
+            library
+                .edit(space, Selection::caret(caret), edit, Timestamp::now())
+                .unwrap();
+            strokes += 1;
+        }
+        writeln!(out, "typed {count} {strokes}").unwrap();
         out.flush().unwrap();
         thread::sleep(Duration::from_millis(5));
     }
@@ -192,6 +213,7 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
     let exe = std::env::current_exe().unwrap();
     let mut rng = fastrand::Rng::with_seed(29);
     let mut stored_before = 0;
+    let mut strokes_before = 0;
     let mut largest_loss = Duration::ZERO;
 
     for run in 0..KILLS {
@@ -208,8 +230,13 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
                 .lines()
                 .map_while(Result::ok)
                 .filter_map(|line| {
-                    let (_, count) = line.split_once("typed ")?;
-                    Some((Instant::now(), count.parse::<usize>().ok()?))
+                    let (_, counts) = line.split_once("typed ")?;
+                    let (count, strokes) = counts.split_once(' ')?;
+                    Some((
+                        Instant::now(),
+                        count.parse::<usize>().ok()?,
+                        strokes.parse::<usize>().ok()?,
+                    ))
                 })
                 .collect::<Vec<_>>()
         });
@@ -241,7 +268,45 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
         } else {
             vec![]
         };
+        let inked: bool = conn
+            .query_row(
+                "SELECT count(*) = 1 FROM sqlite_schema WHERE name = 'stroke'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // Each stroke as its number, the character it was drawn on, and the
+        // character its anchor names now.
+        let mut strokes: Vec<(usize, usize, Option<char>)> = if inked {
+            conn.prepare(
+                "SELECT s.points, s.at, b.text FROM stroke s JOIN block b ON b.id = s.block",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                let points: Vec<u8> = row.get(0)?;
+                let at = row.get::<_, i64>(1)? as usize;
+                let text: String = row.get(2)?;
+                let value = |i: usize| f32::from_le_bytes(points[i..i + 4].try_into().unwrap());
+                Ok((
+                    value(0) as usize,
+                    value(4) as usize,
+                    text.get(at..).and_then(|rest| rest.chars().next()),
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        } else {
+            vec![]
+        };
+        strokes.sort();
+        let dangling: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         drop(conn);
+        assert_eq!(dangling, 0, "run {run}: no stroke names a missing block");
         let stored = blocks.join("\n");
         let stored_count = stored.chars().count();
 
@@ -254,33 +319,74 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
             stored_count >= stored_before,
             "run {run}: earlier commits are still there"
         );
-        let last_reported = reported.last().map_or(stored_before, |(_, n)| *n);
+        let last_reported = reported.last().map_or(stored_before, |(_, n, _)| *n);
         assert!(
             stored_count <= last_reported + 1,
             "run {run}: {stored_count} stored but {last_reported} reported"
         );
+        let old_enough = |at: &Instant| {
+            killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
+        };
         let must_survive = reported
             .iter()
-            .filter(|(at, _)| {
-                killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
-            })
-            .map(|(_, n)| *n)
+            .filter(|(at, _, _)| old_enough(at))
+            .map(|(_, n, _)| *n)
             .max()
             .unwrap_or(0);
         assert!(
             stored_count >= must_survive,
             "run {run}: kept {stored_count} of the {must_survive} characters typed more than the window before the kill"
         );
-        if let Some((at, _)) = reported.iter().find(|(_, n)| *n > stored_count) {
+        if let Some((at, _, _)) = reported.iter().find(|(_, n, _)| *n > stored_count) {
             largest_loss = largest_loss.max(killed_at.duration_since(*at));
         }
+
+        let numbers: Vec<usize> = strokes.iter().map(|(k, _, _)| *k).collect();
+        assert_eq!(
+            numbers,
+            (0..strokes.len()).collect::<Vec<_>>(),
+            "run {run}: the stored strokes are the first ones drawn"
+        );
+        for (k, drawn_on, now_on) in &strokes {
+            assert_eq!(
+                *now_on,
+                Some(typed(*drawn_on)),
+                "run {run}: stroke {k} is still on character {drawn_on}"
+            );
+        }
+        assert!(
+            strokes.len() >= strokes_before,
+            "run {run}: earlier strokes are still there"
+        );
+        let strokes_must_survive = reported
+            .iter()
+            .filter(|(at, _, _)| old_enough(at))
+            .map(|(_, _, strokes)| *strokes)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            strokes.len() >= strokes_must_survive,
+            "run {run}: kept {} of the {strokes_must_survive} strokes drawn more than the window before the kill",
+            strokes.len()
+        );
         stored_before = stored_count;
+        strokes_before = strokes.len();
     }
     eprintln!(
-        "typing crash: {KILLS} kills, {stored_before} characters stored, largest loss age {largest_loss:?}"
+        "typing crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored, largest loss age {largest_loss:?}"
     );
     assert!(
         stored_before > KILLS * 10,
         "the children did real typing, stored {stored_before} characters"
+    );
+    assert!(
+        strokes_before > KILLS,
+        "the children drew real strokes, stored {strokes_before}"
+    );
+    let (_, snapshot) = start(path).wait().expect("the killed file opens");
+    assert_eq!(
+        snapshot.open_document.map(|d| d.strokes().len()),
+        Some(strokes_before),
+        "the open document loads every stored stroke"
     );
 }

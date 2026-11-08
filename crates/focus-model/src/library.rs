@@ -1,10 +1,11 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::document::{Block, Document, Selection};
-use crate::edit::{Edit, Records, Tx, apply, apply_shortcut, shortcut};
+use crate::document::{Block, Document, RecordId, Records, Selection, Tx};
+use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
-use crate::id::{BlockId, SpaceId};
+use crate::id::{BlockId, SpaceId, StrokeId};
+use crate::ink::Stroke;
 use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::time::Timestamp;
 use crate::ui::{Page, UiState};
@@ -22,6 +23,12 @@ pub enum Change {
     BlockRemoved {
         space: SpaceId,
         id: BlockId,
+    },
+    Stroke(Stroke),
+    /// Keyed like `Stroke`, as `BlockRemoved` is keyed like `Block`.
+    StrokeRemoved {
+        space: SpaceId,
+        id: StrokeId,
     },
 }
 
@@ -243,8 +250,10 @@ impl<P: Persist> Library<P> {
 
     /// Applies one edit to an active Space's document at the view's
     /// selection. Returns the selection after it, or `None` when the Space
-    /// can't be edited or the edit names a missing block. An edit that leaves
-    /// every block as it was persists nothing and records no step, but still
+    /// can't be edited, the edit names a missing block or stroke, or its
+    /// points are empty or not finite. A stroke edit keeps the selection, so
+    /// undoing it doesn't move the caret. An edit that leaves every block and
+    /// stroke as it was persists nothing and records no step, but still
     /// returns where the selection lands, so pasting "a" over a selected "a"
     /// collapses the selection. A Markdown shortcut is a second batch and a
     /// second undo step.
@@ -274,7 +283,7 @@ impl<P: Persist> Library<P> {
         if records.is_empty() {
             return Some(applied.selection);
         }
-        let mut batch = block_changes(document, &records);
+        let mut batch = changes(document, &records);
         touch(spaces, space, now, &mut batch);
         sink.persist(batch);
         history.record(document, records, at, applied.selection, applied.class, now);
@@ -284,7 +293,7 @@ impl<P: Persist> Library<P> {
             let mut tx = Tx::new(document);
             let shortcut = apply_shortcut(&mut tx, selection.head, kind);
             let records = tx.finish();
-            let mut batch = block_changes(document, &records);
+            let mut batch = changes(document, &records);
             touch(spaces, space, now, &mut batch);
             sink.persist(batch);
             history.record(
@@ -300,14 +309,14 @@ impl<P: Persist> Library<P> {
         Some(selection)
     }
 
-    /// Restores the blocks of the last step and returns the selection from
-    /// before it. Persists like an edit.
+    /// Restores the blocks and strokes of the last step and returns the
+    /// selection from before it. Persists like an edit.
     pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selection> {
         self.step(space, now, History::take_undo, History::push_redo)
     }
 
-    /// Restores the blocks of the last undone step and returns the selection
-    /// from after it.
+    /// Restores the blocks and strokes of the last undone step and returns
+    /// the selection from after it.
     pub fn redo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selection> {
         self.step(space, now, History::take_redo, History::push_undo)
     }
@@ -331,12 +340,12 @@ impl<P: Persist> Library<P> {
         let Loaded { document, history } = documents.get_mut(&space)?;
         let step = take(history)?;
         let mut tx = Tx::new(document);
-        for (id, state) in step.records {
-            tx.restore(id, state);
+        for record in step.records {
+            tx.restore(record);
         }
         let records = tx.finish();
         if !records.is_empty() {
-            let mut batch = block_changes(document, &records);
+            let mut batch = changes(document, &records);
             touch(spaces, space, now, &mut batch);
             sink.persist(batch);
         }
@@ -383,15 +392,19 @@ impl<P: Persist> Library<P> {
     }
 }
 
-/// The current state of every block in `records`, as changes.
-fn block_changes(document: &Document, records: &Records) -> Vec<Change> {
+/// The current state of every block and stroke in `records`, as changes.
+fn changes(document: &Document, records: &Records) -> Vec<Change> {
+    let space = document.space();
     records
         .iter()
-        .map(|(id, _)| match document.block(*id) {
-            Some(block) => Change::Block(block.clone()),
-            None => Change::BlockRemoved {
-                space: document.space(),
-                id: *id,
+        .map(|record| match record.id() {
+            RecordId::Block(id) => match document.block(id) {
+                Some(block) => Change::Block(block.clone()),
+                None => Change::BlockRemoved { space, id },
+            },
+            RecordId::Stroke(id) => match document.stroke(id) {
+                Some(stroke) => Change::Stroke(stroke.clone()),
+                None => Change::StrokeRemoved { space, id },
             },
         })
         .collect()
@@ -420,6 +433,8 @@ mod edit_tests;
 mod fixture;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod ink_tests;
 
 #[cfg(test)]
 mod tests {

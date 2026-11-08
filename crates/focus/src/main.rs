@@ -17,7 +17,7 @@ use focus_model::Library;
 use gpui::{App, AppContext, WindowAppearance};
 use gpui_platform::application;
 
-use crate::report::{PageReport, Report};
+use crate::report::{InkReport, PageReport, Report};
 use crate::shell::Startup;
 use crate::theme::Theme;
 
@@ -26,6 +26,9 @@ struct Args {
     exit_after_first_frame: bool,
     report_latency: bool,
     report_pages: bool,
+    report_ink: bool,
+    no_activate: bool,
+    replay: Option<Vec<editor::Step>>,
     appearance: Option<WindowAppearance>,
 }
 
@@ -35,13 +38,21 @@ impl Args {
     /// `--report-latency` prints editor timings when the app quits.
     /// `--report-pages` prints, when the app quits, each settled placement
     /// that differed from the one before, for scripts that check breaks.
+    /// `--report-ink` does the same for every stroke's anchor and place.
     /// `--theme light|dark` replaces the Windows setting at launch, so
-    /// scripts can capture both palettes.
+    /// scripts can capture both palettes. `--no-activate` opens the window
+    /// without taking the foreground, so a scripted launch leaves the
+    /// desktop to whoever is using it. `--replay <file>` feeds the events
+    /// in a JSON file to the editor once the open document is measured
+    /// (see `editor/replay.rs`).
     fn from_env() -> Result<Args, String> {
         let mut data_dir = None;
         let mut exit_after_first_frame = false;
         let mut report_latency = false;
         let mut report_pages = false;
+        let mut report_ink = false;
+        let mut no_activate = false;
+        let mut replay = None;
         let mut appearance = None;
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
@@ -53,6 +64,16 @@ impl Args {
                 Some("--exit-after-first-frame") => exit_after_first_frame = true,
                 Some("--report-latency") => report_latency = true,
                 Some("--report-pages") => report_pages = true,
+                Some("--report-ink") => report_ink = true,
+                Some("--no-activate") => no_activate = true,
+                Some("--replay") => {
+                    let file = args.next().ok_or("--replay needs a file")?;
+                    let text = std::fs::read_to_string(&file)
+                        .map_err(|e| format!("--replay {}: {e}", file.display()))?;
+                    let steps = editor::parse_replay(&text)
+                        .map_err(|e| format!("--replay {}: {e}", file.display()))?;
+                    replay = Some(steps);
+                }
                 Some("--theme") => {
                     appearance = match args.next().as_ref().and_then(|a| a.to_str()) {
                         Some("light") => Some(WindowAppearance::Light),
@@ -71,6 +92,9 @@ impl Args {
             exit_after_first_frame,
             report_latency,
             report_pages,
+            report_ink,
+            no_activate,
+            replay,
             appearance,
         })
     }
@@ -78,7 +102,7 @@ impl Args {
 
 fn main() {
     let started = Instant::now();
-    let args = Args::from_env().unwrap_or_else(|problem| {
+    let mut args = Args::from_env().unwrap_or_else(|problem| {
         eprintln!("focus: {problem}");
         std::process::exit(2);
     });
@@ -100,6 +124,12 @@ fn main() {
         }
         if args.report_pages {
             cx.set_global(PageReport::default());
+        }
+        if args.report_ink {
+            cx.set_global(InkReport::default());
+        }
+        if let Some(steps) = args.replay.take() {
+            cx.set_global(editor::Replay::new(steps));
         }
 
         let app_ready = started.elapsed();
@@ -125,6 +155,11 @@ fn main() {
                     println!("{line}");
                 }
             }
+            if let Some(report) = cx.try_global::<InkReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
             async {}
         })
         .detach();
@@ -141,6 +176,7 @@ fn main() {
                 app_ready,
                 storage_ready,
                 exit_after_first_frame: args.exit_after_first_frame,
+                activate: !args.no_activate,
             },
             cx,
         );

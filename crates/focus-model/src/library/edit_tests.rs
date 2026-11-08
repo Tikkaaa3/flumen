@@ -367,6 +367,7 @@ fn set_kind_to_code_clears_marks_and_joins_nothing() {
                         block(id(1), &[0x10], P, "ab", &spans),
                         block(id(2), &[0x20], P, "cd", &[]),
                     ],
+                    vec![],
                 )
                 .unwrap(),
             ),
@@ -687,7 +688,7 @@ fn documents_attach_once_and_only_to_pages_spaces() {
     );
     assert_eq!(lib.document(canvas), None, "no document for Canvas");
 
-    lib.attach_document(Document::from_stored(pages, vec![]).unwrap());
+    lib.attach_document(Document::from_stored(pages, vec![], vec![]).unwrap());
 
     assert_eq!(
         blocks(&lib),
@@ -705,7 +706,8 @@ fn documents_attach_once_and_only_to_pages_spaces() {
     );
     assert!(unloaded.needs_document(pages), "not loaded yet");
     unloaded.attach_document(
-        Document::from_stored(pages, vec![block(id(1), &[0x10], P, "stored", &[])]).unwrap(),
+        Document::from_stored(pages, vec![block(id(1), &[0x10], P, "stored", &[])], vec![])
+            .unwrap(),
     );
     assert!(!unloaded.needs_document(pages), "loaded");
     assert_eq!(

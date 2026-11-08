@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use focus_model::InkColor;
 use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
 
 /// Set by `--theme`. It wins over the Windows setting for the app's life.
@@ -22,6 +23,10 @@ pub struct Theme {
     pub selection: Hsla,
     pub warning: Hsla,
     pub warning_text: Hsla,
+    /// Ink colours besides `InkColor::Ink`, which is `text`.
+    pub ink_red: Hsla,
+    pub ink_blue: Hsla,
+    pub ink_green: Hsla,
 }
 
 impl Global for Theme {}
@@ -43,6 +48,9 @@ impl Theme {
                 selection: rgba(0x3563c933).into(),
                 warning: rgb(0xfdf0d5).into(),
                 warning_text: rgb(0x6b3d0a).into(),
+                ink_red: rgb(0xc4302b).into(),
+                ink_blue: rgb(0x1f4fbf).into(),
+                ink_green: rgb(0x2f7d32).into(),
             },
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme {
                 background: rgb(0x1c1b1a).into(),
@@ -58,7 +66,19 @@ impl Theme {
                 selection: rgba(0x8aa9f044).into(),
                 warning: rgb(0x3d2a0c).into(),
                 warning_text: rgb(0xf6dca0).into(),
+                ink_red: rgb(0xf08080).into(),
+                ink_blue: rgb(0x7fb0ff).into(),
+                ink_green: rgb(0x7cc47f).into(),
             },
+        }
+    }
+
+    pub fn ink(&self, color: InkColor) -> Hsla {
+        match color {
+            InkColor::Ink => self.text,
+            InkColor::Red => self.ink_red,
+            InkColor::Blue => self.ink_blue,
+            InkColor::Green => self.ink_green,
         }
     }
 

@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockKind, Document, Edit, InsertBy, Layout, Library, Lifecycle, Mark, MarkSet, Page,
-    Selection, Space, Timestamp, UiState,
+    Block, BlockKind, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
+    Library, Lifecycle, Mark, MarkSet, Page, Point, Selection, Space, Stroke, Timestamp, UiState,
 };
 use focus_store::{LoadError, OpenError, start};
 use rusqlite::Connection;
@@ -258,5 +258,205 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
             .collect::<Vec<_>>(),
         vec![(BlockKind::Paragraph, "hello".to_owned())],
         "the repaired row loads"
+    );
+}
+
+#[test]
+fn a_corrupt_stroke_row_names_the_stroke() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone());
+    let pages = library.create_space(Layout::Pages, Timestamp::now());
+    let doc = library.document(pages).unwrap();
+    let start_point = doc.start();
+    let range = doc.range(start_point, start_point).unwrap();
+    library.edit(
+        pages,
+        Selection::caret(start_point),
+        Edit::Insert {
+            range,
+            text: "é".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Typing,
+        },
+        Timestamp::now(),
+    );
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let stroke = [0x5e; 16];
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO stroke (id, space, block, anchor, at, width, color, seq, points)
+         VALUES (?1, ?2, ?3, 'text', 0, 'fine', 'ink', 0, X'0000803F00000040')",
+        rusqlite::params![stroke, pages.to_bytes(), start_point.block.to_bytes()],
+    )
+    .unwrap();
+    drop(conn);
+    let id = focus_model::StrokeId::from_bytes(&stroke).unwrap();
+
+    let cases = [
+        (
+            "PRAGMA ignore_check_constraints = ON; UPDATE stroke SET width = 'huge'",
+            format!("stroke {id}: unknown width \"huge\""),
+        ),
+        (
+            "UPDATE stroke SET points = X'0000C07F00000000'",
+            format!("stroke {id}: PointNotFinite"),
+        ),
+        (
+            "UPDATE stroke SET at = 1",
+            format!("document {pages}: StrokeOffText({id})"),
+        ),
+    ];
+    for (damage, reason) in cases {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(damage).unwrap();
+        drop(conn);
+
+        assert_eq!(
+            start(path.clone()).wait().map(|_| ()),
+            Err(OpenError::Corrupt { reason }),
+            "{damage}, prefetched at startup"
+        );
+
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "UPDATE stroke SET width = 'fine', at = 0, points = X'0000803F00000040'",
+        )
+        .unwrap();
+    }
+    let (_, snapshot) = start(path).wait().unwrap();
+    assert_eq!(
+        snapshot
+            .open_document
+            .unwrap()
+            .strokes()
+            .map(|s| (s.anchor(), s.points().to_vec()))
+            .collect::<Vec<_>>(),
+        vec![(
+            InkAnchor::Text {
+                block: start_point.block,
+                at: 0
+            },
+            vec![[1.0, 2.0]]
+        )],
+        "the repaired row loads"
+    );
+}
+
+fn strokes_of(document: &Document) -> Vec<Stroke> {
+    document.strokes().cloned().collect()
+}
+
+#[test]
+fn ink_moved_by_edits_comes_back_field_by_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone());
+    let space = library.create_space(Layout::Pages, Timestamp::now());
+    sample::write_document(&mut library, space, 2);
+    let edit = |library: &mut Library<_>, at: Point, edit: Edit| {
+        library
+            .edit(space, Selection::caret(at), edit, Timestamp::now())
+            .unwrap();
+    };
+    let point = |library: &Library<_>, ix: usize, offset: u32| Point {
+        block: library.document(space).unwrap().get(ix).unwrap().id(),
+        offset,
+    };
+    let widths = InkWidth::ALL.into_iter().cycle();
+    let colors = InkColor::ALL.into_iter().cycle();
+    for ((ix, width), color) in (0..20).zip(widths).zip(colors) {
+        let at = point(&library, ix, 4);
+        let anchor = if ix % 2 == 0 {
+            InkAnchor::Text {
+                block: at.block,
+                at: at.offset,
+            }
+        } else {
+            InkAnchor::Margin {
+                block: at.block,
+                at: 0,
+            }
+        };
+        let points = (0..12)
+            .map(|n| [n as f32 * 1.25 - 3.0, ix as f32 * -0.5])
+            .collect();
+        edit(
+            &mut library,
+            at,
+            Edit::AddStroke {
+                anchor,
+                width,
+                color,
+                points,
+            },
+        );
+    }
+    let at = point(&library, 2, 0);
+    let range = library.document(space).unwrap().range(at, at).unwrap();
+    edit(
+        &mut library,
+        at,
+        Edit::Insert {
+            range,
+            text: "moved ".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Typing,
+        },
+    );
+    let merged = point(&library, 6, 0);
+    edit(
+        &mut library,
+        merged,
+        Edit::BackspaceAtStart {
+            block: merged.block,
+        },
+    );
+    let (from, to) = (point(&library, 7, 2), point(&library, 9, 1));
+    let range = library.document(space).unwrap().range(from, to).unwrap();
+    edit(
+        &mut library,
+        to,
+        Edit::Delete {
+            range,
+            by: DeleteBy::Selection,
+        },
+    );
+    writer.flush(Duration::from_secs(5)).unwrap();
+    let document = library.document(space).unwrap();
+    let (written, ink) = (blocks_of(document), strokes_of(document));
+    drop((library, writer));
+
+    let anchors: BTreeSet<usize> = ink
+        .iter()
+        .map(|s| {
+            written
+                .iter()
+                .position(|b| b.id() == s.anchor().point().block)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ink.len(), 20, "no edit deleted a stroke");
+    assert_eq!(
+        anchors.len(),
+        17,
+        "the merge and the delete moved strokes onto other blocks: {anchors:?}"
+    );
+
+    let (writer, reopened) = start(path).wait().unwrap();
+    let prefetched = reopened.open_document.unwrap();
+    assert_eq!(
+        (blocks_of(&prefetched), strokes_of(&prefetched)),
+        (written.clone(), ink.clone()),
+        "the startup snapshot has the blocks and the ink"
+    );
+    let loaded = block_on(writer.load_document(space)).unwrap();
+    assert_eq!(
+        strokes_of(&loaded),
+        ink,
+        "load_document reads the same strokes"
     );
 }

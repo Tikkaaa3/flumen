@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, Change, Document, SpaceId};
+use focus_model::{BlockId, Change, Document, SpaceId, StrokeId};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::rows::{apply, load_document};
@@ -48,6 +48,7 @@ enum Key {
     Ui,
     Space(SpaceId),
     Block(BlockId),
+    Stroke(StrokeId),
 }
 
 fn key(change: &Change) -> Key {
@@ -56,6 +57,8 @@ fn key(change: &Change) -> Key {
         Change::Space(space) => Key::Space(space.id()),
         Change::Block(block) => Key::Block(block.id()),
         Change::BlockRemoved { id, .. } => Key::Block(*id),
+        Change::Stroke(stroke) => Key::Stroke(stroke.id()),
+        Change::StrokeRemoved { id, .. } => Key::Stroke(*id),
     }
 }
 
@@ -63,6 +66,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
     match change {
         Change::Block(block) => block.space() == space,
         Change::BlockRemoved { space: of, .. } => *of == space,
+        Change::Stroke(stroke) => stroke.space() == space,
+        Change::StrokeRemoved { space: of, .. } => *of == space,
         Change::Space(_) | Change::Ui(_) => false,
     }
 }
@@ -195,7 +200,7 @@ impl Storage {
                             .keys()
                             .filter_map(|key| match key {
                                 Key::Block(id) => Some(*id),
-                                Key::Ui | Key::Space(_) => None,
+                                Key::Ui | Key::Space(_) | Key::Stroke(_) => None,
                             })
                             .collect(),
                     });
@@ -261,8 +266,8 @@ mod tests {
     use std::thread;
 
     use focus_model::{
-        Block, BlockKind, HeadingLevel, Layout, Library, Mark, MarkSpan, Marks, OrderKey, Persist,
-        Timestamp,
+        Block, BlockKind, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Library, Mark,
+        MarkSpan, Marks, OrderKey, Persist, Stroke, Timestamp,
     };
 
     use super::*;
@@ -487,6 +492,96 @@ b"
                 ),
             ],
             "the restore wins over the remove, and the later remove wins over the insert"
+        );
+    }
+
+    fn stroke(space: SpaceId, last: u8, anchor: InkAnchor, seq: u64) -> Stroke {
+        let mut id = [0u8; 16];
+        id[0] = 0x5e;
+        id[15] = last;
+        Stroke::from_stored(
+            StrokeId::from_bytes(&id).unwrap(),
+            space,
+            anchor,
+            InkWidth::Medium,
+            InkColor::Blue,
+            seq,
+            vec![[0.5, -1.25], [3.0, 4.0]],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn strokes_follow_a_block_removed_in_the_same_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        let mut sink = writer.clone();
+        let (first, second) = (
+            block(space, 1, BlockKind::Paragraph, "ab", &[]),
+            block(space, 2, BlockKind::Paragraph, "cd", &[]),
+        );
+        let circle = InkAnchor::Text {
+            block: second.id(),
+            at: 1,
+        };
+        let arrow = InkAnchor::Margin {
+            block: first.id(),
+            at: 0,
+        };
+        sink.persist(vec![
+            Change::Block(first.clone()),
+            Change::Block(second.clone()),
+            Change::Stroke(stroke(space, 1, circle, 0)),
+            Change::Stroke(stroke(space, 2, arrow, 1)),
+        ]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+
+        let merged = InkAnchor::Text {
+            block: first.id(),
+            at: 3,
+        };
+        sink.persist(vec![
+            Change::BlockRemoved {
+                space,
+                id: second.id(),
+            },
+            Change::Block(block(space, 1, BlockKind::Paragraph, "abcd", &[])),
+            Change::Stroke(stroke(space, 1, merged, 0)),
+        ]);
+        sink.persist(vec![Change::StrokeRemoved {
+            space,
+            id: stroke(space, 2, arrow, 1).id(),
+        }]);
+        sink.persist(vec![Change::Stroke(stroke(space, 2, arrow, 1))]);
+        assert_eq!(
+            writer.flush(Duration::from_secs(2)),
+            Ok(()),
+            "the block goes and its stroke moves in one commit"
+        );
+
+        sink.persist(vec![Change::BlockRemoved {
+            space,
+            id: first.id(),
+        }]);
+        assert_eq!(
+            writer.flush(Duration::from_secs(2)),
+            Err(crate::FlushError::Failed {
+                reason: "FOREIGN KEY constraint failed".into()
+            }),
+            "removing a block that still holds strokes doesn't commit"
+        );
+        drop((library, sink, writer));
+
+        let document = load_document(&Connection::open(&path).unwrap(), space).unwrap();
+        let texts: Vec<&str> = document.iter().map(|(b, _)| b.text()).collect();
+        assert_eq!(texts, ["abcd"], "the merged block is stored");
+        assert_eq!(
+            document.strokes().cloned().collect::<Vec<_>>(),
+            vec![stroke(space, 1, merged, 0), stroke(space, 2, arrow, 1)],
+            "the moved stroke and the restored one come back field by field"
         );
     }
 

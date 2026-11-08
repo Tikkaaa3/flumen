@@ -2,33 +2,42 @@
 //! reads the blocks from `Library` every frame and keeps no copy.
 
 mod element;
+mod ink;
 mod input;
 mod layout;
 mod motion;
 mod painter;
+mod replay;
 mod surface;
+mod toolbar;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockId, DeleteBy, Document, Edit, InsertBy, Mark, MarkSet, Point as Caret, Rev,
-    Selection, SpaceId, Timestamp,
+    Block, BlockId, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Mark,
+    MarkSet, Point as Caret, Rev, Selection, SpaceId, Stroke, StrokeId, StrokePlacement, Timestamp,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Window, actions, div,
-    prelude::*, px,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    Subscription, Window, actions, div, prelude::*, px,
 };
 
-use crate::report::{Measured, PageReport, PageSnapshot, Report};
+use crate::report::{InkLine, InkReport, Measured, PageReport, PageSnapshot, Report};
 use crate::shell::AppLibrary;
+use crate::theme::Theme;
 use element::DocumentElement;
+use ink::{Done, Draw, Gesture, InkCache, Live, OnScreen, PenStyle, SIMPLIFY_TOLERANCE, Tool};
 use layout::{Affinity, BlockLayout, BlockStyle, Cache};
 use motion::{Dir, Unit};
-use surface::{Frame, Landing, Metrics, Overlay, Placed, ScrollAnchor, Spot, Surface, ViewMap};
+pub use replay::{Replay, Step, parse as parse_replay};
+use surface::{
+    Frame, Landing, Metrics, Overlay, PageRect, Placed, PlacedInk, ScrollAnchor, Spot, Surface,
+    ViewMap,
+};
 
 const CONTEXT: &str = "Editor";
 /// Shaping all 200 blocks of a 20-page document cold takes about 82 ms, so
@@ -88,6 +97,18 @@ actions!(
         Paste,
         Undo,
         Redo,
+        ToggleDraw,
+        LeaveDraw,
+        WidthFine,
+        WidthMedium,
+        WidthBold,
+        ColorInk,
+        ColorRed,
+        ColorBlue,
+        ColorGreen,
+        SelectPen,
+        SelectEraser,
+        SelectLasso,
     ]
 );
 
@@ -134,6 +155,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-y", Redo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
+        KeyBinding::new("ctrl-d", ToggleDraw, context),
+        KeyBinding::new("escape", LeaveDraw, context),
     ]);
 }
 
@@ -186,7 +209,11 @@ pub struct DocumentEditor {
     /// typed text takes. Any caret move or edit clears them.
     typing_marks: Option<MarkSet>,
     drag: Option<Drag>,
+    /// Set while draw mode is on.
+    draw: Option<Draw>,
+    pen: PenStyle,
     layouts: Cache,
+    inks: InkCache,
     surface: Surface,
     /// The last placement, for hit-testing and IME bounds.
     frame: Option<Rc<Frame>>,
@@ -204,7 +231,14 @@ pub struct DocumentEditor {
     /// When the last frame that asked for the next one started, for
     /// `--report-latency`.
     asked_at: Option<Instant>,
+    /// Set by a wheel turn until the next frame starts, and when the last
+    /// frame that followed a wheel turn started, for `--report-latency`.
+    wheeled: bool,
+    wheel_frame: Option<Instant>,
     wants_next_frame: bool,
+    /// Sees every keystroke before its binding runs, so a key that moves
+    /// the caret or undoes also drops the lasso's selection.
+    _keys: Subscription,
 }
 
 impl DocumentEditor {
@@ -227,7 +261,10 @@ impl DocumentEditor {
             ime_placed: None,
             typing_marks: None,
             drag: None,
+            draw: None,
+            pen: PenStyle::default(),
             layouts: Cache::new(Surface::a4().text_width()),
+            inks: InkCache::default(),
             surface: Surface::a4(),
             frame: None,
             view: ViewMap::default(),
@@ -241,8 +278,20 @@ impl DocumentEditor {
             input_at: None,
             undrawn: vec![],
             asked_at: None,
+            wheeled: false,
+            wheel_frame: None,
             wants_next_frame: false,
+            _keys: Self::watch_keys(cx),
         }
+    }
+
+    fn watch_keys(cx: &mut Context<Self>) -> Subscription {
+        let editor = cx.entity().downgrade();
+        cx.intercept_keystrokes(move |event, _, cx| {
+            if let Some(editor) = editor.upgrade() {
+                editor.update(cx, |editor, cx| editor.key_down(&event.keystroke, cx));
+            }
+        })
     }
 
     /// Stamps an input as it reaches the editor, so the latency includes
@@ -282,13 +331,21 @@ impl DocumentEditor {
         });
     }
 
-    fn time_frame(&mut self, started: Instant, cx: &mut App) {
+    /// Records the gaps that end at this frame's start, and returns
+    /// whether a wheel turn led to this frame.
+    fn time_frame(&mut self, started: Instant, cx: &mut App) -> bool {
         if let Some(asked) = self.asked_at.take() {
             Report::record(cx, |report| report.gaps.push(started - asked));
         }
         if self.wants_next_frame {
             self.asked_at = Some(started);
         }
+        let wheeled = std::mem::take(&mut self.wheeled);
+        if wheeled && let Some(last) = self.wheel_frame {
+            Report::record(cx, |report| report.scroll_gaps.push(started - last));
+        }
+        self.wheel_frame = wheeled.then_some(started);
+        wheeled
     }
 
     pub fn space(&self) -> SpaceId {
@@ -478,7 +535,11 @@ impl DocumentEditor {
         if mode == PrepareMode::Paint {
             let _ = FIRST_FRAME_SHAPING.set((shaped, started.elapsed()));
             self.track_measuring(shaped, started.elapsed(), pending, &frame, cx);
+            if self.measuring.is_none() {
+                replay::start(window, cx);
+            }
             self.observe_pages(&frame, cx);
+            self.observe_ink(&frame, cx);
             self.reveal = reveal && top < desired;
             if drag_scroll != px(0.) {
                 self.extend_drag(cx);
@@ -557,6 +618,41 @@ impl DocumentEditor {
         PageReport::observe(cx, snapshot, self.layouts.shapes());
     }
 
+    /// Every stroke where a settled frame puts it, for `--report-ink`.
+    fn observe_ink(&self, frame: &Frame, cx: &mut Context<Self>) {
+        if !cx.has_global::<InkReport>() || !frame.measured() {
+            return;
+        }
+        let blocks: HashMap<BlockId, usize> =
+            (0..frame.len()).map(|ix| (frame.id(ix), ix)).collect();
+        let mut strokes: Vec<&Stroke> = self.document(cx).strokes().collect();
+        strokes.sort_by_key(|stroke| stroke.seq());
+        let mut lines = Vec::with_capacity(strokes.len());
+        for stroke in strokes {
+            let anchor = stroke.anchor();
+            let block = blocks[&anchor.point().block];
+            let Some(origin) = frame.ink_origin(ink::spot(anchor, block)) else {
+                return;
+            };
+            let [x, y] = frame.on_sheet(origin.page, origin.at);
+            let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for [px, py] in stroke.points() {
+                min = [min[0].min(*px), min[1].min(*py)];
+                max = [max[0].max(*px), max[1].max(*py)];
+            }
+            lines.push(InkLine {
+                seq: stroke.seq(),
+                margin: matches!(anchor, InkAnchor::Margin { .. }),
+                block,
+                at: anchor.point().offset,
+                sheet: origin.page,
+                origin: [x, y],
+                bounds: [x + min[0], y + min[1], x + max[0], y + max[1]],
+            });
+        }
+        InkReport::observe(cx, lines);
+    }
+
     /// A frame that matches the document now. Key handlers call it, since
     /// an edit since the last paint may have changed the blocks.
     fn fresh_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Rc<Frame> {
@@ -580,6 +676,86 @@ impl DocumentEditor {
             .nth(ix)
             .expect("a fresh frame has the document's blocks");
         self.layouts.shape(block, rev, window)
+    }
+
+    /// The ink on the sheets in view in paint order, then the stroke or
+    /// loop being drawn, and the selection's box. Strokes the eraser has
+    /// touched are hidden, and a selection being moved shows where it goes,
+    /// on the sheet its first point is over.
+    fn placed_ink(
+        &mut self,
+        frame: &Frame,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<PlacedInk>, Option<PageRect>) {
+        let editor = cx.entity();
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let gesture = self.draw.as_ref().map(|draw| &draw.gesture);
+        let erasing = gesture.map_or(&[][..], Gesture::erasing);
+        let picked = gesture.and_then(Gesture::picked);
+        let shift = gesture.map_or([0., 0.], Gesture::shift);
+        let selected = picked.map_or(&[][..], |picked| picked.ids());
+        let mut screen = OnScreen::new(doc, frame, &self.view, &mut self.inks)
+            .keeping(selected)
+            .until(Instant::now() + ink::TESSELLATE_BUDGET);
+        let mut ink: Vec<PlacedInk> = screen
+            .shown()
+            .iter()
+            .filter(|shown| !erasing.contains(&shown.stroke.id()))
+            .map(|shown| {
+                let moved = picked.is_some_and(|p| p.ids().contains(&shown.stroke.id()));
+                let (page, origin) = if moved && shift != [0., 0.] {
+                    let origin = shown.origin.at.offset(shift);
+                    let first = origin.offset(shown.stroke.points()[0]);
+                    (frame.sheet_near(first), origin)
+                } else {
+                    (shown.origin.page, shown.origin.at)
+                };
+                PlacedInk {
+                    page,
+                    origin,
+                    path: shown.path.clone(),
+                    color: theme.ink(shown.stroke.color()),
+                }
+            })
+            .collect();
+        let selection = picked.and_then(|picked| screen.selection_box(picked, shift));
+        let deferred = screen.deferred();
+        if deferred {
+            window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
+        }
+        if self.inks.len() > doc.strokes().len() {
+            self.inks.retain(|id| doc.stroke(id).is_some());
+        }
+        InkReport::painted(cx, ink.len(), deferred);
+        let live = match gesture {
+            Some(Gesture::Drawing(live)) => Some((live, false, self.pen.width, self.pen.color)),
+            Some(Gesture::Looping(live)) => Some((live, true, InkWidth::Fine, InkColor::Ink)),
+            _ => None,
+        };
+        if let Some((live, closed, width, color)) = live {
+            let first = live.points[0];
+            let mut points: Vec<[f32; 2]> = live.points.iter().map(|at| at.from(first)).collect();
+            if closed {
+                points.push([0., 0.]);
+            }
+            ink.push(PlacedInk {
+                page: live.page,
+                origin: first,
+                path: Rc::new(ink::tessellate(&points, width)),
+                color: if closed {
+                    theme.muted
+                } else {
+                    theme.ink(color)
+                },
+            });
+        }
+        (ink, selection)
     }
 
     /// What the frame paints over the text: the caret when focused, the
@@ -954,6 +1130,17 @@ impl DocumentEditor {
             return;
         };
         let at = self.view.to_page(event.position);
+        if let Some(draw) = &mut self.draw {
+            let doc = self
+                .library
+                .read(cx)
+                .document(self.space)
+                .expect("the editor's document stays loaded");
+            let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
+            draw.gesture.press(at, frame.sheet_at(at), &mut screen);
+            cx.notify();
+            return;
+        }
         if let Some(ix) = frame.checkbox_at(at) {
             if event.click_count <= 1 {
                 self.toggle_done(frame.id(ix), window, cx);
@@ -1006,7 +1193,11 @@ impl DocumentEditor {
         (caret(start), caret(end))
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draw.is_some() {
+            self.draw_move(event, window, cx);
+            return;
+        }
         let Some(drag) = &mut self.drag else {
             return;
         };
@@ -1022,12 +1213,248 @@ impl DocumentEditor {
     /// the screen while the button was down.
     pub fn end_drag(&mut self) {
         self.drag = None;
+        if let Some(draw) = &mut self.draw {
+            draw.gesture.cancel();
+        }
     }
 
-    fn mouse_up(&mut self, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draw.is_some() {
+            self.draw_up(window, cx);
+            return;
+        }
         if self.drag.take().is_some() {
             cx.notify();
         }
+    }
+
+    fn toggle_draw(&mut self, _: &ToggleDraw, _: &mut Window, cx: &mut Context<Self>) {
+        self.draw = match self.draw {
+            Some(_) => None,
+            None => Some(Draw::new()),
+        };
+        self.drag = None;
+        cx.notify();
+    }
+
+    fn set_width(&mut self, width: InkWidth, cx: &mut Context<Self>) {
+        self.pen.width = width;
+        cx.notify();
+    }
+
+    fn set_color(&mut self, color: InkColor, cx: &mut Context<Self>) {
+        self.pen.color = color;
+        cx.notify();
+    }
+
+    /// `Esc` cancels what the pointer is doing, and otherwise leaves draw
+    /// mode.
+    fn leave_draw(&mut self, _: &LeaveDraw, _: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.draw {
+            None => cx.propagate(),
+            Some(draw) => {
+                if !draw.gesture.escape() {
+                    self.draw = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn choose(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if let Some(draw) = &mut self.draw {
+            draw.gesture.choose(tool);
+            cx.notify();
+        }
+    }
+
+    /// Follows the pointer with the button down, and notices it moving on
+    /// or off a sheet, which changes the cursor.
+    fn draw_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(draw), Some(frame)) = (&mut self.draw, self.frame.clone()) else {
+            return;
+        };
+        let at = self.view.to_page(event.position);
+        let over_sheet = frame.sheet_at(at).is_some();
+        if over_sheet != draw.over_sheet || draw.gesture.tool() == Tool::Eraser {
+            draw.over_sheet = over_sheet;
+            cx.notify();
+        }
+        if let Gesture::Idle(_) = draw.gesture {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.draw_up(window, cx);
+            return;
+        }
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
+        draw.gesture.drag(at, &mut screen);
+        cx.notify();
+    }
+
+    /// The button goes up: a stroke is added, or the erased strokes are
+    /// removed, each as one undo step.
+    fn draw_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draw) = &mut self.draw else {
+            return;
+        };
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
+        let done = draw.gesture.release(&mut screen);
+        cx.notify();
+        match done {
+            None => {}
+            Some(Done::Stroke(live)) => self.add_stroke(live, window, cx),
+            Some(Done::Erase(ids)) => self.edit_ink(Edit::RemoveStrokes { ids }, window, cx),
+            Some(Done::Move { ids, by }) => self.move_strokes(&ids, by, window, cx),
+        }
+    }
+
+    /// Moves strokes by `by` and anchors each again by the rule a new
+    /// stroke follows, on the sheet its first point is now over, as one
+    /// undo step. Stored points stay as they were drawn. A drag that
+    /// scrolled the strokes' old place out of view still moves them.
+    fn move_strokes(
+        &mut self,
+        ids: &[StrokeId],
+        by: [f32; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let frame = self.fresh_frame(window, cx);
+        let doc = self.document(cx);
+        let strokes: Vec<StrokePlacement> = ids
+            .iter()
+            .filter_map(|id| {
+                let stroke = doc.stroke(*id)?;
+                let block = frame.index_of(stroke.anchor().point().block)?;
+                let origin = frame.ink_origin(ink::spot(stroke.anchor(), block))?;
+                let at = origin.at.offset(by);
+                let points: Vec<_> = stroke.points().iter().map(|p| at.offset(*p)).collect();
+                let (anchor, points) = ink::anchor(&frame, frame.sheet_near(points[0]), &points)?;
+                Some(StrokePlacement {
+                    id: *id,
+                    anchor,
+                    points,
+                })
+            })
+            .collect();
+        if !strokes.is_empty() {
+            self.edit_ink(Edit::ReplaceStrokes { strokes }, window, cx);
+        }
+    }
+
+    /// `Delete` and `Backspace` with strokes selected remove them, as one
+    /// undo step, instead of editing text.
+    fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(picked) = self
+            .draw
+            .as_mut()
+            .and_then(|draw| draw.gesture.take_selection())
+        else {
+            return false;
+        };
+        let doc = self.document(cx);
+        let ids: Vec<_> = picked
+            .ids()
+            .iter()
+            .copied()
+            .filter(|id| doc.stroke(*id).is_some())
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.edit_ink(Edit::RemoveStrokes { ids }, window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Any key but `Delete`, `Backspace`, and `Esc` drops the lasso's
+    /// selection, then does what it always does.
+    fn key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        let modified =
+            keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform;
+        let ink_key = matches!(keystroke.key.as_str(), "delete" | "backspace" | "escape");
+        if (modified || !ink_key)
+            && let Some(draw) = &mut self.draw
+            && draw.gesture.take_selection().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// Simplifies a drawn stroke, anchors it by the rule on the sheet where
+    /// it started, and adds it.
+    fn add_stroke(&mut self, live: Live, window: &mut Window, cx: &mut Context<Self>) {
+        let PenStyle { width, color } = self.pen;
+        let frame = self.fresh_frame(window, cx);
+        let first = live.points[0];
+        let drawn: Vec<[f32; 2]> = live.points.iter().map(|at| at.from(first)).collect();
+        let kept: Vec<_> = ink::simplify(&drawn, SIMPLIFY_TOLERANCE)
+            .into_iter()
+            .map(|d| first.offset(d))
+            .collect();
+        let Some((anchor, points)) = ink::anchor(&frame, live.page, &kept) else {
+            return;
+        };
+        let edit = Edit::AddStroke {
+            anchor,
+            width,
+            color,
+            points,
+        };
+        self.edit_ink(edit, window, cx);
+    }
+
+    /// Applies a stroke edit as one undo step. The view stays where it is,
+    /// since drawing doesn't move the caret.
+    fn edit_ink(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_input();
+        if self.apply(|_, _| Some(edit), window, cx) {
+            self.reveal = false;
+        }
+    }
+
+    /// The cursor in draw mode: a closed hand while a selection moves, an
+    /// open hand over the selection's box, and a crosshair over a sheet.
+    fn draw_cursor(
+        &self,
+        frame: &Frame,
+        view: &ViewMap,
+        selection: Option<PageRect>,
+        window: &Window,
+    ) -> Option<CursorStyle> {
+        let draw = self.draw.as_ref()?;
+        let at = view.to_page(window.mouse_position());
+        // GPUI's Windows backend shows the open and closed hands as the
+        // arrow, so a selection to grab or being moved shows the one hand
+        // Windows has.
+        let grabbing = matches!(draw.gesture, Gesture::Moving { .. });
+        if grabbing || selection.is_some_and(|rect| rect.contains(at)) {
+            return Some(CursorStyle::PointingHand);
+        }
+        frame.sheet_at(at)?;
+        Some(CursorStyle::Crosshair)
+    }
+
+    /// Where the eraser's ring goes: around the pointer while the eraser
+    /// is the tool and the pointer is over a sheet.
+    fn eraser_ring(&self) -> bool {
+        self.draw
+            .as_ref()
+            .is_some_and(|draw| draw.over_sheet && draw.gesture.tool() == Tool::Eraser)
     }
 
     /// Extends the selection to the unit under the mouse, keeping the unit
@@ -1081,18 +1508,31 @@ impl DocumentEditor {
         let top = frame.resolve(self.scroll).unwrap_or_default();
         let delta = self.view.page_length(event.delta.pixel_delta(WHEEL_LINE).y);
         self.scroll = frame.capture(top - delta);
+        self.wheeled = true;
         cx.notify();
     }
 }
 
 impl Render for DocumentEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let toolbar = self
+            .draw
+            .as_ref()
+            .map(|draw| toolbar::toolbar(draw.gesture.tool(), self.pen, &self.focus, &theme));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .overflow_hidden()
-            .cursor(CursorStyle::IBeam)
+            // In draw mode the desk does nothing, and the sheets set their
+            // own cursor while they paint.
+            .cursor(if self.draw.is_some() {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::IBeam
+            })
             .on_action(
                 cx.listener(|e, _: &Left, _, cx| {
                     e.horizontal(Dir::Back, Unit::Grapheme, false, cx)
@@ -1152,12 +1592,16 @@ impl Render for DocumentEditor {
                 e.document_edge(Dir::Forward, true, cx)
             }))
             .on_action(cx.listener(Self::select_all))
-            .on_action(
-                cx.listener(|e, _: &Backspace, w, cx| e.delete(Dir::Back, Unit::Grapheme, w, cx)),
-            )
-            .on_action(
-                cx.listener(|e, _: &Delete, w, cx| e.delete(Dir::Forward, Unit::Grapheme, w, cx)),
-            )
+            .on_action(cx.listener(|e, _: &Backspace, w, cx| {
+                if !e.delete_selected(w, cx) {
+                    e.delete(Dir::Back, Unit::Grapheme, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|e, _: &Delete, w, cx| {
+                if !e.delete_selected(w, cx) {
+                    e.delete(Dir::Forward, Unit::Grapheme, w, cx)
+                }
+            }))
             .on_action(
                 cx.listener(|e, _: &DeleteWordBack, w, cx| e.delete(Dir::Back, Unit::Word, w, cx)),
             )
@@ -1177,9 +1621,22 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|e, _: &Undo, w, cx| e.history(false, w, cx)))
             .on_action(cx.listener(|e, _: &Redo, w, cx| e.history(true, w, cx)))
+            .on_action(cx.listener(Self::toggle_draw))
+            .on_action(cx.listener(Self::leave_draw))
+            .on_action(cx.listener(|e, _: &WidthFine, _, cx| e.set_width(InkWidth::Fine, cx)))
+            .on_action(cx.listener(|e, _: &WidthMedium, _, cx| e.set_width(InkWidth::Medium, cx)))
+            .on_action(cx.listener(|e, _: &WidthBold, _, cx| e.set_width(InkWidth::Bold, cx)))
+            .on_action(cx.listener(|e, _: &ColorInk, _, cx| e.set_color(InkColor::Ink, cx)))
+            .on_action(cx.listener(|e, _: &ColorRed, _, cx| e.set_color(InkColor::Red, cx)))
+            .on_action(cx.listener(|e, _: &ColorBlue, _, cx| e.set_color(InkColor::Blue, cx)))
+            .on_action(cx.listener(|e, _: &ColorGreen, _, cx| e.set_color(InkColor::Green, cx)))
+            .on_action(cx.listener(|e, _: &SelectPen, _, cx| e.choose(Tool::Pen, cx)))
+            .on_action(cx.listener(|e, _: &SelectEraser, _, cx| e.choose(Tool::Eraser, cx)))
+            .on_action(cx.listener(|e, _: &SelectLasso, _, cx| e.choose(Tool::Lasso, cx)))
             .child(DocumentElement {
                 editor: cx.entity(),
             })
+            .children(toolbar)
     }
 }
 

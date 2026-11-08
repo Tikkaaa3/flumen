@@ -1,10 +1,9 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::document::{Block, BlockKind, Document, HeadingLevel, Point, Selection, TextRange};
-use crate::id::BlockId;
+use crate::document::{BlockKind, Cut, Document, HeadingLevel, Point, Selection, TextRange, Tx};
+use crate::id::{BlockId, StrokeId};
+use crate::ink::{InkAnchor, InkColor, InkWidth, check_points};
 use crate::marks::{Mark, MarkSet};
-use crate::order::OrderKey;
 
 /// One user intent. The view turns geometry, graphemes, and words into
 /// explicit ranges. What an intent does to blocks is decided here.
@@ -43,6 +42,30 @@ pub enum Edit {
     ToggleDone {
         block: BlockId,
     },
+    /// A pen stroke, with its points relative to `anchor`'s origin. It
+    /// paints above every stroke drawn before it.
+    AddStroke {
+        anchor: InkAnchor,
+        width: InkWidth,
+        color: InkColor,
+        points: Vec<[f32; 2]>,
+    },
+    /// The eraser or a lasso's `Delete`.
+    RemoveStrokes {
+        ids: Vec<StrokeId>,
+    },
+    /// A lasso move: each stroke gets a new anchor and new points.
+    ReplaceStrokes {
+        strokes: Vec<StrokePlacement>,
+    },
+}
+
+/// Where a moved stroke now sits, in the form `Edit::AddStroke` takes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StrokePlacement {
+    pub id: StrokeId,
+    pub anchor: InkAnchor,
+    pub points: Vec<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,10 +88,14 @@ pub enum DeleteBy {
 }
 
 impl Edit {
-    /// Re-checks every position against `doc`. `None` when one is gone.
+    /// Re-checks every position against `doc`, and every stroke's points.
+    /// `None` when a position or stroke is gone or the points are empty or
+    /// not finite.
     pub(crate) fn validated(self, doc: &Document) -> Option<Edit> {
         let range = |r: TextRange| doc.range(r.start(), r.end());
         let block = |id: BlockId| doc.block(id).map(|_| id);
+        let stroke = |id: StrokeId| doc.stroke(id).map(|_| id);
+        let points = |points: Vec<[f32; 2]>| check_points(&points).ok().map(|()| points);
         Some(match self {
             Edit::Insert {
                 range: r,
@@ -96,118 +123,33 @@ impl Edit {
                 mark,
             },
             Edit::ToggleDone { block: b } => Edit::ToggleDone { block: block(b)? },
+            Edit::AddStroke {
+                anchor,
+                width,
+                color,
+                points: p,
+            } => Edit::AddStroke {
+                anchor: doc.clamp_anchor(anchor)?,
+                width,
+                color,
+                points: points(p)?,
+            },
+            Edit::RemoveStrokes { ids } => Edit::RemoveStrokes {
+                ids: ids.into_iter().map(stroke).collect::<Option<_>>()?,
+            },
+            Edit::ReplaceStrokes { strokes } => Edit::ReplaceStrokes {
+                strokes: strokes
+                    .into_iter()
+                    .map(|placed| {
+                        Some(StrokePlacement {
+                            id: stroke(placed.id)?,
+                            anchor: doc.clamp_anchor(placed.anchor)?,
+                            points: points(placed.points)?,
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+            },
         })
-    }
-}
-
-/// The state of every block a change touched before it touched it, `None`
-/// for a block that didn't exist.
-pub(crate) type Records = Vec<(BlockId, Option<Block>)>;
-
-/// The only way to change a block. It records each block's state on first
-/// touch, so no block can change without being persisted and undoable.
-pub(crate) struct Tx<'d> {
-    doc: &'d mut Document,
-    before: Records,
-    seen: HashSet<BlockId>,
-}
-
-impl<'d> Tx<'d> {
-    pub(crate) fn new(doc: &'d mut Document) -> Tx<'d> {
-        Tx {
-            doc,
-            before: vec![],
-            seen: HashSet::new(),
-        }
-    }
-
-    fn ix(&self, id: BlockId) -> usize {
-        self.doc
-            .index_of(id)
-            .expect("edit positions are validated and track the blocks they create")
-    }
-
-    fn block(&self, ix: usize) -> &Block {
-        self.doc.get(ix).expect("a block index from this Tx")
-    }
-
-    fn capture(&mut self, id: BlockId, state: Option<Block>) {
-        if self.seen.insert(id) {
-            self.before.push((id, state));
-        }
-    }
-
-    fn block_mut(&mut self, ix: usize) -> &mut Block {
-        let block = self.block(ix);
-        if !self.seen.contains(&block.id()) {
-            let state = Some(block.clone());
-            self.capture(block.id(), state);
-        }
-        self.doc.slot_mut(ix)
-    }
-
-    /// A new empty block right after `ix`, keyed between it and the next.
-    fn insert_after(&mut self, ix: usize, kind: BlockKind) -> usize {
-        let order = OrderKey::between(
-            Some(self.block(ix).order()),
-            self.doc.get(ix + 1).map(Block::order),
-        );
-        self.insert(Block::new(self.doc.space(), order, kind))
-    }
-
-    /// A new empty block right before `ix`, keyed between it and the previous.
-    fn insert_before(&mut self, ix: usize, kind: BlockKind) -> usize {
-        let order = OrderKey::between(
-            ix.checked_sub(1).map(|prev| self.block(prev).order()),
-            Some(self.block(ix).order()),
-        );
-        self.insert(Block::new(self.doc.space(), order, kind))
-    }
-
-    fn insert(&mut self, block: Block) -> usize {
-        self.capture(block.id(), None);
-        self.doc.insert_slot(block)
-    }
-
-    fn remove(&mut self, ix: usize) -> Block {
-        let block = self.block(ix).clone();
-        self.capture(block.id(), Some(block));
-        self.doc.remove_slot(ix)
-    }
-
-    /// Puts a block back exactly as recorded, or removes it for `None`.
-    pub(crate) fn restore(&mut self, id: BlockId, record: Option<Block>) {
-        let current = self.doc.index_of(id);
-        self.capture(id, current.map(|ix| self.block(ix).clone()));
-        if let Some(ix) = current {
-            self.doc.remove_slot(ix);
-        }
-        if let Some(block) = record {
-            self.doc.insert_slot(block);
-        }
-    }
-
-    /// The before-states of the blocks that really changed, in first-touch
-    /// order. Gives each changed block a fresh `Rev`.
-    pub(crate) fn finish(self) -> Records {
-        let Tx { doc, before, .. } = self;
-        let mut changed: Records = before
-            .into_iter()
-            .filter(|(id, state)| doc.block(*id) != state.as_ref())
-            .collect();
-        if !changed.is_empty()
-            && let Some(id) = doc.take_unsaved()
-            && !changed.iter().any(|(changed, _)| *changed == id)
-            && let Some(block) = doc.block(id)
-        {
-            changed.push((id, Some(block.clone())));
-        }
-        for (id, _) in &changed {
-            if let Some(ix) = doc.index_of(*id) {
-                doc.bump(ix);
-            }
-        }
-        changed
     }
 }
 
@@ -309,7 +251,28 @@ pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
         Edit::ToggleDone { block } => {
             let ix = tx.ix(*block);
             if let BlockKind::Check { done } = tx.block(ix).kind() {
-                tx.block_mut(ix).set_kind(BlockKind::Check { done: !done });
+                tx.set_kind(ix, BlockKind::Check { done: !done });
+            }
+            standalone(at)
+        }
+        Edit::AddStroke {
+            anchor,
+            width,
+            color,
+            points,
+        } => {
+            tx.add_stroke(*anchor, *width, *color, points.clone());
+            standalone(at)
+        }
+        Edit::RemoveStrokes { ids } => {
+            for id in ids {
+                tx.remove_stroke(*id);
+            }
+            standalone(at)
+        }
+        Edit::ReplaceStrokes { strokes } => {
+            for placed in strokes {
+                tx.place_stroke(placed.id, placed.anchor, placed.points.clone());
             }
             standalone(at)
         }
@@ -340,7 +303,8 @@ fn continued(kind: BlockKind) -> BlockKind {
 }
 
 /// Removes `range` and returns where it started. Across blocks, the first
-/// block keeps its id and kind and takes the last block's tail.
+/// block keeps its id and kind and takes the last block's tail. Ink in the
+/// removed text, removed blocks included, lands where the range started.
 fn delete(tx: &mut Tx, range: TextRange) -> Point {
     let (start, end) = (range.start(), range.end());
     if start == end {
@@ -349,14 +313,17 @@ fn delete(tx: &mut Tx, range: TextRange) -> Point {
     let first = tx.ix(start.block);
     let last = tx.ix(end.block);
     if first == last {
-        tx.block_mut(first).remove(start.offset..end.offset);
+        tx.remove_text(first, start.offset..end.offset);
         return start;
     }
-    tx.block_mut(last).remove(0..end.offset);
+    tx.remove_text(last, 0..end.offset);
     let len = tx.block(first).len();
-    tx.block_mut(first).remove(start.offset..len);
+    tx.remove_text(first, start.offset..len);
     for ix in (first + 1..last).rev() {
-        tx.remove(ix);
+        let len = tx.block(ix).len();
+        tx.remove_text(ix, 0..len);
+        let emptied = tx.remove(ix);
+        tx.append(first, emptied);
     }
     merge(tx, first);
     start
@@ -365,15 +332,15 @@ fn delete(tx: &mut Tx, range: TextRange) -> Point {
 /// Moves the block after `ix` onto the end of `ix` and returns the seam.
 /// One of the two places characters cross blocks.
 fn merge(tx: &mut Tx, ix: usize) -> Point {
-    let (text, marks) = tx.remove(ix + 1).split_off(0);
+    let next = tx.remove(ix + 1);
     let seam = Point {
         block: tx.block(ix).id(),
         offset: tx.block(ix).len(),
     };
-    if text.contains('\n') && tx.block(ix).kind() != BlockKind::Code {
-        place_text(tx, seam, &text, MarkSet::EMPTY);
+    if tx.block(ix).kind() == BlockKind::Code {
+        tx.append(ix, next);
     } else {
-        tx.block_mut(ix).append(text, marks);
+        append_lines(tx, ix, next);
     }
     seam
 }
@@ -382,12 +349,25 @@ fn merge(tx: &mut Tx, ix: usize) -> Point {
 /// that block. The other place characters cross blocks.
 fn split(tx: &mut Tx, at: Point, kind: BlockKind) -> Point {
     let ix = tx.ix(at.block);
-    let (text, marks) = tx.block_mut(ix).split_off(at.offset);
+    let tail = tx.split_off(ix, at.offset);
     let new = tx.insert_after(ix, kind);
-    tx.block_mut(new).append(text, marks);
+    tx.append(new, tail);
     Point {
         block: tx.block(new).id(),
         offset: 0,
+    }
+}
+
+/// Appends `cut` to the end of `ix`. Each line after the first starts a new
+/// block with the kind Enter would give it, so a code block's lines become
+/// blocks outside code.
+fn append_lines(tx: &mut Tx, ix: usize, cut: Cut) {
+    let mut ix = ix;
+    for (line_no, line) in cut.lines().into_iter().enumerate() {
+        if line_no > 0 {
+            ix = tx.insert_after(ix, continued(tx.block(ix).kind()));
+        }
+        tx.append(ix, line);
     }
 }
 
@@ -399,7 +379,7 @@ fn place_text(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Point {
     }
     let ix = tx.ix(at.block);
     if tx.block(ix).kind() == BlockKind::Code {
-        tx.block_mut(ix).insert(at.offset, text, MarkSet::EMPTY);
+        tx.insert_text(ix, at.offset, text, MarkSet::EMPTY);
         return Point {
             block: at.block,
             offset: at.offset + text.len() as u32,
@@ -412,7 +392,7 @@ fn place_text(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Point {
             caret = split(tx, caret, kind);
         }
         let ix = tx.ix(caret.block);
-        tx.block_mut(ix).insert(caret.offset, line, marks);
+        tx.insert_text(ix, caret.offset, line, marks);
         caret.offset += line.len() as u32;
     }
     caret
@@ -427,7 +407,7 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     let on_empty_last_line = caret.offset == len && block.text().ends_with('\n');
     match kind {
         BlockKind::Code if on_empty_last_line => {
-            tx.block_mut(ix).remove(len - 1..len);
+            tx.remove_text(ix, len - 1..len);
             let new = tx.insert_after(ix, BlockKind::Paragraph);
             Point {
                 block: tx.block(new).id(),
@@ -435,14 +415,14 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
             }
         }
         BlockKind::Code => {
-            tx.block_mut(ix).insert(caret.offset, "\n", MarkSet::EMPTY);
+            tx.insert_text(ix, caret.offset, "\n", MarkSet::EMPTY);
             Point {
                 block: caret.block,
                 offset: caret.offset + 1,
             }
         }
         _ if len == 0 && kind != BlockKind::Paragraph => {
-            tx.block_mut(ix).set_kind(BlockKind::Paragraph);
+            tx.set_kind(ix, BlockKind::Paragraph);
             caret
         }
         _ if caret.offset == 0 && len > 0 => {
@@ -454,25 +434,18 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
 }
 
 /// Changes one block's kind. A code block's lines become blocks through
-/// `place_text`, and `points` inside it move to the block of their line.
+/// `append_lines`, and `points` inside it move to the block of their line.
 fn set_kind(tx: &mut Tx, ix: usize, kind: BlockKind, points: &mut [Point]) {
     let block = tx.block(ix);
     let id = block.id();
     if block.kind() != BlockKind::Code || kind == BlockKind::Code || !block.text().contains('\n') {
-        tx.block_mut(ix).set_kind(kind);
+        tx.set_kind(ix, kind);
         return;
     }
-    let (text, _) = tx.block_mut(ix).split_off(0);
-    tx.block_mut(ix).set_kind(kind);
-    place_text(
-        tx,
-        Point {
-            block: id,
-            offset: 0,
-        },
-        &text,
-        MarkSet::EMPTY,
-    );
+    let code = tx.split_off(ix, 0);
+    let text = code.text().to_owned();
+    tx.set_kind(ix, kind);
+    append_lines(tx, ix, code);
     for point in points.iter_mut().filter(|point| point.block == id) {
         let before = &text[..point.offset as usize];
         let line = before.matches('\n').count();
@@ -504,7 +477,7 @@ fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {
         .iter()
         .all(|(ix, bytes)| tx.block(*ix).marks().covers(bytes.clone(), mark));
     for (ix, bytes) in segments {
-        tx.block_mut(ix).set_mark(bytes, mark, on);
+        tx.set_mark(ix, bytes, mark, on);
     }
 }
 
@@ -539,7 +512,7 @@ pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Bloc
 /// Removes the prefix before `caret` and gives the block `kind`.
 pub(crate) fn apply_shortcut(tx: &mut Tx, caret: Point, kind: BlockKind) -> Applied {
     let ix = tx.ix(caret.block);
-    tx.block_mut(ix).remove(0..caret.offset);
+    tx.remove_text(ix, 0..caret.offset);
     set_kind(tx, ix, kind, &mut []);
     Applied {
         selection: Selection::caret(Point {

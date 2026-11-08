@@ -5,35 +5,8 @@
     reason = "M2 to M8 add the behavior that reads these fields"
 )]
 
-use crate::id::{BlockId, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
+use crate::id::{LinkId, SessionId, SpaceId, TagId, TaskId};
 use crate::time::Timestamp;
-
-/// One pen stroke. Points are relative to its anchor.
-pub struct Stroke {
-    id: StrokeId,
-    space: SpaceId,
-    anchor: InkAnchor,
-    width: f32,
-    points: Vec<[f32; 2]>,
-}
-
-/// Where a stroke is attached, per the M0 anchoring decision. Ink over text
-/// follows a character. Ink in margins or blank space follows its block.
-/// Ink on a canvas has an absolute position.
-pub enum InkAnchor {
-    Character {
-        block: BlockId,
-        at: u32,
-        offset: [f32; 2],
-    },
-    Block {
-        block: BlockId,
-        offset: [f32; 2],
-    },
-    Canvas {
-        origin: [f32; 2],
-    },
-}
 
 pub struct Tag {
     id: TagId,

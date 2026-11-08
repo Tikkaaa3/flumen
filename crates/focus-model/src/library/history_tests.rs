@@ -1,8 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::fixture::*;
 use super::*;
-use crate::{BlockKind, DeleteBy, HeadingLevel, InsertBy, Mark, MarkSet, Point};
+use crate::{
+    BlockKind, DeleteBy, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet,
+    Point, StrokePlacement,
+};
 
 fn t(millis: i64) -> Timestamp {
     Timestamp::from_millis(millis)
@@ -323,6 +326,33 @@ fn random_text(rng: &mut fastrand::Rng, lines: usize) -> String {
     (0..lines).map(|_| line(rng)).collect::<Vec<_>>().join("\n")
 }
 
+fn random_anchor(rng: &mut fastrand::Rng, doc: &Document) -> InkAnchor {
+    let point = random_point(rng, doc);
+    if rng.bool() {
+        InkAnchor::Text {
+            block: point.block,
+            at: point.offset,
+        }
+    } else {
+        InkAnchor::Margin {
+            block: point.block,
+            at: point.offset,
+        }
+    }
+}
+
+fn random_points(rng: &mut fastrand::Rng) -> Vec<[f32; 2]> {
+    (0..rng.usize(1..5))
+        .map(|_| [rng.f32() * 40.0 - 20.0, rng.f32() * 40.0 - 20.0])
+        .collect()
+}
+
+fn random_strokes(rng: &mut fastrand::Rng, doc: &Document) -> Vec<StrokeId> {
+    let ids: Vec<StrokeId> = doc.strokes().map(Stroke::id).collect();
+    let count = rng.usize(1..=ids.len().min(3));
+    rng.choose_multiple(ids, count)
+}
+
 fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
     let a = random_point(rng, doc);
     let b = if rng.bool() {
@@ -340,7 +370,13 @@ fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
         BlockKind::Check { done: true },
         BlockKind::Code,
     ];
-    let edit = match rng.u8(0..9) {
+    let add = |rng: &mut fastrand::Rng| Edit::AddStroke {
+        anchor: random_anchor(rng, doc),
+        width: InkWidth::ALL[rng.usize(0..3)],
+        color: InkColor::ALL[rng.usize(0..4)],
+        points: random_points(rng),
+    };
+    let edit = match rng.u8(0..12) {
         0 => Edit::Insert {
             range,
             text: CHARS[rng.usize(0..CHARS.len())].to_string(),
@@ -376,6 +412,21 @@ fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
             range,
             mark: [Mark::Bold, Mark::Italic, Mark::Code][rng.usize(0..3)],
         },
+        9 => add(rng),
+        10 if doc.strokes().len() > 0 => Edit::RemoveStrokes {
+            ids: random_strokes(rng, doc),
+        },
+        11 if doc.strokes().len() > 0 => Edit::ReplaceStrokes {
+            strokes: random_strokes(rng, doc)
+                .into_iter()
+                .map(|id| StrokePlacement {
+                    id,
+                    anchor: random_anchor(rng, doc),
+                    points: random_points(rng),
+                })
+                .collect(),
+        },
+        10 | 11 => add(rng),
         _ => {
             let checks: Vec<BlockId> = doc
                 .iter()
@@ -397,48 +448,116 @@ fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
     (at, edit)
 }
 
-fn snapshot(lib: &Lib) -> Vec<Block> {
-    doc(lib).iter().map(|(block, _)| block.clone()).collect()
+/// Blocks in document order and strokes in id order.
+type State = (Vec<Block>, Vec<Stroke>);
+
+fn snapshot(lib: &Lib) -> State {
+    (
+        doc(lib).iter().map(|(block, _)| block.clone()).collect(),
+        doc(lib).strokes().cloned().collect(),
+    )
 }
 
-/// Applies batches the way the store does: the last write per block wins.
-fn replay(rows: &mut HashMap<BlockId, Block>, batches: Vec<Vec<Change>>) -> Vec<Block> {
-    for change in batches.into_iter().flatten() {
-        match change {
-            Change::Block(block) => {
-                rows.insert(block.id(), block);
-            }
-            Change::BlockRemoved { id, .. } => {
-                rows.remove(&id);
-            }
-            Change::Space(_) | Change::Ui(_) => {}
+/// What the store holds after applying batches: the last write per record
+/// wins.
+#[derive(Default)]
+struct Rows {
+    blocks: HashMap<BlockId, Block>,
+    strokes: HashMap<StrokeId, Stroke>,
+}
+
+impl Rows {
+    fn of(lib: &Lib) -> Rows {
+        let (blocks, strokes) = snapshot(lib);
+        Rows {
+            blocks: blocks.into_iter().map(|b| (b.id(), b)).collect(),
+            strokes: strokes.into_iter().map(|s| (s.id(), s)).collect(),
         }
     }
-    let mut blocks: Vec<Block> = rows.values().cloned().collect();
-    blocks.sort_by(|a, b| (a.order(), a.id()).cmp(&(b.order(), b.id())));
-    blocks
+
+    fn replay(&mut self, batches: Vec<Vec<Change>>) -> State {
+        for change in batches.into_iter().flatten() {
+            match change {
+                Change::Block(block) => {
+                    self.blocks.insert(block.id(), block);
+                }
+                Change::BlockRemoved { id, .. } => {
+                    self.blocks.remove(&id);
+                }
+                Change::Stroke(stroke) => {
+                    self.strokes.insert(stroke.id(), stroke);
+                }
+                Change::StrokeRemoved { id, .. } => {
+                    self.strokes.remove(&id);
+                }
+                Change::Space(_) | Change::Ui(_) => {}
+            }
+        }
+        let mut blocks: Vec<Block> = self.blocks.values().cloned().collect();
+        blocks.sort_by(|a, b| (a.order(), a.id()).cmp(&(b.order(), b.id())));
+        let mut strokes: Vec<Stroke> = self.strokes.values().cloned().collect();
+        strokes.sort_by_key(Stroke::id);
+        (blocks, strokes)
+    }
+}
+
+/// Every anchor sits on a char boundary of a block in the document.
+fn anchors_are_valid(doc: &Document) -> Result<(), String> {
+    for stroke in doc.strokes() {
+        let at = stroke.anchor().point();
+        let text = doc
+            .block(at.block)
+            .ok_or_else(|| format!("{:?} names a missing block", stroke.id()))?
+            .text();
+        if !text.is_char_boundary(at.offset as usize) {
+            return Err(format!("{:?} is off the text of {text:?}", stroke.anchor()));
+        }
+    }
+    Ok(())
+}
+
+fn stroke_ids(doc: &Document) -> BTreeSet<StrokeId> {
+    doc.strokes().map(Stroke::id).collect()
+}
+
+const BLOCKS: &[(BlockKind, &str)] = &[
+    (P, "Start here"),
+    (BULLET, "item"),
+    (BlockKind::Check { done: false }, "todo"),
+    (CODE, "fn x\ny"),
+];
+
+/// Text and Margin anchors on twelve random places in `BLOCKS`.
+fn seeded_anchors(rng: &mut fastrand::Rng) -> Vec<InkAnchor> {
+    let lib = lib_with(BLOCKS);
+    (0..12).map(|_| random_anchor(rng, doc(&lib))).collect()
 }
 
 #[test]
 fn hundred_random_edits_undo_redo_and_replay_exactly() {
     let mut rng = fastrand::Rng::with_seed(42);
-    let mut lib = lib_with(&[
-        (P, "Start here"),
-        (BULLET, "item"),
-        (BlockKind::Check { done: false }, "todo"),
-        (CODE, "fn x\ny"),
-    ]);
-    let mut rows: HashMap<BlockId, Block> =
-        snapshot(&lib).into_iter().map(|b| (b.id(), b)).collect();
+    let anchors = seeded_anchors(&mut rng);
+    let mut lib = lib_with_ink(BLOCKS, &anchors);
+    let mut rows = Rows::of(&lib);
     let mut states = vec![snapshot(&lib)];
     let mut befores = vec![];
     let mut afters = vec![];
     let mut now = 0;
-    let mut kinds_seen = std::collections::BTreeSet::new();
+    let mut kinds_seen = BTreeSet::new();
+    let mut text_edits_that_moved_ink = 0;
 
     while states.len() <= 100 {
         let (at, edit) = random_edit(&mut rng, doc(&lib));
         let kind = std::mem::discriminant(&edit);
+        let removable: BTreeSet<StrokeId> = match &edit {
+            Edit::RemoveStrokes { ids } => ids.iter().copied().collect(),
+            _ => BTreeSet::new(),
+        };
+        let text_edit = !matches!(
+            edit,
+            Edit::AddStroke { .. } | Edit::RemoveStrokes { .. } | Edit::ReplaceStrokes { .. }
+        );
+        let strokes_before = stroke_ids(doc(&lib));
         now += 2000;
         let Some(after) = lib.edit(space_id(), at, edit, t(now)) else {
             continue;
@@ -447,13 +566,25 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
         if batches.is_empty() {
             continue;
         }
+        let n = states.len();
         kinds_seen.insert(format!("{kind:?}"));
-        assert_eq!(batches.len(), 1, "edit {}: one batch", states.len());
+        if text_edit && batches[0].iter().any(|c| matches!(c, Change::Stroke(_))) {
+            text_edits_that_moved_ink += 1;
+        }
+        assert_eq!(batches.len(), 1, "edit {n}: one batch");
         assert_eq!(
-            replay(&mut rows, batches),
+            rows.replay(batches),
             snapshot(&lib),
-            "edit {}: the stored rows match the document",
-            states.len()
+            "edit {n}: the stored rows match the document"
+        );
+        assert_eq!(anchors_are_valid(doc(&lib)), Ok(()), "edit {n}");
+        let lost: BTreeSet<StrokeId> = strokes_before
+            .difference(&stroke_ids(doc(&lib)))
+            .copied()
+            .collect();
+        assert!(
+            lost.is_subset(&removable),
+            "edit {n}: only RemoveStrokes removes strokes, lost {lost:?}"
         );
         states.push(snapshot(&lib));
         befores.push(at);
@@ -461,8 +592,12 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
     }
     assert_eq!(
         kinds_seen.len(),
-        7,
+        10,
         "every kind of edit ran: {kinds_seen:?}"
+    );
+    assert_eq!(
+        text_edits_that_moved_ink, 36,
+        "text edits moved ink often enough to test it"
     );
 
     for step in (0..100).rev() {
@@ -475,10 +610,10 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
         assert_eq!(
             snapshot(&lib),
             states[step],
-            "undo {step}: the blocks before it"
+            "undo {step}: the blocks and strokes before it"
         );
         assert_eq!(
-            replay(&mut rows, recorded(&mut lib)),
+            rows.replay(recorded(&mut lib)),
             states[step],
             "undo {step}: the stored rows"
         );
@@ -495,13 +630,84 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
         assert_eq!(
             snapshot(&lib),
             states[step + 1],
-            "redo {step}: the blocks after it"
+            "redo {step}: the blocks and strokes after it"
         );
         assert_eq!(
-            replay(&mut rows, recorded(&mut lib)),
+            rows.replay(recorded(&mut lib)),
             states[step + 1],
             "redo {step}: the stored rows"
         );
     }
     assert_eq!(lib.redo(space_id(), t(now)), None, "all 100 steps redone");
+}
+
+/// Where the one `'M'` in the document is.
+fn marker(doc: &Document) -> Point {
+    doc.iter()
+        .find_map(|(block, _)| {
+            block.text().find('M').map(|offset| Point {
+                block: block.id(),
+                offset: offset as u32,
+            })
+        })
+        .expect("the marker is never deleted")
+}
+
+/// True when the edit replaces or deletes text that includes `point`.
+fn deletes(doc: &Document, edit: &Edit, point: Point) -> bool {
+    let range = match edit {
+        Edit::Insert { range, .. } | Edit::Delete { range, .. } | Edit::Break { range } => range,
+        _ => return false,
+    };
+    let key = |p: Point| (doc.index_of(p.block), p.offset);
+    key(range.start()) <= key(point) && key(point) < key(range.end())
+}
+
+#[test]
+fn ink_on_a_character_follows_it_through_random_edits() {
+    let mut rng = fastrand::Rng::with_seed(7);
+    let mut lib = lib_with_ink(
+        &[
+            (P, "Start here"),
+            (BULLET, "item"),
+            (CODE, "fn x\ny"),
+            (P, "the M marks it"),
+        ],
+        &[text_ink(id(4), 4), margin_ink(id(4), 4)],
+    );
+    let mut now = 0;
+    let mut places = BTreeSet::new();
+    let mut applied = 0;
+
+    while applied < 300 {
+        let (at, edit) = random_edit(&mut rng, doc(&lib));
+        let ink_edit = matches!(
+            edit,
+            Edit::AddStroke { .. } | Edit::RemoveStrokes { .. } | Edit::ReplaceStrokes { .. }
+        );
+        if ink_edit || deletes(doc(&lib), &edit, marker(doc(&lib))) {
+            continue;
+        }
+        now += 2000;
+        if lib.edit(space_id(), at, edit, t(now)).is_none() {
+            continue;
+        }
+        applied += 1;
+        let m = marker(doc(&lib));
+        places.insert((m.block, m.offset));
+        assert_eq!(
+            ink(&lib),
+            vec![
+                (sid(1), text_ink(m.block, m.offset)),
+                (sid(2), margin_ink(m.block, m.offset)),
+            ],
+            "edit {applied}: both strokes are on the 'M'"
+        );
+    }
+    let blocks: BTreeSet<BlockId> = places.iter().map(|(block, _)| *block).collect();
+    assert_eq!(
+        (places.len(), blocks.len()),
+        (23, 14),
+        "the 'M' sat at 23 places in 14 different blocks"
+    );
 }

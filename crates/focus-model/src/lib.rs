@@ -4,6 +4,7 @@ mod document;
 mod edit;
 mod history;
 mod id;
+mod ink;
 mod later;
 mod library;
 mod marks;
@@ -16,9 +17,10 @@ pub use document::{
     Block, BlockError, BlockKind, Document, DocumentError, HeadingLevel, Marker, Point, Rev,
     Selection, TextRange,
 };
-pub use edit::{DeleteBy, Edit, InsertBy};
+pub use edit::{DeleteBy, Edit, InsertBy, StrokePlacement};
 pub use id::{BlockId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
-pub use later::{FocusSession, InkAnchor, Link, Stroke, Tag, Task};
+pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError};
+pub use later::{FocusSession, Link, Tag, Task};
 pub use library::{Change, Library, Persist, Snapshot};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;

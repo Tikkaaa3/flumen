@@ -1,12 +1,12 @@
-use crate::document::{Document, Point, Selection};
-use crate::edit::{Class, Records};
+use crate::document::{Document, Point, Records, Selection};
+use crate::edit::Class;
 use crate::time::Timestamp;
 
 const GROUP_PAUSE_MS: i64 = 1_000;
 const MAX_STEPS: usize = 500;
 
 /// Undo restores records instead of inverting operations. A step holds the
-/// before-state of every block its edits changed. Applying it through a Tx
+/// before-state of every block and stroke its edits changed. Applying it through a Tx
 /// captures the states it overwrites, which become the step for the other
 /// direction, so one path serves undo and redo and redo brings back the
 /// original block ids. In memory only.
@@ -48,9 +48,9 @@ impl History {
         let open = self.open.take();
         match self.undo.last_mut() {
             Some(top) if open.is_some_and(|open| open.joins(class, at, now)) => {
-                for (id, state) in records {
-                    if !top.records.iter().any(|(seen, _)| *seen == id) {
-                        top.records.push((id, state));
+                for record in records {
+                    if !top.records.iter().any(|seen| seen.id() == record.id()) {
+                        top.records.push(record);
                     }
                 }
                 top.other = after;
@@ -67,11 +67,7 @@ impl History {
             }
         }
         let top = self.undo.last().expect("a step was just pushed or joined");
-        if top
-            .records
-            .iter()
-            .all(|(id, state)| doc.block(*id) == state.as_ref())
-        {
+        if top.records.iter().all(|record| doc.holds(record)) {
             self.undo.pop();
             return;
         }

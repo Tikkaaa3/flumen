@@ -1,9 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use crate::id::{BlockId, SpaceId};
+use crate::id::{BlockId, SpaceId, StrokeId};
+use crate::ink::{InkAnchor, Stroke};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
+
+mod tx;
+
+pub(crate) use tx::{Cut, RecordId, Records, Tx};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HeadingLevel {
@@ -118,9 +123,10 @@ impl Block {
     }
 }
 
+/// Text mutators, reached only through `Tx`, which moves anchors with them.
 impl Block {
     /// Text inserted into a code block gets no marks.
-    pub(crate) fn insert(&mut self, at: u32, text: &str, set: MarkSet) {
+    fn insert(&mut self, at: u32, text: &str, set: MarkSet) {
         debug_assert!(
             self.kind == BlockKind::Code || !text.contains('\n'),
             "only code holds a line break"
@@ -134,19 +140,19 @@ impl Block {
         self.marks.insert(at, text.len() as u32, set);
     }
 
-    pub(crate) fn remove(&mut self, range: Range<u32>) {
+    fn remove(&mut self, range: Range<u32>) {
         self.text
             .replace_range(range.start as usize..range.end as usize, "");
         self.marks.remove(range);
     }
 
     /// Keeps `..at` and returns the text and marks of `at..`.
-    pub(crate) fn split_off(&mut self, at: u32) -> (String, Marks) {
+    fn split_off(&mut self, at: u32) -> (String, Marks) {
         (self.text.split_off(at as usize), self.marks.split_off(at))
     }
 
     /// Text appended to a code block loses its marks.
-    pub(crate) fn append(&mut self, text: String, marks: Marks) {
+    fn append(&mut self, text: String, marks: Marks) {
         let marks = if self.kind == BlockKind::Code {
             Marks::plain(text.len() as u32)
         } else {
@@ -157,7 +163,7 @@ impl Block {
     }
 
     /// Becoming a code block clears the marks.
-    pub(crate) fn set_kind(&mut self, kind: BlockKind) {
+    fn set_kind(&mut self, kind: BlockKind) {
         debug_assert!(
             kind == BlockKind::Code || !self.text.contains('\n'),
             "split a code block's lines before changing its kind"
@@ -169,7 +175,7 @@ impl Block {
     }
 
     /// A code block takes no marks.
-    pub(crate) fn set_mark(&mut self, range: Range<u32>, mark: Mark, on: bool) {
+    fn set_mark(&mut self, range: Range<u32>, mark: Mark, on: bool) {
         if self.kind != BlockKind::Code {
             self.marks.set(range, mark, on);
         }
@@ -239,9 +245,10 @@ pub enum Marker {
     Check { done: bool },
 }
 
-/// The blocks of one Pages Space, sorted by `(order, id)`. Never empty: a
-/// document with no stored blocks holds one unsaved empty paragraph, which
-/// the first edit persists, so opening a Space writes nothing.
+/// The blocks of one Pages Space, sorted by `(order, id)`, and the strokes
+/// anchored in them. Never empty: a document with no stored blocks holds one
+/// unsaved empty paragraph, which the first edit persists, so opening a
+/// Space writes nothing.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Document {
     space: SpaceId,
@@ -249,6 +256,11 @@ pub struct Document {
     next_rev: u64,
     /// The empty paragraph of a document with no stored blocks.
     unsaved: Option<BlockId>,
+    strokes: BTreeMap<StrokeId, Stroke>,
+    /// The strokes anchored in each block, so an edit touches only the
+    /// strokes of the blocks it changes.
+    anchored: HashMap<BlockId, BTreeSet<StrokeId>>,
+    next_seq: u64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -264,42 +276,76 @@ pub enum DocumentError {
     /// Two blocks share an order key. Edits never write one, and
     /// `OrderKey::between` needs strictly ordered neighbours.
     DuplicateOrder(BlockId),
+    StrokeWrongSpace(StrokeId),
+    DuplicateStroke(StrokeId),
+    StrokeOnMissingBlock(StrokeId),
+    /// The anchor's offset is past the block's text or inside a character.
+    StrokeOffText(StrokeId),
 }
 
 impl Document {
-    /// Rebuilds a stored document. Every block must name `space`, and ids
-    /// and order keys must be unique.
-    pub fn from_stored(space: SpaceId, mut blocks: Vec<Block>) -> Result<Document, DocumentError> {
-        if blocks.is_empty() {
-            return Ok(Document::empty(space));
-        }
-        let mut ids = HashSet::new();
-        for block in &blocks {
-            if block.space != space {
-                return Err(DocumentError::WrongSpace(block.id));
+    /// Rebuilds a stored document. Every block and stroke must name `space`,
+    /// ids and order keys must be unique, and every anchor must sit on a
+    /// char boundary of a block in it.
+    pub fn from_stored(
+        space: SpaceId,
+        mut blocks: Vec<Block>,
+        strokes: Vec<Stroke>,
+    ) -> Result<Document, DocumentError> {
+        let mut doc = if blocks.is_empty() {
+            Document::empty(space)
+        } else {
+            let mut ids = HashSet::new();
+            for block in &blocks {
+                if block.space != space {
+                    return Err(DocumentError::WrongSpace(block.id));
+                }
+                if !ids.insert(block.id) {
+                    return Err(DocumentError::DuplicateId(block.id));
+                }
             }
-            if !ids.insert(block.id) {
-                return Err(DocumentError::DuplicateId(block.id));
+            blocks.sort_by(|a, b| a.order.cmp(&b.order));
+            if let Some(pair) = blocks.windows(2).find(|w| w[0].order == w[1].order) {
+                return Err(DocumentError::DuplicateOrder(pair[1].id));
             }
+            let slots: Vec<Slot> = blocks
+                .into_iter()
+                .zip(0..)
+                .map(|(block, rev)| Slot {
+                    block,
+                    rev: Rev(rev),
+                })
+                .collect();
+            Document {
+                space,
+                next_rev: slots.len() as u64,
+                slots,
+                unsaved: None,
+                strokes: BTreeMap::new(),
+                anchored: HashMap::new(),
+                next_seq: 0,
+            }
+        };
+        for stroke in strokes {
+            let id = stroke.id();
+            if stroke.space() != space {
+                return Err(DocumentError::StrokeWrongSpace(id));
+            }
+            if doc.strokes.contains_key(&id) {
+                return Err(DocumentError::DuplicateStroke(id));
+            }
+            let at = stroke.anchor().point();
+            let text = &doc
+                .block(at.block)
+                .ok_or(DocumentError::StrokeOnMissingBlock(id))?
+                .text;
+            if !text.is_char_boundary(at.offset as usize) {
+                return Err(DocumentError::StrokeOffText(id));
+            }
+            doc.next_seq = doc.next_seq.max(stroke.seq() + 1);
+            doc.put_stroke(stroke);
         }
-        blocks.sort_by(|a, b| a.order.cmp(&b.order));
-        if let Some(pair) = blocks.windows(2).find(|w| w[0].order == w[1].order) {
-            return Err(DocumentError::DuplicateOrder(pair[1].id));
-        }
-        let slots: Vec<Slot> = blocks
-            .into_iter()
-            .zip(0..)
-            .map(|(block, rev)| Slot {
-                block,
-                rev: Rev(rev),
-            })
-            .collect();
-        Ok(Document {
-            space,
-            next_rev: slots.len() as u64,
-            slots,
-            unsaved: None,
-        })
+        Ok(doc)
     }
 
     pub(crate) fn empty(space: SpaceId) -> Document {
@@ -309,6 +355,9 @@ impl Document {
             unsaved: Some(block.id),
             slots: vec![Slot { block, rev: Rev(0) }],
             next_rev: 1,
+            strokes: BTreeMap::new(),
+            anchored: HashMap::new(),
+            next_seq: 0,
         }
     }
 
@@ -330,6 +379,25 @@ impl Document {
 
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.index_of(id).map(|ix| &self.slots[ix].block)
+    }
+
+    /// Every stroke, in id order.
+    pub fn strokes(&self) -> impl ExactSizeIterator<Item = &Stroke> + '_ {
+        self.strokes.values()
+    }
+
+    pub fn stroke(&self, id: StrokeId) -> Option<&Stroke> {
+        self.strokes.get(&id)
+    }
+
+    /// The strokes anchored in `block`, so a view resolves only the ink of
+    /// the blocks it shows.
+    pub fn strokes_in(&self, block: BlockId) -> impl Iterator<Item = &Stroke> + '_ {
+        self.anchored
+            .get(&block)
+            .into_iter()
+            .flatten()
+            .map(|id| &self.strokes[id])
     }
 
     pub fn start(&self) -> Point {
@@ -359,6 +427,12 @@ impl Document {
             block: point.block,
             offset: offset as u32,
         })
+    }
+
+    /// `None` when the anchor's block is gone. Otherwise its offset is
+    /// clamped like a point's.
+    pub fn clamp_anchor(&self, anchor: InkAnchor) -> Option<InkAnchor> {
+        self.clamp(anchor.point()).map(|at| anchor.moved_to(at))
     }
 
     pub fn range(&self, a: Point, b: Point) -> Option<TextRange> {
@@ -482,12 +556,12 @@ impl Document {
         })
     }
 
-    pub(crate) fn slot_mut(&mut self, ix: usize) -> &mut Block {
+    fn slot_mut(&mut self, ix: usize) -> &mut Block {
         &mut self.slots[ix].block
     }
 
     /// Inserts at the sorted position and returns its index.
-    pub(crate) fn insert_slot(&mut self, block: Block) -> usize {
+    fn insert_slot(&mut self, block: Block) -> usize {
         let ix = self
             .slots
             .partition_point(|slot| (&slot.block.order, slot.block.id) < (&block.order, block.id));
@@ -496,16 +570,62 @@ impl Document {
         ix
     }
 
-    pub(crate) fn remove_slot(&mut self, ix: usize) -> Block {
+    fn remove_slot(&mut self, ix: usize) -> Block {
         self.slots.remove(ix).block
     }
 
-    pub(crate) fn bump(&mut self, ix: usize) {
+    fn bump(&mut self, ix: usize) {
         self.slots[ix].rev = self.fresh_rev();
     }
 
-    pub(crate) fn take_unsaved(&mut self) -> Option<BlockId> {
+    fn take_unsaved(&mut self) -> Option<BlockId> {
         self.unsaved.take()
+    }
+
+    fn put_stroke(&mut self, stroke: Stroke) {
+        let block = stroke.anchor().point().block;
+        self.anchored.entry(block).or_default().insert(stroke.id());
+        self.strokes.insert(stroke.id(), stroke);
+    }
+
+    fn take_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq - 1
+    }
+
+    fn take_stroke(&mut self, id: StrokeId) -> Option<Stroke> {
+        self.unindex(id);
+        self.strokes.remove(&id)
+    }
+
+    /// Drops a stroke from the block index until `set_anchor` places it.
+    fn unindex(&mut self, id: StrokeId) {
+        let Some(stroke) = self.strokes.get(&id) else {
+            return;
+        };
+        let block = stroke.anchor().point().block;
+        if let Some(ids) = self.anchored.get_mut(&block) {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.anchored.remove(&block);
+            }
+        }
+    }
+
+    fn set_anchor(&mut self, id: StrokeId, to: Point) {
+        self.unindex(id);
+        let stroke = self.strokes.get_mut(&id).expect("an anchored stroke");
+        stroke.set_anchor(stroke.anchor().moved_to(to));
+        self.anchored.entry(to.block).or_default().insert(id);
+    }
+
+    /// The strokes anchored in `block` and their offsets.
+    fn anchored_in(&self, block: BlockId) -> Vec<(StrokeId, u32)> {
+        self.anchored.get(&block).map_or(vec![], |ids| {
+            ids.iter()
+                .map(|id| (*id, self.strokes[id].anchor().point().offset))
+                .collect()
+        })
     }
 
     fn fresh_rev(&mut self) -> Rev {
@@ -620,6 +740,7 @@ mod tests {
                 block(2, &[0x88], BlockKind::Paragraph, "b"),
                 block(1, &[0x80], BlockKind::Paragraph, "a"),
             ],
+            vec![],
         )
         .unwrap();
         assert_eq!(texts(&doc), ["a", "b", "c"], "sorted by order");
@@ -629,7 +750,8 @@ mod tests {
                 vec![
                     block(2, &[0x80], BlockKind::Paragraph, "b"),
                     block(1, &[0x80], BlockKind::Paragraph, "a")
-                ]
+                ],
+                vec![]
             ),
             Err(DocumentError::DuplicateOrder(id(1))),
             "a repeated order key"
@@ -645,7 +767,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            Document::from_stored(space(), vec![other]),
+            Document::from_stored(space(), vec![other], vec![]),
             Err(DocumentError::WrongSpace(id(4))),
             "a block of another Space"
         );
@@ -655,7 +777,8 @@ mod tests {
                 vec![
                     block(1, &[0x80], BlockKind::Paragraph, "a"),
                     block(1, &[0x90], BlockKind::Paragraph, "a")
-                ]
+                ],
+                vec![]
             ),
             Err(DocumentError::DuplicateId(id(1))),
             "a repeated id"
@@ -663,8 +786,85 @@ mod tests {
     }
 
     #[test]
+    fn from_stored_rejects_strokes_off_their_text() {
+        use crate::ink::{InkAnchor, InkColor, InkWidth};
+
+        let stroke = |n: u8, space: SpaceId, anchor: InkAnchor, seq: u64| {
+            Stroke::from_stored(
+                StrokeId::from_bytes(&[n; 16]).unwrap(),
+                space,
+                anchor,
+                InkWidth::Fine,
+                InkColor::Red,
+                seq,
+                vec![[0.0, 0.0]],
+            )
+            .unwrap()
+        };
+        let text = |n: u8, at: u32| InkAnchor::Text { block: id(n), at };
+        let margin = |n: u8, at: u32| InkAnchor::Margin { block: id(n), at };
+        let load = |strokes: Vec<Stroke>| {
+            Document::from_stored(
+                space(),
+                vec![block(1, &[0x80], BlockKind::Paragraph, "aé")],
+                strokes,
+            )
+        };
+        let sid = |n: u8| StrokeId::from_bytes(&[n; 16]).unwrap();
+
+        let doc = load(vec![
+            stroke(7, space(), text(1, 3), 4),
+            stroke(8, space(), margin(1, 1), 9),
+        ])
+        .unwrap();
+        let anchors: Vec<_> = doc.strokes().map(|s| (s.id(), s.anchor())).collect();
+        assert_eq!(
+            anchors,
+            vec![(sid(7), text(1, 3)), (sid(8), margin(1, 1))],
+            "the end of the text and a char boundary are both places"
+        );
+        assert_eq!(doc.next_seq, 10, "new strokes paint above stored ones");
+
+        let other = SpaceId::from_bytes(&[2; 16]).unwrap();
+        let cases = [
+            (
+                vec![stroke(7, other, text(1, 0), 0)],
+                DocumentError::StrokeWrongSpace(sid(7)),
+            ),
+            (
+                vec![
+                    stroke(7, space(), text(1, 0), 0),
+                    stroke(7, space(), text(1, 1), 1),
+                ],
+                DocumentError::DuplicateStroke(sid(7)),
+            ),
+            (
+                vec![stroke(7, space(), text(9, 0), 0)],
+                DocumentError::StrokeOnMissingBlock(sid(7)),
+            ),
+            (
+                vec![stroke(7, space(), margin(1, 2), 0)],
+                DocumentError::StrokeOffText(sid(7)),
+            ),
+            (
+                vec![stroke(7, space(), text(1, 4), 0)],
+                DocumentError::StrokeOffText(sid(7)),
+            ),
+        ];
+        for (strokes, error) in cases {
+            assert_eq!(load(strokes).map(|_| ()), Err(error.clone()), "{error:?}");
+        }
+        assert_eq!(
+            Document::from_stored(space(), vec![], vec![stroke(7, space(), text(1, 0), 0)])
+                .map(|_| ()),
+            Err(DocumentError::StrokeOnMissingBlock(sid(7))),
+            "a document with no stored blocks holds no ink"
+        );
+    }
+
+    #[test]
     fn no_stored_blocks_is_one_empty_paragraph() {
-        let doc = Document::from_stored(space(), vec![]).unwrap();
+        let doc = Document::from_stored(space(), vec![], vec![]).unwrap();
         let blocks: Vec<_> = doc
             .iter()
             .map(|(b, _)| (b.kind(), b.text().to_owned(), b.order().as_bytes().to_vec()))
@@ -685,6 +885,7 @@ mod tests {
                 block(1, &[0x80], BlockKind::Paragraph, "aé"),
                 block(2, &[0x90], BlockKind::Paragraph, "xyz"),
             ],
+            vec![],
         )
         .unwrap();
         assert_eq!(doc.clamp(at(9, 0)), None, "a missing block");
@@ -723,7 +924,7 @@ mod tests {
             .zip(1..)
             .map(|((kind, text), n)| block(n, &[n], *kind, text))
             .collect();
-        let doc = Document::from_stored(space(), blocks).unwrap();
+        let doc = Document::from_stored(space(), blocks, vec![]).unwrap();
         assert_eq!(
             doc.markers(),
             vec![
@@ -751,6 +952,7 @@ mod tests {
                 block(3, &[0x30], BlockKind::Paragraph, "😀x"),
                 block(4, &[0x40], BlockKind::Code, "a\nb"),
             ],
+            vec![],
         )
         .unwrap();
         assert_eq!(doc.utf16_len(), 13, "\"ab\\né漢\\n😀x\\na\\nb\" in UTF-16");

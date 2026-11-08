@@ -8,6 +8,7 @@ use crate::open::sql_error;
 pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_blocks.sql"),
+    include_str!("../migrations/0003_strokes.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -48,8 +49,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use focus_model::{
-        BlockKind, Document, HeadingLevel, Layout, Lifecycle, Mark, MarkSpan, Page, Snapshot,
-        Space, SpaceId, Timestamp, Title, UiState,
+        BlockKind, Document, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Lifecycle, Mark,
+        MarkSpan, Page, Snapshot, Space, SpaceId, Timestamp, Title, UiState,
     };
 
     use super::*;
@@ -143,12 +144,75 @@ mod tests {
         MarkSpan { start, end, mark }
     }
 
+    /// Each stroke as the index of its block, its anchor kind and offset,
+    /// width, colour, seq, and points.
+    type StrokeRows = Vec<(
+        usize,
+        &'static str,
+        u32,
+        InkWidth,
+        InkColor,
+        u64,
+        Vec<[f32; 2]>,
+    )>;
+
+    fn stroke_rows(document: &Document) -> StrokeRows {
+        let mut strokes: Vec<_> = document.strokes().collect();
+        strokes.sort_by_key(|s| s.seq());
+        strokes
+            .into_iter()
+            .map(|s| {
+                let (kind, at) = match s.anchor() {
+                    InkAnchor::Text { at, .. } => ("text", at),
+                    InkAnchor::Margin { at, .. } => ("margin", at),
+                };
+                let block = document.index_of(s.anchor().point().block).unwrap();
+                (
+                    block,
+                    kind,
+                    at,
+                    s.width(),
+                    s.color(),
+                    s.seq(),
+                    s.points().to_vec(),
+                )
+            })
+            .collect()
+    }
+
+    fn expected_strokes(version: usize) -> StrokeRows {
+        match version {
+            0..=2 => vec![],
+            3 => vec![
+                (
+                    1,
+                    "text",
+                    11,
+                    InkWidth::Bold,
+                    InkColor::Red,
+                    0,
+                    vec![[1.5, -2.0], [10.0, 4.25]],
+                ),
+                (
+                    3,
+                    "margin",
+                    0,
+                    InkWidth::Fine,
+                    InkColor::Ink,
+                    1,
+                    vec![[-30.0, 0.5]],
+                ),
+            ],
+            _ => panic!("add the expected strokes for fixture v{version}"),
+        }
+    }
+
     /// The open document each fixture loads at startup.
     fn expected_document(version: usize) -> Option<DocumentRows> {
         match version {
             0 => None,
             1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![])]),
-            2 => Some(vec![
+            2 | 3 => Some(vec![
                 (
                     BlockKind::Heading(HeadingLevel::One),
                     "Café notes".into(),
@@ -185,7 +249,7 @@ mod tests {
                 ui: UiState::new(Page::Tasks, Some(id(0x0a))),
                 open_document: None,
             },
-            2 => Snapshot {
+            2 | 3 => Snapshot {
                 spaces: fixture_spaces(),
                 ui: UiState::new(Page::Spaces, Some(id(0x0a))),
                 open_document: None,
@@ -243,6 +307,11 @@ mod tests {
                 expected_document(version),
                 "fixture v{version} loads its open document"
             );
+            assert_eq!(
+                document.as_ref().map(stroke_rows).unwrap_or_default(),
+                expected_strokes(version),
+                "fixture v{version} loads its strokes"
+            );
 
             assert_eq!(
                 snapshot,
@@ -274,7 +343,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 2
+                supported: 3
             }),
             "a newer version is refused"
         );

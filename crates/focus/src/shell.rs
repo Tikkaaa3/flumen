@@ -19,6 +19,8 @@ pub struct Startup {
     pub app_ready: Duration,
     pub storage_ready: Duration,
     pub exit_after_first_frame: bool,
+    /// Whether the window takes the foreground when it opens.
+    pub activate: bool,
 }
 
 /// One action for every page.
@@ -70,13 +72,17 @@ pub fn open_main_window(
                 traffic_light_position: None,
             }),
             window_min_size: Some(size(px(640.), px(420.))),
+            focus: startup.activate,
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Shell::new(library, writer, window, cx)),
     )
     .expect("open the main window");
+    let activate = startup.activate;
     report_first_frame(startup, cx);
-    cx.activate(true);
+    if activate {
+        cx.activate(true);
+    }
 }
 
 /// Prints the line `scripts/measure-startup.ps1` parses, then quits when

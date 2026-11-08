@@ -1,8 +1,9 @@
 //! The one place where SQL rows meet domain types, in both directions.
 
 use focus_model::{
-    Block, BlockId, BlockKind, Change, Document, HeadingLevel, Layout, Lifecycle, Mark, MarkSpan,
-    Marks, OrderKey, Page, Snapshot, Space, SpaceId, Timestamp, Title, UiState,
+    Block, BlockId, BlockKind, Change, Document, HeadingLevel, InkAnchor, InkColor, InkWidth,
+    Layout, Lifecycle, Mark, MarkSpan, Marks, OrderKey, Page, Snapshot, Space, SpaceId, Stroke,
+    StrokeId, Timestamp, Title, UiState,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -92,6 +93,70 @@ fn marks_text(marks: &Marks) -> String {
     tokens.join(" ")
 }
 
+/// The stored `anchor`, `block`, and `at` columns.
+fn anchor_key(anchor: InkAnchor) -> (&'static str, BlockId, u32) {
+    match anchor {
+        InkAnchor::Text { block, at } => ("text", block, at),
+        InkAnchor::Margin { block, at } => ("margin", block, at),
+    }
+}
+
+fn anchor_from_key(key: &str, block: BlockId, at: u32) -> Option<InkAnchor> {
+    match key {
+        "text" => Some(InkAnchor::Text { block, at }),
+        "margin" => Some(InkAnchor::Margin { block, at }),
+        _ => None,
+    }
+}
+
+fn width_key(width: InkWidth) -> &'static str {
+    match width {
+        InkWidth::Fine => "fine",
+        InkWidth::Medium => "medium",
+        InkWidth::Bold => "bold",
+    }
+}
+
+fn width_from_key(key: &str) -> Option<InkWidth> {
+    InkWidth::ALL.into_iter().find(|w| width_key(*w) == key)
+}
+
+fn color_key(color: InkColor) -> &'static str {
+    match color {
+        InkColor::Ink => "ink",
+        InkColor::Red => "red",
+        InkColor::Blue => "blue",
+        InkColor::Green => "green",
+    }
+}
+
+fn color_from_key(key: &str) -> Option<InkColor> {
+    InkColor::ALL.into_iter().find(|c| color_key(*c) == key)
+}
+
+/// Little-endian `f32` pairs, 8 bytes a point.
+fn points_blob(points: &[[f32; 2]]) -> Vec<u8> {
+    points
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect()
+}
+
+/// Parses what `points_blob` writes. `None` for a length that isn't whole
+/// points.
+fn points_from_blob(blob: &[u8]) -> Option<Vec<[f32; 2]>> {
+    if !blob.len().is_multiple_of(8) {
+        return None;
+    }
+    let value = |bytes: &[u8]| f32::from_le_bytes(bytes.try_into().expect("4 bytes"));
+    Some(
+        blob.chunks_exact(8)
+            .map(|point| [value(&point[..4]), value(&point[4..])])
+            .collect(),
+    )
+}
+
 /// Writes one full record. `layout`, `created_at`, and a block's `space` are
 /// in the insert and never in the update. `INSERT OR REPLACE` would delete the old row and
 /// slip past the layout trigger, so it is never used.
@@ -155,6 +220,36 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::BlockRemoved { id, .. } => {
             conn.prepare_cached("DELETE FROM block WHERE id = ?1")?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::Stroke(stroke) => {
+            let (anchor, block, at) = anchor_key(stroke.anchor());
+            conn.prepare_cached(
+                "INSERT INTO stroke (id, space, block, anchor, at, width, color, seq, points)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (id) DO UPDATE SET
+                     block = excluded.block,
+                     anchor = excluded.anchor,
+                     at = excluded.at,
+                     width = excluded.width,
+                     color = excluded.color,
+                     seq = excluded.seq,
+                     points = excluded.points",
+            )?
+            .execute(params![
+                stroke.id().to_bytes(),
+                stroke.space().to_bytes(),
+                block.to_bytes(),
+                anchor,
+                at,
+                width_key(stroke.width()),
+                color_key(stroke.color()),
+                stroke.seq() as i64,
+                points_blob(stroke.points()),
+            ])?;
+        }
+        Change::StrokeRemoved { id, .. } => {
+            conn.prepare_cached("DELETE FROM stroke WHERE id = ?1")?
                 .execute(params![id.to_bytes()])?;
         }
     }
@@ -231,8 +326,8 @@ fn space_from_row(row: &Row) -> Result<Space, OpenError> {
         .ok_or_else(|| bad("a time comes before created_at".into()))
 }
 
-/// Reads one Space's blocks. An error names the table and the id of what
-/// doesn't parse.
+/// Reads one Space's blocks and strokes. An error names the table and the
+/// id of what doesn't parse.
 pub(crate) fn load_document(conn: &Connection, space: SpaceId) -> Result<Document, String> {
     let sql = |e: rusqlite::Error| format!("block: {e}");
     let mut stmt = conn
@@ -245,7 +340,20 @@ pub(crate) fn load_document(conn: &Connection, space: SpaceId) -> Result<Documen
     while let Some(row) = rows.next().map_err(sql)? {
         blocks.push(block_from_row(row, space)?);
     }
-    Document::from_stored(space, blocks).map_err(|e| format!("document {space}: {e:?}"))
+
+    let sql = |e: rusqlite::Error| format!("stroke: {e}");
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, block, anchor, at, width, color, seq, points FROM stroke
+             WHERE space = ?1 ORDER BY seq, id",
+        )
+        .map_err(sql)?;
+    let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
+    let mut strokes = vec![];
+    while let Some(row) = rows.next().map_err(sql)? {
+        strokes.push(stroke_from_row(row, space)?);
+    }
+    Document::from_stored(space, blocks, strokes).map_err(|e| format!("document {space}: {e:?}"))
 }
 
 fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
@@ -271,6 +379,34 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         spans_from_text(&marks).ok_or_else(|| bad(format!("marks {marks:?} don't parse")))?;
     let marks = Marks::from_spans(&text, &spans).map_err(|e| bad(format!("marks: {e:?}")))?;
     Block::from_stored(id, space, order, kind, text, marks).map_err(|e| bad(format!("{e:?}")))
+}
+
+fn stroke_from_row(row: &Row, space: SpaceId) -> Result<Stroke, String> {
+    let raw_id: Vec<u8> = row.get(0).map_err(|e| format!("stroke: {e}"))?;
+    let id = StrokeId::from_bytes(&raw_id)
+        .ok_or_else(|| format!("stroke: id {raw_id:02x?} is not 16 bytes"))?;
+    let bad = |what: String| format!("stroke {id}: {what}");
+    let column = |e: rusqlite::Error| bad(e.to_string());
+
+    let raw_block: Vec<u8> = row.get(1).map_err(column)?;
+    let block = BlockId::from_bytes(&raw_block)
+        .ok_or_else(|| bad(format!("block {raw_block:02x?} is not 16 bytes")))?;
+    let key: String = row.get(2).map_err(column)?;
+    let at: i64 = row.get(3).map_err(column)?;
+    let at = u32::try_from(at).map_err(|_| bad(format!("at {at} is out of range")))?;
+    let anchor =
+        anchor_from_key(&key, block, at).ok_or_else(|| bad(format!("unknown anchor {key:?}")))?;
+    let width: String = row.get(4).map_err(column)?;
+    let width = width_from_key(&width).ok_or_else(|| bad(format!("unknown width {width:?}")))?;
+    let color: String = row.get(5).map_err(column)?;
+    let color = color_from_key(&color).ok_or_else(|| bad(format!("unknown color {color:?}")))?;
+    let seq: i64 = row.get(6).map_err(column)?;
+    let seq = u64::try_from(seq).map_err(|_| bad(format!("seq {seq} is negative")))?;
+    let blob: Vec<u8> = row.get(7).map_err(column)?;
+    let points = points_from_blob(&blob)
+        .ok_or_else(|| bad(format!("points are {} bytes, not whole points", blob.len())))?;
+    Stroke::from_stored(id, space, anchor, width, color, seq, points)
+        .map_err(|e| bad(format!("{e:?}")))
 }
 
 fn corrupt(reason: String) -> OpenError {

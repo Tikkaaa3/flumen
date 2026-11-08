@@ -1,6 +1,11 @@
 //! Prints every active Pages Space's document in a canonical form, so two
-//! dumps compare with a plain diff. Block ids and keys are left out. The
-//! time each load took goes to stderr.
+//! dumps compare with a plain diff. Block ids and keys are left out, and a
+//! stroke names its block by index. Strokes follow the blocks in paint
+//! order, one line each:
+//!
+//! stroke <seq> text|margin <block index> <at> <width> <color> <points> <x>,<y>
+//!
+//! The time each load took goes to stderr.
 //!
 //! cargo run --release -p focus-store --example dump -- <data-dir>
 
@@ -10,7 +15,10 @@ mod block_on;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use focus_model::{Block, BlockKind, HeadingLevel, Layout, Mark, Space};
+use focus_model::{
+    Block, BlockKind, Document, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Mark, Space,
+    Stroke,
+};
 
 use block_on::block_on;
 
@@ -50,6 +58,33 @@ fn line(block: &Block) -> String {
     )
 }
 
+fn stroke_line(document: &Document, stroke: &Stroke) -> String {
+    let (anchor, at) = match stroke.anchor() {
+        InkAnchor::Text { at, .. } => ("text", at),
+        InkAnchor::Margin { at, .. } => ("margin", at),
+    };
+    let block = document
+        .index_of(stroke.anchor().point().block)
+        .expect("a loaded stroke's block is in its document");
+    let width = match stroke.width() {
+        InkWidth::Fine => "fine",
+        InkWidth::Medium => "medium",
+        InkWidth::Bold => "bold",
+    };
+    let color = match stroke.color() {
+        InkColor::Ink => "ink",
+        InkColor::Red => "red",
+        InkColor::Blue => "blue",
+        InkColor::Green => "green",
+    };
+    let [x, y] = stroke.points()[0];
+    format!(
+        "stroke {} {anchor} {block} {at} {width} {color} {} {x},{y}",
+        stroke.seq(),
+        stroke.points().len()
+    )
+}
+
 fn main() {
     let Some(dir) = std::env::args().nth(1) else {
         eprintln!("usage: dump <data-dir>");
@@ -77,6 +112,11 @@ fn main() {
         println!("space {:?}", title);
         for (block, _) in document.iter() {
             println!("{}", line(block));
+        }
+        let mut strokes: Vec<&Stroke> = document.strokes().collect();
+        strokes.sort_by_key(|s| s.seq());
+        for stroke in strokes {
+            println!("{}", stroke_line(&document, stroke));
         }
     }
 }

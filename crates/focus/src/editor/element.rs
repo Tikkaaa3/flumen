@@ -7,13 +7,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, DispatchPhase, ElementId, ElementInputHandler, Entity, GlobalElementId, Hitbox,
-    HitboxBehavior, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollEvent, Style, TextAlign, TextRun, Window, fill, font, point, prelude::*, px, relative,
-    size,
+    App, BorderStyle, Bounds, ContentMask, DispatchPhase, ElementId, ElementInputHandler, Entity,
+    GlobalElementId, Hitbox, HitboxBehavior, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, ScrollEvent, Style, TextAlign, TextRun, Window, fill, font, point,
+    prelude::*, px, quad, relative, size, transparent_black,
 };
 
-use super::surface::{Frame, Overlay, ViewMap};
+use super::ink::ERASER_RADIUS;
+use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
 use super::{DocumentEditor, PrepareMode};
 use crate::platform::UI_FONT;
 use crate::report::Report;
@@ -32,6 +33,9 @@ pub struct Prepaint {
     view: ViewMap,
     hitbox: Hitbox,
     overlay: Overlay,
+    ink: Vec<PlacedInk>,
+    selection: Option<PageRect>,
+    wheeled: bool,
     prepaint_took: Duration,
 }
 
@@ -85,10 +89,15 @@ impl Element for DocumentElement {
             let frame = editor.prepare(sheets, PrepareMode::Paint, window, cx);
             editor.follow_composition(window);
             editor.time_drawn_inputs(window, cx);
-            editor.time_frame(started, cx);
+            let wheeled = editor.time_frame(started, cx);
             let focused = editor.focus.is_focused(window);
+            let theme = *cx.global::<Theme>();
+            let (ink, selection) = editor.placed_ink(&frame, &theme, window, cx);
             Prepaint {
                 overlay: editor.overlay(&frame, focused, cx),
+                ink,
+                selection,
+                wheeled,
                 view: editor.view,
                 hitbox,
                 frame,
@@ -114,9 +123,20 @@ impl Element for DocumentElement {
             view,
             hitbox,
             overlay,
+            ink,
+            selection,
+            wheeled,
             prepaint_took,
         } = prepaint;
-        frame.paint(view, overlay, &theme, window);
+        frame.paint(view, overlay, ink, &theme, window);
+        if let Some(rect) = selection {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: sheets(bounds),
+                }),
+                |window| paint_selection(view.to_screen(*rect), &theme, window),
+            );
+        }
         paint_strip(
             bounds,
             frame.page_number(view).to_string(),
@@ -124,8 +144,20 @@ impl Element for DocumentElement {
             window,
             cx,
         );
+        let editor = self.editor.read(cx);
+        if let Some(cursor) = editor.draw_cursor(frame, view, *selection, window) {
+            window.set_cursor_style(cursor, hitbox);
+        }
+        if editor.eraser_ring() {
+            paint_ring(window.mouse_position(), view, &theme, window);
+        }
         let took = *prepaint_took + started.elapsed();
-        Report::record(cx, |report| report.frames.push(took));
+        Report::record(cx, |report| {
+            report.frames.push(took);
+            if *wheeled {
+                report.scroll_frames.push(took);
+            }
+        });
 
         let focus = self.editor.read(cx).focus.clone();
         window.handle_input(
@@ -153,18 +185,45 @@ impl Element for DocumentElement {
         // A drag keeps following the mouse outside the viewport, so these
         // two don't check the hitbox.
         let editor = self.editor.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                editor.update(cx, |editor, cx| editor.mouse_move(event, cx));
+                editor.update(cx, |editor, cx| editor.mouse_move(event, window, cx));
             }
         });
         let editor = self.editor.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                editor.update(cx, |editor, cx| editor.mouse_up(cx));
+                editor.update(cx, |editor, cx| editor.mouse_up(window, cx));
             }
         });
     }
+}
+
+/// The lasso's selection: a light tint under a dashed edge.
+fn paint_selection(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    window.paint_quad(quad(
+        rect,
+        px(3.),
+        theme.selection.opacity(0.6),
+        px(1.),
+        theme.muted,
+        BorderStyle::Dashed,
+    ));
+}
+
+/// The eraser's reach around the pointer, as wide as its radius at this
+/// zoom.
+fn paint_ring(at: gpui::Point<Pixels>, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    let r = px(ERASER_RADIUS * view.zoom());
+    let ring = Bounds::new(point(at.x - r, at.y - r), size(r * 2., r * 2.));
+    window.paint_quad(quad(
+        ring,
+        r,
+        transparent_black(),
+        px(1.),
+        theme.muted,
+        BorderStyle::Solid,
+    ));
 }
 
 fn sheets(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
