@@ -179,6 +179,9 @@ pub struct DocumentEditor {
     goal_x: Option<Pixels>,
     /// The IME composition. Its text is real document text in one block.
     marked: Option<(Caret, Caret)>,
+    /// The view, composition, and selection the IME windows were last
+    /// placed for.
+    ime_placed: Option<(ViewMap, (Caret, Caret), Selection)>,
     /// Set by a mark shortcut with a collapsed caret: the marks the next
     /// typed text takes. Any caret move or edit clears them.
     typing_marks: Option<MarkSet>,
@@ -221,6 +224,7 @@ impl DocumentEditor {
             affinity: Affinity::Downstream,
             goal_x: None,
             marked: None,
+            ime_placed: None,
             typing_marks: None,
             drag: None,
             layouts: Cache::new(Surface::a4().text_width()),
@@ -245,6 +249,19 @@ impl DocumentEditor {
     /// the edit work.
     fn begin_input(&mut self) {
         self.input_at = Some(Instant::now());
+    }
+
+    /// Called while drawing a frame. GPUI places the IME candidate window
+    /// only when a composition starts, so a composition that scrolls the
+    /// view, grows, or moves its caret asks GPUI to place it again.
+    fn follow_composition(&mut self, window: &Window) {
+        let placed = self
+            .marked
+            .map(|marked| (self.view, marked, self.selection));
+        if placed.is_some() && placed != self.ime_placed {
+            window.invalidate_character_coordinates();
+        }
+        self.ime_placed = placed;
     }
 
     /// Called while drawing a frame. GPUI runs next-frame callbacks when the

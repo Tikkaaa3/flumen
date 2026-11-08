@@ -83,6 +83,7 @@ impl Element for DocumentElement {
         let hitbox = window.insert_hitbox(sheets, HitboxBehavior::Normal);
         self.editor.update(cx, |editor, cx| {
             let frame = editor.prepare(sheets, PrepareMode::Paint, window, cx);
+            editor.follow_composition(window);
             editor.time_drawn_inputs(window, cx);
             editor.time_frame(started, cx);
             let focused = editor.focus.is_focused(window);

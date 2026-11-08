@@ -109,13 +109,20 @@ impl History {
 }
 
 impl Open {
-    /// Same class, from the caret the last edit left, within the pause, and
-    /// not a space typed right after a word.
+    /// A composition update always joins its composition. Otherwise: same
+    /// class, from the caret the last edit left, within the pause, and not a
+    /// space typed right after a word.
     fn joins(&self, class: Class, at: Selection, now: Timestamp) -> bool {
+        if class == Class::CompositionUpdate {
+            return matches!(self.class, Class::Composition | Class::CompositionUpdate);
+        }
         let same_class = matches!(
             (self.class, class),
             (Class::Typing { .. }, Class::Typing { .. })
-                | (Class::Composition, Class::Composition)
+                | (
+                    Class::Composition | Class::CompositionUpdate,
+                    Class::Composition
+                )
                 | (Class::DeleteChar, Class::DeleteChar)
         );
         let blank_after_word = matches!(

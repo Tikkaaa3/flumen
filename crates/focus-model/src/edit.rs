@@ -48,7 +48,12 @@ pub enum Edit {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InsertBy {
     Typing,
+    /// Starts an IME composition.
     Composition,
+    /// Replaces the composition in progress: the next reading, a conversion,
+    /// the commit, or a cancel. It joins the composition's undo step however
+    /// long the person took to pick a candidate.
+    CompositionUpdate,
     Paste,
 }
 
@@ -220,6 +225,7 @@ pub(crate) enum Class {
         ends_blank: bool,
     },
     Composition,
+    CompositionUpdate,
     DeleteChar,
     Standalone,
 }
@@ -247,6 +253,7 @@ pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
                     ends_blank: text.ends_with(char::is_whitespace),
                 },
                 InsertBy::Composition => Class::Composition,
+                InsertBy::CompositionUpdate => Class::CompositionUpdate,
                 InsertBy::Paste => Class::Standalone,
             };
             Applied {

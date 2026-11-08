@@ -73,7 +73,7 @@ impl EntityInputHandler for DocumentEditor {
     ) {
         self.begin_input();
         let by = if self.marked.is_some() {
-            InsertBy::Composition
+            InsertBy::CompositionUpdate
         } else {
             InsertBy::Typing
         };
@@ -98,8 +98,13 @@ impl EntityInputHandler for DocumentEditor {
         // A delete keeps the first block's id and the offset where it
         // starts, so this stays where the composed text begins.
         let start = range.start();
+        let by = if self.marked.is_some() {
+            InsertBy::CompositionUpdate
+        } else {
+            InsertBy::Composition
+        };
         self.marked = None;
-        if !self.insert(target, text, InsertBy::Composition, window, cx) {
+        if !self.insert(target, text, by, window, cx) {
             return;
         }
         // The model may have split the text into blocks or dropped control

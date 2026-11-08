@@ -178,6 +178,82 @@ fn composition_merges_and_a_cancelled_one_leaves_no_step() {
 }
 
 #[test]
+fn a_slow_conversion_and_its_commit_stay_in_the_composition_step() {
+    let mut lib = lib_with(&[(P, "")]);
+    let compose = |lib: &mut Lib, at: Selection, from: Point, to: Point, text: &str, by, now| {
+        let edit = Edit::Insert {
+            range: range(lib, from, to),
+            text: text.into(),
+            marks: MarkSet::EMPTY,
+            by,
+        };
+        lib.edit(space_id(), at, edit, t(now)).unwrap().head
+    };
+    let start = at(1, 0);
+
+    let reading = compose(
+        &mut lib,
+        Selection::caret(start),
+        start,
+        start,
+        "にほんご",
+        InsertBy::Composition,
+        1000,
+    );
+    // The IME selects the clause it converts, and picking a candidate takes
+    // the person 5 s.
+    let clause = Selection {
+        anchor: start,
+        head: reading,
+    };
+    let converted = compose(
+        &mut lib,
+        clause,
+        start,
+        reading,
+        "日本語",
+        InsertBy::CompositionUpdate,
+        6000,
+    );
+    let committed = compose(
+        &mut lib,
+        Selection::caret(converted),
+        start,
+        converted,
+        "日本語",
+        InsertBy::CompositionUpdate,
+        9000,
+    );
+    assert_eq!(text_of(&lib), ["日本語"]);
+
+    lib.undo(space_id(), t(10_000));
+    assert_eq!(
+        text_of(&lib),
+        [""],
+        "one undo takes the whole composition away, not back to the reading"
+    );
+    assert_eq!(lib.undo(space_id(), t(10_100)), None, "no step is left");
+    lib.redo(space_id(), t(11_000));
+    assert_eq!(text_of(&lib), ["日本語"]);
+
+    compose(
+        &mut lib,
+        Selection::caret(committed),
+        committed,
+        committed,
+        "か",
+        InsertBy::Composition,
+        20_000,
+    );
+    lib.undo(space_id(), t(21_000));
+    assert_eq!(
+        text_of(&lib),
+        ["日本語"],
+        "a composition started later is its own step"
+    );
+}
+
+#[test]
 fn undo_right_after_a_shortcut_leaves_the_literal_prefix() {
     let mut lib = lib_with(&[(P, "")]);
     type_chars(&mut lib, at(1, 0), "# ", 1000, 100);
