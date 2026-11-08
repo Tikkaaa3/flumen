@@ -28,7 +28,7 @@ function Check([bool]$ok, [string]$what) {
 }
 
 function Start-Focus {
-    $p = Start-Process -FilePath $exePath -ArgumentList @('--data-dir', $Data) -PassThru
+    $p = Start-Process -FilePath $exePath -ArgumentList @('--data-dir', "`"$Data`"") -PassThru
     $h = Wait-Window -ProcessId $p.Id
     Start-Sleep -Milliseconds 1500
     return $p, $h
@@ -74,19 +74,27 @@ function Compare-Shots([string]$a, [string]$b) {
     } finally { $x.Dispose(); $y.Dispose() }
 }
 
-# The lowest run of at least 10 pixels in a theme's accent colour, which is
-# a done checkbox's fill. Returns its centre in client pixels.
+# A done checkbox's fill is the theme's accent colour, and the caret, the
+# only other accent, is at most 2 pixels wide. The box shrinks with the
+# page and its tick breaks the middle rows, so this takes the lowest row
+# with a run of 3 accent pixels, walks up while the box's columns still
+# hold accent, and returns the middle of that box in client pixels.
 function Find-DoneCheckbox([string]$shot) {
     $accents = @(0x8aa9f0, 0x3563c9)
     $bmp = [Drawing.Bitmap]::new($shot)
+    $isAccent = { param($x, $y) $accents -contains ($bmp.GetPixel($x, $y).ToArgb() -band 0xffffff) }
     try {
         for ($y = $bmp.Height - 1; $y -ge 0; $y--) {
             $run = 0
-            for ($x = 0; $x -lt $bmp.Width; $x++) {
-                if ($accents -contains ($bmp.GetPixel($x, $y).ToArgb() -band 0xffffff)) {
-                    $run++
-                    if ($run -ge 10) { return @(($x - 4), ($y - 8)) }
-                } else { $run = 0 }
+            for ($x = 0; $x -le $bmp.Width; $x++) {
+                if ($x -lt $bmp.Width -and (& $isAccent $x $y)) { $run++; continue }
+                if ($run -ge 3) {
+                    $left = $x - $run - 1; $right = $x
+                    $top = $y
+                    while ($top -gt 0 -and @(($left..$right) | Where-Object { & $isAccent $_ ($top - 1) }).Count -gt 0) { $top-- }
+                    return @([int](($left + $right) / 2), [int](($top + $y) / 2))
+                }
+                $run = 0
             }
         }
     } finally { $bmp.Dispose() }
@@ -125,6 +133,9 @@ try {
     Start-Sleep -Milliseconds 400
     Save-WindowShot $h "$Out\pasted.png"
     1..200 | ForEach-Object { Send-Key $h 'Ctrl+Z' }
+    # The last sheet outlives the undone blocks, so the view stays where
+    # the typing left it. Ctrl+Home and Ctrl+End scroll as seeded-end did.
+    Send-Key $h 'Ctrl+Home'; Send-Key $h 'Ctrl+End'
     Start-Sleep -Milliseconds 400
     Save-WindowShot $h "$Out\undone.png"
     1..200 | ForEach-Object { Send-Key $h 'Ctrl+Y' }
@@ -217,6 +228,7 @@ $safe = @($sentAt | Where-Object { (& $ms ($killedAt - $_)) -gt 150 }).Count
 $sentBeforeKill = @($sentAt | Where-Object { $_ -lt $killedAt }).Count
 "typed $sentBeforeKill characters before the kill"
 Check ($sentBeforeKill -lt $typed.Length) 'the kill came while typing continued'
+Check ($safe -ge 50) "at least 50 characters went in more than 150 ms before the kill ($safe)"
 Check ($null -ne $kept -and $typed.StartsWith($kept)) "the stored text is a prefix of what was typed (kept $($kept.Length) of $($typed.Length))"
 Check ($kept.Length -ge $safe) "it holds every character sent more than 150 ms before the kill ($safe)"
 Check ((Compare-Object $after[0..($second.Count - 1)] $second -SyncWindow 0).Count -eq 0) 'the blocks before the typing are unchanged'

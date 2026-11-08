@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use focus_model::{InsertBy, Point as Caret, Selection};
-use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, px, size};
+use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 
 use super::DocumentEditor;
 use super::layout::Affinity;
@@ -130,23 +130,15 @@ impl EntityInputHandler for DocumentEditor {
     ) -> Option<Bounds<Pixels>> {
         let frame = self.fresh_frame(window, cx);
         let doc = self.document(cx);
-        let rect = |utf16: usize, affinity| {
+        let spot = |utf16: usize| {
             let at = doc.from_utf16(utf16);
-            let spot = Spot {
+            Some(Spot {
                 block: frame.index_of(at.block)?,
                 offset: at.offset,
-            };
-            frame.caret_rect(spot, affinity)
+            })
         };
-        let start = rect(range.start, Affinity::Downstream)?;
-        let end = rect(range.end, Affinity::Upstream).unwrap_or(start);
-        let left = start.origin.x.min(end.origin.x);
-        let right = (start.origin.x.max(end.origin.x)).max(left + px(1.));
-        let bottom = (start.origin.y + start.size.height).max(end.origin.y + end.size.height);
-        Some(Bounds::new(
-            self.origin + Point::new(left, start.origin.y),
-            size(right - left, bottom - start.origin.y),
-        ))
+        let rect = frame.range_bounds(spot(range.start)?, spot(range.end))?;
+        Some(self.view.to_screen(rect))
     }
 
     fn character_index_for_point(
@@ -156,9 +148,9 @@ impl EntityInputHandler for DocumentEditor {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         let frame = self.fresh_frame(window, cx);
-        let (spot, _) = frame.hit(point - self.origin)?;
+        let (spot, _) = frame.hit(self.view.to_page(point))?;
         let at = Caret {
-            block: frame.blocks[spot.block].id,
+            block: frame.id(spot.block),
             offset: spot.offset,
         };
         Some(self.document(cx).to_utf16(at))

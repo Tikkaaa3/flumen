@@ -1,9 +1,16 @@
+use std::sync::OnceLock;
+
 use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
+
+/// Set by `--theme`. It wins over the Windows setting for the app's life.
+static FORCED: OnceLock<WindowAppearance> = OnceLock::new();
 
 /// The palette for the current Windows light or dark setting.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub background: Hsla,
+    /// Under the sheets of a Pages Space, darker than the sheet.
+    pub desk: Hsla,
     pub chrome: Hsla,
     pub surface: Hsla,
     pub hover: Hsla,
@@ -21,9 +28,10 @@ impl Global for Theme {}
 
 impl Theme {
     pub fn for_appearance(appearance: WindowAppearance) -> Theme {
-        match appearance {
+        match FORCED.get().copied().unwrap_or(appearance) {
             WindowAppearance::Light | WindowAppearance::VibrantLight => Theme {
                 background: rgb(0xfafaf9).into(),
+                desk: rgb(0xe7e5e2).into(),
                 chrome: rgb(0xf2f1ef).into(),
                 surface: rgb(0xffffff).into(),
                 hover: rgba(0x1c19170d).into(),
@@ -38,6 +46,7 @@ impl Theme {
             },
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme {
                 background: rgb(0x1c1b1a).into(),
+                desk: rgb(0x161514).into(),
                 chrome: rgb(0x242321).into(),
                 surface: rgb(0x2b2a28).into(),
                 hover: rgba(0xffffff0f).into(),
@@ -55,7 +64,10 @@ impl Theme {
 
     /// Sets the palette before the first window opens, so the first frame
     /// already has the right colors.
-    pub fn init(cx: &mut App) {
+    pub fn init(forced: Option<WindowAppearance>, cx: &mut App) {
+        if let Some(forced) = forced {
+            let _ = FORCED.set(forced);
+        }
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
     }
 }

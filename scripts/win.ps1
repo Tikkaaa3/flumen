@@ -3,12 +3,14 @@
 #   $h = Wait-Window -ProcessId $p.Id
 #   Save-WindowShot $h out\shot.png
 #   Send-Text $h "hello"; Send-Key $h 'Ctrl+A'; Click-Client $h 100 200
+#   Send-Wheel $h 400 300 3; Resize-Window $h $p.Id 800 600
 #
 # Someone may be using this desktop. Every input function brings $h forward
 # and throws, sending nothing, unless $h is the foreground window and owns
 # the point under the mouse. Text is checked again before each character.
 # Screenshots use PrintWindow, so they hold only $h's pixels even when
-# another window covers it.
+# another window covers it. Resize-Window sends no input. It changes only a
+# window that belongs to the given process, and leaves the foreground alone.
 
 Add-Type -AssemblyName System.Drawing.Common, System.Drawing.Primitives
 if (-not ('FocusWin' -as [type])) {
@@ -39,6 +41,7 @@ public static class FocusWin {
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern short VkKeyScanW(char ch);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     delegate bool EnumProc(IntPtr h, IntPtr l);
 
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
@@ -195,6 +198,29 @@ public static class FocusWin {
         Mouse(0x0004);
     }
 
+    // Turns the wheel over a client point. Positive notches scroll down.
+    public static void Wheel(IntPtr h, int x, int y, int notches) {
+        Own(h);
+        var c = ClientRect(h);
+        SetCursorPos(c[0] + x, c[1] + y);
+        System.Threading.Thread.Sleep(30);
+        CheckPoint(h, c[0] + x, c[1] + y);
+        var i = new INPUT(); i.type = 0; i.u.mi.flags = 0x0800;
+        i.u.mi.data = unchecked((uint)(-120 * notches));
+        Send(new INPUT[] { i });
+    }
+
+    // Sets the outer size of h, which must belong to process pid, without
+    // moving or activating it.
+    public static void Resize(IntPtr h, uint pid, int width, int height) {
+        if (!IsWindow(h)) throw new InvalidOperationException("not resized: the window is gone");
+        uint owner; GetWindowThreadProcessId(h, out owner);
+        if (owner != pid) throw new InvalidOperationException("not resized: " + Describe(h) + " is not process " + pid);
+        const uint SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+        if (!SetWindowPos(h, IntPtr.Zero, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+            throw new InvalidOperationException("SetWindowPos failed for " + Describe(h));
+    }
+
     // Presses at the first point, moves through the rest, and releases. If
     // h loses the foreground midway it releases the button and throws, so
     // the button is never left down.
@@ -261,3 +287,7 @@ function Send-Key {
 function Click-Client { param($Hwnd, [int]$X, [int]$Y) [FocusWin]::Click($Hwnd, $X, $Y) }
 
 function Drag-Client { param($Hwnd, [int[]]$Points, [int]$StepMs = 8) [FocusWin]::Drag($Hwnd, $Points, $StepMs) }
+
+function Send-Wheel { param($Hwnd, [int]$X, [int]$Y, [int]$Notches) [FocusWin]::Wheel($Hwnd, $X, $Y, $Notches) }
+
+function Resize-Window { param($Hwnd, [int]$ProcessId, [int]$Width, [int]$Height) [FocusWin]::Resize($Hwnd, [uint32]$ProcessId, $Width, $Height) }

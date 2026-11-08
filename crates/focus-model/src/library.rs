@@ -172,9 +172,16 @@ impl<P: Persist> Library<P> {
         }
     }
 
+    /// Going to Spaces while Spaces already shows an open Space closes it,
+    /// which brings back the list. From another page the open Space stays.
     pub fn navigate(&mut self, page: Page) {
+        let open = if page == Page::Spaces && self.ui.page() == Page::Spaces {
+            None
+        } else {
+            self.ui.open_space()
+        };
         let mut batch = vec![];
-        self.set_ui(UiState::new(page, self.ui.open_space()), &mut batch);
+        self.set_ui(UiState::new(page, open), &mut batch);
         self.commit(batch);
     }
 
@@ -785,6 +792,38 @@ mod tests {
             recorded(&mut lib),
             vec![vec![Change::Ui(UiState::new(Page::Focus, Some(first)))]],
             "navigating keeps the open Space"
+        );
+    }
+
+    #[test]
+    fn navigating_to_spaces_from_spaces_closes_the_open_space() {
+        let mut lib = empty();
+        let id = lib.create_space(Layout::Canvas, t(1));
+        lib.navigate(Page::Tasks);
+        recorded(&mut lib);
+
+        lib.navigate(Page::Spaces);
+
+        assert_eq!(
+            recorded(&mut lib),
+            vec![vec![Change::Ui(UiState::new(Page::Spaces, Some(id)))]],
+            "from another page the open Space comes back"
+        );
+
+        lib.navigate(Page::Spaces);
+
+        assert_eq!(
+            recorded(&mut lib),
+            vec![vec![Change::Ui(UiState::new(Page::Spaces, None))]],
+            "from Spaces the open Space closes in one batch"
+        );
+
+        lib.navigate(Page::Spaces);
+
+        assert_eq!(
+            recorded(&mut lib),
+            Vec::<Vec<Change>>::new(),
+            "the list again records nothing"
         );
     }
 

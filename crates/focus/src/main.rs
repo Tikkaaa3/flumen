@@ -14,10 +14,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use focus_model::Library;
-use gpui::{App, AppContext};
+use gpui::{App, AppContext, WindowAppearance};
 use gpui_platform::application;
 
-use crate::report::Report;
+use crate::report::{PageReport, Report};
 use crate::shell::Startup;
 use crate::theme::Theme;
 
@@ -25,16 +25,24 @@ struct Args {
     data_dir: PathBuf,
     exit_after_first_frame: bool,
     report_latency: bool,
+    report_pages: bool,
+    appearance: Option<WindowAppearance>,
 }
 
 impl Args {
     /// `--data-dir <path>` replaces `%APPDATA%\Focus`, for tests and
     /// measurements. `--exit-after-first-frame` prints startup timing and quits.
     /// `--report-latency` prints editor timings when the app quits.
+    /// `--report-pages` prints, when the app quits, each settled placement
+    /// that differed from the one before, for scripts that check breaks.
+    /// `--theme light|dark` replaces the Windows setting at launch, so
+    /// scripts can capture both palettes.
     fn from_env() -> Result<Args, String> {
         let mut data_dir = None;
         let mut exit_after_first_frame = false;
         let mut report_latency = false;
+        let mut report_pages = false;
+        let mut appearance = None;
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -44,6 +52,14 @@ impl Args {
                 }
                 Some("--exit-after-first-frame") => exit_after_first_frame = true,
                 Some("--report-latency") => report_latency = true,
+                Some("--report-pages") => report_pages = true,
+                Some("--theme") => {
+                    appearance = match args.next().as_ref().and_then(|a| a.to_str()) {
+                        Some("light") => Some(WindowAppearance::Light),
+                        Some("dark") => Some(WindowAppearance::Dark),
+                        _ => return Err("--theme needs light or dark".into()),
+                    };
+                }
                 _ => return Err(format!("unknown argument {}", arg.display())),
             }
         }
@@ -54,6 +70,8 @@ impl Args {
             data_dir,
             exit_after_first_frame,
             report_latency,
+            report_pages,
+            appearance,
         })
     }
 }
@@ -76,9 +94,12 @@ fn main() {
             }
         })
         .detach();
-        Theme::init(cx);
+        Theme::init(args.appearance, cx);
         if args.report_latency {
             cx.set_global(Report::default());
+        }
+        if args.report_pages {
+            cx.set_global(PageReport::default());
         }
 
         let app_ready = started.elapsed();
@@ -95,6 +116,11 @@ fn main() {
         cx.on_app_quit(move |cx| {
             let _ = quit_writer.flush(Duration::from_secs(2));
             if let Some(report) = cx.try_global::<Report>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
+            if let Some(report) = cx.try_global::<PageReport>() {
                 for line in report.lines() {
                     println!("{line}");
                 }

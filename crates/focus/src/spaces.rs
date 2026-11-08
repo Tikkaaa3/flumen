@@ -1,12 +1,12 @@
-use focus_model::{Layout, Space, SpaceId, Timestamp};
+use focus_model::{Layout, Page, Space, SpaceId, Timestamp};
 use focus_store::{LoadError, Writer};
 use gpui::{
-    AnyElement, Context, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px,
-    uniform_list,
+    Action, AnyElement, Context, Entity, FocusHandle, Focusable, SharedString, Stateful, Window,
+    div, prelude::*, px, uniform_list,
 };
 
 use crate::editor::DocumentEditor;
-use crate::shell::AppLibrary;
+use crate::shell::{AppLibrary, Navigate};
 use crate::text_field::{Edited, Submitted, TextField};
 use crate::theme::Theme;
 
@@ -26,7 +26,7 @@ fn display_title(space: &Space) -> SharedString {
     }
 }
 
-/// The list of Spaces, the Trash, and the open Space.
+/// The list of Spaces and the Trash, or the open Space in their place.
 pub struct SpacesPage {
     library: Entity<AppLibrary>,
     title: Entity<TextField>,
@@ -34,9 +34,10 @@ pub struct SpacesPage {
     /// the open Space changes, so trimming never fights the typing.
     title_shows: Option<SpaceId>,
     showing_trash: bool,
+    list_focus: FocusHandle,
     store: Writer,
-    /// The editor of the open Space, when it is a Pages Space whose document
-    /// is in memory.
+    /// The editor of the open Pages Space, or of the last one while the list
+    /// shows, so its caret and scroll survive going back to the list.
     editor: Option<Entity<DocumentEditor>>,
     document: DocumentState,
 }
@@ -58,7 +59,12 @@ impl SpacesPage {
     ) -> Self {
         let title = cx.new(|cx| TextField::new("Untitled", cx));
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
-            if let Some(editor) = &page.editor {
+            let open = page.library.read(cx).ui().open_space();
+            if let Some(editor) = page
+                .editor
+                .as_ref()
+                .filter(|editor| Some(editor.read(cx).space()) == open)
+            {
                 window.focus(&editor.focus_handle(cx), cx);
             }
         })
@@ -72,8 +78,7 @@ impl SpacesPage {
         })
         .detach();
         cx.observe_in(&library, window, |page, _, window, cx| {
-            page.sync_title(cx);
-            page.sync_editor(window, cx);
+            page.sync(window, cx);
         })
         .detach();
         let mut page = SpacesPage {
@@ -81,39 +86,61 @@ impl SpacesPage {
             title,
             title_shows: None,
             showing_trash: false,
+            list_focus: cx.focus_handle(),
             store,
             editor: None,
             document: DocumentState::Ready,
         };
-        page.sync_title(cx);
-        page.sync_editor(window, cx);
+        page.sync(window, cx);
         page
     }
 
+    /// Follows the open Space. Closing it hands focus to the list, so keys
+    /// don't stay with an editor that has left the screen.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.library.read(cx).ui().open_space();
+        let changed = open != self.title_shows;
+        if changed {
+            self.sync_title(open, cx);
+            if open.is_none() {
+                window.focus(&self.list_focus, cx);
+                if let Some(editor) = &self.editor {
+                    editor.update(cx, |editor, _| editor.end_drag());
+                }
+            }
+        }
+        self.sync_editor(changed, window, cx);
+        cx.notify();
+    }
+
     /// Keeps `editor` on the open Pages Space, loading its document first
-    /// when it isn't in memory. A new editor takes focus unless the title
-    /// field has it, as it does right after creating a Space.
-    fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// when it isn't in memory. An editor that appears, new or reopened,
+    /// takes focus unless the title field has it, as it does right after
+    /// creating a Space.
+    fn sync_editor(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
-        let open = library.ui().open_space().filter(|id| {
-            library
-                .space(*id)
-                .is_some_and(|space| space.layout() == Layout::Pages)
-        });
-        let Some(id) = open else {
-            self.editor = None;
+        let Some(id) = library.ui().open_space() else {
             return;
         };
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.read(cx).space() == id)
+        if library
+            .space(id)
+            .is_none_or(|space| space.layout() != Layout::Pages)
         {
+            self.editor = None;
+            return;
+        }
+        let title_focused = self.title.focus_handle(cx).is_focused(window);
+        if let Some(editor) = &self.editor
+            && editor.read(cx).space() == id
+        {
+            if opened && !title_focused {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
             return;
         }
         if library.document(id).is_some() {
             let editor = cx.new(|cx| DocumentEditor::new(self.library.clone(), id, cx));
-            if !self.title.focus_handle(cx).is_focused(window) {
+            if !title_focused {
                 window.focus(&editor.focus_handle(cx), cx);
             }
             self.editor = Some(editor);
@@ -146,18 +173,13 @@ impl SpacesPage {
         .detach();
     }
 
-    fn sync_title(&mut self, cx: &mut Context<Self>) {
-        let library = self.library.read(cx);
-        let open = library.ui().open_space();
-        if open != self.title_shows {
-            self.title_shows = open;
-            let text = open
-                .and_then(|id| library.space(id))
-                .and_then(Space::title)
-                .map_or(String::new(), |title| title.as_str().to_owned());
-            self.title.update(cx, |field, cx| field.set_text(&text, cx));
-        }
-        cx.notify();
+    fn sync_title(&mut self, open: Option<SpaceId>, cx: &mut Context<Self>) {
+        self.title_shows = open;
+        let text = open
+            .and_then(|id| self.library.read(cx).space(id))
+            .and_then(Space::title)
+            .map_or(String::new(), |title| title.as_str().to_owned());
+        self.title.update(cx, |field, cx| field.set_text(&text, cx));
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppLibrary)) {
@@ -250,7 +272,6 @@ impl SpacesPage {
             cx.processor(move |page, range: std::ops::Range<usize>, _, cx| {
                 let theme = *cx.global::<Theme>();
                 let library = page.library.read(cx);
-                let open = library.ui().open_space();
                 let spaces: Vec<&Space> = if showing_trash {
                     library.trashed().collect()
                 } else {
@@ -296,11 +317,11 @@ impl SpacesPage {
                             )))
                         } else {
                             let hover = theme.hover;
-                            row.when(open == Some(id), |row| row.bg(theme.selected))
-                                .when(open != Some(id), |row| row.hover(move |s| s.bg(hover)))
-                                .on_click(cx.listener(move |page, _, _, cx| {
+                            row.hover(move |s| s.bg(hover)).on_click(cx.listener(
+                                move |page, _, _, cx| {
                                     page.edit(cx, |library| library.open_space(id))
-                                }))
+                                },
+                            ))
                         };
                         div().px(px(8.)).child(row)
                     })
@@ -350,6 +371,9 @@ impl SpacesPage {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .child(button("back", "\u{2190}", theme).on_click(|_, window, cx| {
+                        window.dispatch_action(Navigate(Page::Spaces).boxed_clone(), cx)
+                    }))
                     .child(div().flex_1().min_w_0().child(self.title.clone()))
                     .child(
                         button("trash-open", "Move to Trash", theme).on_click(cx.listener(
@@ -425,35 +449,19 @@ impl Render for SpacesPage {
             .open_space()
             .and_then(|id| library.space(id))
             .cloned();
-        let detail = match open {
-            Some(space) => self.open_space_panel(&space, &theme, cx),
-            None => div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_size(px(14.))
-                .text_color(theme.muted)
-                .child("Open a Space from the list, or create a new one.")
-                .into_any_element(),
-        };
+        if let Some(space) = open {
+            return self.open_space_panel(&space, &theme, cx);
+        }
         div()
+            .track_focus(&self.list_focus)
             .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .w(px(320.))
-                    .h_full()
-                    .pb(px(8.))
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .child(self.list_header(trashed, &theme, cx))
-                    .child(self.list(count, &theme, cx)),
-            )
-            .child(detail)
+            .h_full()
+            .pb(px(8.))
+            .child(self.list_header(trashed, &theme, cx))
+            .child(self.list(count, &theme, cx))
+            .into_any_element()
     }
 }

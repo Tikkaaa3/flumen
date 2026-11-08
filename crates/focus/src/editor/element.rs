@@ -1,21 +1,27 @@
 //! The one element that shows a document. It fills the editor's viewport,
 //! so it paints every frame and always registers the input handler, even
-//! with the caret scrolled away.
+//! with the caret scrolled away. The sheets take all of it but a status
+//! strip along the bottom, which shows the page number.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use focus_model::Marker;
 use gpui::{
     App, Bounds, DispatchPhase, ElementId, ElementInputHandler, Entity, GlobalElementId, Hitbox,
     HitboxBehavior, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, SharedString, Style, TextRun, Window, fill, font, point, prelude::*, px,
-    relative, size,
+    ScrollEvent, Style, TextAlign, TextRun, Window, fill, font, point, prelude::*, px, relative,
+    size,
 };
 
-use super::DocumentEditor;
-use super::surface::{Frame, Piece};
+use super::surface::{Frame, Overlay, ViewMap};
+use super::{DocumentEditor, PrepareMode};
 use crate::platform::UI_FONT;
+use crate::report::Report;
 use crate::theme::Theme;
+
+const STRIP_HEIGHT: Pixels = px(28.);
+const STRIP_FONT: Pixels = px(12.);
+const STRIP_PADDING: Pixels = px(16.);
 
 pub struct DocumentElement {
     pub editor: Entity<DocumentEditor>,
@@ -23,10 +29,10 @@ pub struct DocumentElement {
 
 pub struct Prepaint {
     frame: Rc<Frame>,
-    origin: Point<Pixels>,
+    view: ViewMap,
     hitbox: Hitbox,
-    caret: Option<Bounds<Pixels>>,
-    selection: Vec<Bounds<Pixels>>,
+    overlay: Overlay,
+    prepaint_took: Duration,
 }
 
 impl IntoElement for DocumentElement {
@@ -72,20 +78,20 @@ impl Element for DocumentElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let started = Instant::now();
+        let sheets = sheets(bounds);
+        let hitbox = window.insert_hitbox(sheets, HitboxBehavior::Normal);
         self.editor.update(cx, |editor, cx| {
-            let frame = editor.prepare(bounds, window, cx);
+            let frame = editor.prepare(sheets, PrepareMode::Paint, window, cx);
             editor.time_drawn_inputs(window, cx);
-            let origin = editor.origin;
-            let shift = |rect: Bounds<Pixels>| Bounds::new(origin + rect.origin, rect.size);
+            editor.time_frame(started, cx);
             let focused = editor.focus.is_focused(window);
-            let (caret, selection) = editor.selection_geometry(&frame, cx);
             Prepaint {
-                origin,
+                overlay: editor.overlay(&frame, focused, cx),
+                view: editor.view,
                 hitbox,
-                caret: caret.filter(|_| focused).map(shift),
-                selection: selection.into_iter().map(shift).collect(),
                 frame,
+                prepaint_took: started.elapsed(),
             }
         })
     }
@@ -100,30 +106,25 @@ impl Element for DocumentElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let started = Instant::now();
         let theme = *cx.global::<Theme>();
         let Prepaint {
             frame,
-            origin,
+            view,
             hitbox,
-            caret,
-            selection,
+            overlay,
+            prepaint_took,
         } = prepaint;
-        let origin = *origin;
-        let mask = window.content_mask().bounds;
-        let top = mask.top() - origin.y;
-        let bottom = mask.bottom() - origin.y;
-        for piece in frame.visible(top, bottom) {
-            paint_box(frame, piece, origin, &theme, window);
-        }
-        for rect in selection.iter() {
-            window.paint_quad(fill(*rect, theme.selection));
-        }
-        for piece in frame.visible(top, bottom) {
-            paint_text(frame, piece, origin, &theme, window, cx);
-        }
-        if let Some(caret) = caret {
-            window.paint_quad(fill(*caret, theme.accent));
-        }
+        frame.paint(view, overlay, &theme, window);
+        paint_strip(
+            bounds,
+            frame.page_number(view).to_string(),
+            &theme,
+            window,
+            cx,
+        );
+        let took = *prepaint_took + started.elapsed();
+        Report::record(cx, |report| report.frames.push(took));
 
         let focus = self.editor.read(cx).focus.clone();
         window.handle_input(
@@ -165,136 +166,38 @@ impl Element for DocumentElement {
     }
 }
 
-/// A code block's background, under the selection.
-fn paint_box(
-    frame: &Frame,
-    piece: &Piece,
-    origin: Point<Pixels>,
-    theme: &Theme,
-    window: &mut Window,
-) {
-    let pad = frame.blocks[piece.block].style().pad;
-    if pad > px(0.) {
-        let at = origin + piece.origin;
-        let height = piece.height + pad * 2.;
-        let bounds = Bounds::new(point(at.x, at.y - pad), size(frame.width, height));
-        window.paint_quad(fill(bounds, theme.chrome).corner_radii(px(6.)));
-    }
+fn sheets(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let height = (bounds.size.height - STRIP_HEIGHT).max(px(0.));
+    Bounds::new(bounds.origin, size(bounds.size.width, height))
 }
 
-fn paint_text(
-    frame: &Frame,
-    piece: &Piece,
-    origin: Point<Pixels>,
+/// The strip under the sheets, on the desk, with the page number at its
+/// right end in screen-size text. It never uses the accent colour, which
+/// `check-pages.ps1` looks for to find a done checkbox.
+fn paint_strip(
+    bounds: Bounds<Pixels>,
+    label: String,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let placed = &frame.blocks[piece.block];
-    let Some(layout) = placed.layout() else {
-        return;
-    };
-    let at = origin + piece.origin;
-    if piece.rows.start == 0 {
-        paint_marker(
-            frame,
-            piece.block,
-            placed.marker,
-            at,
-            origin,
-            theme,
-            window,
-            cx,
-        );
-    }
-    layout.paint_rows(
-        piece.rows.clone(),
-        point(at.x + layout.style.inset, at.y),
-        frame.width - layout.style.inset,
-        window,
-        cx,
+    let top = sheets(bounds).bottom();
+    let strip = Bounds::new(
+        point(bounds.left(), top),
+        size(bounds.size.width, bounds.bottom() - top),
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_marker(
-    frame: &Frame,
-    block: usize,
-    marker: Marker,
-    at: Point<Pixels>,
-    origin: Point<Pixels>,
-    theme: &Theme,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let style = frame.blocks[block].style();
-    let height = style.line_height;
-    match marker {
-        Marker::None => {}
-        Marker::Bullet => {
-            let dot = px(6.);
-            let bounds = Bounds::new(
-                point(at.x + px(10.), at.y + (height - dot) / 2.),
-                size(dot, dot),
-            );
-            window.paint_quad(fill(bounds, theme.text).corner_radii(dot / 2.));
-        }
-        Marker::Number(n) => {
-            let line = label(format!("{n}.").into(), style.font_size, theme.muted, window);
-            let x = at.x + style.inset - px(6.) - line.width;
-            let _ = line.paint(
-                point(x, at.y),
-                height,
-                gpui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        }
-        Marker::Check { done } => {
-            let Some(bounds) = frame.checkbox(block) else {
-                return;
-            };
-            let bounds = Bounds::new(origin + bounds.origin, bounds.size);
-            if done {
-                window.paint_quad(fill(bounds, theme.accent).corner_radii(px(3.)));
-                let tick = label("✓".into(), px(12.), theme.surface, window);
-                let x = bounds.left() + (bounds.size.width - tick.width) / 2.;
-                let _ = tick.paint(
-                    point(x, bounds.top()),
-                    bounds.size.height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            } else {
-                window.paint_quad(
-                    fill(bounds, theme.surface)
-                        .corner_radii(px(3.))
-                        .border_widths(px(1.5))
-                        .border_color(theme.muted),
-                );
-            }
-        }
-    }
-}
-
-fn label(
-    text: SharedString,
-    font_size: Pixels,
-    color: gpui::Hsla,
-    window: &Window,
-) -> gpui::ShapedLine {
+    window.paint_quad(fill(strip, theme.desk));
     let run = TextRun {
-        len: text.len(),
+        len: label.len(),
         font: font(UI_FONT),
-        color,
+        color: theme.muted,
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    window
+    let line = window
         .text_system()
-        .shape_line(text, font_size, &[run], None)
+        .shape_line(label.into(), STRIP_FONT, &[run], None);
+    let origin = point(strip.right() - STRIP_PADDING - line.width, strip.top());
+    let _ = line.paint(origin, strip.size.height, TextAlign::Left, None, window, cx);
 }

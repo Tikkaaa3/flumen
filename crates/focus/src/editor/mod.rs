@@ -5,6 +5,7 @@ mod element;
 mod input;
 mod layout;
 mod motion;
+mod painter;
 mod surface;
 
 use std::collections::HashSet;
@@ -13,33 +14,29 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, DeleteBy, Document, Edit, InsertBy, Mark, MarkSet, Point as Caret, Selection, SpaceId,
-    Timestamp,
+    Block, BlockId, DeleteBy, Document, Edit, InsertBy, Mark, MarkSet, Point as Caret, Rev,
+    Selection, SpaceId, Timestamp,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Window, actions, div,
-    point, prelude::*, px,
+    prelude::*, px,
 };
 
-use crate::report::{Measured, Report};
+use crate::report::{Measured, PageReport, PageSnapshot, Report};
 use crate::shell::AppLibrary;
-use crate::theme::Theme;
 use element::DocumentElement;
-use layout::{Affinity, BlockLayout, BlockStyle, Cache, Key};
+use layout::{Affinity, BlockLayout, BlockStyle, Cache};
 use motion::{Dir, Unit};
-use surface::{Frame, Metrics, Placed, Spot, Surface};
+use surface::{Frame, Landing, Metrics, Overlay, Placed, ScrollAnchor, Spot, Surface, ViewMap};
 
 const CONTEXT: &str = "Editor";
-const MAX_COLUMN: Pixels = px(720.);
-const MIN_COLUMN: Pixels = px(240.);
-const SIDE_MARGIN: Pixels = px(32.);
-const TOP_MARGIN: Pixels = px(24.);
 /// Shaping all 200 blocks of a 20-page document cold takes about 82 ms, so
-/// a frame shapes what is on screen and then at most this much more.
+/// a frame measures ahead of the view at most this long.
 const MEASURE_BUDGET: Duration = Duration::from_millis(3);
-/// Room kept between a revealed caret and the viewport edge.
-const REVEAL_MARGIN: Pixels = px(24.);
+/// How long a frame may measure toward a view the frontier holds back,
+/// after a jump such as a cold `Ctrl+End`.
+const CHASE_BUDGET: Duration = Duration::from_millis(8);
 const WHEEL_LINE: Pixels = px(26.);
 /// How much of the mouse's distance past the viewport edge a drag scrolls
 /// per frame.
@@ -56,6 +53,8 @@ actions!(
         Right,
         Up,
         Down,
+        PageUp,
+        PageDown,
         WordLeft,
         WordRight,
         Home,
@@ -66,6 +65,8 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
+        SelectPageUp,
+        SelectPageDown,
         SelectWordLeft,
         SelectWordRight,
         SelectHome,
@@ -97,6 +98,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, context),
         KeyBinding::new("up", Up, context),
         KeyBinding::new("down", Down, context),
+        KeyBinding::new("pageup", PageUp, context),
+        KeyBinding::new("pagedown", PageDown, context),
         KeyBinding::new("ctrl-left", WordLeft, context),
         KeyBinding::new("ctrl-right", WordRight, context),
         KeyBinding::new("home", Home, context),
@@ -107,6 +110,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, context),
         KeyBinding::new("shift-up", SelectUp, context),
         KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("shift-pageup", SelectPageUp, context),
+        KeyBinding::new("shift-pagedown", SelectPageDown, context),
         KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
         KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
         KeyBinding::new("shift-home", SelectHome, context),
@@ -132,12 +137,13 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The scroll position as a distance below the top of a block's text, so
-/// estimates replaced above the viewport never move the text being read.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct ScrollAnchor {
-    block: BlockId,
-    offset: Pixels,
+/// Paint may spend the measuring budgets and take a drag-scroll step. A
+/// key handler or an IME query only needs a frame that matches the
+/// document, so it does the required shaping and nothing more.
+#[derive(Clone, Copy, PartialEq)]
+enum PrepareMode {
+    Paint,
+    Query,
 }
 
 /// The first pass over a document that shapes every block.
@@ -181,19 +187,21 @@ pub struct DocumentEditor {
     surface: Surface,
     /// The last placement, for hit-testing and IME bounds.
     frame: Option<Rc<Frame>>,
-    viewport: Bounds<Pixels>,
+    view: ViewMap,
     scroll: ScrollAnchor,
     /// Set by edits and caret moves: the next frame scrolls the caret into
     /// view.
     reveal: bool,
-    /// Window position of the frame's origin, set every prepaint.
-    origin: Point<Pixels>,
     measuring: Option<Measuring>,
     /// When the input being handled reached the editor.
     input_at: Option<Instant>,
     /// Inputs that changed the document and wait for the frame that draws
     /// them, for `--report-latency`.
     undrawn: Vec<Instant>,
+    /// When the last frame that asked for the next one started, for
+    /// `--report-latency`.
+    asked_at: Option<Instant>,
+    wants_next_frame: bool,
 }
 
 impl DocumentEditor {
@@ -215,19 +223,12 @@ impl DocumentEditor {
             marked: None,
             typing_marks: None,
             drag: None,
-            layouts: Cache::default(),
-            surface: Surface::Column {
-                width: MAX_COLUMN,
-                top: TOP_MARGIN,
-            },
+            layouts: Cache::new(Surface::a4().text_width()),
+            surface: Surface::a4(),
             frame: None,
-            viewport: Bounds::default(),
-            scroll: ScrollAnchor {
-                block: start.block,
-                offset: -TOP_MARGIN,
-            },
+            view: ViewMap::default(),
+            scroll: ScrollAnchor::Start,
             reveal: false,
-            origin: Point::default(),
             measuring: Some(Measuring {
                 started: Instant::now(),
                 shaping: Duration::ZERO,
@@ -235,6 +236,8 @@ impl DocumentEditor {
             }),
             input_at: None,
             undrawn: vec![],
+            asked_at: None,
+            wants_next_frame: false,
         }
     }
 
@@ -262,6 +265,15 @@ impl DocumentEditor {
         });
     }
 
+    fn time_frame(&mut self, started: Instant, cx: &mut App) {
+        if let Some(asked) = self.asked_at.take() {
+            Report::record(cx, |report| report.gaps.push(started - asked));
+        }
+        if self.wants_next_frame {
+            self.asked_at = Some(started);
+        }
+    }
+
     pub fn space(&self) -> SpaceId {
         self.space
     }
@@ -273,68 +285,47 @@ impl DocumentEditor {
             .expect("the editor's document stays loaded")
     }
 
-    fn key(&self, block: BlockId, rev: focus_model::Rev, cx: &App) -> Key {
-        Key {
-            rev,
-            width: self.column_width(),
-            theme: *cx.global::<Theme>(),
-            marked: self
-                .marked
-                .filter(|(start, _)| start.block == block)
-                .map(|(start, end)| start.offset..end.offset),
+    fn metrics(&self, block: &Block, rev: Rev) -> Metrics {
+        let style = BlockStyle::of(block.kind());
+        if let Some(layout) = self.layouts.fresh(block.id(), rev) {
+            return Metrics::Measured(layout);
+        }
+        match self.layouts.stale_rows(block.id()) {
+            Some(rows) => Metrics::Stale { style, rows },
+            None => Metrics::Estimated {
+                style,
+                rows: self.layouts.estimate(block),
+            },
         }
     }
 
-    fn column_width(&self) -> Pixels {
-        match self.surface {
-            Surface::Column { width, .. } => width,
-        }
-    }
-
-    /// Lays the document out for a viewport. Blocks on screen, and the
-    /// caret's block when it must be revealed, are shaped now. Others keep
-    /// a fresh layout or an estimate, and up to `MEASURE_BUDGET` of them are
-    /// shaped per pass until none is left.
+    /// Lays the document out on sheets for a viewport, under the settle
+    /// rule: the view never shows a break that an unmeasured block can
+    /// still move. The caret's block and every stale block in view are
+    /// shaped first, whatever it costs. Then `Paint` measures toward the
+    /// view the person asked for within `CHASE_BUDGET` when the frontier
+    /// holds it back, or ahead in document order within `MEASURE_BUDGET`.
     fn prepare(
         &mut self,
         viewport: Bounds<Pixels>,
+        mode: PrepareMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Rc<Frame> {
-        self.viewport = viewport;
-        let column = (viewport.size.width - SIDE_MARGIN * 2.).clamp(MIN_COLUMN, MAX_COLUMN);
-        self.surface = Surface::Column {
-            width: column,
-            top: TOP_MARGIN,
-        };
+        let fit = self.surface.view(viewport);
         let library = self.library.clone();
         let document = library
             .read(cx)
             .document(self.space)
             .expect("the editor's document stays loaded");
-        let blocks: Vec<_> = document.iter().collect();
-        let keys: Vec<Key> = blocks
-            .iter()
-            .map(|(block, rev)| self.key(block.id(), *rev, cx))
-            .collect();
+        let blocks: Vec<(&Block, Rev)> = document.iter().collect();
         let mut metrics: Vec<Metrics> = blocks
             .iter()
-            .zip(&keys)
-            .map(
-                |((block, _), key)| match self.layouts.fresh(block.id(), key) {
-                    Some(layout) => Metrics::Measured(layout),
-                    None => Metrics::Estimated {
-                        style: BlockStyle::of(block.kind()),
-                        height: self
-                            .layouts
-                            .stale_height(block.id())
-                            .unwrap_or_else(|| layout::estimate(block, column)),
-                    },
-                },
-            )
+            .map(|(block, rev)| self.metrics(block, *rev))
             .collect();
         let markers = document.markers();
-        let place = |metrics: &[Metrics], surface: &Surface| {
+        let surface = &self.surface;
+        let place = |metrics: &[Metrics]| {
             surface.place(
                 blocks
                     .iter()
@@ -349,92 +340,137 @@ impl DocumentEditor {
             )
         };
         let caret = document.index_of(self.selection.head.block);
-        let drag_scroll = self.drag_scroll(viewport);
-        let anchor = match document.index_of(self.scroll.block) {
-            Some(ix) => (ix, self.scroll.offset + drag_scroll),
-            None => (caret.unwrap_or(0), px(0.)),
+        let drag_scroll = match mode {
+            PrepareMode::Paint => self.drag_scroll(viewport),
+            PrepareMode::Query => px(0.),
         };
-        let started = Instant::now();
-        let mut shaped = 0;
-        let mut frame = place(&metrics, &self.surface);
-        loop {
-            let top = frame.text_top(anchor.0).unwrap_or_default() + anchor.1;
-            let mut needed: Vec<usize> = frame
-                .visible(top, top + viewport.size.height)
-                .map(|piece| piece.block)
-                .filter(|ix| frame.blocks[*ix].layout().is_none())
-                .collect();
-            if let Some(ix) = caret
-                && frame.blocks[ix].layout().is_none()
+        let (scroll, fallback) = (
+            self.scroll,
+            ScrollAnchor::Row {
+                block: self.selection.head.block,
+                row: 0,
+                dy: px(0.),
+            },
+        );
+        let head = caret.map(|block| {
+            let at = Spot {
+                block,
+                offset: self.selection.head.offset,
+            };
+            (at, self.affinity)
+        });
+        let reveal = self.reveal;
+        let drag = fit.page_length(drag_scroll);
+        let view_of = |frame: &Frame| {
+            let mut desired = frame
+                .resolve(scroll)
+                .or_else(|| frame.resolve(fallback))
+                .unwrap_or_default()
+                + drag;
+            if reveal
+                && let Some(caret) = head.and_then(|(at, affinity)| frame.caret_rect(at, affinity))
             {
-                needed.push(ix);
+                desired = fit.at(desired).reveal(caret);
             }
-            if needed.is_empty() {
-                break;
-            }
-            for ix in needed {
-                metrics[ix] =
-                    Metrics::Measured(self.layouts.shape(blocks[ix].0, keys[ix].clone(), window));
-                shaped += 1;
-            }
-            frame = place(&metrics, &self.surface);
-        }
-        let _ = FIRST_FRAME_SHAPING.set((shaped, started.elapsed()));
+            let desired = desired.clamp(px(0.), (frame.height() - fit.height()).max(px(0.)));
+            (desired, frame.settle(desired, fit.height()))
+        };
 
-        let budget = Instant::now() + MEASURE_BUDGET;
-        let mut pending = false;
-        let mut background = 0;
-        for ix in 0..metrics.len() {
-            if matches!(metrics[ix], Metrics::Measured(_)) {
+        let started = Instant::now();
+        let layouts = &mut self.layouts;
+        let mut shape = |ix: usize, metrics: &mut [Metrics], window: &mut Window| {
+            let (block, rev) = blocks[ix];
+            metrics[ix] = Metrics::Measured(layouts.shape(block, rev, window));
+        };
+        let mut shaped = 0;
+        if let Some(ix) = caret
+            && !matches!(metrics[ix], Metrics::Measured(_))
+        {
+            shape(ix, &mut metrics, window);
+            shaped += 1;
+        }
+        let mut frame = place(&metrics);
+        let mut measured_ahead = mode == PrepareMode::Query;
+        loop {
+            let (desired, top) = view_of(&frame);
+            let stale = frame.stale_in(top, top + fit.height());
+            if !stale.is_empty() {
+                for ix in stale {
+                    shape(ix, &mut metrics, window);
+                    shaped += 1;
+                }
+                frame = place(&metrics);
                 continue;
             }
-            if Instant::now() >= budget {
-                pending = true;
+            if measured_ahead {
                 break;
             }
-            metrics[ix] =
-                Metrics::Measured(self.layouts.shape(blocks[ix].0, keys[ix].clone(), window));
-            background += 1;
-        }
-        if background > 0 {
-            frame = place(&metrics, &self.surface);
-        }
-        shaped += background;
-        self.track_measuring(shaped, started.elapsed(), pending, metrics.len(), cx);
-
-        let mut top = frame.text_top(anchor.0).unwrap_or_default() + anchor.1;
-        if self.reveal
-            && let Some(rect) = self.caret_rect(&frame)
-        {
-            let height = viewport.size.height;
-            if rect.top() - REVEAL_MARGIN < top {
-                top = rect.top() - REVEAL_MARGIN;
-            } else if rect.bottom() + REVEAL_MARGIN > top + height {
-                top = rect.bottom() + REVEAL_MARGIN - height;
+            measured_ahead = true;
+            let bottom = desired + fit.height();
+            let chase = frame.settled() < bottom;
+            let (deadline, order) = if chase {
+                let mut order = frame.unmeasured_in(desired, bottom);
+                order.extend(
+                    frame
+                        .frontier()
+                        .into_iter()
+                        .flat_map(|ix| ix..metrics.len()),
+                );
+                (Instant::now() + CHASE_BUDGET, order)
+            } else {
+                (
+                    Instant::now() + MEASURE_BUDGET,
+                    (0..metrics.len()).collect(),
+                )
+            };
+            let before = shaped;
+            for ix in order {
+                if matches!(metrics[ix], Metrics::Measured(_)) {
+                    continue;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                shape(ix, &mut metrics, window);
+                shaped += 1;
+                if chase {
+                    frame = place(&metrics);
+                    if frame.settled() >= bottom {
+                        break;
+                    }
+                }
             }
+            if shaped == before {
+                break;
+            }
+            frame = place(&metrics);
         }
-        self.reveal = false;
-        let top = top.clamp(px(0.), (frame.height - viewport.size.height).max(px(0.)));
-        let (ix, offset) = frame.anchor_at(top);
-        self.scroll = ScrollAnchor {
-            block: frame.blocks[ix].id,
-            offset,
-        };
-        let left = ((viewport.size.width - frame.width) / 2.).max(px(0.));
-        self.origin = point(viewport.left() + left, viewport.top() - top);
+        let pending = metrics
+            .iter()
+            .any(|metrics| !matches!(metrics, Metrics::Measured(_)));
 
-        if self.layouts.len() > frame.blocks.len() {
-            let live: HashSet<BlockId> = frame.blocks.iter().map(|placed| placed.id).collect();
+        let (desired, top) = view_of(&frame);
+        self.scroll = frame.capture(desired);
+        self.view = fit.at(top);
+        if self.layouts.len() > frame.len() {
+            let live: HashSet<BlockId> = (0..frame.len()).map(|ix| frame.id(ix)).collect();
             self.layouts.retain(|id| live.contains(&id));
         }
         let frame = Rc::new(frame);
         self.frame = Some(frame.clone());
-        if drag_scroll != px(0.) {
-            self.extend_drag(cx);
-        }
-        if pending || drag_scroll != px(0.) {
-            let editor = cx.entity();
-            window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
+        if mode == PrepareMode::Paint {
+            let _ = FIRST_FRAME_SHAPING.set((shaped, started.elapsed()));
+            self.track_measuring(shaped, started.elapsed(), pending, &frame, cx);
+            self.observe_pages(&frame, cx);
+            self.reveal = reveal && top < desired;
+            if drag_scroll != px(0.) {
+                self.extend_drag(cx);
+            }
+            self.wants_next_frame = pending || self.reveal || drag_scroll != px(0.);
+            if self.wants_next_frame {
+                let editor = cx.entity();
+                window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
+            }
         }
         frame
     }
@@ -444,7 +480,7 @@ impl DocumentEditor {
         shaped: usize,
         took: Duration,
         pending: bool,
-        blocks: usize,
+        frame: &Frame,
         cx: &mut Context<Self>,
     ) {
         let Some(measuring) = &mut self.measuring else {
@@ -458,7 +494,8 @@ impl DocumentEditor {
             return;
         }
         let measured = Measured {
-            blocks,
+            blocks: frame.len(),
+            pages: frame.pages(),
             shaping: measuring.shaping,
             passes: measuring.passes,
             wall: measuring.started.elapsed(),
@@ -469,10 +506,44 @@ impl DocumentEditor {
         });
     }
 
+    fn observe_pages(&self, frame: &Frame, cx: &mut Context<Self>) {
+        if !cx.has_global::<PageReport>() {
+            return;
+        }
+        let Some(starts) = frame.page_starts() else {
+            return;
+        };
+        let spot = |point: Caret| {
+            Some(Spot {
+                block: frame.index_of(point.block)?,
+                offset: point.offset,
+            })
+        };
+        let (Some(anchor), Some(head)) = (spot(self.selection.anchor), spot(self.selection.head))
+        else {
+            return;
+        };
+        let Some(caret_page) = frame.page_of(head, self.affinity) else {
+            return;
+        };
+        let snapshot = PageSnapshot {
+            starts: starts
+                .iter()
+                .map(|start| (start.block, frame.id(start.block), start.offset))
+                .collect(),
+            zoom: self.view.zoom(),
+            caret_page,
+            view_page: frame.page_number(&self.view).page,
+            anchor: (anchor.block, anchor.offset),
+            head: (head.block, head.offset),
+        };
+        PageReport::observe(cx, snapshot, self.layouts.shapes());
+    }
+
     /// A frame that matches the document now. Key handlers call it, since
     /// an edit since the last paint may have changed the blocks.
     fn fresh_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Rc<Frame> {
-        self.prepare(self.viewport, window, cx)
+        self.prepare(self.view.viewport(), PrepareMode::Query, window, cx)
     }
 
     /// A block's layout from `frame`, shaped now when it was only estimated.
@@ -483,7 +554,7 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &App,
     ) -> Rc<BlockLayout> {
-        if let Some(layout) = frame.blocks[ix].layout() {
+        if let Some(layout) = frame.layout(ix) {
             return layout.clone();
         }
         let (block, rev) = self
@@ -491,39 +562,37 @@ impl DocumentEditor {
             .iter()
             .nth(ix)
             .expect("a fresh frame has the document's blocks");
-        let key = self.key(block.id(), rev, cx);
-        self.layouts.shape(block, key, window)
+        self.layouts.shape(block, rev, window)
     }
 
-    fn caret_rect(&self, frame: &Frame) -> Option<Bounds<Pixels>> {
-        let head = Spot {
-            block: frame.index_of(self.selection.head.block)?,
-            offset: self.selection.head.offset,
-        };
-        frame.caret_rect(head, self.affinity)
-    }
-
-    /// The caret, or the selection's rectangles, in frame coordinates.
-    fn selection_geometry(
-        &self,
-        frame: &Frame,
-        cx: &App,
-    ) -> (Option<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
-        if self.selection.is_caret() {
-            return (self.caret_rect(frame), vec![]);
-        }
+    /// What the frame paints over the text: the caret when focused, the
+    /// selection, and the IME composition.
+    fn overlay(&self, frame: &Frame, focused: bool, cx: &App) -> Overlay {
         let spot = |point: Caret| {
             Some(Spot {
                 block: frame.index_of(point.block)?,
                 offset: point.offset,
             })
         };
-        let rects = self
-            .document(cx)
-            .range(self.selection.anchor, self.selection.head)
-            .and_then(|range| Some(frame.selection_rects(spot(range.start())?, spot(range.end())?)))
-            .unwrap_or_default();
-        (None, rects)
+        let caret = (focused && self.selection.is_caret())
+            .then(|| spot(self.selection.head))
+            .flatten()
+            .map(|at| (at, self.affinity));
+        let selection = if self.selection.is_caret() {
+            None
+        } else {
+            self.document(cx)
+                .range(self.selection.anchor, self.selection.head)
+                .and_then(|range| Some((spot(range.start())?, spot(range.end())?)))
+        };
+        let composition = self.marked.and_then(|(start, end)| {
+            Some((frame.index_of(start.block)?, start.offset..end.offset))
+        });
+        Overlay {
+            caret,
+            selection,
+            composition,
+        }
     }
 
     /// Moves the head, and the anchor too unless `select`. Every caret move
@@ -753,20 +822,76 @@ impl DocumentEditor {
             block,
             offset: self.selection.head.offset,
         };
-        let current = self.layout_of(&frame, block, window, cx);
-        let goal = self.goal_x.unwrap_or_else(|| {
-            let row = current.row_of(at.offset, self.affinity);
-            current.x_for(row, at.offset) + current.style.inset
-        });
+        let goal = self.goal(&frame, at, window, cx);
         let affinity = self.affinity;
         let mut layout = |ix: usize| self.layout_of(&frame, ix, window, cx);
-        let (spot, affinity) =
-            motion::vertical(at, affinity, goal, dir, frame.blocks.len(), &mut layout);
+        let (spot, affinity) = motion::vertical(at, affinity, goal, dir, frame.len(), &mut layout);
         let head = Caret {
-            block: frame.blocks[spot.block].id,
+            block: frame.id(spot.block),
             offset: spot.offset,
         };
         self.move_head(head, select, affinity, cx);
+        self.goal_x = Some(goal);
+    }
+
+    /// The x Up, Down, PageUp, and PageDown aim for, from the block's left
+    /// edge, so a list's inset doesn't move the caret on screen.
+    fn goal(&mut self, frame: &Frame, at: Spot, window: &mut Window, cx: &App) -> Pixels {
+        if let Some(goal) = self.goal_x {
+            return goal;
+        }
+        let layout = self.layout_of(frame, at.block, window, cx);
+        let row = layout.row_of(at.offset, self.affinity);
+        layout.x_for(row, at.offset) + layout.style.inset
+    }
+
+    /// PageUp and PageDown move the caret about one viewport and the view
+    /// by as much, so the caret keeps its place on screen. A target row that
+    /// isn't measured is shaped first, so the caret lands where it will
+    /// stay.
+    fn page(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut frame = self.fresh_frame(window, cx);
+        let Some(block) = frame.index_of(self.selection.head.block) else {
+            return;
+        };
+        let at = Spot {
+            block,
+            offset: self.selection.head.offset,
+        };
+        let goal = self.goal(&frame, at, window, cx);
+        let distance = match dir {
+            Dir::Back => -self.view.height(),
+            Dir::Forward => self.view.height(),
+        };
+        let affinity = self.affinity;
+        let (head, landed) = loop {
+            match frame.landing(at, affinity, goal, distance) {
+                Landing::At(spot, affinity) => {
+                    let head = Caret {
+                        block: frame.id(spot.block),
+                        offset: spot.offset,
+                    };
+                    break (head, affinity);
+                }
+                Landing::Start => break (self.document(cx).start(), Affinity::Downstream),
+                Landing::End => break (self.document(cx).end(), Affinity::Downstream),
+                Landing::Measure(ix) => {
+                    self.layout_of(&frame, ix, window, cx);
+                    frame = self.fresh_frame(window, cx);
+                }
+            }
+        };
+        let after = frame.index_of(head.block).and_then(|block| {
+            let spot = Spot {
+                block,
+                offset: head.offset,
+            };
+            frame.caret_rect(spot, landed)
+        });
+        if let (Some(before), Some(after)) = (frame.caret_rect(at, affinity), after) {
+            self.scroll = frame.capture(self.view.follow(before, after));
+        }
+        self.move_head(head, select, landed, cx);
         self.goal_x = Some(goal);
     }
 
@@ -785,6 +910,8 @@ impl DocumentEditor {
         self.move_head(head, select, affinity, cx);
     }
 
+    /// `Ctrl+Home` also scrolls to the frame's top, so the document's start
+    /// looks the same as when it opens.
     fn document_edge(&mut self, dir: Dir, select: bool, cx: &mut Context<Self>) {
         let doc = self.document(cx);
         let head = match dir {
@@ -792,6 +919,9 @@ impl DocumentEditor {
             Dir::Forward => doc.end(),
         };
         self.move_head(head, select, Affinity::Downstream, cx);
+        if dir == Dir::Back {
+            self.scroll = ScrollAnchor::Start;
+        }
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -806,17 +936,18 @@ impl DocumentEditor {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        if let Some(ix) = frame.checkbox_at(event.position - self.origin) {
+        let at = self.view.to_page(event.position);
+        if let Some(ix) = frame.checkbox_at(at) {
             if event.click_count <= 1 {
-                self.toggle_done(frame.blocks[ix].id, window, cx);
+                self.toggle_done(frame.id(ix), window, cx);
             }
             return;
         }
-        let Some((spot, affinity)) = frame.hit(event.position - self.origin) else {
+        let Some((spot, affinity)) = frame.hit(at) else {
             return;
         };
         let at = Caret {
-            block: frame.blocks[spot.block].id,
+            block: frame.id(spot.block),
             offset: spot.offset,
         };
         let unit = match event.click_count {
@@ -870,6 +1001,12 @@ impl DocumentEditor {
         self.extend_drag(cx);
     }
 
+    /// Ends a drag whose mouse-up this editor won't see, because it left
+    /// the screen while the button was down.
+    pub fn end_drag(&mut self) {
+        self.drag = None;
+    }
+
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
             cx.notify();
@@ -882,11 +1019,11 @@ impl DocumentEditor {
         let (Some(drag), Some(frame)) = (&self.drag, &self.frame) else {
             return;
         };
-        let Some((spot, affinity)) = frame.hit(drag.position - self.origin) else {
+        let Some((spot, affinity)) = frame.hit(self.view.to_page(drag.position)) else {
             return;
         };
         let at = Caret {
-            block: frame.blocks[spot.block].id,
+            block: frame.id(spot.block),
             offset: spot.offset,
         };
         let (first, unit) = (drag.first, drag.unit);
@@ -921,7 +1058,12 @@ impl DocumentEditor {
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        self.scroll.offset -= event.delta.pixel_delta(WHEEL_LINE).y;
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        let top = frame.resolve(self.scroll).unwrap_or_default();
+        let delta = self.view.page_length(event.delta.pixel_delta(WHEEL_LINE).y);
+        self.scroll = frame.capture(top - delta);
         cx.notify();
     }
 }
@@ -967,6 +1109,12 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &SelectUp, w, cx| e.vertical(Dir::Back, true, w, cx)))
             .on_action(
                 cx.listener(|e, _: &SelectDown, w, cx| e.vertical(Dir::Forward, true, w, cx)),
+            )
+            .on_action(cx.listener(|e, _: &PageUp, w, cx| e.page(Dir::Back, false, w, cx)))
+            .on_action(cx.listener(|e, _: &PageDown, w, cx| e.page(Dir::Forward, false, w, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageUp, w, cx| e.page(Dir::Back, true, w, cx)))
+            .on_action(
+                cx.listener(|e, _: &SelectPageDown, w, cx| e.page(Dir::Forward, true, w, cx)),
             )
             .on_action(cx.listener(|e, _: &Home, w, cx| e.row_edge(Dir::Back, false, w, cx)))
             .on_action(cx.listener(|e, _: &End, w, cx| e.row_edge(Dir::Forward, false, w, cx)))
