@@ -1,0 +1,478 @@
+//! Caret motion. Horizontal moves read only the document. Vertical moves
+//! read rows in flow order, so they cross M2b page breaks unchanged.
+
+use std::rc::Rc;
+
+use focus_model::{Document, Point, TextRange};
+use gpui::Pixels;
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::layout::{Affinity, BlockLayout};
+use super::surface::Spot;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unit {
+    Grapheme,
+    Word,
+}
+
+/// One step left or right. At a block edge the step crosses into the
+/// neighbouring block, and at the document's edge it stays.
+pub fn horizontal(doc: &Document, at: Point, dir: Dir, unit: Unit) -> Point {
+    let Some(ix) = doc.index_of(at.block) else {
+        return at;
+    };
+    let text = doc.get(ix).map_or("", |block| block.text());
+    let offset = at.offset as usize;
+    let within = match (dir, unit) {
+        (Dir::Back, Unit::Grapheme) => text[..offset]
+            .grapheme_indices(true)
+            .next_back()
+            .map(|(start, _)| start),
+        (Dir::Forward, Unit::Grapheme) => text[offset..]
+            .graphemes(true)
+            .next()
+            .map(|g| offset + g.len()),
+        (Dir::Back, Unit::Word) => word_start_before(text, offset),
+        (Dir::Forward, Unit::Word) => word_end_after(text, offset),
+    };
+    if let Some(offset) = within {
+        return Point {
+            block: at.block,
+            offset: offset as u32,
+        };
+    }
+    let neighbour = match dir {
+        Dir::Back => ix.checked_sub(1).and_then(|prev| doc.get(prev)),
+        Dir::Forward => doc.get(ix + 1),
+    };
+    match (dir, neighbour) {
+        (Dir::Back, Some(block)) => Point {
+            block: block.id(),
+            offset: block.text().len() as u32,
+        },
+        (Dir::Forward, Some(block)) => Point {
+            block: block.id(),
+            offset: 0,
+        },
+        (_, None) => at,
+    }
+}
+
+/// The start of the word before `offset`, skipping spaces, or `None` at
+/// the block start.
+fn word_start_before(text: &str, offset: usize) -> Option<usize> {
+    if offset == 0 {
+        return None;
+    }
+    Some(
+        text[..offset]
+            .split_word_bound_indices()
+            .rfind(|(_, word)| !word.trim().is_empty())
+            .map_or(0, |(start, _)| start),
+    )
+}
+
+/// The end of the word after `offset`, skipping spaces, or `None` at the
+/// block end.
+fn word_end_after(text: &str, offset: usize) -> Option<usize> {
+    if offset == text.len() {
+        return None;
+    }
+    Some(
+        text[offset..]
+            .split_word_bound_indices()
+            .find(|(_, word)| !word.trim().is_empty())
+            .map_or(text.len(), |(start, word)| offset + start + word.len()),
+    )
+}
+
+/// The range Backspace or Delete removes from a caret. `None` for
+/// Backspace at a block start, which has its own edit, and for Delete at
+/// the document's end.
+pub fn delete_range(doc: &Document, at: Point, dir: Dir, unit: Unit) -> Option<TextRange> {
+    if dir == Dir::Back && at.offset == 0 {
+        return None;
+    }
+    let to = horizontal(doc, at, dir, unit);
+    (to != at).then(|| doc.range(at, to)).flatten()
+}
+
+/// The word around `offset`, for a double-click. Spaces between words
+/// count as one word.
+pub fn word_at(text: &str, offset: u32) -> (u32, u32) {
+    let offset = offset as usize;
+    text.split_word_bound_indices()
+        .map(|(start, word)| (start, start + word.len()))
+        .find(|(start, end)| *start <= offset && offset < *end)
+        .or_else(|| {
+            text.split_word_bound_indices()
+                .next_back()
+                .map(|(start, word)| (start, start + word.len()))
+                .filter(|(_, end)| *end == offset)
+        })
+        .map_or((offset as u32, offset as u32), |(start, end)| {
+            (start as u32, end as u32)
+        })
+}
+
+/// One visual row up or down, aiming for `goal_x` on the target row.
+/// `layout` gives a block's layout by index and may shape it on demand, so
+/// a move into a block that was only estimated still lands on a real row.
+pub fn vertical(
+    at: Spot,
+    affinity: Affinity,
+    goal_x: Pixels,
+    dir: Dir,
+    blocks: usize,
+    layout: &mut dyn FnMut(usize) -> Rc<BlockLayout>,
+) -> (Spot, Affinity) {
+    let current = layout(at.block);
+    let row = current.row_of(at.offset, affinity);
+    let target = match dir {
+        Dir::Back if row > 0 => Some((at.block, current.clone(), row - 1)),
+        Dir::Forward if row + 1 < current.rows().len() => {
+            Some((at.block, current.clone(), row + 1))
+        }
+        Dir::Back if at.block > 0 => {
+            let above = layout(at.block - 1);
+            let last = above.rows().len() - 1;
+            Some((at.block - 1, above, last))
+        }
+        Dir::Forward if at.block + 1 < blocks => Some((at.block + 1, layout(at.block + 1), 0)),
+        _ => None,
+    };
+    match target {
+        Some((block, layout, row)) => {
+            let (offset, affinity) = layout.offset_at(row, goal_x - layout.style.inset);
+            (Spot { block, offset }, affinity)
+        }
+        None => {
+            let edge = match dir {
+                Dir::Back => 0,
+                Dir::Forward => current.rows().last().map_or(0, |row| row.bytes.end),
+            };
+            (
+                Spot {
+                    block: at.block,
+                    offset: edge,
+                },
+                Affinity::Downstream,
+            )
+        }
+    }
+}
+
+/// The start or end of the caret's visual row. End stays on the row it
+/// ends, even when that row wraps.
+pub fn row_edge(
+    layout: &BlockLayout,
+    offset: u32,
+    affinity: Affinity,
+    dir: Dir,
+) -> (u32, Affinity) {
+    let ix = layout.row_of(offset, affinity);
+    let row = &layout.rows()[ix];
+    match dir {
+        Dir::Back => (row.bytes.start, Affinity::Downstream),
+        Dir::Forward => {
+            let wraps = layout
+                .rows()
+                .get(ix + 1)
+                .is_some_and(|next| next.line == row.line);
+            let affinity = if wraps {
+                Affinity::Upstream
+            } else {
+                Affinity::Downstream
+            };
+            (row.bytes.end, affinity)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::layout::{BlockStyle, Row};
+    use focus_model::{
+        BlockKind, Edit, InsertBy, Layout, Library, MarkSet, Page, Selection, Snapshot, Timestamp,
+        UiState,
+    };
+    use gpui::px;
+
+    /// A document with the given block texts, built through `Library` the
+    /// way typing and Enter would build it.
+    fn document(texts: &[&str]) -> Document {
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+            },
+            Vec::<Vec<focus_model::Change>>::new(),
+        );
+        let space = library.create_space(Layout::Pages, Timestamp::from_millis(1));
+        for (n, text) in texts.iter().enumerate() {
+            let doc = library.document(space).unwrap();
+            let end = doc.end();
+            let range = doc.range(end, end).unwrap();
+            let edit = if n == 0 {
+                Edit::Insert {
+                    range,
+                    text: (*text).into(),
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Paste,
+                }
+            } else {
+                Edit::Insert {
+                    range,
+                    text: format!("\n{text}"),
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Paste,
+                }
+            };
+            library.edit(
+                space,
+                Selection::caret(end),
+                edit,
+                Timestamp::from_millis(2),
+            );
+        }
+        library.document(space).unwrap().clone()
+    }
+
+    fn at(doc: &Document, block: usize, offset: u32) -> Point {
+        Point {
+            block: doc.get(block).unwrap().id(),
+            offset,
+        }
+    }
+
+    fn where_is(doc: &Document, point: Point) -> (usize, u32) {
+        (doc.index_of(point.block).unwrap(), point.offset)
+    }
+
+    #[test]
+    fn graphemes_step_over_clusters_and_cross_blocks() {
+        let doc = document(&["añ😀b", "x"]);
+        let step = |block, offset, dir| {
+            where_is(
+                &doc,
+                horizontal(&doc, at(&doc, block, offset), dir, Unit::Grapheme),
+            )
+        };
+        assert_eq!(step(0, 1, Dir::Forward), (0, 3), "ñ is two bytes");
+        assert_eq!(step(0, 3, Dir::Forward), (0, 7), "the emoji is four bytes");
+        assert_eq!(step(0, 7, Dir::Back), (0, 3));
+        assert_eq!(step(0, 8, Dir::Forward), (1, 0), "into the next block");
+        assert_eq!(step(1, 0, Dir::Back), (0, 8), "into the previous block");
+        assert_eq!(step(1, 1, Dir::Forward), (1, 1), "the document end");
+        assert_eq!(step(0, 0, Dir::Back), (0, 0), "the document start");
+    }
+
+    #[test]
+    fn words_skip_spaces_and_stop_at_block_edges() {
+        let doc = document(&["hello big world", "next"]);
+        let step = |block, offset, dir| {
+            where_is(
+                &doc,
+                horizontal(&doc, at(&doc, block, offset), dir, Unit::Word),
+            )
+        };
+        assert_eq!(step(0, 0, Dir::Forward), (0, 5));
+        assert_eq!(
+            step(0, 5, Dir::Forward),
+            (0, 9),
+            "over the space to the end of big"
+        );
+        assert_eq!(step(0, 11, Dir::Back), (0, 10), "to the start of world");
+        assert_eq!(step(0, 10, Dir::Back), (0, 6));
+        assert_eq!(step(0, 15, Dir::Forward), (1, 0));
+        assert_eq!(step(1, 0, Dir::Back), (0, 15));
+    }
+
+    #[test]
+    fn delete_ranges_follow_the_motion() {
+        let doc = document(&["ab", "cd"]);
+        let range = |block, offset, dir, unit| {
+            delete_range(&doc, at(&doc, block, offset), dir, unit)
+                .map(|r| (where_is(&doc, r.start()), where_is(&doc, r.end())))
+        };
+        assert_eq!(
+            range(0, 2, Dir::Back, Unit::Grapheme),
+            Some(((0, 1), (0, 2)))
+        );
+        assert_eq!(
+            range(1, 0, Dir::Back, Unit::Grapheme),
+            None,
+            "a block start has its own edit"
+        );
+        assert_eq!(
+            range(0, 2, Dir::Forward, Unit::Grapheme),
+            Some(((0, 2), (1, 0))),
+            "Delete at a block end joins the next block"
+        );
+        assert_eq!(
+            range(1, 2, Dir::Forward, Unit::Grapheme),
+            None,
+            "the document end"
+        );
+        assert_eq!(range(1, 2, Dir::Back, Unit::Word), Some(((1, 0), (1, 2))));
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word_or_the_spaces() {
+        assert_eq!(word_at("hello  world", 2), (0, 5));
+        assert_eq!(word_at("hello  world", 6), (5, 7), "the spaces between");
+        assert_eq!(word_at("hello  world", 12), (7, 12), "at the end");
+        assert_eq!(word_at("", 0), (0, 0));
+    }
+
+    fn rows(lines: &[(usize, u32, u32)]) -> Rc<BlockLayout> {
+        Rc::new(BlockLayout::from_rows(
+            lines
+                .iter()
+                .map(|&(line, start, end)| Row {
+                    line,
+                    bytes: start..end,
+                    stops: (start..=end)
+                        .map(|b| (b, px(10. * (b - start) as f32)))
+                        .collect(),
+                })
+                .collect(),
+            BlockStyle::of(BlockKind::Paragraph),
+        ))
+    }
+
+    #[test]
+    fn up_and_down_keep_the_goal_on_screen_across_a_list_inset() {
+        let paragraph = rows(&[(0, 0, 9)]);
+        let bullet = Rc::new(BlockLayout::from_rows(
+            paragraph.rows().to_vec(),
+            BlockStyle::of(BlockKind::Bulleted),
+        ));
+        let inset = bullet.style.inset;
+        let blocks = [paragraph, bullet];
+        let mut layout = |ix: usize| blocks[ix].clone();
+        let (spot, _) = vertical(
+            Spot {
+                block: 0,
+                offset: 5,
+            },
+            Affinity::Downstream,
+            px(50.),
+            Dir::Forward,
+            2,
+            &mut layout,
+        );
+        let expected = ((px(50.) - inset) / px(10.)).round() as u32;
+        assert_eq!(
+            spot,
+            Spot {
+                block: 1,
+                offset: expected
+            },
+            "the caret keeps its x on screen, so it lands left of the bullet text's x 50"
+        );
+    }
+
+    #[test]
+    fn up_and_down_move_by_row_and_keep_the_goal() {
+        let blocks = [rows(&[(0, 0, 4), (0, 4, 6)]), rows(&[(0, 0, 9)])];
+        let mut shaped = vec![];
+        let mut layout = |ix: usize| {
+            shaped.push(ix);
+            blocks[ix].clone()
+        };
+        let spot = |block, offset| Spot { block, offset };
+        assert_eq!(
+            vertical(
+                spot(0, 3),
+                Affinity::Downstream,
+                px(30.),
+                Dir::Forward,
+                2,
+                &mut layout
+            ),
+            (spot(0, 6), Affinity::Downstream),
+            "the second row is shorter, so the caret lands at its end"
+        );
+        assert_eq!(
+            vertical(
+                spot(0, 6),
+                Affinity::Downstream,
+                px(30.),
+                Dir::Forward,
+                2,
+                &mut layout
+            ),
+            (spot(1, 3), Affinity::Downstream),
+            "the goal x comes back on the next block"
+        );
+        assert_eq!(
+            vertical(
+                spot(1, 3),
+                Affinity::Downstream,
+                px(30.),
+                Dir::Back,
+                2,
+                &mut layout
+            ),
+            (spot(0, 6), Affinity::Downstream),
+            "into the previous block's last row"
+        );
+        assert_eq!(
+            vertical(
+                spot(0, 4),
+                Affinity::Upstream,
+                px(40.),
+                Dir::Back,
+                2,
+                &mut layout
+            ),
+            (spot(0, 0), Affinity::Downstream),
+            "the first row of the document goes to its start"
+        );
+        assert_eq!(
+            vertical(
+                spot(1, 3),
+                Affinity::Downstream,
+                px(30.),
+                Dir::Forward,
+                2,
+                &mut layout
+            ),
+            (spot(1, 9), Affinity::Downstream),
+            "the last row goes to its end"
+        );
+        assert_eq!(
+            shaped,
+            vec![0, 0, 1, 1, 0, 0, 1],
+            "each move asks for the blocks it reads"
+        );
+    }
+
+    #[test]
+    fn home_and_end_use_the_visual_row() {
+        let layout = rows(&[(0, 0, 4), (0, 4, 6), (1, 7, 9)]);
+        assert_eq!(
+            row_edge(&layout, 5, Affinity::Downstream, Dir::Back),
+            (4, Affinity::Downstream)
+        );
+        assert_eq!(
+            row_edge(&layout, 1, Affinity::Downstream, Dir::Forward),
+            (4, Affinity::Upstream)
+        );
+        assert_eq!(
+            row_edge(&layout, 5, Affinity::Downstream, Dir::Forward),
+            (6, Affinity::Downstream),
+            "a hard line end"
+        );
+    }
+}

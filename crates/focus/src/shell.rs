@@ -91,8 +91,14 @@ fn report_first_frame(startup: Startup, cx: &mut App) {
     let _ = window.update(cx, |_, window, _| {
         window.on_next_frame(move |_, cx| {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            let shaped = match crate::editor::FIRST_FRAME_SHAPING.get() {
+                Some((blocks, took)) => {
+                    format!(" first-frame-shape-ms={:.2} shaped={blocks}", ms(*took))
+                }
+                None => String::new(),
+            };
             println!(
-                "app-ready-ms={:.1} storage-ready-ms={:.1} first-frame-ms={:.1}",
+                "app-ready-ms={:.1} storage-ready-ms={:.1} first-frame-ms={:.1}{shaped}",
                 ms(startup.app_ready),
                 ms(startup.storage_ready),
                 ms(startup.started.elapsed())
@@ -129,6 +135,7 @@ impl Shell {
             window.refresh();
         })
         .detach();
+        let spaces = cx.new(|cx| SpacesPage::new(library.clone(), writer.clone(), window, cx));
         cx.spawn(async move |shell, cx| {
             while let Some(event) = writer.next_event().await {
                 let save = match event {
@@ -146,7 +153,6 @@ impl Shell {
             }
         })
         .detach();
-        let spaces = cx.new(|cx| SpacesPage::new(library.clone(), cx));
         Shell {
             library,
             spaces,

@@ -8,6 +8,7 @@ pub fn default_data_dir() -> Option<PathBuf> {
 }
 
 pub const UI_FONT: &str = "Segoe UI";
+pub const MONO_FONT: &str = "Consolas";
 
 /// Windows 11's icon font, the source of the caption button glyphs.
 pub const CAPTION_FONT: &str = "Segoe Fluent Icons";

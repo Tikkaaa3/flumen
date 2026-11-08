@@ -141,7 +141,7 @@ impl Space {
     // The clock can move back. Clamping keeps every time at or after
     // `created_at`, which the database checks, so a clock change can't make
     // saves fail.
-    fn touch(&mut self, now: Timestamp) {
+    pub(crate) fn touch(&mut self, now: Timestamp) {
         self.updated_at = now.max(self.updated_at);
     }
 }

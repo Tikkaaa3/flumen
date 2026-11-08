@@ -8,27 +8,6 @@
 use crate::id::{BlockId, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
 use crate::time::Timestamp;
 
-/// A paragraph-level unit of text in a Space, with its inline marks.
-pub struct Block {
-    id: BlockId,
-    space: SpaceId,
-    text: String,
-    marks: Vec<MarkSpan>,
-}
-
-/// A mark over the byte range `start..end` of a block's text.
-pub struct MarkSpan {
-    start: u32,
-    end: u32,
-    mark: Mark,
-}
-
-pub enum Mark {
-    Bold,
-    Italic,
-    Code,
-}
-
 /// One pen stroke. Points are relative to its anchor.
 pub struct Stroke {
     id: StrokeId,

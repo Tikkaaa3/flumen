@@ -2,19 +2,27 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use focus_model::{Change, SpaceId};
+use focus_model::{BlockId, Change, Document, SpaceId};
 use rusqlite::{Connection, TransactionBehavior};
 
-use crate::rows::apply;
-use crate::{AUTOSAVE_WINDOW, StoreEvent};
+use crate::rows::{apply, load_document};
+use crate::{AUTOSAVE_WINDOW, LoadError, StoreEvent};
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 pub(crate) enum Msg {
-    Change(Change),
+    /// One verb's records. They enter `pending` together, so no commit holds
+    /// part of a batch.
+    Changes(Vec<Change>),
     /// Commit everything sent before this message, then reply.
     Flush(SyncSender<Result<(), String>>),
+    /// Read one Space's blocks. Served in channel order, so it sees every
+    /// batch sent before it.
+    Load {
+        space: SpaceId,
+        reply: async_channel::Sender<Result<Document, LoadError>>,
+    },
     #[cfg(test)]
     Test(Hook),
 }
@@ -22,7 +30,16 @@ pub(crate) enum Msg {
 #[cfg(test)]
 pub(crate) enum Hook {
     FailCommits(u32),
-    ObserveCommits(std::sync::mpsc::Sender<Instant>),
+    ObserveCommits(std::sync::mpsc::Sender<Committed>),
+}
+
+/// What a test commit observer sees of one commit.
+#[cfg(test)]
+pub(crate) struct Committed {
+    pub(crate) at: Instant,
+    /// From `BEGIN IMMEDIATE` to the end of `COMMIT`.
+    pub(crate) took: Duration,
+    pub(crate) blocks: Vec<BlockId>,
 }
 
 /// Pending changes coalesce by record. The last write wins.
@@ -30,12 +47,23 @@ pub(crate) enum Hook {
 enum Key {
     Ui,
     Space(SpaceId),
+    Block(BlockId),
 }
 
 fn key(change: &Change) -> Key {
     match change {
         Change::Ui(_) => Key::Ui,
         Change::Space(space) => Key::Space(space.id()),
+        Change::Block(block) => Key::Block(block.id()),
+        Change::BlockRemoved { id, .. } => Key::Block(*id),
+    }
+}
+
+fn names_space(change: &Change, space: SpaceId) -> bool {
+    match change {
+        Change::Block(block) => block.space() == space,
+        Change::BlockRemoved { space: of, .. } => *of == space,
+        Change::Space(_) | Change::Ui(_) => false,
     }
 }
 
@@ -56,7 +84,7 @@ struct Storage {
     #[cfg(test)]
     fail_commits: u32,
     #[cfg(test)]
-    commit_log: Option<std::sync::mpsc::Sender<Instant>>,
+    commit_log: Option<std::sync::mpsc::Sender<Committed>>,
 }
 
 /// The write loop. It owns the connection until every `Writer` is dropped,
@@ -116,13 +144,30 @@ pub(crate) fn run(
 impl Storage {
     fn receive(&mut self, msg: Msg, replies: &mut Vec<SyncSender<Result<(), String>>>) {
         match msg {
-            Msg::Change(change) => {
+            Msg::Changes(changes) => {
                 if self.pending.is_empty() {
                     self.deadline = Some(Instant::now() + AUTOSAVE_WINDOW);
                 }
-                self.pending.insert(key(&change), change);
+                for change in changes {
+                    self.pending.insert(key(&change), change);
+                }
             }
             Msg::Flush(reply) => replies.push(reply),
+            Msg::Load { space, reply } => {
+                if self.deadline.is_some_and(|at| at <= Instant::now()) {
+                    let _ = self.commit();
+                }
+                debug_assert!(
+                    !self
+                        .pending
+                        .values()
+                        .any(|change| names_space(change, space)),
+                    "documents load once per session, so none has pending rows"
+                );
+                let document = load_document(&self.conn, space)
+                    .map_err(|reason| LoadError::Corrupt { reason });
+                let _ = reply.try_send(document);
+            }
             #[cfg(test)]
             Msg::Test(Hook::FailCommits(count)) => self.fail_commits = count,
             #[cfg(test)]
@@ -136,17 +181,30 @@ impl Storage {
         if self.pending.is_empty() {
             return Ok(());
         }
+        #[cfg(test)]
+        let began = Instant::now();
         match self.write() {
             Ok(()) => {
+                #[cfg(test)]
+                if let Some(log) = &self.commit_log {
+                    let _ = log.send(Committed {
+                        at: Instant::now(),
+                        took: began.elapsed(),
+                        blocks: self
+                            .pending
+                            .keys()
+                            .filter_map(|key| match key {
+                                Key::Block(id) => Some(*id),
+                                Key::Ui | Key::Space(_) => None,
+                            })
+                            .collect(),
+                    });
+                }
                 self.pending.clear();
                 self.deadline = None;
                 if let Health::Failing { .. } = self.health {
                     self.health = Health::Saving;
                     let _ = self.events.try_send(StoreEvent::SaveRecovered);
-                }
-                #[cfg(test)]
-                if let Some(log) = &self.commit_log {
-                    let _ = log.send(Instant::now());
                 }
                 Ok(())
             }
@@ -191,13 +249,21 @@ impl Storage {
 
 #[cfg(test)]
 mod tests {
+    // Inside writer.rs, this path starts from src/writer/tests/.
+    #[path = "../../../tests/support/sample.rs"]
+    mod sample;
+
+    use std::collections::{HashMap, HashSet};
     use std::future::Future;
     use std::pin::pin;
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake};
     use std::thread;
 
-    use focus_model::{Layout, Library, Timestamp};
+    use focus_model::{
+        Block, BlockKind, HeadingLevel, Layout, Library, Mark, MarkSpan, Marks, OrderKey, Persist,
+        Timestamp,
+    };
 
     use super::*;
     use crate::Writer;
@@ -277,7 +343,7 @@ mod tests {
             sent.push(Instant::now());
         }
         thread::sleep(AUTOSAVE_WINDOW + SLACK * 2);
-        let commits: Vec<Instant> = commits.try_iter().collect();
+        let commits: Vec<Instant> = commits.try_iter().map(|c| c.at).collect();
 
         assert!(
             commits.len() >= 10,
@@ -292,6 +358,136 @@ mod tests {
                 "change {i} committed within the window plus slack, waited {waited:?}"
             );
         }
+    }
+
+    fn block(space: SpaceId, last: u8, kind: BlockKind, text: &str, spans: &[MarkSpan]) -> Block {
+        let mut id = [0u8; 16];
+        id[15] = last;
+        Block::from_stored(
+            BlockId::from_bytes(&id).unwrap(),
+            space,
+            OrderKey::from_bytes(vec![last]).unwrap(),
+            kind,
+            text.into(),
+            Marks::from_spans(text, spans).unwrap(),
+        )
+        .unwrap()
+    }
+
+    type BlockRow = (u8, Vec<u8>, String, i64, String, String);
+
+    fn block_rows(path: &std::path::Path) -> Vec<BlockRow> {
+        let conn = Connection::open(path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, ord, kind, done, text, marks FROM block ORDER BY ord")
+            .unwrap();
+        stmt.query_map([], |row| {
+            let id: Vec<u8> = row.get(0)?;
+            Ok((
+                id[15],
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    #[test]
+    fn block_rows_upsert_and_a_remove_coalesces_with_a_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        let mut sink = writer.clone();
+        let heading = BlockKind::Heading(HeadingLevel::Two);
+        let marks = [
+            MarkSpan {
+                start: 0,
+                end: 5,
+                mark: Mark::Bold,
+            },
+            MarkSpan {
+                start: 3,
+                end: 9,
+                mark: Mark::Italic,
+            },
+        ];
+
+        sink.persist(vec![
+            Change::Block(block(space, 1, BlockKind::Paragraph, "draft", &[])),
+            Change::Block(block(
+                space,
+                2,
+                BlockKind::Check { done: true },
+                "Done",
+                &[],
+            )),
+            Change::Block(block(
+                space,
+                3,
+                BlockKind::Code,
+                "a
+b",
+                &[],
+            )),
+        ]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+        sink.persist(vec![Change::BlockRemoved {
+            space,
+            id: block(space, 1, BlockKind::Paragraph, "", &[]).id(),
+        }]);
+        sink.persist(vec![Change::Block(block(
+            space,
+            1,
+            heading,
+            "Hello wörld",
+            &marks,
+        ))]);
+        sink.persist(vec![Change::Block(block(
+            space,
+            4,
+            BlockKind::Numbered,
+            "gone",
+            &[],
+        ))]);
+        sink.persist(vec![Change::BlockRemoved {
+            space,
+            id: block(space, 4, BlockKind::Numbered, "", &[]).id(),
+        }]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+        drop((library, sink, writer));
+
+        assert_eq!(
+            block_rows(&path),
+            vec![
+                (
+                    1,
+                    vec![1],
+                    "h2".into(),
+                    0,
+                    "Hello wörld".into(),
+                    "b0-5 i3-9".into()
+                ),
+                (2, vec![2], "check".into(), 1, "Done".into(), "".into()),
+                (
+                    3,
+                    vec![3],
+                    "code".into(),
+                    0,
+                    "a
+b"
+                    .into(),
+                    "".into()
+                ),
+            ],
+            "the restore wins over the remove, and the later remove wins over the insert"
+        );
     }
 
     #[test]
@@ -328,6 +524,113 @@ mod tests {
             stored,
             vec![(id, Layout::Canvas, Some("Kept".to_owned()))],
             "the kept batch reached the disk"
+        );
+    }
+
+    fn removal(space: SpaceId, batch: u16, item: u8) -> Change {
+        let mut id = [0u8; 16];
+        id[..2].copy_from_slice(&batch.to_be_bytes());
+        id[2] = item;
+        Change::BlockRemoved {
+            space,
+            id: BlockId::from_bytes(&id).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_batch_never_splits_across_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        writer.flush(Duration::from_secs(2)).unwrap();
+        let commits = writer.observe_commits();
+        let mut sink = writer.clone();
+
+        for batch in 0..400u16 {
+            sink.persist((0..5).map(|item| removal(space, batch, item)).collect());
+            if batch % 10 == 0 {
+                thread::sleep(Duration::from_millis(30));
+            }
+        }
+        writer.flush(Duration::from_secs(2)).unwrap();
+
+        let commits: Vec<Committed> = commits.try_iter().collect();
+        assert!(
+            commits.len() >= 5,
+            "the deadline passed between batches, {} commits",
+            commits.len()
+        );
+        let landed: HashMap<BlockId, usize> = commits
+            .iter()
+            .enumerate()
+            .flat_map(|(n, commit)| commit.blocks.iter().map(move |id| (*id, n)))
+            .collect();
+        for batch in 0..400u16 {
+            let commits: HashSet<Option<usize>> = (0..5)
+                .map(|item| match removal(space, batch, item) {
+                    Change::BlockRemoved { id, .. } => landed.get(&id).copied(),
+                    _ => unreachable!(),
+                })
+                .collect();
+            assert_eq!(
+                commits.len(),
+                1,
+                "batch {batch} landed in one commit: {commits:?}"
+            );
+            assert!(!commits.contains(&None), "batch {batch} was committed");
+        }
+    }
+
+    #[test]
+    fn keystroke_commits_take_under_a_millisecond_at_p99() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        sample::write_document(&mut library, space, 20);
+        writer.flush(Duration::from_secs(5)).unwrap();
+        let commits = writer.observe_commits();
+
+        let document = library.document(space).unwrap();
+        let middle = document.get(100).unwrap();
+        let mut caret = focus_model::Point {
+            block: middle.id(),
+            offset: middle.text().len() as u32,
+        };
+        for n in 0..1000 {
+            let c = if n % 6 == 5 { " " } else { "e" };
+            let range = library
+                .document(space)
+                .unwrap()
+                .range(caret, caret)
+                .unwrap();
+            let edit = focus_model::Edit::Insert {
+                range,
+                text: c.into(),
+                marks: focus_model::MarkSet::EMPTY,
+                by: focus_model::InsertBy::Typing,
+            };
+            caret = library
+                .edit(
+                    space,
+                    focus_model::Selection::caret(caret),
+                    edit,
+                    Timestamp::now(),
+                )
+                .unwrap()
+                .head;
+            writer.flush(Duration::from_secs(2)).unwrap();
+        }
+
+        let mut took: Vec<Duration> = commits.try_iter().map(|c| c.took).collect();
+        assert_eq!(took.len(), 1000, "one commit per keystroke");
+        took.sort();
+        let (p50, p99, max) = (took[499], took[989], took[999]);
+        eprintln!("keystroke commit n=1000 p50={p50:?} p99={p99:?} max={max:?}");
+        assert!(
+            p99 <= Duration::from_millis(1),
+            "p99 {p99:?} is within the 1 ms budget (p50 {p50:?}, max {max:?})"
         );
     }
 }

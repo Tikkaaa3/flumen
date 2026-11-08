@@ -5,7 +5,10 @@ use crate::open::sql_error;
 
 /// Append only. Version `N` means the first `N` entries have run. The
 /// version lives in `PRAGMA user_version`.
-pub(crate) const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_blocks.sql"),
+];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
 /// its new version, so a crash mid-step leaves the previous version intact.
@@ -45,7 +48,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use focus_model::{
-        Layout, Lifecycle, Page, Snapshot, Space, SpaceId, Timestamp, Title, UiState,
+        BlockKind, Document, HeadingLevel, Layout, Lifecycle, Mark, MarkSpan, Page, Snapshot,
+        Space, SpaceId, Timestamp, Title, UiState,
     };
 
     use super::*;
@@ -102,35 +106,89 @@ mod tests {
         .unwrap()
     }
 
+    fn fixture_spaces() -> Vec<Space> {
+        vec![
+            space(
+                id(0x0a),
+                Layout::Pages,
+                Some("Café notes ✓"),
+                Lifecycle::Active,
+                1000,
+                2000,
+            ),
+            space(
+                id(0x0b),
+                Layout::Canvas,
+                None,
+                Lifecycle::Trashed {
+                    at: Timestamp::from_millis(3000),
+                },
+                1500,
+                3000,
+            ),
+        ]
+    }
+
     /// What each fixture holds once it is opened.
+    type DocumentRows = Vec<(BlockKind, String, Vec<MarkSpan>)>;
+
+    fn document_rows(document: &Document) -> DocumentRows {
+        document
+            .iter()
+            .map(|(b, _)| (b.kind(), b.text().to_owned(), b.marks().spans()))
+            .collect()
+    }
+
+    fn span(mark: Mark, start: u32, end: u32) -> MarkSpan {
+        MarkSpan { start, end, mark }
+    }
+
+    /// The open document each fixture loads at startup.
+    fn expected_document(version: usize) -> Option<DocumentRows> {
+        match version {
+            0 => None,
+            1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![])]),
+            2 => Some(vec![
+                (
+                    BlockKind::Heading(HeadingLevel::One),
+                    "Café notes".into(),
+                    vec![span(Mark::Italic, 0, 5)],
+                ),
+                (
+                    BlockKind::Paragraph,
+                    "Bold, then 漢字 😀".into(),
+                    vec![span(Mark::Bold, 0, 4), span(Mark::Code, 11, 17)],
+                ),
+                (BlockKind::Check { done: true }, "Buy milk".into(), vec![]),
+                (
+                    BlockKind::Code,
+                    "fn main() {
+}"
+                    .into(),
+                    vec![],
+                ),
+            ]),
+            _ => panic!("add the expected document for fixture v{version}"),
+        }
+    }
+
+    /// What each fixture holds once it is opened, apart from its document.
     fn expected(version: usize) -> Snapshot {
         match version {
             0 => Snapshot {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
+                open_document: None,
             },
             1 => Snapshot {
-                spaces: vec![
-                    space(
-                        id(0x0a),
-                        Layout::Pages,
-                        Some("Café notes ✓"),
-                        Lifecycle::Active,
-                        1000,
-                        2000,
-                    ),
-                    space(
-                        id(0x0b),
-                        Layout::Canvas,
-                        None,
-                        Lifecycle::Trashed {
-                            at: Timestamp::from_millis(3000),
-                        },
-                        1500,
-                        3000,
-                    ),
-                ],
+                spaces: fixture_spaces(),
                 ui: UiState::new(Page::Tasks, Some(id(0x0a))),
+                open_document: None,
+            },
+            2 => Snapshot {
+                spaces: fixture_spaces(),
+                ui: UiState::new(Page::Spaces, Some(id(0x0a))),
+                open_document: None,
             },
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
@@ -178,6 +236,13 @@ mod tests {
             let (writer, mut snapshot) = crate::start(frozen.clone()).wait().unwrap();
             drop(writer);
             snapshot.spaces.sort_by_key(Space::id);
+            let document = snapshot.open_document.take();
+
+            assert_eq!(
+                document.as_ref().map(document_rows),
+                expected_document(version),
+                "fixture v{version} loads its open document"
+            );
 
             assert_eq!(
                 snapshot,
@@ -209,7 +274,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 1
+                supported: 2
             }),
             "a newer version is refused"
         );

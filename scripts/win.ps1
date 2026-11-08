@@ -1,8 +1,14 @@
-# Dot-source this file to drive and capture native windows from PowerShell.
+# Dot-source this file to drive and capture one native window from PowerShell.
 #   . .\scripts\win.ps1
 #   $h = Wait-Window -ProcessId $p.Id
 #   Save-WindowShot $h out\shot.png
-#   Send-Text "hello"; Send-Key 'Ctrl+A'; Click-Client $h 100 200
+#   Send-Text $h "hello"; Send-Key $h 'Ctrl+A'; Click-Client $h 100 200
+#
+# Someone may be using this desktop. Every input function brings $h forward
+# and throws, sending nothing, unless $h is the foreground window and owns
+# the point under the mouse. Text is checked again before each character.
+# Screenshots use PrintWindow, so they hold only $h's pixels even when
+# another window covers it.
 
 Add-Type -AssemblyName System.Drawing.Common, System.Drawing.Primitives
 if (-not ('FocusWin' -as [type])) {
@@ -15,7 +21,7 @@ using System.Text;
 
 public static class FocusWin {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -28,7 +34,11 @@ public static class FocusWin {
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern short VkKeyScanW(char ch);
     delegate bool EnumProc(IntPtr h, IntPtr l);
 
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
@@ -37,6 +47,9 @@ public static class FocusWin {
     [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
     [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
     [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
+
+    const uint PW_RENDERFULLCONTENT = 2;
+    const uint GA_ROOT = 2;
 
     static FocusWin() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
 
@@ -66,48 +79,6 @@ public static class FocusWin {
         return new int[] { r.L, r.T, r.R - r.L, r.B - r.T };
     }
 
-    public static void Shot(IntPtr h, string path) {
-        var c = ClientRect(h);
-        using (var bmp = new Bitmap(c[2], c[3]))
-        using (var g = Graphics.FromImage(bmp)) {
-            g.CopyFromScreen(c[0], c[1], 0, 0, new Size(c[2], c[3]));
-            bmp.Save(path, ImageFormat.Png);
-        }
-    }
-
-    public static void ShotScreen(int x, int y, int w, int hgt, string path) {
-        using (var bmp = new Bitmap(w, hgt))
-        using (var g = Graphics.FromImage(bmp)) {
-            g.CopyFromScreen(x, y, 0, 0, new Size(w, hgt));
-            bmp.Save(path, ImageFormat.Png);
-        }
-    }
-
-    static INPUT Key(ushort vk, ushort scan, uint flags) {
-        var i = new INPUT(); i.type = 1; i.u.ki.vk = vk; i.u.ki.scan = scan; i.u.ki.flags = flags; return i;
-    }
-
-    public static void Text(string s) {
-        foreach (char ch in s) {
-            var arr = new INPUT[] { Key(0, ch, 4), Key(0, ch, 4 | 2) };
-            SendInput(2, arr, Marshal.SizeOf(typeof(INPUT)));
-            System.Threading.Thread.Sleep(4);
-        }
-    }
-
-    [DllImport("user32.dll")] static extern short VkKeyScanW(char ch);
-
-    public static void Typed(string s) {
-        foreach (char ch in s) {
-            short r = VkKeyScanW(ch);
-            if (r == -1) { Text(ch.ToString()); continue; }
-            ushort vk = (ushort)(r & 0xff);
-            ushort[] mods = (r & 0x100) != 0 ? new ushort[] { 0x10 } : new ushort[0];
-            Vk(mods, vk);
-            System.Threading.Thread.Sleep(6);
-        }
-    }
-
     public static string Describe(IntPtr h) {
         uint pid; GetWindowThreadProcessId(h, out pid);
         string name = "?";
@@ -115,28 +86,134 @@ public static class FocusWin {
         return name + "/" + pid + " [" + Title(h) + "]";
     }
 
-    public static void Vk(ushort[] mods, ushort vk) {
+    // The client area of h as PrintWindow renders it. Only h's own pixels,
+    // never the screen.
+    public static void Shot(IntPtr h, string path) {
+        RECT w; GetWindowRect(h, out w);
+        var c = ClientRect(h);
+        using (var full = new Bitmap(w.R - w.L, w.B - w.T, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(full)) {
+                IntPtr hdc = g.GetHdc();
+                bool ok = PrintWindow(h, hdc, PW_RENDERFULLCONTENT);
+                g.ReleaseHdc(hdc);
+                if (!ok) throw new InvalidOperationException("PrintWindow failed for " + Describe(h));
+            }
+            var crop = new Rectangle(c[0] - w.L, c[1] - w.T, c[2], c[3]);
+            using (var client = full.Clone(crop, PixelFormat.Format32bppArgb)) {
+                client.Save(path, ImageFormat.Png);
+            }
+        }
+    }
+
+    // Asks for the foreground without sending any input first. A key tap
+    // would make the request succeed more often, but it would reach the
+    // window someone else is using. When Windows refuses, Check throws and
+    // nothing is sent.
+    public static void Focus(IntPtr h) {
+        if (!IsWindow(h)) throw new InvalidOperationException("not sent: the window is gone");
+        if (GetForegroundWindow() == h) return;
+        SetForegroundWindow(h);
+        System.Threading.Thread.Sleep(50);
+    }
+
+    static void Own(IntPtr h) {
+        Focus(h);
+        Check(h);
+    }
+
+    static void Check(IntPtr h) {
+        IntPtr fg = GetForegroundWindow();
+        if (fg != h) throw new InvalidOperationException("not sent: the foreground window is " + Describe(fg) + ", not " + Describe(h));
+    }
+
+    static void CheckPoint(IntPtr h, int x, int y) {
+        Check(h);
+        POINT p = new POINT(); p.X = x; p.Y = y;
+        IntPtr under = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        if (under != h) throw new InvalidOperationException("not sent: " + x + "," + y + " is over " + Describe(under) + ", not " + Describe(h));
+    }
+
+    static INPUT Key(ushort vk, ushort scan, uint flags) {
+        var i = new INPUT(); i.type = 1; i.u.ki.vk = vk; i.u.ki.scan = scan; i.u.ki.flags = flags; return i;
+    }
+
+    static void Send(INPUT[] inputs) { SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))); }
+
+    public static void Text(IntPtr h, string s) {
+        Own(h);
+        foreach (char ch in s) {
+            Check(h);
+            Send(new INPUT[] { Key(0, ch, 4), Key(0, ch, 4 | 2) });
+            System.Threading.Thread.Sleep(4);
+        }
+    }
+
+    public static void Typed(IntPtr h, string s, int gapMs) {
+        Own(h);
+        foreach (char ch in s) {
+            Check(h);
+            short r = VkKeyScanW(ch);
+            if (r == -1) {
+                Send(new INPUT[] { Key(0, ch, 4), Key(0, ch, 4 | 2) });
+            } else {
+                ushort[] mods = (r & 0x100) != 0 ? new ushort[] { 0x10 } : new ushort[0];
+                Send(Chord(mods, (ushort)(r & 0xff)));
+            }
+            System.Threading.Thread.Sleep(gapMs);
+        }
+    }
+
+    static INPUT[] Chord(ushort[] mods, ushort vk) {
         var list = new System.Collections.Generic.List<INPUT>();
         foreach (var m in mods) list.Add(Key(m, 0, 0));
         list.Add(Key(vk, 0, 0));
         list.Add(Key(vk, 0, 2));
         for (int i = mods.Length - 1; i >= 0; i--) list.Add(Key(mods[i], 0, 2));
-        SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        return list.ToArray();
+    }
+
+    public static void Vk(IntPtr h, ushort[] mods, ushort vk) {
+        Own(h);
+        Send(Chord(mods, vk));
     }
 
     static void Mouse(uint flags) {
         var i = new INPUT(); i.type = 0; i.u.mi.flags = flags;
-        SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+        Send(new INPUT[] { i });
     }
 
-    public static void MoveTo(int x, int y) { SetCursorPos(x, y); }
-    public static void Down() { Mouse(0x0002); }
-    public static void Up() { Mouse(0x0004); }
+    // Client coordinates. Checks the foreground and the window under the
+    // point before the button goes down.
+    public static void Click(IntPtr h, int x, int y) {
+        Own(h);
+        var c = ClientRect(h);
+        SetCursorPos(c[0] + x, c[1] + y);
+        System.Threading.Thread.Sleep(30);
+        CheckPoint(h, c[0] + x, c[1] + y);
+        Mouse(0x0002);
+        System.Threading.Thread.Sleep(30);
+        Mouse(0x0004);
+    }
 
-    public static void Focus(IntPtr h) {
-        keybd_event(0x12, 0, 0, UIntPtr.Zero);
-        keybd_event(0x12, 0, 2, UIntPtr.Zero);
-        SetForegroundWindow(h);
+    // Presses at the first point, moves through the rest, and releases. If
+    // h loses the foreground midway it releases the button and throws, so
+    // the button is never left down.
+    public static void Drag(IntPtr h, int[] points, int stepMs) {
+        Own(h);
+        var c = ClientRect(h);
+        SetCursorPos(c[0] + points[0], c[1] + points[1]);
+        System.Threading.Thread.Sleep(20);
+        CheckPoint(h, c[0] + points[0], c[1] + points[1]);
+        Mouse(0x0002);
+        try {
+            for (int i = 2; i < points.Length; i += 2) {
+                Check(h);
+                SetCursorPos(c[0] + points[i], c[1] + points[i + 1]);
+                System.Threading.Thread.Sleep(stepMs);
+            }
+        } finally {
+            Mouse(0x0004);
+        }
     }
 }
 '@
@@ -146,7 +223,7 @@ $script:VkNames = @{
     'Ctrl' = 0x11; 'Shift' = 0x10; 'Alt' = 0x12; 'Win' = 0x5B
     'Enter' = 0x0D; 'Esc' = 0x1B; 'Tab' = 0x09; 'Backspace' = 0x08; 'Delete' = 0x2E; 'Space' = 0x20
     'Left' = 0x25; 'Up' = 0x26; 'Right' = 0x27; 'Down' = 0x28; 'Home' = 0x24; 'End' = 0x23
-    'PageUp' = 0x21; 'PageDown' = 0x22
+    'PageUp' = 0x21; 'PageDown' = 0x22; 'Backtick' = 0xC0
     'F1' = 0x70; 'F2' = 0x71; 'F3' = 0x72; 'F4' = 0x73; 'F5' = 0x74; 'F6' = 0x75
     'F7' = 0x76; 'F8' = 0x77; 'F9' = 0x78; 'F10' = 0x79; 'F11' = 0x7A; 'F12' = 0x7B
 }
@@ -165,36 +242,22 @@ function Wait-Window {
 
 function Save-WindowShot { param($Hwnd, [string]$Path) [FocusWin]::Shot($Hwnd, $Path) }
 
-function Send-Text { param([string]$Text) [FocusWin]::Text($Text) }
+function Send-Text { param($Hwnd, [string]$Text) [FocusWin]::Text($Hwnd, $Text) }
 
-function Send-Typed { param([string]$Text) [FocusWin]::Typed($Text) }
+function Send-Typed { param($Hwnd, [string]$Text, [int]$GapMs = 6) [FocusWin]::Typed($Hwnd, $Text, $GapMs) }
 
 function Get-Foreground { [FocusWin]::Describe([FocusWin]::GetForegroundWindow()) }
 
 function Send-Key {
-    param([string]$Combo)
+    param($Hwnd, [string]$Combo)
     $parts = $Combo -split '\+'
     $mods = @($parts[0..($parts.Count - 2)] | Where-Object { $_ } | ForEach-Object { [uint16]$script:VkNames[$_] })
     $last = $parts[-1]
     $vk = if ($script:VkNames.ContainsKey($last)) { $script:VkNames[$last] } elseif ($last.Length -eq 1) { [int][char]$last.ToUpper() } else { throw "unknown key $last" }
     if ($parts.Count -eq 1) { $mods = [uint16[]]@() }
-    [FocusWin]::Vk([uint16[]]$mods, [uint16]$vk)
+    [FocusWin]::Vk($Hwnd, [uint16[]]$mods, [uint16]$vk)
 }
 
-function Click-Client {
-    param($Hwnd, [int]$X, [int]$Y)
-    $c = [FocusWin]::ClientRect($Hwnd)
-    [FocusWin]::MoveTo($c[0] + $X, $c[1] + $Y); Start-Sleep -Milliseconds 30
-    [FocusWin]::Down(); Start-Sleep -Milliseconds 30; [FocusWin]::Up()
-}
+function Click-Client { param($Hwnd, [int]$X, [int]$Y) [FocusWin]::Click($Hwnd, $X, $Y) }
 
-function Drag-Client {
-    param($Hwnd, [int[]]$Points, [int]$StepMs = 8)
-    $c = [FocusWin]::ClientRect($Hwnd)
-    [FocusWin]::MoveTo($c[0] + $Points[0], $c[1] + $Points[1]); Start-Sleep -Milliseconds 20
-    [FocusWin]::Down()
-    for ($i = 2; $i -lt $Points.Count; $i += 2) {
-        [FocusWin]::MoveTo($c[0] + $Points[$i], $c[1] + $Points[$i + 1]); Start-Sleep -Milliseconds $StepMs
-    }
-    [FocusWin]::Up()
-}
+function Drag-Client { param($Hwnd, [int[]]$Points, [int]$StepMs = 8) [FocusWin]::Drag($Hwnd, $Points, $StepMs) }

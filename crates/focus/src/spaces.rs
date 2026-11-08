@@ -1,11 +1,13 @@
 use focus_model::{Layout, Space, SpaceId, Timestamp};
+use focus_store::{LoadError, Writer};
 use gpui::{
     AnyElement, Context, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px,
     uniform_list,
 };
 
+use crate::editor::DocumentEditor;
 use crate::shell::AppLibrary;
-use crate::text_field::{Edited, TextField};
+use crate::text_field::{Edited, Submitted, TextField};
 use crate::theme::Theme;
 
 const ROW_HEIGHT: f32 = 52.;
@@ -32,11 +34,35 @@ pub struct SpacesPage {
     /// the open Space changes, so trimming never fights the typing.
     title_shows: Option<SpaceId>,
     showing_trash: bool,
+    store: Writer,
+    /// The editor of the open Space, when it is a Pages Space whose document
+    /// is in memory.
+    editor: Option<Entity<DocumentEditor>>,
+    document: DocumentState,
+}
+
+/// Where the open Space's document is, when it isn't in memory yet.
+#[derive(PartialEq)]
+enum DocumentState {
+    Ready,
+    Loading(SpaceId),
+    Failed(SpaceId, String),
 }
 
 impl SpacesPage {
-    pub fn new(library: Entity<AppLibrary>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        library: Entity<AppLibrary>,
+        store: Writer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title = cx.new(|cx| TextField::new("Untitled", cx));
+        cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
+            if let Some(editor) = &page.editor {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        })
+        .detach();
         cx.subscribe(&title, |page, _, Edited(text), cx| {
             if let Some(id) = page.title_shows {
                 page.edit(cx, |library| {
@@ -45,16 +71,79 @@ impl SpacesPage {
             }
         })
         .detach();
-        cx.observe(&library, |page, _, cx| page.sync_title(cx))
-            .detach();
+        cx.observe_in(&library, window, |page, _, window, cx| {
+            page.sync_title(cx);
+            page.sync_editor(window, cx);
+        })
+        .detach();
         let mut page = SpacesPage {
             library,
             title,
             title_shows: None,
             showing_trash: false,
+            store,
+            editor: None,
+            document: DocumentState::Ready,
         };
         page.sync_title(cx);
+        page.sync_editor(window, cx);
         page
+    }
+
+    /// Keeps `editor` on the open Pages Space, loading its document first
+    /// when it isn't in memory. A new editor takes focus unless the title
+    /// field has it, as it does right after creating a Space.
+    fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let open = library.ui().open_space().filter(|id| {
+            library
+                .space(*id)
+                .is_some_and(|space| space.layout() == Layout::Pages)
+        });
+        let Some(id) = open else {
+            self.editor = None;
+            return;
+        };
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).space() == id)
+        {
+            return;
+        }
+        if library.document(id).is_some() {
+            let editor = cx.new(|cx| DocumentEditor::new(self.library.clone(), id, cx));
+            if !self.title.focus_handle(cx).is_focused(window) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+            self.editor = Some(editor);
+            self.document = DocumentState::Ready;
+            return;
+        }
+        self.editor = None;
+        if !library.needs_document(id) || self.document == DocumentState::Loading(id) {
+            return;
+        }
+        self.document = DocumentState::Loading(id);
+        let load = self.store.load_document(id);
+        cx.spawn_in(window, async move |page, cx| {
+            let result = load.await;
+            let _ = page.update(cx, |page, cx| match result {
+                Ok(document) => page.library.update(cx, |library, cx| {
+                    library.attach_document(document);
+                    cx.notify();
+                }),
+                Err(error) => {
+                    let reason = match error {
+                        LoadError::Corrupt { reason } => reason,
+                        LoadError::Stopped => "the storage thread stopped".into(),
+                    };
+                    page.document = DocumentState::Failed(id, reason);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn sync_title(&mut self, cx: &mut Context<Self>) {
@@ -224,9 +313,30 @@ impl SpacesPage {
 
     fn open_space_panel(&self, space: &Space, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let id = space.id();
-        let (label, note) = match space.layout() {
-            Layout::Pages => ("Pages", "Writing on pages arrives in a later version."),
-            Layout::Canvas => ("Canvas", "The infinite canvas arrives in a later version."),
+        let body = match (&self.editor, &self.document) {
+            (Some(editor), _) => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(editor.clone())
+                .into_any_element(),
+            (None, DocumentState::Failed(failed, reason)) if *failed == id => card(
+                "This document can't be opened",
+                reason.clone().into(),
+                theme,
+            ),
+            (None, _) if space.layout() == Layout::Pages => {
+                card("Pages", "Opening the document.".into(), theme)
+            }
+            (None, _) => card(
+                "Canvas",
+                "The infinite canvas arrives in a later version.".into(),
+                theme,
+            ),
         };
         div()
             .flex()
@@ -249,23 +359,26 @@ impl SpacesPage {
                         )),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .child(div().text_size(px(18.)).child(label))
-                    .child(div().text_size(px(13.)).text_color(theme.muted).child(note)),
-            )
+            .child(body)
             .into_any_element()
     }
+}
+
+fn card(label: &'static str, note: SharedString, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .child(div().text_size(px(18.)).child(label))
+        .child(div().text_size(px(13.)).text_color(theme.muted).child(note))
+        .into_any_element()
 }
 
 fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {

@@ -5,7 +5,8 @@ use std::marker::PhantomData;
 
 use uuid::Uuid;
 
-use crate::later::{Block, FocusSession, Link, Stroke, Tag, Task};
+use crate::document::Block;
+use crate::later::{FocusSession, Link, Stroke, Tag, Task};
 use crate::space::Space;
 
 /// A UUIDv7 typed by the kind of thing it names.

@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod editor;
 mod error_window;
 mod platform;
+mod report;
 mod shell;
 mod spaces;
 mod text_field;
@@ -15,20 +17,24 @@ use focus_model::Library;
 use gpui::{App, AppContext};
 use gpui_platform::application;
 
+use crate::report::Report;
 use crate::shell::Startup;
 use crate::theme::Theme;
 
 struct Args {
     data_dir: PathBuf,
     exit_after_first_frame: bool,
+    report_latency: bool,
 }
 
 impl Args {
     /// `--data-dir <path>` replaces `%APPDATA%\Focus`, for tests and
     /// measurements. `--exit-after-first-frame` prints startup timing and quits.
+    /// `--report-latency` prints editor timings when the app quits.
     fn from_env() -> Result<Args, String> {
         let mut data_dir = None;
         let mut exit_after_first_frame = false;
+        let mut report_latency = false;
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -37,6 +43,7 @@ impl Args {
                     data_dir = Some(PathBuf::from(dir));
                 }
                 Some("--exit-after-first-frame") => exit_after_first_frame = true,
+                Some("--report-latency") => report_latency = true,
                 _ => return Err(format!("unknown argument {}", arg.display())),
             }
         }
@@ -46,6 +53,7 @@ impl Args {
         Ok(Args {
             data_dir,
             exit_after_first_frame,
+            report_latency,
         })
     }
 }
@@ -69,6 +77,9 @@ fn main() {
         })
         .detach();
         Theme::init(cx);
+        if args.report_latency {
+            cx.set_global(Report::default());
+        }
 
         let app_ready = started.elapsed();
         let (writer, snapshot) = match storage.wait() {
@@ -81,13 +92,19 @@ fn main() {
         // limits only the returned future to 200 ms (gpui `app.rs:1233`), so
         // the blocking flush always gets its full timeout.
         let quit_writer = writer.clone();
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
             let _ = quit_writer.flush(Duration::from_secs(2));
+            if let Some(report) = cx.try_global::<Report>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
             async {}
         })
         .detach();
 
         text_field::bind_keys(cx);
+        editor::bind_keys(cx);
         let library = cx.new(|_| Library::open(snapshot, writer.clone()));
         shell::bind_navigation(library.clone(), cx);
         shell::open_main_window(

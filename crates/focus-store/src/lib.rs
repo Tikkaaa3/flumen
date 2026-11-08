@@ -11,7 +11,9 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use focus_model::{Change, Persist, Snapshot};
+use std::future::Future;
+
+use focus_model::{Change, Document, Persist, Snapshot, SpaceId};
 
 use writer::Msg;
 
@@ -39,6 +41,15 @@ pub enum OpenError {
     Corrupt { reason: String },
     /// The folder or file can't be opened or written.
     Io { reason: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum LoadError {
+    /// A stored block doesn't parse. The reason names it.
+    Corrupt {
+        reason: String,
+    },
+    Stopped,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -129,6 +140,22 @@ impl Writer {
         }
     }
 
+    /// Reads one Space's document on the storage thread, after every batch
+    /// sent before this call. Never blocks the caller.
+    pub fn load_document(
+        &self,
+        space: SpaceId,
+    ) -> impl Future<Output = Result<Document, LoadError>> + 'static {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self.send(Msg::Load { space, reply }).is_ok();
+        async move {
+            if !sent {
+                return Err(LoadError::Stopped);
+            }
+            result.recv().await.unwrap_or(Err(LoadError::Stopped))
+        }
+    }
+
     /// The next save-health event. Pends while saves succeed. `None` once the
     /// thread has ended and its events are drained.
     pub async fn next_event(&self) -> Option<StoreEvent> {
@@ -145,10 +172,10 @@ impl Writer {
 }
 
 impl Persist for Writer {
-    fn persist(&mut self, change: Change) {
+    fn persist(&mut self, changes: Vec<Change>) {
         // A failed send means the thread stopped, which `StoreEvent::Stopped`
         // already reports.
-        let _ = self.send(Msg::Change(change));
+        let _ = self.send(Msg::Changes(changes));
     }
 }
 
@@ -175,7 +202,7 @@ impl Writer {
         let _ = self.send(Msg::Test(writer::Hook::FailCommits(count)));
     }
 
-    pub(crate) fn observe_commits(&self) -> mpsc::Receiver<std::time::Instant> {
+    pub(crate) fn observe_commits(&self) -> mpsc::Receiver<writer::Committed> {
         let (sender, commits) = mpsc::channel();
         let _ = self.send(Msg::Test(writer::Hook::ObserveCommits(sender)));
         commits

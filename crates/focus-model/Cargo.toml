@@ -6,3 +6,6 @@ publish.workspace = true
 
 [dependencies]
 uuid.workspace = true
+
+[dev-dependencies]
+fastrand = "=2.5.0"

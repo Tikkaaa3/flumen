@@ -1,7 +1,10 @@
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use crate::id::SpaceId;
+use crate::document::{Block, Document, Selection};
+use crate::edit::{Edit, Records, Tx, apply, apply_shortcut, shortcut};
+use crate::history::{History, Step};
+use crate::id::{BlockId, SpaceId};
 use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::time::Timestamp;
 use crate::ui::{Page, UiState};
@@ -12,16 +15,26 @@ use crate::ui::{Page, UiState};
 pub enum Change {
     Space(Space),
     Ui(UiState),
+    Block(Block),
+    /// Keyed like `Block` with the same id, so a remove and a restore in one
+    /// autosave window coalesce to the restore. `space` lets the store check
+    /// that no row of a Space it is loading is still pending.
+    BlockRemoved {
+        space: SpaceId,
+        id: BlockId,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
 pub trait Persist {
-    fn persist(&mut self, change: Change);
+    /// Called once per verb with every record the verb changed, never with
+    /// an empty batch. The store commits a batch whole or not at all.
+    fn persist(&mut self, changes: Vec<Change>);
 }
 
-impl Persist for Vec<Change> {
-    fn persist(&mut self, change: Change) {
-        self.push(change);
+impl Persist for Vec<Vec<Change>> {
+    fn persist(&mut self, changes: Vec<Change>) {
+        self.push(changes);
     }
 }
 
@@ -30,19 +43,40 @@ impl Persist for Vec<Change> {
 pub struct Snapshot {
     pub spaces: Vec<Space>,
     pub ui: UiState,
+    /// The open Space's document when it is an active Pages Space, loaded
+    /// while GPUI starts so the first frame shows the text.
+    pub open_document: Option<Document>,
 }
 
 /// The single owner of the state the UI renders.
 ///
-/// Each verb changes memory and hands every changed record to the sink
-/// before it returns, so state can't change without being saved. A verb that
-/// changes nothing persists nothing.
+/// Each verb changes memory and hands every changed record to the sink as
+/// one batch before it returns, so state can't change without being saved.
+/// A verb that changes nothing persists nothing.
 ///
 /// Invariant: `ui.open_space` names an active Space or is `None`.
 pub struct Library<P: Persist> {
     spaces: BTreeMap<SpaceId, Space>,
     ui: UiState,
+    /// Loaded at most once per session and never evicted, so a document's
+    /// rows are never pending in the store while it loads.
+    documents: HashMap<SpaceId, Loaded>,
     sink: P,
+}
+
+/// A document with its undo history, which is shared by every view of it.
+struct Loaded {
+    document: Document,
+    history: History,
+}
+
+impl Loaded {
+    fn new(document: Document) -> Loaded {
+        Loaded {
+            document,
+            history: History::default(),
+        }
+    }
 }
 
 impl<P: Persist> Library<P> {
@@ -56,12 +90,18 @@ impl<P: Persist> Library<P> {
                 .map(|space| (space.id(), space))
                 .collect(),
             ui: snapshot.ui,
+            documents: HashMap::new(),
             sink,
         };
+        if let Some(document) = snapshot.open_document {
+            library.attach_document(document);
+        }
         if let Some(id) = library.ui.open_space()
             && !library.is_active(id)
         {
-            library.set_ui(UiState::new(library.ui.page(), None));
+            let mut batch = vec![];
+            library.set_ui(UiState::new(library.ui.page(), None), &mut batch);
+            library.commit(batch);
         }
         library
     }
@@ -71,26 +111,33 @@ impl<P: Persist> Library<P> {
         let space = Space::new(layout, now);
         let id = space.id();
         self.spaces.insert(id, space.clone());
-        self.sink.persist(Change::Space(space));
-        self.set_ui(UiState::new(Page::Spaces, Some(id)));
+        if layout == Layout::Pages {
+            self.documents.insert(id, Loaded::new(Document::empty(id)));
+        }
+        let mut batch = vec![Change::Space(space)];
+        self.set_ui(UiState::new(Page::Spaces, Some(id)), &mut batch);
+        self.commit(batch);
         id
     }
 
     /// Blank text makes the Space untitled. A trashed Space can't be renamed.
     pub fn rename_space(&mut self, id: SpaceId, text: &str, now: Timestamp) {
         let title = Title::parse(text);
-        self.change(id, |space| {
+        let mut batch = vec![];
+        self.change(id, &mut batch, |space| {
             if !space.is_active() || space.title() == title.as_ref() {
                 return false;
             }
             space.set_title(title, now);
             true
         });
+        self.commit(batch);
     }
 
     /// Moves the Space to the Trash and closes it if it was open.
     pub fn trash_space(&mut self, id: SpaceId, now: Timestamp) {
-        self.change(id, |space| {
+        let mut batch = vec![];
+        self.change(id, &mut batch, |space| {
             if !space.is_active() {
                 return false;
             }
@@ -98,30 +145,37 @@ impl<P: Persist> Library<P> {
             true
         });
         if self.ui.open_space() == Some(id) {
-            self.set_ui(UiState::new(self.ui.page(), None));
+            self.set_ui(UiState::new(self.ui.page(), None), &mut batch);
         }
+        self.commit(batch);
     }
 
     /// Returns a trashed Space to the list. It does not reopen it.
     pub fn restore_space(&mut self, id: SpaceId, now: Timestamp) {
-        self.change(id, |space| {
+        let mut batch = vec![];
+        self.change(id, &mut batch, |space| {
             if space.is_active() {
                 return false;
             }
             space.restore(now);
             true
         });
+        self.commit(batch);
     }
 
     /// Opens an active Space, which also navigates to the Spaces page.
     pub fn open_space(&mut self, id: SpaceId) {
         if self.is_active(id) {
-            self.set_ui(UiState::new(Page::Spaces, Some(id)));
+            let mut batch = vec![];
+            self.set_ui(UiState::new(Page::Spaces, Some(id)), &mut batch);
+            self.commit(batch);
         }
     }
 
     pub fn navigate(&mut self, page: Page) {
-        self.set_ui(UiState::new(page, self.ui.open_space()));
+        let mut batch = vec![];
+        self.set_ui(UiState::new(page, self.ui.open_space()), &mut batch);
+        self.commit(batch);
     }
 
     pub fn space(&self, id: SpaceId) -> Option<&Space> {
@@ -153,26 +207,212 @@ impl<P: Persist> Library<P> {
         &self.ui
     }
 
+    pub fn document(&self, space: SpaceId) -> Option<&Document> {
+        self.documents.get(&space).map(|loaded| &loaded.document)
+    }
+
+    /// True for an active Pages Space whose document isn't in memory yet.
+    pub fn needs_document(&self, space: SpaceId) -> bool {
+        self.is_active(space)
+            && self.spaces[&space].layout() == Layout::Pages
+            && !self.documents.contains_key(&space)
+    }
+
+    /// Adds a document the store loaded. Persists nothing. Ignored when the
+    /// document is already in memory, because memory is newer, or when its
+    /// Space isn't a Pages Space.
+    pub fn attach_document(&mut self, document: Document) {
+        let space = document.space();
+        if self
+            .spaces
+            .get(&space)
+            .is_some_and(|s| s.layout() == Layout::Pages)
+        {
+            self.documents
+                .entry(space)
+                .or_insert_with(|| Loaded::new(document));
+        }
+    }
+
+    /// Applies one edit to an active Space's document at the view's
+    /// selection. Returns the selection after it, or `None` when the Space
+    /// can't be edited or the edit names a missing block. An edit that leaves
+    /// every block as it was persists nothing and records no step, but still
+    /// returns where the selection lands, so pasting "a" over a selected "a"
+    /// collapses the selection. A Markdown shortcut is a second batch and a
+    /// second undo step.
+    pub fn edit(
+        &mut self,
+        space: SpaceId,
+        at: Selection,
+        edit: Edit,
+        now: Timestamp,
+    ) -> Option<Selection> {
+        if !self.is_active(space) {
+            return None;
+        }
+        let Library {
+            spaces,
+            documents,
+            sink,
+            ..
+        } = self;
+        let Loaded { document, history } = documents.get_mut(&space)?;
+        let at = document.clamp_selection(at)?;
+        let edit = edit.validated(document)?;
+
+        let mut tx = Tx::new(document);
+        let applied = apply(&mut tx, at, &edit);
+        let records = tx.finish();
+        if records.is_empty() {
+            return Some(applied.selection);
+        }
+        let mut batch = block_changes(document, &records);
+        touch(spaces, space, now, &mut batch);
+        sink.persist(batch);
+        history.record(document, records, at, applied.selection, applied.class, now);
+        let mut selection = applied.selection;
+
+        if let Some(kind) = shortcut(document, &edit, selection.head) {
+            let mut tx = Tx::new(document);
+            let shortcut = apply_shortcut(&mut tx, selection.head, kind);
+            let records = tx.finish();
+            let mut batch = block_changes(document, &records);
+            touch(spaces, space, now, &mut batch);
+            sink.persist(batch);
+            history.record(
+                document,
+                records,
+                selection,
+                shortcut.selection,
+                shortcut.class,
+                now,
+            );
+            selection = shortcut.selection;
+        }
+        Some(selection)
+    }
+
+    /// Restores the blocks of the last step and returns the selection from
+    /// before it. Persists like an edit.
+    pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selection> {
+        self.step(space, now, History::take_undo, History::push_redo)
+    }
+
+    /// Restores the blocks of the last undone step and returns the selection
+    /// from after it.
+    pub fn redo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selection> {
+        self.step(space, now, History::take_redo, History::push_undo)
+    }
+
+    fn step(
+        &mut self,
+        space: SpaceId,
+        now: Timestamp,
+        take: fn(&mut History) -> Option<Step>,
+        push_reverse: fn(&mut History, Step),
+    ) -> Option<Selection> {
+        if !self.is_active(space) {
+            return None;
+        }
+        let Library {
+            spaces,
+            documents,
+            sink,
+            ..
+        } = self;
+        let Loaded { document, history } = documents.get_mut(&space)?;
+        let step = take(history)?;
+        let mut tx = Tx::new(document);
+        for (id, state) in step.records {
+            tx.restore(id, state);
+        }
+        let records = tx.finish();
+        if !records.is_empty() {
+            let mut batch = block_changes(document, &records);
+            touch(spaces, space, now, &mut batch);
+            sink.persist(batch);
+        }
+        push_reverse(
+            history,
+            Step {
+                records,
+                restore: step.other,
+                other: step.restore,
+            },
+        );
+        Some(step.restore)
+    }
+
     fn is_active(&self, id: SpaceId) -> bool {
         self.spaces.get(&id).is_some_and(Space::is_active)
     }
 
-    /// Persists the Space when `edit` reports that it changed it.
-    fn change(&mut self, id: SpaceId, edit: impl FnOnce(&mut Space) -> bool) {
+    /// Adds the Space to the batch when `edit` reports that it changed it.
+    fn change(
+        &mut self,
+        id: SpaceId,
+        batch: &mut Vec<Change>,
+        edit: impl FnOnce(&mut Space) -> bool,
+    ) {
         if let Some(space) = self.spaces.get_mut(&id)
             && edit(space)
         {
-            self.sink.persist(Change::Space(space.clone()));
+            batch.push(Change::Space(space.clone()));
         }
     }
 
-    fn set_ui(&mut self, ui: UiState) {
+    fn set_ui(&mut self, ui: UiState, batch: &mut Vec<Change>) {
         if self.ui != ui {
             self.ui = ui;
-            self.sink.persist(Change::Ui(ui));
+            batch.push(Change::Ui(ui));
+        }
+    }
+
+    fn commit(&mut self, batch: Vec<Change>) {
+        if !batch.is_empty() {
+            self.sink.persist(batch);
         }
     }
 }
+
+/// The current state of every block in `records`, as changes.
+fn block_changes(document: &Document, records: &Records) -> Vec<Change> {
+    records
+        .iter()
+        .map(|(id, _)| match document.block(*id) {
+            Some(block) => Change::Block(block.clone()),
+            None => Change::BlockRemoved {
+                space: document.space(),
+                id: *id,
+            },
+        })
+        .collect()
+}
+
+/// Moves the Space's `updated_at` to `now` and adds it to the batch when
+/// that changed it.
+fn touch(
+    spaces: &mut BTreeMap<SpaceId, Space>,
+    id: SpaceId,
+    now: Timestamp,
+    batch: &mut Vec<Change>,
+) {
+    if let Some(space) = spaces.get_mut(&id) {
+        let before = space.updated_at();
+        space.touch(now);
+        if space.updated_at() != before {
+            batch.push(Change::Space(space.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {
@@ -194,17 +434,18 @@ mod tests {
         Space::from_stored(id, layout, title, lifecycle, t(created), t(updated)).unwrap()
     }
 
-    fn empty() -> Library<Vec<Change>> {
+    fn empty() -> Library<Vec<Vec<Change>>> {
         Library::open(
             Snapshot {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
+                open_document: None,
             },
             vec![],
         )
     }
 
-    fn recorded(library: &mut Library<Vec<Change>>) -> Vec<Change> {
+    fn recorded(library: &mut Library<Vec<Vec<Change>>>) -> Vec<Vec<Change>> {
         std::mem::take(&mut library.sink)
     }
 
@@ -229,7 +470,7 @@ mod tests {
         );
         assert_eq!(
             recorded(&mut lib),
-            vec![
+            vec![vec![
                 Change::Space(stored(
                     id,
                     Layout::Pages,
@@ -239,7 +480,7 @@ mod tests {
                     1000
                 )),
                 Change::Ui(UiState::new(Page::Spaces, Some(id))),
-            ],
+            ]],
             "records the untitled Pages Space, then the session"
         );
     }
@@ -276,17 +517,21 @@ mod tests {
         );
         assert_eq!(
             recorded(&mut lib),
-            vec![
+            vec![vec![
                 Change::Space(trashed.clone()),
                 Change::Ui(UiState::new(Page::Spaces, None)),
-            ],
+            ]],
             "records the trashed Space and the closed session"
         );
         assert_eq!(lib.active().count(), 0, "trashed Space leaves the list");
 
         lib.trash_space(id, t(3000));
 
-        assert_eq!(recorded(&mut lib), vec![], "trashing again records nothing");
+        assert_eq!(
+            recorded(&mut lib),
+            Vec::<Vec<Change>>::new(),
+            "trashing again records nothing"
+        );
         assert_eq!(
             lib.space(id),
             Some(&trashed),
@@ -305,14 +550,14 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Space(stored(
+            vec![vec![Change::Space(stored(
                 first,
                 Layout::Pages,
                 None,
                 Lifecycle::Trashed { at: t(3) },
                 1,
                 3
-            ))],
+            ))]],
             "only the Space is recorded"
         );
         assert_eq!(
@@ -333,14 +578,14 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Space(stored(
+            vec![vec![Change::Space(stored(
                 id,
                 Layout::Canvas,
                 None,
                 Lifecycle::Active,
                 1000,
                 3000
-            ))],
+            ))]],
             "records only the active Space"
         );
         assert_eq!(ids(lib.active()), vec![id], "listed again");
@@ -351,7 +596,7 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![],
+            Vec::<Vec<Change>>::new(),
             "restoring an active Space records nothing"
         );
     }
@@ -366,33 +611,37 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Space(stored(
+            vec![vec![Change::Space(stored(
                 id,
                 Layout::Pages,
                 Some("Notes"),
                 Lifecycle::Active,
                 1000,
                 2000
-            ))],
+            ))]],
             "stores the trimmed title"
         );
 
         lib.rename_space(id, "Notes ", t(2500));
 
-        assert_eq!(recorded(&mut lib), vec![], "the same title records nothing");
+        assert_eq!(
+            recorded(&mut lib),
+            Vec::<Vec<Change>>::new(),
+            "the same title records nothing"
+        );
 
         lib.rename_space(id, "   ", t(3000));
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Space(stored(
+            vec![vec![Change::Space(stored(
                 id,
                 Layout::Pages,
                 None,
                 Lifecycle::Active,
                 1000,
                 3000
-            ))],
+            ))]],
             "blank text makes the Space untitled"
         );
     }
@@ -407,7 +656,11 @@ mod tests {
         lib.rename_space(id, "Late", t(3000));
         lib.rename_space(SpaceId::from_bytes(&[9; 16]).unwrap(), "Ghost", t(3000));
 
-        assert_eq!(recorded(&mut lib), vec![], "nothing is recorded");
+        assert_eq!(
+            recorded(&mut lib),
+            Vec::<Vec<Change>>::new(),
+            "nothing is recorded"
+        );
         assert_eq!(
             lib.space(id).and_then(Space::title),
             None,
@@ -425,14 +678,14 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Space(stored(
+            vec![vec![Change::Space(stored(
                 id,
                 Layout::Pages,
                 Some("Clock moved back"),
                 Lifecycle::Active,
                 1000,
                 1000
-            ))],
+            ))]],
             "updated_at stays at created_at"
         );
     }
@@ -455,6 +708,7 @@ mod tests {
                 Snapshot {
                     spaces: vec![trashed.clone()],
                     ui: UiState::new(Page::Tasks, Some(open_space)),
+                    open_document: None,
                 },
                 vec![],
             );
@@ -466,7 +720,7 @@ mod tests {
             );
             assert_eq!(
                 lib.sink,
-                vec![Change::Ui(UiState::new(Page::Tasks, None))],
+                vec![vec![Change::Ui(UiState::new(Page::Tasks, None))]],
                 "the repair is recorded"
             );
         }
@@ -486,6 +740,7 @@ mod tests {
                     1,
                 )],
                 ui: UiState::new(Page::Focus, Some(id)),
+                open_document: None,
             },
             vec![],
         );
@@ -495,7 +750,7 @@ mod tests {
             UiState::new(Page::Focus, Some(id)),
             "session restored"
         );
-        assert_eq!(lib.sink, vec![], "nothing recorded");
+        assert_eq!(lib.sink, Vec::<Vec<Change>>::new(), "nothing recorded");
     }
 
     #[test]
@@ -512,7 +767,7 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![],
+            Vec::<Vec<Change>>::new(),
             "a trashed Space and the current page record nothing"
         );
 
@@ -520,7 +775,7 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Ui(UiState::new(Page::Spaces, Some(first)))],
+            vec![vec![Change::Ui(UiState::new(Page::Spaces, Some(first)))]],
             "opening navigates to Spaces"
         );
 
@@ -528,7 +783,7 @@ mod tests {
 
         assert_eq!(
             recorded(&mut lib),
-            vec![Change::Ui(UiState::new(Page::Focus, Some(first)))],
+            vec![vec![Change::Ui(UiState::new(Page::Focus, Some(first)))]],
             "navigating keeps the open Space"
         );
     }

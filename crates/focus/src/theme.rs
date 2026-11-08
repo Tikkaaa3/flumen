@@ -1,7 +1,7 @@
 use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
 
 /// The palette for the current Windows light or dark setting.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub background: Hsla,
     pub chrome: Hsla,

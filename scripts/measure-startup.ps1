@@ -6,6 +6,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ExtraArgs -notcontains '--data-dir') {
+    throw 'pass -ExtraArgs @(''--data-dir'', <scratch folder>) so the runs never open %APPDATA%\Focus'
+}
 $exePath = (Resolve-Path $Exe).Path
 
 function Get-Median([double[]]$xs) {

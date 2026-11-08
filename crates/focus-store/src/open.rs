@@ -1,17 +1,29 @@
 use std::path::Path;
 use std::time::Duration;
 
-use focus_model::Snapshot;
+use focus_model::{Layout, Snapshot};
 use rusqlite::{Connection, ErrorCode};
 
 use crate::OpenError;
 use crate::migrate::{MIGRATIONS, migrate};
-use crate::rows::load;
+use crate::rows::{load, load_document};
 
 pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenError> {
     let mut conn = open(path)?;
     migrate(&mut conn, MIGRATIONS)?;
-    let snapshot = load(&conn)?;
+    let mut snapshot = load(&conn)?;
+    // GPUI spends about 105 ms on setup meanwhile, so the first frame can
+    // show the open document's text.
+    let open_pages = snapshot.ui.open_space().filter(|id| {
+        snapshot
+            .spaces
+            .iter()
+            .any(|s| s.id() == *id && s.is_active() && s.layout() == Layout::Pages)
+    });
+    if let Some(space) = open_pages {
+        snapshot.open_document =
+            Some(load_document(&conn, space).map_err(|reason| OpenError::Corrupt { reason })?);
+    }
     // The first write of a session creates the WAL file. In the crash test
     // that took 2 to 100 ms against under 1 ms for later commits, which
     // pushed the first autosave past its window. Writing once here, while

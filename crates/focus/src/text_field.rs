@@ -30,6 +30,7 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Submit,
         Done
     ]
 );
@@ -50,13 +51,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
         KeyBinding::new("ctrl-x", Cut, Some(CONTEXT)),
         KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("enter", Done, Some(CONTEXT)),
+        KeyBinding::new("enter", Submit, Some(CONTEXT)),
         KeyBinding::new("escape", Done, Some(CONTEXT)),
     ]);
 }
 
 /// The field's whole text after an accepted edit.
 pub struct Edited(pub SharedString);
+
+/// Enter in the field. The field gives up focus, and a subscriber may take it.
+pub struct Submitted;
 
 pub struct TextField {
     focus_handle: FocusHandle,
@@ -71,6 +75,7 @@ pub struct TextField {
 }
 
 impl EventEmitter<Edited> for TextField {}
+impl EventEmitter<Submitted> for TextField {}
 
 impl TextField {
     pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
@@ -151,6 +156,11 @@ impl TextField {
     /// Every edit is already saved, so Enter and Escape only end editing.
     fn done(&mut self, _: &Done, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
+    }
+
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        cx.emit(Submitted);
     }
 
     fn on_mouse_down(
@@ -617,6 +627,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::done))
+            .on_action(cx.listener(Self::submit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
