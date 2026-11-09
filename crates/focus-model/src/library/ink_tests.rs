@@ -1,7 +1,8 @@
 use super::fixture::*;
 use super::*;
 use crate::{
-    DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, MarkSpan, StrokePlacement,
+    DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, MarkSpan, StrokeCut,
+    StrokePlacement,
 };
 
 type Ink = Vec<(StrokeId, InkAnchor)>;
@@ -419,6 +420,150 @@ fn removing_strokes_is_one_step() {
     );
     lib.undo(space_id(), Timestamp::from_millis(5000));
     assert_eq!(ink(&lib), before, "one undo brings both back");
+}
+
+/// Every stroke as seq, anchor, and points, in paint order and then by
+/// first point, which tells pieces of one stroke apart.
+fn painted(lib: &Lib) -> Vec<(u64, InkAnchor, Vec<[f32; 2]>)> {
+    let mut strokes: Vec<_> = doc(lib)
+        .strokes()
+        .map(|s| (s.seq(), s.anchor(), s.points().to_vec()))
+        .collect();
+    strokes.sort_by(|a, b| (a.0, a.2[0][0]).partial_cmp(&(b.0, b.2[0][0])).unwrap());
+    strokes
+}
+
+#[test]
+fn cutting_a_stroke_leaves_its_pieces_in_its_place_as_one_step() {
+    let mut lib = lib_with_ink(&[(P, "abc")], &[text_ink(id(1), 1), text_ink(id(1), 2)]);
+    let first = doc(&lib).stroke(sid(1)).unwrap().clone();
+    let before = painted(&lib);
+
+    let edit = Edit::CutStrokes {
+        cuts: vec![
+            StrokeCut {
+                id: sid(9),
+                pieces: vec![vec![[0.0, 0.0], [1.0, 1.0]]],
+            },
+            StrokeCut {
+                id: sid(1),
+                pieces: vec![vec![[0.0, 0.0], [0.5, 0.25]], vec![[1.5, 0.75], [2.0, 1.0]]],
+            },
+        ],
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+
+    let after = vec![
+        (0, text_ink(id(1), 1), vec![[0.0, 0.0], [0.5, 0.25]]),
+        (0, text_ink(id(1), 1), vec![[1.5, 0.75], [2.0, 1.0]]),
+        (1, text_ink(id(1), 2), vec![[0.0, 0.0], [2.0, 1.0]]),
+    ];
+    assert_eq!(
+        painted(&lib),
+        after,
+        "both pieces keep stroke 1's anchor and seq, and the missing stroke 9 is passed over"
+    );
+    let kept = seq_zero(
+        lib.document(space_id())
+            .unwrap()
+            .strokes()
+            .cloned()
+            .collect(),
+    );
+    assert_eq!(
+        kept.iter()
+            .map(|s| (s.width(), s.color(), s.id() == sid(1)))
+            .collect::<Vec<_>>(),
+        vec![(InkWidth::Medium, InkColor::Ink, false); 2],
+        "with its width and colour, as new strokes"
+    );
+    let batch = recorded(&mut lib);
+    assert_eq!(batch.len(), 1, "one batch");
+    assert_eq!(
+        batch[0][0],
+        Change::StrokeRemoved {
+            space: space_id(),
+            id: sid(1)
+        }
+    );
+    let written = batch[0][1..3]
+        .iter()
+        .map(|c| match c {
+            Change::Stroke(s) => s.clone(),
+            other => panic!("not a stroke: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        seq_zero(written),
+        kept,
+        "the pieces are written as they are"
+    );
+    assert_eq!(batch[0][3..], [touched()]);
+
+    lib.undo(space_id(), Timestamp::from_millis(10_000))
+        .unwrap();
+    assert_eq!(
+        painted(&lib),
+        before,
+        "one undo brings the stroke back whole"
+    );
+    assert_eq!(
+        doc(&lib).stroke(sid(1)),
+        Some(&first),
+        "with its own id and points"
+    );
+    lib.redo(space_id(), Timestamp::from_millis(11_000))
+        .unwrap();
+    assert_eq!(painted(&lib), after, "redo cuts it again");
+    assert_eq!(
+        seq_zero(doc(&lib).strokes().cloned().collect()),
+        kept,
+        "into the same pieces, ids and all"
+    );
+}
+
+/// The strokes of seq 0, by first point.
+fn seq_zero(strokes: Vec<Stroke>) -> Vec<Stroke> {
+    let mut strokes: Vec<Stroke> = strokes.into_iter().filter(|s| s.seq() == 0).collect();
+    strokes.sort_by(|a, b| a.points()[0][0].total_cmp(&b.points()[0][0]));
+    strokes
+}
+
+#[test]
+fn a_cut_with_no_pieces_erases_whole_and_one_naming_only_missing_strokes_is_no_step() {
+    let mut lib = lib_with_ink(&[(P, "abc")], &[text_ink(id(1), 1), text_ink(id(1), 2)]);
+    let cut = |id, pieces| Edit::CutStrokes {
+        cuts: vec![StrokeCut { id, pieces }],
+    };
+
+    assert_eq!(
+        apply_at(
+            &mut lib,
+            caret(at(1, 0)),
+            cut(sid(1), vec![vec![[0.0, f32::NAN]]])
+        ),
+        None,
+        "a piece that isn't finite"
+    );
+    assert_eq!(
+        apply_at(&mut lib, caret(at(1, 0)), cut(sid(1), vec![vec![]])),
+        None,
+        "a piece of no points"
+    );
+    apply_at(&mut lib, caret(at(1, 0)), cut(sid(9), vec![]));
+    assert_eq!(
+        recorded(&mut lib),
+        Vec::<Vec<Change>>::new(),
+        "nothing is saved for those"
+    );
+    apply_at(&mut lib, caret(at(1, 0)), cut(sid(2), vec![]));
+    assert_eq!(ink(&lib), vec![(sid(1), text_ink(id(1), 1))]);
+    assert_eq!(
+        lib.undo(space_id(), Timestamp::from_millis(10_000)),
+        Some(caret(at(1, 0))),
+        "the whole erase was the only step"
+    );
+    assert_eq!(lib.undo(space_id(), Timestamp::from_millis(11_000)), None);
 }
 
 #[test]

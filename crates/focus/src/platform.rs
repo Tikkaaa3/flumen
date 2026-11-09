@@ -17,7 +17,8 @@ pub const GLYPH_MAXIMIZE: &str = "\u{E922}";
 pub const GLYPH_RESTORE: &str = "\u{E923}";
 pub const GLYPH_CLOSE: &str = "\u{E8BB}";
 pub const GLYPH_PEN: &str = "\u{EF16}";
-pub const GLYPH_ERASER: &str = "\u{EF17}";
+pub const GLYPH_ERASER: &str = "\u{ED61}";
+pub const GLYPH_STROKE_ERASER: &str = "\u{ED60}";
 
 /// Windows paints a hovered Close button this red.
 pub const CLOSE_HOVER: u32 = 0xc42b1c;

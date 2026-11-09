@@ -2,7 +2,7 @@ use super::fixture::*;
 use super::*;
 use crate::{
     BlockKind, DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, Marker, Point,
-    Selection, StrokeOrigin, StrokePlacement, Viewport,
+    Selection, StrokeCut, StrokeOrigin, StrokePlacement, Viewport,
 };
 
 #[test]
@@ -270,6 +270,49 @@ fn undo_and_redo_restore_an_object_pick() {
         Edit::RemoveStrokes { ids: vec![sid(2)] },
     );
     assert_eq!(after, Some(Selected::Nothing), "an emptied pick is nothing");
+}
+
+#[test]
+fn a_cut_canvas_stroke_and_a_cut_stroke_on_box_text_keep_their_anchors() {
+    let text = InkAnchor::Text {
+        block: id(1),
+        at: 1,
+    };
+    let mut lib = canvas_with_ink(&[&[(P, "ab")]], &[canvas_ink(-40.0, 7.5), text]);
+    let edit = Edit::CutStrokes {
+        cuts: vec![
+            StrokeCut {
+                id: sid(1),
+                pieces: vec![vec![[0.0, 0.0], [0.5, 0.25]], vec![[1.5, 0.75], [2.0, 1.0]]],
+            },
+            StrokeCut {
+                id: sid(2),
+                pieces: vec![vec![[1.25, 0.625], [2.0, 1.0]]],
+            },
+        ],
+    };
+
+    apply_at(&mut lib, Selected::Nothing, edit);
+
+    let mut ink: Vec<(u64, InkAnchor, Vec<[f32; 2]>)> = doc(&lib)
+        .strokes()
+        .map(|s| (s.seq(), s.anchor(), s.points().to_vec()))
+        .collect();
+    ink.sort_by(|a, b| (a.0, a.2[0][0]).partial_cmp(&(b.0, b.2[0][0])).unwrap());
+    assert_eq!(
+        ink,
+        vec![
+            (0, canvas_ink(-40.0, 7.5), vec![[0.0, 0.0], [0.5, 0.25]]),
+            (0, canvas_ink(-40.0, 7.5), vec![[1.5, 0.75], [2.0, 1.0]]),
+            (1, text, vec![[1.25, 0.625], [2.0, 1.0]]),
+        ]
+    );
+    lib.undo(space_id(), Timestamp::from_millis(5000));
+    assert_eq!(
+        doc(&lib).strokes().cloned().collect::<Vec<_>>(),
+        vec![stroke(1, canvas_ink(-40.0, 7.5)), stroke(2, text)],
+        "undo puts both back as they were stored"
+    );
 }
 
 #[test]

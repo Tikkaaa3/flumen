@@ -19,9 +19,9 @@ pub use document::{
     Block, BlockError, BlockKind, Document, DocumentError, HeadingLevel, Marker, Point, Rev,
     Selected, Selection, TextRange,
 };
-pub use edit::{DeleteBy, Edit, InsertBy, StrokeOrigin, StrokePlacement};
+pub use edit::{DeleteBy, Edit, InsertBy, StrokeCut, StrokeOrigin, StrokePlacement};
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
-pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError};
+pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use later::{FocusSession, Link, Tag, Task};
 pub use library::{Change, Library, Persist, Snapshot};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};

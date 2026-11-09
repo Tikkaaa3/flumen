@@ -14,7 +14,6 @@ use gpui::{
     point, prelude::*, px, quad, relative, size, transparent_black,
 };
 
-use super::ink::ERASER_RADIUS;
 use super::painter;
 use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
 use super::{DocumentEditor, PrepareMode, Replay, Wheeled};
@@ -167,8 +166,8 @@ impl Element for DocumentElement {
         {
             window.set_cursor_style(cursor, hitbox);
         }
-        if editor.eraser_ring() {
-            paint_ring(window.mouse_position(), view, &theme, window);
+        if let Some(radius) = editor.eraser_ring() {
+            paint_ring(window.mouse_position(), radius, view, &theme, window);
         }
         let took = *prepaint_took + started.elapsed();
         Report::record(cx, |report| {
@@ -286,8 +285,14 @@ fn paint_selection(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
 
 /// The eraser's reach around the pointer, as wide as its radius at this
 /// zoom.
-fn paint_ring(at: gpui::Point<Pixels>, view: &ViewMap, theme: &Theme, window: &mut Window) {
-    let r = px(ERASER_RADIUS * view.zoom());
+fn paint_ring(
+    at: gpui::Point<Pixels>,
+    radius: f32,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let r = px(radius * view.zoom());
     let ring = Bounds::new(point(at.x - r, at.y - r), size(r * 2., r * 2.));
     window.paint_quad(quad(
         ring,

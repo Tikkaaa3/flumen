@@ -1,34 +1,49 @@
-//! The draw-mode toolbar: the three tools, the three widths, and the four
+//! The draw-mode toolbar: the four tools, the three widths, and the four
 //! colours, centred at the top of the page area while draw mode is on.
 //! Each button dispatches its action to the editor, as `--replay` can.
 
 use focus_model::{InkColor, InkWidth};
 use gpui::{
-    Action, AnyElement, Bounds, ElementId, FocusHandle, Hsla, Pixels, Stateful, canvas, div, point,
-    prelude::*, px,
+    Action, AnyElement, Bounds, Context, ElementId, FocusHandle, Hsla, Pixels, Render,
+    SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 
-use super::ink::{PenStyle, Tool};
+use super::ink::{DrawStyle, Tool};
 use super::{
-    ColorBlue, ColorGreen, ColorInk, ColorRed, SelectEraser, SelectLasso, SelectPen, WidthBold,
-    WidthFine, WidthMedium,
+    ColorBlue, ColorGreen, ColorInk, ColorRed, SelectEraser, SelectLasso, SelectPen,
+    SelectStrokeEraser, WidthBold, WidthFine, WidthMedium,
 };
-use crate::platform::{CAPTION_FONT, GLYPH_ERASER, GLYPH_PEN};
+use crate::platform::{CAPTION_FONT, GLYPH_ERASER, GLYPH_PEN, GLYPH_STROKE_ERASER};
 use crate::theme::Theme;
 
 const BUTTON: Pixels = px(28.);
 /// The gap between the bar and the top of the page area.
 pub const TOP: Pixels = px(8.);
 
-pub fn toolbar(tool: Tool, pen: PenStyle, focus: &FocusHandle, theme: &Theme) -> impl IntoElement {
+/// The width buttons show the erasers' size while one is the tool, and
+/// else the pen's width.
+pub fn toolbar(
+    tool: Tool,
+    mut style: DrawStyle,
+    focus: &FocusHandle,
+    theme: &Theme,
+) -> impl IntoElement {
+    let pen = style.pen;
+    let width = *style.width(tool);
     let ink = theme.ink(pen.color);
-    let tools: [(Tool, &str, Box<dyn Action>, AnyElement); 3] = [
+    let tools: [(Tool, &str, Box<dyn Action>, AnyElement); 4] = [
         (Tool::Pen, "pen", SelectPen.boxed_clone(), glyph(GLYPH_PEN)),
         (
             Tool::Eraser,
             "eraser",
             SelectEraser.boxed_clone(),
             glyph(GLYPH_ERASER),
+        ),
+        (
+            Tool::StrokeEraser,
+            "stroke-eraser",
+            SelectStrokeEraser.boxed_clone(),
+            glyph(GLYPH_STROKE_ERASER),
         ),
         (
             Tool::Lasso,
@@ -73,7 +88,7 @@ pub fn toolbar(tool: Tool, pen: PenStyle, focus: &FocusHandle, theme: &Theme) ->
                 }))
                 .child(separator(theme))
                 .children(widths.into_iter().map(|(w, id, action, size)| {
-                    button(id, w == pen.width, action, focus, theme).child(dot(size, ink))
+                    button(id, w == width, action, focus, theme).child(dot(size, ink))
                 }))
                 .child(separator(theme))
                 .children(colors.into_iter().map(|(c, id, action)| {
@@ -82,7 +97,8 @@ pub fn toolbar(tool: Tool, pen: PenStyle, focus: &FocusHandle, theme: &Theme) ->
         )
 }
 
-/// A square button, tinted when it is the current choice.
+/// A square button, tinted when it is the current choice, named in a
+/// tooltip from its id: `stroke-eraser` is "Stroke eraser".
 fn button(
     id: &'static str,
     current: bool,
@@ -103,6 +119,36 @@ fn button(
         .when(current, |b| b.bg(theme.selected))
         .when(!current, |b| b.hover(move |s| s.bg(hover)))
         .on_click(move |_, window, cx| focus.dispatch_action(action.as_ref(), window, cx))
+        .tooltip(move |_, cx| cx.new(|_| Tip(name(id))).into())
+}
+
+fn name(id: &str) -> SharedString {
+    let words = id.replace('-', " ");
+    let mut chars = words.chars();
+    chars
+        .next()
+        .map_or(String::new(), |first| {
+            first.to_uppercase().chain(chars).collect()
+        })
+        .into()
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
 }
 
 fn glyph(glyph: &'static str) -> AnyElement {
@@ -151,4 +197,15 @@ fn lasso(color: Hsla) -> AnyElement {
     )
     .size(px(16.))
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_is_named_from_its_id() {
+        assert_eq!(name("stroke-eraser"), SharedString::from("Stroke eraser"));
+        assert_eq!(name("pen"), SharedString::from("Pen"));
+    }
 }

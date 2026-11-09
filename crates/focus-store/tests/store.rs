@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use focus_model::{
     Block, BlockKind, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
-    Library, Lifecycle, Mark, MarkSet, Page, Point, Selected, Selection, Space, Stroke,
+    Library, Lifecycle, Mark, MarkSet, Page, Point, Selected, Selection, Space, Stroke, StrokeCut,
     StrokeOrigin, TextBox, Timestamp, UiState, Viewport,
 };
 use focus_store::{LoadError, OpenError, start};
@@ -460,6 +460,67 @@ fn ink_moved_by_edits_comes_back_field_by_field() {
         ink,
         "load_document reads the same strokes"
     );
+}
+
+#[test]
+fn the_pieces_of_a_cut_stroke_come_back_sharing_its_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone());
+    let space = library.create_space(Layout::Canvas, Timestamp::now());
+    let edit = |library: &mut Library<_>, edit: Edit| {
+        library
+            .edit(space, Selected::Nothing, edit, Timestamp::now())
+            .unwrap();
+    };
+    for origin in [[10.0, 20.0], [-300.5, 4.25]] {
+        let edit_add = Edit::AddStroke {
+            anchor: InkAnchor::Canvas { origin },
+            width: InkWidth::Fine,
+            color: InkColor::Blue,
+            points: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]],
+        };
+        edit(&mut library, edit_add);
+    }
+    let first = library
+        .document(space)
+        .unwrap()
+        .strokes()
+        .find(|s| s.seq() == 0)
+        .unwrap()
+        .id();
+    edit(
+        &mut library,
+        Edit::CutStrokes {
+            cuts: vec![StrokeCut {
+                id: first,
+                pieces: vec![
+                    vec![[0.0, 0.0], [44.0, 0.0]],
+                    vec![[56.0, 0.0], [100.0, 0.0]],
+                ],
+            }],
+        },
+    );
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let written = strokes_of(library.document(space).unwrap());
+    drop((library, writer));
+
+    let mut seqs: Vec<u64> = written.iter().map(Stroke::seq).collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, vec![0, 0, 1], "two pieces share the cut stroke's seq");
+    assert!(
+        written.iter().all(|s| s.id() != first),
+        "the cut stroke is gone"
+    );
+    let (writer, reopened) = start(path).wait().unwrap();
+    assert_eq!(
+        reopened.open_document.as_ref().map(strokes_of),
+        Some(written.clone()),
+        "the startup snapshot has both pieces and the other stroke"
+    );
+    let loaded = block_on(writer.load_document(space, Layout::Canvas)).unwrap();
+    assert_eq!(strokes_of(&loaded), written, "load_document reads the same");
 }
 
 /// Boxes, blocks, and strokes, as a reopened canvas compares them.

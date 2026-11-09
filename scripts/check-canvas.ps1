@@ -669,7 +669,7 @@ $back = $d[-1]
 Check ($back.Count -eq 2 -and $back.Picked -eq '0' -and (Stroke-Of $back 0).Block -eq 0 -and (Stroke-Of $back 0).At -eq 24 -and (Same-Bounds $circled (Stroke-Of $back 0))) "undo brings the box back picked and puts the circle back on its character ($(Show-Stroke (Stroke-Of $back 0)))"
 
 $tools = Invoke-Ink 'ink-tools' @(
-    Key 'ctrl-d'; @{ action = 'editor::SelectEraser' }
+    Key 'ctrl-d'; @{ action = 'editor::SelectStrokeEraser' }
     @{ down = (At-Ink 0 24 -28 0) }; @{ move = (At-Ink 0 24 -28 13) }; @{ up = (At-Ink 0 24 -28 26) }
     Key 'ctrl-z'
     @{ action = 'editor::SelectLasso' }
@@ -681,10 +681,44 @@ $tools = Invoke-Ink 'ink-tools' @(
 ) 'ink'
 $t = $tools.Snapshots
 $sets = @($t | ForEach-Object { @($_.Strokes | ForEach-Object { $_.Seq }) -join ',' }) | Get-Unique
-Check (($sets -join ' ') -eq '0,1 1 0,1 0 0,1') "the eraser across the circle removes it, undo brings it back, the lasso round the line and Delete remove the line, and undo brings it back ($($sets -join ' / '))"
+Check (($sets -join ' ') -eq '0,1 1 0,1 0 0,1') "the stroke eraser across the circle removes it, undo brings it back, the lasso round the line and Delete remove the line, and undo brings it back ($($sets -join ' / '))"
 $lassoed = @($t | Where-Object { $_.Pointer -eq 'selected' -and $_.PickedStrokes -eq '1' })
 Check ($lassoed.Count -ge 1 -and $lassoed[0].Picked -eq '-') "the lasso round the line picks only it ($($lassoed[0].Line))"
 Check (@($t | Where-Object { $_.Pointer -eq 'marquee' }).Count -ge 2 -and $t[-1].Pointer -eq 'selected' -and $t[-1].PickedStrokes -eq '1' -and $t[-1].Picked -eq '-') "after undo brings the line back, a rectangle over part of it picks nothing, and one wholly round it picks it ($($t[-1].Line))"
+
+# Two lines 100 units long, seq 2 over the first box's text from byte 5
+# and seq 3 on empty canvas, each cut by a drag down through its middle,
+# then two undos, two redos, a drag that touches nothing, and one undo.
+$cutSteps = @(
+    Key 'ctrl-d'
+    @{ down = (At-Ink 0 5 0 13) }; @{ move = (At-Ink 0 5 50 13) }; @{ up = (At-Ink 0 5 100 13) }
+    Drag @(100, 100) @(200, 100)
+    @{ action = 'editor::SelectEraser' }
+    @{ down = (At-Ink 0 5 50 -10) }; @{ move = (At-Ink 0 5 50 13) }; @{ move = (At-Ink 0 5 50 36) }; @{ up = (At-Ink 0 5 50 36) }
+    Drag @(150, 80) @(150, 120)
+    Key 'ctrl-z'; Key 'ctrl-z'; Key 'ctrl-y'; Key 'ctrl-y'
+    Drag @(150, 300) @(150, 330)
+    Key 'ctrl-z'
+)
+$cutRun = Invoke-Ink 'ink-cut' $cutSteps 'ink'
+$c = $cutRun.Snapshots
+$cutSets = @($c | ForEach-Object { @($_.Strokes | ForEach-Object { $_.Seq }) -join ',' }) | Get-Unique
+Check (($cutSets -join ' ') -eq '0,1 0,1,2 0,1,2,3 0,1,2,2,3 0,1,2,2,3,3 0,1,2,2,3 0,1,2,3 0,1,2,2,3 0,1,2,2,3,3 0,1,2,2,3') "the eraser cuts each line into two pieces with its seq, an undo per cut makes each one again, a redo per cut two again, and after a drag that touched nothing one undo takes back only the second cut ($($cutSets -join ' / '))"
+$drawnBoth = @($c | Where-Object { (@($_.Strokes | ForEach-Object { $_.Seq }) -join ',') -eq '0,1,2,3' })[0]
+$cutBoth = @($c | Where-Object { (@($_.Strokes | ForEach-Object { $_.Seq }) -join ',') -eq '0,1,2,2,3,3' })[0]
+foreach ($seq in 2, 3) {
+    $where = if ($seq -eq 2) { 'on box text' } else { 'on empty canvas' }
+    $whole = Stroke-Of $drawnBoth $seq
+    $pieces = @($cutBoth.Strokes | Where-Object { $_.Seq -eq $seq } | Sort-Object Left)
+    $same = @($pieces | Where-Object { $_.Block -eq $whole.Block -and $_.At -eq $whole.At -and (Near $_.X $whole.X) -and (Near $_.Y $whole.Y) }).Count -eq 2
+    $ends = if ($pieces.Count -eq 2) { @(($pieces[0].Left - $whole.Left), ($pieces[0].Right - $whole.Left), ($pieces[1].Left - $whole.Left), ($pieces[1].Right - $whole.Left)) } else { @() }
+    $cutAt = $ends.Count -eq 4 -and (Near $ends[0] 0 0.02) -and (Near $ends[1] 44 0.02) -and (Near $ends[2] 56 0.02) -and (Near $ends[3] 100 0.02)
+    Check ($same -and $cutAt -and (Near $whole.Right ($whole.Left + 100) 0.02)) "the line $where ($(Show-Stroke $whole)) leaves two pieces on its anchor and origin, from its start to 6 before the drag at 50 and from 6 after it to its end ($(($pieces | ForEach-Object { Show-Stroke $_ }) -join ' | '))"
+}
+$cutReopen = Invoke-Focus (Join-Path $Data 'ink-cut') (Save-Replay 'ink-cut-reopen' @() -quitAfter 300)
+$want = ($c[-1].Strokes | Sort-Object Seq, Left | ForEach-Object { Show-Stroke $_ }) -join ' | '
+$got = ($cutReopen.Snapshots[0].Strokes | Sort-Object Seq, Left | ForEach-Object { Show-Stroke $_ }) -join ' | '
+Check ($got -eq $want -and @($cutReopen.Snapshots[0].Strokes).Count -eq 5) "a reopen restores the pieces on box text and the whole canvas line ($got)"
 
 $reopened = Invoke-Focus (Join-Path $Data 'ink-mixed') (Save-Replay 'ink-reopen' @() -quitAfter 300)
 $want = ($undone.Strokes | ForEach-Object { Show-Stroke $_ }) -join ' | '

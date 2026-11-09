@@ -6,7 +6,9 @@ use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use focus_model::{BoxId, Document, InkAnchor, InkColor, InkWidth, Rev, Stroke, StrokeId};
+use focus_model::{
+    BoxId, Document, InkAnchor, InkColor, InkWidth, Rev, Stroke, StrokeCut, StrokeId,
+};
 use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
 use super::layout::BlockLayout;
@@ -132,13 +134,13 @@ impl Tessellated {
 }
 
 /// How a frame paints the ink in view: every stroke's full path, or on a
-/// canvas over `VERTEX_BUDGET`, coarse paths and dots.
+/// canvas over `VERTEX_BUDGET`, coarse paths. Either way, a canvas over it
+/// shows its smallest strokes as dots, as `dot_below` picks them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drawing {
     Full,
     /// Each path simplified for the canvas zoom step nearest the zoom, at
-    /// `coarse_tolerance(step)`, and each stroke under `DOT_BELOW` screen
-    /// pixels a dot.
+    /// `coarse_tolerance(step)`.
     Coarse {
         step: i32,
     },
@@ -406,11 +408,39 @@ pub fn tessellate(points: &[[f32; 2]], width: InkWidth) -> Path<Pixels> {
 pub enum Tool {
     Pen,
     Eraser,
+    StrokeEraser,
     Lasso,
 }
 
-/// The ink the pen draws with. It lasts for the editor's life, so it
-/// survives leaving draw mode.
+impl Tool {
+    /// How the tool erases, when it is an eraser.
+    pub fn erases(self) -> Option<EraseBy> {
+        match self {
+            Tool::Eraser => Some(EraseBy::Part),
+            Tool::StrokeEraser => Some(EraseBy::Stroke),
+            Tool::Pen | Tool::Lasso => None,
+        }
+    }
+}
+
+/// What an eraser takes: the part of a stroke it passes over, or every
+/// stroke it touches, whole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EraseBy {
+    Part,
+    Stroke,
+}
+
+impl EraseBy {
+    fn tool(self) -> Tool {
+        match self {
+            EraseBy::Part => Tool::Eraser,
+            EraseBy::Stroke => Tool::StrokeEraser,
+        }
+    }
+}
+
+/// The ink the pen draws with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PenStyle {
     pub width: InkWidth,
@@ -422,6 +452,36 @@ impl Default for PenStyle {
         PenStyle {
             width: InkWidth::Medium,
             color: InkColor::Ink,
+        }
+    }
+}
+
+/// What the draw tools draw and erase with: the pen's ink and the size
+/// both erasers share, apart from the pen's width so that sizing one
+/// leaves the other. It lasts for the editor's life, so it survives
+/// leaving draw mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DrawStyle {
+    pub pen: PenStyle,
+    pub eraser: InkWidth,
+}
+
+impl Default for DrawStyle {
+    fn default() -> DrawStyle {
+        DrawStyle {
+            pen: PenStyle::default(),
+            eraser: InkWidth::Medium,
+        }
+    }
+}
+
+impl DrawStyle {
+    /// The width the toolbar's width buttons show and set while `tool` is
+    /// the tool: the erasers' size for an eraser, else the pen's width.
+    pub fn width(&mut self, tool: Tool) -> &mut InkWidth {
+        match tool.erases() {
+            Some(_) => &mut self.eraser,
+            None => &mut self.pen.width,
         }
     }
 }
@@ -453,8 +513,8 @@ pub enum Gesture {
     Idle(Tool),
     /// The pen is down.
     Drawing(Live),
-    /// The eraser is down. The strokes it has touched are hidden until it
-    /// lifts and removes them.
+    /// An eraser is down. The strokes it has touched show as what it leaves
+    /// of them until it lifts and leaves that.
     Erasing(Erase),
     /// The lasso is drawing its loop.
     Looping(Live),
@@ -470,12 +530,22 @@ pub enum Gesture {
 
 /// What a gesture asks about the strokes on screen.
 pub trait Strokes {
-    /// The strokes the eraser touches moving from `from` to `to`.
-    fn under(&mut self, from: PagePoint, to: PagePoint) -> Vec<StrokeId>;
+    /// The strokes an eraser of `radius` touches moving from `from` to
+    /// `to`.
+    fn under(&mut self, from: PagePoint, to: PagePoint, radius: f32) -> Vec<Touched<'_>>;
     /// The strokes with at least half their points inside the loop.
     fn in_loop(&mut self, ring: &[PagePoint]) -> Vec<StrokeId>;
     /// Whether `at` is inside the selection's box.
     fn in_box(&mut self, picked: &Picked, at: PagePoint) -> bool;
+}
+
+/// A stroke the eraser touches, as the screen shows it.
+pub struct Touched<'s> {
+    pub id: StrokeId,
+    pub origin: PagePoint,
+    pub points: &'s [[f32; 2]],
+    /// It shows as a dot, which stands for all of it, so it goes whole.
+    pub dot: bool,
 }
 
 /// What a finished gesture asks the document to do.
@@ -483,6 +553,7 @@ pub trait Strokes {
 pub enum Done {
     Stroke(Live),
     Erase(Vec<StrokeId>),
+    Cut(Vec<StrokeCut>),
     /// Move the strokes by `by` page units and anchor each again.
     Move {
         ids: Vec<StrokeId>,
@@ -495,7 +566,7 @@ impl Gesture {
         match self {
             Gesture::Idle(tool) => *tool,
             Gesture::Drawing(_) => Tool::Pen,
-            Gesture::Erasing(_) => Tool::Eraser,
+            Gesture::Erasing(erase) => erase.by.tool(),
             Gesture::Looping(_) | Gesture::Selected(_) | Gesture::Moving { .. } => Tool::Lasso,
         }
     }
@@ -516,11 +587,20 @@ impl Gesture {
         }
     }
 
-    /// The strokes to hide while the eraser is down.
-    pub fn erasing(&self) -> &[StrokeId] {
+    /// What an eraser that is down leaves of the strokes it has touched,
+    /// which show that way until it lifts.
+    pub fn cuts(&self) -> &[StrokeCut] {
         match self {
-            Gesture::Erasing(erase) => &erase.hit,
+            Gesture::Erasing(erase) => &erase.cuts,
             _ => &[],
+        }
+    }
+
+    /// The size of an eraser that is down.
+    pub fn erasing(&self) -> Option<InkWidth> {
+        match self {
+            Gesture::Erasing(erase) => Some(erase.size),
+            _ => None,
         }
     }
 
@@ -542,8 +622,14 @@ impl Gesture {
     /// The button goes down at `at`, where a stroke may start `on`, if
     /// anywhere. Inside the selection's box it starts a move; anywhere else
     /// the selection goes. The pen and the lasso start only where a stroke
-    /// may, the eraser anywhere.
-    pub fn press(&mut self, at: PagePoint, on: Option<Drawable>, strokes: &mut impl Strokes) {
+    /// may, an eraser anywhere, keeping the size `eraser` until it lifts.
+    pub fn press(
+        &mut self,
+        at: PagePoint,
+        on: Option<Drawable>,
+        eraser: InkWidth,
+        strokes: &mut impl Strokes,
+    ) {
         self.cancel();
         if let Gesture::Selected(picked) = self
             && strokes.in_box(picked, at)
@@ -556,18 +642,21 @@ impl Gesture {
             };
             return;
         }
-        *self = match (self.tool(), on) {
-            (Tool::Pen, Some(on)) => Gesture::Drawing(Live::new(on, at)),
-            (Tool::Lasso, Some(on)) => Gesture::Looping(Live::new(on, at)),
-            (Tool::Eraser, _) => {
+        let tool = self.tool();
+        *self = match (tool, tool.erases(), on) {
+            (_, Some(by), _) => {
                 let mut erase = Erase {
+                    by,
+                    size: eraser,
                     last: at,
-                    hit: vec![],
+                    cuts: vec![],
                 };
-                erase.touch(strokes.under(at, at));
+                erase.touch(at, at, strokes.under(at, at, erase.radius()));
                 Gesture::Erasing(erase)
             }
-            (tool, None) => Gesture::Idle(tool),
+            (Tool::Pen, _, Some(on)) => Gesture::Drawing(Live::new(on, at)),
+            (Tool::Lasso, _, Some(on)) => Gesture::Looping(Live::new(on, at)),
+            (tool, _, _) => Gesture::Idle(tool),
         };
     }
 
@@ -577,7 +666,7 @@ impl Gesture {
             Gesture::Drawing(live) | Gesture::Looping(live) => live.push(at),
             Gesture::Erasing(erase) => {
                 let from = std::mem::replace(&mut erase.last, at);
-                erase.touch(strokes.under(from, at));
+                erase.touch(from, at, strokes.under(from, at, erase.radius()));
             }
             Gesture::Moving { to, .. } => *to = at,
             Gesture::Idle(_) | Gesture::Selected(_) => {}
@@ -590,10 +679,14 @@ impl Gesture {
         let tool = self.tool();
         let (rest, done) = match std::mem::replace(self, Gesture::Idle(tool)) {
             Gesture::Drawing(live) => (Gesture::Idle(tool), Some(Done::Stroke(live))),
-            Gesture::Erasing(erase) => (
-                Gesture::Idle(tool),
-                (!erase.hit.is_empty()).then_some(Done::Erase(erase.hit)),
-            ),
+            Gesture::Erasing(Erase { by, cuts, .. }) => {
+                let done = match by {
+                    _ if cuts.is_empty() => None,
+                    EraseBy::Stroke => Some(Done::Erase(cuts.iter().map(|cut| cut.id).collect())),
+                    EraseBy::Part => Some(Done::Cut(cuts)),
+                };
+                (Gesture::Idle(tool), done)
+            }
             Gesture::Looping(live) => {
                 let rest = Picked::new(strokes.in_loop(&live.points))
                     .map_or(Gesture::Idle(tool), Gesture::Selected);
@@ -654,19 +747,57 @@ impl Picked {
     }
 }
 
-/// The eraser's drag: where the pointer was last, and every stroke it has
-/// touched, in the order touched.
+/// An eraser's drag: how it erases, its size, where the pointer was last, and what
+/// it leaves so far of each stroke it has cut, in the order first cut,
+/// with the pieces relative to the stroke's anchor's origin. The stroke
+/// eraser leaves nothing of any stroke it touches.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Erase {
+    by: EraseBy,
+    size: InkWidth,
     last: PagePoint,
-    hit: Vec<StrokeId>,
+    cuts: Vec<StrokeCut>,
 }
 
 impl Erase {
-    fn touch(&mut self, ids: Vec<StrokeId>) {
-        for id in ids {
-            if !self.hit.contains(&id) {
-                self.hit.push(id);
+    fn radius(&self) -> f32 {
+        eraser_radius(self.size)
+    }
+
+    /// Erases what the pointer passed over moving from `from` to `to`
+    /// from the strokes it touched. Cutting the pieces left so far by each
+    /// step leaves what cutting the stroke by the whole path would, since
+    /// what goes is the union of what each step covers.
+    fn touch(&mut self, from: PagePoint, to: PagePoint, touched: Vec<Touched>) {
+        let radius = self.radius();
+        for touched in touched {
+            let at = self.cuts.iter().position(|cut| cut.id == touched.id);
+            let whole = self.by == EraseBy::Stroke || touched.dot;
+            let path = [from.from(touched.origin), to.from(touched.origin)];
+            match (at, whole) {
+                (Some(at), true) => self.cuts[at].pieces.clear(),
+                (None, true) => self.cuts.push(StrokeCut {
+                    id: touched.id,
+                    pieces: vec![],
+                }),
+                (Some(at), false) => {
+                    let pieces = &mut self.cuts[at].pieces;
+                    *pieces = pieces
+                        .iter()
+                        .flat_map(|piece| {
+                            focus_model::cut(piece, &path, radius)
+                                .unwrap_or_else(|| vec![piece.clone()])
+                        })
+                        .collect();
+                }
+                (None, false) => {
+                    if let Some(pieces) = focus_model::cut(touched.points, &path, radius) {
+                        self.cuts.push(StrokeCut {
+                            id: touched.id,
+                            pieces,
+                        });
+                    }
+                }
             }
         }
     }
@@ -695,9 +826,16 @@ impl Live {
     }
 }
 
-/// How near the eraser's path a stroke's centre line must come, in page
-/// units: about 6 screen pixels at the usual zoom.
-pub const ERASER_RADIUS: f32 = 6.;
+/// How near an eraser's path a stroke's centre line must come, in page
+/// units, at each of the toolbar's three sizes. Medium is about 6 screen
+/// pixels at the usual zoom.
+pub fn eraser_radius(size: InkWidth) -> f32 {
+    match size {
+        InkWidth::Fine => 3.,
+        InkWidth::Medium => 6.,
+        InkWidth::Bold => 12.,
+    }
+}
 /// How far the selection's box reaches past its strokes' points, in page
 /// units.
 const SELECTION_PAD: f32 = 6.;
@@ -764,9 +902,9 @@ impl<'a> OnScreen<'a> {
     /// path a frame. A stroke whose path waits paints with another path it
     /// has, made for another drawing, or else is left out, and `deferred`
     /// says so. On a canvas whose full paths in view are over
-    /// `VERTEX_BUDGET`, painting uses coarse paths and dots. Hit tests
-    /// never set this, so the eraser and the lasso always see every stroke
-    /// at its full path.
+    /// `VERTEX_BUDGET`, painting uses coarse paths. Which strokes show as
+    /// dots there doesn't depend on this, so the eraser touches a dot the
+    /// way it paints.
     pub fn budget(mut self, budget: Duration) -> OnScreen<'a> {
         self.budget = Some(budget);
         self
@@ -837,9 +975,11 @@ impl<'a> OnScreen<'a> {
             painted.in_view = found.len();
             painted.full_vertices = found.iter().map(|(stroke, _)| full_vertices(stroke)).sum();
             let mut dots_below = 0.;
-            if budget.is_some() && on_canvas && painted.full_vertices > VERTEX_BUDGET {
-                *drawing = Drawing::coarse(view.zoom());
+            if on_canvas && painted.full_vertices > VERTEX_BUDGET {
                 dots_below = dot_below(found.iter().map(|(stroke, _)| *stroke), view.zoom());
+                if budget.is_some() {
+                    *drawing = Drawing::coarse(view.zoom());
+                }
             }
             let mut strokes = vec![];
             let mut until: Option<Instant> = None;
@@ -852,9 +992,9 @@ impl<'a> OnScreen<'a> {
                 (Some(_), Some(until)) => Instant::now() < until,
             };
             for (stroke, origin) in found {
-                let dot = || across(stroke, view.zoom()) < dots_below;
+                let dot = across(stroke, view.zoom()) < dots_below;
                 let wanted = match *drawing {
-                    Drawing::Coarse { .. } if dot() => Some(InkMark::Dot(reach(stroke, origin.at))),
+                    _ if dot => Some(InkMark::Dot(reach(stroke, origin.at))),
                     Drawing::Coarse { step } => inks
                         .coarse(stroke, step, false)
                         .or_else(|| inks.coarse(stroke, step, may_make()))
@@ -951,8 +1091,7 @@ fn overlap(a: Edges, b: Edges) -> bool {
 }
 
 impl Strokes for OnScreen<'_> {
-    fn under(&mut self, from: PagePoint, to: PagePoint) -> Vec<StrokeId> {
-        let r = ERASER_RADIUS;
+    fn under(&mut self, from: PagePoint, to: PagePoint, r: f32) -> Vec<Touched<'_>> {
         self.shown()
             .iter()
             .filter(|shown| {
@@ -970,7 +1109,12 @@ impl Strokes for OnScreen<'_> {
                 }
                 overlap(edges(shown.stroke), reach) && touches(shown.stroke.points(), a, b, r)
             })
-            .map(|shown| shown.stroke.id())
+            .map(|shown| Touched {
+                id: shown.stroke.id(),
+                origin: shown.origin.at,
+                points: shown.stroke.points(),
+                dot: matches!(shown.mark, InkMark::Dot(_)),
+            })
             .collect()
     }
 
@@ -1313,20 +1457,32 @@ mod tests {
     }
 
     /// Strokes 1, 2, and 3. To the eraser they are upright lines at x 10,
-    /// 20, and 30. To the lasso each is one point on y 0 at that x, and a
-    /// selection's box reaches 5 past its points.
+    /// 20, and 30 from y -20 to 20, touched by a move across their x. To
+    /// the lasso each is one point on y 0 at that x, and a selection's box
+    /// reaches 5 past its points.
     struct Columns;
 
+    const COLUMNS: [[[f32; 2]; 2]; 3] = [
+        [[10., -20.], [10., 20.]],
+        [[20., -20.], [20., 20.]],
+        [[30., -20.], [30., 20.]],
+    ];
+
     impl Strokes for Columns {
-        fn under(&mut self, from: PagePoint, to: PagePoint) -> Vec<StrokeId> {
+        fn under(&mut self, from: PagePoint, to: PagePoint, _: f32) -> Vec<Touched<'_>> {
             let [x0, _] = from.from(at(0., 0.));
             let [x1, _] = to.from(at(0., 0.));
-            (1..=3)
+            (1..=3u8)
                 .filter(|n| {
                     let x = 10. * *n as f32;
                     x0.min(x1) <= x && x <= x0.max(x1)
                 })
-                .map(|n| id(n as u8))
+                .map(|n| Touched {
+                    id: id(n),
+                    origin: at(0., 0.),
+                    points: &COLUMNS[n as usize - 1],
+                    dot: false,
+                })
                 .collect()
         }
 
@@ -1347,6 +1503,117 @@ mod tests {
             let (lo, hi) = (xs[0] - 5., xs[xs.len() - 1] + 5.);
             lo <= x && x <= hi && y.abs() <= 5.
         }
+    }
+
+    /// Strokes at the page's origin, touched by a move that comes within the
+    /// eraser's radius of their points. The lasso picks none of them.
+    struct Lines(Vec<(StrokeId, Vec<[f32; 2]>)>);
+
+    impl Strokes for Lines {
+        fn under(&mut self, from: PagePoint, to: PagePoint, radius: f32) -> Vec<Touched<'_>> {
+            let (a, b) = (from.from(at(0., 0.)), to.from(at(0., 0.)));
+            self.0
+                .iter()
+                .filter(|(_, points)| touches(points, a, b, radius))
+                .map(|(id, points)| Touched {
+                    id: *id,
+                    origin: at(0., 0.),
+                    points,
+                    dot: false,
+                })
+                .collect()
+        }
+
+        fn in_loop(&mut self, _: &[PagePoint]) -> Vec<StrokeId> {
+            vec![]
+        }
+
+        fn in_box(&mut self, _: &Picked, _: PagePoint) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_width_sizes_the_erasers_while_one_is_the_tool_and_else_the_pen() {
+        let mut style = DrawStyle::default();
+        *style.width(Tool::StrokeEraser) = InkWidth::Bold;
+        assert_eq!(
+            (style.pen.width, style.eraser),
+            (InkWidth::Medium, InkWidth::Bold),
+            "bold with the stroke eraser"
+        );
+        assert_eq!(
+            *style.width(Tool::Eraser),
+            InkWidth::Bold,
+            "both erasers share it"
+        );
+        *style.width(Tool::Pen) = InkWidth::Fine;
+        assert_eq!(
+            (style.pen.width, style.eraser),
+            (InkWidth::Fine, InkWidth::Bold),
+            "fine with the pen"
+        );
+        *style.width(Tool::Lasso) = InkWidth::Medium;
+        assert_eq!(
+            (style.pen.width, style.eraser),
+            (InkWidth::Medium, InkWidth::Bold),
+            "medium with the lasso"
+        );
+    }
+
+    #[test]
+    fn an_erasers_size_sets_how_much_of_a_line_it_cuts_away() {
+        for (size, ends) in [(InkWidth::Fine, [47., 53.]), (InkWidth::Bold, [38., 62.])] {
+            let mut line = Lines(vec![(id(1), vec![[0., 0.], [100., 0.]])]);
+            let mut gesture = Gesture::Idle(Tool::Eraser);
+            gesture.press(at(50., -20.), None, size, &mut line);
+            gesture.drag(at(50., 20.), &mut line);
+            assert_eq!(
+                gesture.release(&mut line),
+                Some(Done::Cut(vec![StrokeCut {
+                    id: id(1),
+                    pieces: vec![
+                        vec![[0., 0.], [ends[0], 0.]],
+                        vec![[ends[1], 0.], [100., 0.]]
+                    ],
+                }])),
+                "a {size:?} eraser down across x 50"
+            );
+        }
+    }
+
+    #[test]
+    fn each_step_of_a_drag_cuts_what_is_left_as_the_whole_path_would() {
+        let mut line = Lines(vec![(id(1), vec![[0., 0.], [100., 0.]])]);
+        let mut gesture = Gesture::Idle(Tool::Eraser);
+        gesture.press(at(30., -20.), None, InkWidth::Medium, &mut line);
+        gesture.drag(at(30., 20.), &mut line);
+        let cut = |pieces: Vec<Vec<[f32; 2]>>| StrokeCut { id: id(1), pieces };
+        assert_eq!(
+            gesture.cuts(),
+            [cut(vec![
+                vec![[0., 0.], [24., 0.]],
+                vec![[36., 0.], [100., 0.]]
+            ])],
+            "down across x 30"
+        );
+        gesture.drag(at(70., 20.), &mut line);
+        gesture.drag(at(70., -20.), &mut line);
+        let three = cut(vec![
+            vec![[0., 0.], [24., 0.]],
+            vec![[36., 0.], [64., 0.]],
+            vec![[76., 0.], [100., 0.]],
+        ]);
+        assert_eq!(
+            gesture.cuts(),
+            std::slice::from_ref(&three),
+            "along y 20, which misses, and back up across x 70, which cuts the piece left              right of 36, as cutting the line by the whole path does"
+        );
+        assert_eq!(
+            gesture.release(&mut Lines(vec![])),
+            Some(Done::Cut(vec![three])),
+            "the release leaves what the drag cut, without the screen"
+        );
     }
 
     #[test]
@@ -1416,7 +1683,12 @@ mod tests {
         let mut gesture = Gesture::Idle(Tool::Lasso);
         let lo = 10. * ids[0] as f32 - 5.;
         let hi = 10. * ids[ids.len() - 1] as f32 + 5.;
-        gesture.press(at(lo, -5.), Some(Drawable::Sheet(0)), &mut Columns);
+        gesture.press(
+            at(lo, -5.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         for p in [at(hi, -5.), at(hi, 5.), at(lo, 5.)] {
             gesture.drag(p, &mut Columns);
         }
@@ -1433,7 +1705,12 @@ mod tests {
         let mut gesture = lasso(&[1, 2]);
         assert_eq!(gesture, selected(&[1, 2]), "a loop around x 5 to 25");
 
-        gesture.press(at(15., 0.), Some(Drawable::Sheet(0)), &mut Columns);
+        gesture.press(
+            at(15., 0.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         gesture.drag(at(18., 40.), &mut Columns);
         assert_eq!(gesture.shift(), [3., 40.], "moving, live");
         assert_eq!(gesture.picked(), Some(&Picked(vec![id(1), id(2)])));
@@ -1446,7 +1723,12 @@ mod tests {
         );
         assert_eq!(gesture, selected(&[1, 2]), "still selected after the move");
 
-        gesture.press(at(24., 1.), Some(Drawable::Sheet(0)), &mut Columns);
+        gesture.press(
+            at(24., 1.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         assert_eq!(
             gesture.release(&mut Columns),
             None,
@@ -1454,7 +1736,12 @@ mod tests {
         );
         assert_eq!(gesture, selected(&[1, 2]));
 
-        gesture.press(at(24., 1.), Some(Drawable::Sheet(0)), &mut Columns);
+        gesture.press(
+            at(24., 1.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         gesture.drag(at(30., 30.), &mut Columns);
         assert!(gesture.escape(), "Esc cancels the move");
         assert_eq!(gesture, selected(&[1, 2]));
@@ -1466,7 +1753,12 @@ mod tests {
     #[test]
     fn a_click_outside_a_tool_change_or_delete_drops_the_selection() {
         let mut gesture = lasso(&[2, 3]);
-        gesture.press(at(50., 0.), Some(Drawable::Sheet(0)), &mut Columns);
+        gesture.press(
+            at(50., 0.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         assert!(
             matches!(gesture, Gesture::Looping(_)),
             "a press outside starts a new loop"
@@ -1475,7 +1767,7 @@ mod tests {
         assert_eq!(gesture, Gesture::Idle(Tool::Lasso), "which held nothing");
 
         let mut gesture = lasso(&[2, 3]);
-        gesture.press(at(50., 0.), None, &mut Columns);
+        gesture.press(at(50., 0.), None, InkWidth::Medium, &mut Columns);
         assert_eq!(gesture, Gesture::Idle(Tool::Lasso), "a press on the desk");
 
         let mut gesture = lasso(&[1, 3]);
@@ -1489,21 +1781,82 @@ mod tests {
     }
 
     #[test]
-    fn one_eraser_drag_hides_what_it_touches_and_removes_it_on_release() {
+    fn one_stroke_eraser_drag_hides_what_it_touches_and_removes_it_on_release() {
         let mut gesture = Gesture::Idle(Tool::Pen);
-        gesture.choose(Tool::Eraser);
-        gesture.press(at(5., 0.), None, &mut Columns);
-        assert_eq!(gesture.erasing(), &[] as &[StrokeId], "a press on the desk");
+        gesture.choose(Tool::StrokeEraser);
+        gesture.press(at(5., 0.), None, InkWidth::Medium, &mut Columns);
+        assert_eq!(gesture.cuts(), [], "a press on the desk");
         gesture.drag(at(15., 0.), &mut Columns);
         gesture.drag(at(25., 0.), &mut Columns);
         gesture.drag(at(12., 0.), &mut Columns);
-        assert_eq!(gesture.erasing(), &[id(1), id(2)], "hidden while it drags");
+        let whole = |n| StrokeCut {
+            id: id(n),
+            pieces: vec![],
+        };
+        assert_eq!(
+            gesture.cuts(),
+            [whole(1), whole(2)],
+            "hidden whole while it drags"
+        );
         assert_eq!(
             gesture.release(&mut Columns),
             Some(Done::Erase(vec![id(1), id(2)]))
         );
+        assert_eq!(gesture, Gesture::Idle(Tool::StrokeEraser));
+        gesture.press(
+            at(32., 0.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
+        assert_eq!(
+            gesture.release(&mut Columns),
+            None,
+            "a drag that touched nothing"
+        );
+    }
+
+    #[test]
+    fn one_eraser_drag_cuts_what_it_passes_over_along_its_whole_path() {
+        let split = |x: f32| StrokeCut {
+            id: id((x / 10.) as u8),
+            pieces: vec![vec![[x, -20.], [x, -6.]], vec![[x, 6.], [x, 20.]]],
+        };
+        let mut gesture = Gesture::Idle(Tool::Pen);
+        gesture.choose(Tool::Eraser);
+        gesture.press(at(5., 0.), None, InkWidth::Medium, &mut Columns);
+        gesture.drag(at(15., 0.), &mut Columns);
+        assert_eq!(
+            gesture.cuts(),
+            [split(10.)],
+            "column 1 shows cut while the drag is past it"
+        );
+        gesture.drag(at(25., 0.), &mut Columns);
+        gesture.drag(at(12., 0.), &mut Columns);
+        assert_eq!(
+            gesture.release(&mut Columns),
+            Some(Done::Cut(vec![split(10.), split(20.)])),
+            "each column loses 6 either side of the path across it"
+        );
         assert_eq!(gesture, Gesture::Idle(Tool::Eraser));
-        gesture.press(at(32., 0.), Some(Drawable::Sheet(0)), &mut Columns);
+
+        gesture.press(
+            at(30., 0.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
+        assert_eq!(
+            gesture.release(&mut Columns),
+            Some(Done::Cut(vec![split(30.)])),
+            "a press without moving cuts a circle out"
+        );
+        gesture.press(
+            at(32., 0.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         assert_eq!(
             gesture.release(&mut Columns),
             None,
@@ -1514,19 +1867,29 @@ mod tests {
     #[test]
     fn esc_cancels_a_gesture_and_then_leaves() {
         let mut gesture = Gesture::Idle(Tool::Eraser);
-        gesture.press(at(10., 0.), Some(Drawable::Sheet(0)), &mut Columns);
+        gesture.press(
+            at(10., 0.),
+            Some(Drawable::Sheet(0)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         assert!(gesture.escape(), "the drag is cancelled");
         assert_eq!(gesture, Gesture::Idle(Tool::Eraser));
         assert_eq!(gesture.release(&mut Columns), None, "and its strokes stay");
         assert!(!gesture.escape(), "nothing left, so draw mode ends");
         let mut pen = Gesture::Idle(Tool::Pen);
-        pen.press(at(1., 1.), None, &mut Columns);
+        pen.press(at(1., 1.), None, InkWidth::Medium, &mut Columns);
         assert_eq!(
             pen,
             Gesture::Idle(Tool::Pen),
             "the pen starts only on a sheet"
         );
-        pen.press(at(1., 1.), Some(Drawable::Sheet(2)), &mut Columns);
+        pen.press(
+            at(1., 1.),
+            Some(Drawable::Sheet(2)),
+            InkWidth::Medium,
+            &mut Columns,
+        );
         pen.drag(at(4., 5.), &mut Columns);
         assert_eq!(
             pen.release(&mut Columns),
@@ -1705,7 +2068,7 @@ mod tests {
     }
 
     #[test]
-    fn far_out_the_eraser_takes_a_dot_where_it_shows() {
+    fn a_stroke_the_eraser_touched_is_cut_after_it_leaves_the_view() {
         let mut library = Library::open(
             Snapshot {
                 spaces: vec![],
@@ -1715,8 +2078,55 @@ mod tests {
             Vec::<Vec<Change>>::new(),
         );
         let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
-        // 1,000 twelve-point rings 26 units across, centred on (13, 13):
-        // 66,000 vertices of full paths, over the budget.
+        let edit = Edit::AddStroke {
+            anchor: InkAnchor::Canvas { origin: [50., 50.] },
+            width: InkWidth::Medium,
+            color: InkColor::Ink,
+            points: vec![[0., 0.], [40., 0.]],
+        };
+        library
+            .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
+            .unwrap();
+        let doc = library.document(space).unwrap().clone();
+        let frame = canvas_frame(&doc);
+        let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
+        let view = |x| CanvasView::open(Viewport::new([x, 0.], 1.)).map(viewport);
+        let (here, away) = (view(0.), view(5000.));
+        let mut inks = InkCache::default();
+        let mut gesture = Gesture::Idle(Tool::Eraser);
+        let on = Some(Drawable::Canvas);
+        gesture.press(
+            at(70., 40.),
+            on,
+            InkWidth::Medium,
+            &mut OnScreen::new(&doc, &frame, &here, &mut inks),
+        );
+        gesture.drag(
+            at(70., 60.),
+            &mut OnScreen::new(&doc, &frame, &here, &mut inks),
+        );
+        assert_eq!(
+            gesture.release(&mut OnScreen::new(&doc, &frame, &away, &mut inks)),
+            Some(Done::Cut(vec![StrokeCut {
+                id: doc.strokes().next().unwrap().id(),
+                pieces: vec![vec![[0., 0.], [14., 0.]], vec![[26., 0.], [40., 0.]]],
+            }])),
+            "released with the view panned 5,000 units away, the line loses 6 either side of x 70"
+        );
+    }
+
+    /// 1,000 twelve-point rings 26 units across, centred on (13, 13), on a
+    /// canvas seen at 25%: 66,000 vertices of full paths, over the budget.
+    fn far_out_rings() -> (Document, Frame, ViewMap) {
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+            },
+            Vec::<Vec<Change>>::new(),
+        );
+        let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
         let ring: Vec<[f32; 2]> = (0..12)
             .map(|k| {
                 let a = k as f32 * std::f32::consts::TAU / 11.;
@@ -1738,6 +2148,12 @@ mod tests {
         let frame = canvas_frame(&doc);
         let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
         let view = CanvasView::open(Viewport::new([-100., -100.], 0.25)).map(viewport);
+        (doc, frame, view)
+    }
+
+    #[test]
+    fn far_out_the_eraser_takes_a_dot_where_it_shows() {
+        let (doc, frame, view) = far_out_rings();
         let mut inks = InkCache::default();
         let mut screen = OnScreen::new(&doc, &frame, &view, &mut inks).budget(TESSELLATE_BUDGET);
         assert!(
@@ -1747,10 +2163,49 @@ mod tests {
                 .all(|shown| matches!(shown.mark, InkMark::Dot(_))),
             "at 25% every ring, 6.9 pixels across, paints as a dot"
         );
+        let touched = screen.under(at(13., 13.), at(13., 13.), 6.);
         assert_eq!(
-            screen.under(at(13., 13.), at(13., 13.)).len(),
-            1000,
-            "a touch at the centre of the dots erases them, 13 units from every ring's line"
+            (touched.len(), touched.iter().all(|touched| touched.dot)),
+            (1000, true),
+            "a touch at the centre of the dots touches them as dots, 13 units from every              ring's line"
         );
+    }
+
+    #[test]
+    fn far_out_a_drag_takes_the_dots_it_touches_whole_while_it_drags_and_on_release() {
+        let (doc, frame, view) = far_out_rings();
+        let mut inks = InkCache::default();
+        let whole: Vec<StrokeCut> = doc
+            .strokes()
+            .map(|stroke| StrokeCut {
+                id: stroke.id(),
+                pieces: vec![],
+            })
+            .collect();
+        for (from, to, what) in [
+            (at(26., 13.), at(26., 14.), "on a ring's line"),
+            (at(13., 13.), at(13., 14.), "at the dots' centre"),
+        ] {
+            let mut gesture = Gesture::Idle(Tool::Eraser);
+            let on = Some(Drawable::Canvas);
+            gesture.press(
+                from,
+                on,
+                InkWidth::Medium,
+                &mut OnScreen::new(&doc, &frame, &view, &mut inks),
+            );
+            gesture.drag(to, &mut OnScreen::new(&doc, &frame, &view, &mut inks));
+            assert_eq!(
+                gesture.cuts(),
+                whole,
+                "{what}, painting shows every ring gone"
+            );
+            let done = gesture.release(&mut OnScreen::new(&doc, &frame, &view, &mut inks));
+            assert_eq!(
+                done,
+                Some(Done::Cut(whole.clone())),
+                "{what}, the release takes them whole"
+            );
+        }
     }
 }

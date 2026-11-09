@@ -342,15 +342,82 @@ function Send-Lasso {
 New-Replay
 Send-Key 'ctrl-d'
 Send-Stroke (Get-Vee 1 13); Send-Stroke (Get-Vee 1 39); Send-Stroke (Get-Vee 1 65)
-Send-Action 'SelectEraser'
+Send-Action 'SelectStrokeEraser'
 Send-Stroke @((At-Char 1 0 20 5), (At-Char 1 0 20 25), (At-Char 1 0 20 45))
 Send-Key 'ctrl-z'
 $erase = Invoke-Focus (New-Data 'erase') (Save-Replay 'erase' -Quit)
 "ink snapshots by stroke count: $(Get-Counts $erase)"
-Check ((Get-Counts $erase) -eq '0,1,2,3,1,3') 'one eraser drag removed two strokes in one step, and one Ctrl+Z brought both back'
+Check ((Get-Counts $erase) -eq '0,1,2,3,1,3') 'one stroke-eraser drag removed two strokes in one step, and one Ctrl+Z brought both back'
 Check ($erase.Ink[4][0].Seq -eq 2) "the stroke the drag passed 20 units from stays (seq $($erase.Ink[4][0].Seq))"
 Check (($erase.Ink[5].Line -join "`n") -ceq ($erase.Ink[3].Line -join "`n")) 'the undone strokes are back exactly where they were'
 Check ((Read-DumpStrokes (Get-Dump (Join-Path $Data 'erase'))).Count -eq 3) 'the dump holds all three'
+
+# A line 100 units long over block 1's first row, cut by a drag down
+# through x 50, then undone and redone, then a drag over block 5 that
+# touches nothing, then one more Ctrl+Z.
+New-Replay
+Send-Key 'ctrl-d'
+Send-Stroke @((At-Char 1 0 0 13), (At-Char 1 0 50 13), (At-Char 1 0 100 13))
+Send-Action 'SelectEraser'
+Send-Stroke @((At-Char 1 0 50 -10), (At-Char 1 0 50 13), (At-Char 1 0 50 36), (At-Char 1 0 50 40))
+Send-Key 'ctrl-z'
+Send-Key 'ctrl-y'
+Send-Stroke @((At-Char 5 0 50 0), (At-Char 5 0 50 13), (At-Char 5 0 50 26))
+Send-Key 'ctrl-z'
+$part = Invoke-Focus (New-Data 'erase-part') (Save-Replay 'erase-part' -Quit)
+$sorted = { param($s) (@($s | Sort-Object X, { $_.Numbers[2] } | ForEach-Object { $_.Line }) -join "`n") }
+"ink snapshots by stroke count: $(Get-Counts $part)"
+$part.Ink | Select-Object -Skip 1 | ForEach-Object { "  $(($_ | ForEach-Object { $_.Line }) -join ' | ')" }
+Check ((Get-Counts $part) -eq '0,1,2,1,2,1') 'the eraser cut the line into two, Ctrl+Z made it one, Ctrl+Y two, and after a drag that touched nothing one Ctrl+Z made it one again'
+if ($part.Ink.Count -ge 4) {
+    $whole = $part.Ink[1][0]
+    $pieces = @($part.Ink[2] | Sort-Object { $_.Numbers[2] })
+    $l = $whole.Numbers[2]
+    Check ($pieces.Count -eq 2 -and @($pieces | Where-Object { $_.Seq -eq $whole.Seq -and $_.Anchor -eq $whole.Anchor -and $_.Block -eq $whole.Block -and $_.At -eq $whole.At -and $_.Sheet -eq $whole.Sheet -and $_.X -eq $whole.X -and $_.Y -eq $whole.Y }).Count -eq 2) "both pieces keep the line's seq $($whole.Seq), anchor $($whole.Anchor) $($whole.Block):$($whole.At), and origin $($whole.X),$($whole.Y)"
+    $ends = if ($pieces.Count -eq 2) { @(($pieces[0].Numbers[2] - $l), ($pieces[0].Numbers[4] - $l), ($pieces[1].Numbers[2] - $l), ($pieces[1].Numbers[4] - $l)) } else { @() }
+    Check ($ends.Count -eq 4 -and [Math]::Abs($ends[0]) -le 0.02 -and [Math]::Abs($ends[1] - 44) -le 0.02 -and [Math]::Abs($ends[2] - 56) -le 0.02 -and [Math]::Abs($ends[3] - 100) -le 0.02) "they run from the line's start to 6 before the drag at 50, and from 6 after it to the line's end ($($ends -join ', '))"
+    Check ($part.Ink[2].Count -eq 2 -and ($part.Ink[3].Line -join "`n") -ceq $whole.Line) 'after the cut, the undo brought the one line back exactly'
+    Check ($part.Ink[4].Count -eq 2 -and (& $sorted $part.Ink[4]) -ceq (& $sorted $part.Ink[2])) 'the redo brought the same two pieces back'
+}
+$partDump = Read-DumpStrokes (Get-Dump (Join-Path $Data 'erase-part'))
+Check ($partDump.Count -eq 1 -and $partDump[0].Seq -eq 0) "after the last Ctrl+Z the dump holds the one line ($($partDump.Line -join '; '))"
+$cutDir = New-Data 'erase-part-cut'
+$cutReplay = & {
+    New-Replay
+    Send-Key 'ctrl-d'
+    Send-Stroke @((At-Char 1 0 0 13), (At-Char 1 0 50 13), (At-Char 1 0 100 13))
+    Send-Action 'SelectEraser'
+    Send-Stroke @((At-Char 1 0 50 -10), (At-Char 1 0 50 13), (At-Char 1 0 50 36), (At-Char 1 0 50 40))
+    Save-Replay 'erase-part-cut' -Quit
+}
+$cut = Invoke-Focus $cutDir $cutReplay
+$cutReopen = Invoke-Focus $cutDir (& { New-Replay; Save-Replay 'erase-part-cut-reopen' -Quit })
+$cutDump = Read-DumpStrokes (Get-Dump $cutDir)
+Check ($cutReopen.Ink[0].Count -eq 2 -and (& $sorted $cutReopen.Ink[0]) -ceq (& $sorted $cut.Ink[-1])) "a reopen after a cut shows the same two pieces ($(($cutReopen.Ink[0] | ForEach-Object { $_.Line }) -join ' | '))"
+Check ($cutDump.Count -eq 2 -and @($cutDump | Where-Object { $_.Seq -eq 0 }).Count -eq 2) "the dump stores both pieces with the line's seq ($($cutDump.Line -join '; '))"
+
+# The same line and drag with the eraser at bold, then a pen stroke over
+# block 2.
+New-Replay
+Send-Key 'ctrl-d'
+Send-Stroke @((At-Char 1 0 0 13), (At-Char 1 0 50 13), (At-Char 1 0 100 13))
+Send-Action 'SelectEraser'
+Send-Action 'WidthBold'
+Send-Stroke @((At-Char 1 0 50 -10), (At-Char 1 0 50 13), (At-Char 1 0 50 36), (At-Char 1 0 50 40))
+Send-Action 'SelectPen'
+Send-Stroke (Get-Vee 2 13)
+$bold = Invoke-Focus (New-Data 'erase-bold') (Save-Replay 'erase-bold' -Quit)
+"ink snapshots by stroke count: $(Get-Counts $bold)"
+Check ((Get-Counts $bold) -eq '0,1,2,3') "the bold eraser cut the line into two, and the pen drew one more ($(Get-Counts $bold))"
+if ($bold.Ink.Count -ge 3) {
+    $l = $bold.Ink[1][0].Numbers[2]
+    $pieces = @($bold.Ink[2] | Sort-Object { $_.Numbers[2] })
+    $ends = if ($pieces.Count -eq 2) { @(($pieces[0].Numbers[4] - $l), ($pieces[1].Numbers[2] - $l)) } else { @() }
+    Check ($ends.Count -eq 2 -and [Math]::Abs($ends[0] - 38) -le 0.02 -and [Math]::Abs($ends[1] - 62) -le 0.02) "the pieces end 12 before and 12 after the drag at 50 ($($ends -join ', '))"
+}
+$boldDump = Read-DumpStrokes (Get-Dump (Join-Path $Data 'erase-bold'))
+$penWidth = @($boldDump | Where-Object { $_.Seq -ne 0 } | ForEach-Object { ($_.Line -split ' ')[5] }) -join ', '
+Check ($penWidth -eq 'medium') "sizing the eraser left the pen at medium: the stroke after it stores $penWidth"
 
 New-Replay
 Send-Three

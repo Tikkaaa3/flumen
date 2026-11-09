@@ -346,21 +346,28 @@ impl<'d> Tx<'d> {
         color: InkColor,
         points: Vec<[f32; 2]>,
     ) {
-        let stroke = Stroke::new(
-            self.doc.space(),
-            anchor,
-            width,
-            color,
-            self.doc.take_seq(),
-            points,
-        );
+        let seq = self.doc.take_seq();
+        self.add_stroke_at(seq, anchor, width, color, points);
+    }
+
+    /// A new stroke that paints at `seq`, as a piece of a cut stroke keeps
+    /// that stroke's place.
+    pub(crate) fn add_stroke_at(
+        &mut self,
+        seq: u64,
+        anchor: InkAnchor,
+        width: InkWidth,
+        color: InkColor,
+        points: Vec<[f32; 2]>,
+    ) {
+        let stroke = Stroke::new(self.doc.space(), anchor, width, color, seq, points);
         self.touch_stroke(stroke.id());
         self.doc.put_stroke(stroke);
     }
 
-    pub(crate) fn remove_stroke(&mut self, id: StrokeId) {
+    pub(crate) fn remove_stroke(&mut self, id: StrokeId) -> Option<Stroke> {
         self.touch_stroke(id);
-        self.doc.take_stroke(id);
+        self.doc.take_stroke(id)
     }
 
     /// Anchors an existing stroke on the canvas at `origin`, keeping its

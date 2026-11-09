@@ -967,7 +967,8 @@ impl DocumentEditor {
             .expect("the editor's document stays loaded");
         if let Some(draw) = &mut self.draw {
             let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
-            draw.gesture.press(at, frame.drawable_at(at), &mut screen);
+            draw.gesture
+                .press(at, frame.drawable_at(at), self.style.eraser, &mut screen);
         }
         cx.notify();
     }

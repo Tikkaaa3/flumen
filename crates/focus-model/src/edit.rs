@@ -81,6 +81,11 @@ pub enum Edit {
     ReplaceStrokes {
         strokes: Vec<StrokePlacement>,
     },
+    /// The partial eraser: each cut stroke goes, and its pieces take its
+    /// place as new strokes with its anchor, width, colour, and seq.
+    CutStrokes {
+        cuts: Vec<StrokeCut>,
+    },
     /// `Delete` on picked boxes and strokes: removes them all in one step.
     /// Deleting text never deletes ink, so every stroke anchored in a
     /// removed box that isn't picked itself becomes a `Canvas` stroke.
@@ -119,6 +124,15 @@ pub enum Edit {
 pub struct StrokeOrigin {
     pub id: StrokeId,
     pub origin: [f32; 2],
+}
+
+/// What is left of a stroke the eraser passed over, each piece with its
+/// points relative to the stroke's anchor's origin. No pieces erases it
+/// whole.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StrokeCut {
+    pub id: StrokeId,
+    pub pieces: Vec<Vec<[f32; 2]>>,
 }
 
 /// Where a moved stroke now sits, in the form `Edit::AddStroke` takes.
@@ -330,6 +344,20 @@ impl Edit {
                     })
                     .collect::<Option<_>>()?,
             },
+            Edit::CutStrokes { cuts } => {
+                // A stroke removed since the drag began has nothing to cut,
+                // and a stroke is cut once.
+                let mut seen = BTreeSet::new();
+                let cuts = cuts
+                    .into_iter()
+                    .filter(|cut| doc.stroke(cut.id).is_some() && seen.insert(cut.id))
+                    .map(|cut| {
+                        let pieces = cut.pieces.into_iter().map(points).collect::<Option<_>>()?;
+                        Some(StrokeCut { id: cut.id, pieces })
+                    })
+                    .collect::<Option<_>>()?;
+                Edit::CutStrokes { cuts }
+            }
         })
     }
 }
@@ -481,6 +509,23 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         Edit::ReplaceStrokes { strokes } => {
             for placed in strokes {
                 tx.place_stroke(placed.id, placed.anchor, placed.points.clone());
+            }
+            standalone(at.clone())
+        }
+        Edit::CutStrokes { cuts } => {
+            for StrokeCut { id, pieces } in cuts {
+                let Some(stroke) = tx.remove_stroke(*id) else {
+                    continue;
+                };
+                for piece in pieces {
+                    tx.add_stroke_at(
+                        stroke.seq(),
+                        stroke.anchor(),
+                        stroke.width(),
+                        stroke.color(),
+                        piece.clone(),
+                    );
+                }
             }
             standalone(at.clone())
         }

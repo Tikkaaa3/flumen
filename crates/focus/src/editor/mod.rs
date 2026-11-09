@@ -37,7 +37,8 @@ use crate::theme::Theme;
 use canvas::Canvas;
 use element::DocumentElement;
 use ink::{
-    Done, Draw, Drawing, Gesture, InkCache, Live, OnScreen, PenStyle, SIMPLIFY_TOLERANCE, Tool,
+    Done, Draw, DrawStyle, Drawing, Gesture, InkCache, Live, OnScreen, PenStyle,
+    SIMPLIFY_TOLERANCE, Tool,
 };
 use layout::{Affinity, BlockLayout, BlockStyle, Cache};
 use motion::{Dir, Unit};
@@ -120,6 +121,7 @@ actions!(
         ColorGreen,
         SelectPen,
         SelectEraser,
+        SelectStrokeEraser,
         SelectLasso,
     ]
 );
@@ -233,7 +235,7 @@ pub struct DocumentEditor {
     drag: Option<Drag>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
-    pen: PenStyle,
+    style: DrawStyle,
     layouts: Cache,
     inks: InkCache,
     /// The sheets of a Pages Space.
@@ -311,7 +313,7 @@ impl DocumentEditor {
             typing_marks: None,
             drag: None,
             draw: None,
-            pen: PenStyle::default(),
+            style: DrawStyle::default(),
             layouts: Cache::default(),
             inks: InkCache::default(),
             surface: Surface::a4(),
@@ -797,11 +799,12 @@ impl DocumentEditor {
     }
 
     /// The ink in view in paint order, then the stroke or loop being
-    /// drawn, and the lasso's selection's box on Pages. Strokes the eraser
-    /// has touched are hidden. A selection being moved shows where it goes:
-    /// on Pages on the sheet its first point is over, and on a canvas over
-    /// every box, but for the strokes that ride a picked box, which go with
-    /// it. A canvas's pick is the pointer's, and paints its own box.
+    /// drawn, and the lasso's selection's box on Pages. A stroke an
+    /// eraser has touched shows as what it would leave of it. A selection
+    /// being moved shows where it goes: on Pages on the sheet its first
+    /// point is over, and on a canvas over every box, but for the strokes
+    /// that ride a picked box, which go with it. A canvas's pick is the
+    /// pointer's, and paints its own box.
     fn placed_ink(
         &mut self,
         frame: &Frame,
@@ -816,7 +819,6 @@ impl DocumentEditor {
             .document(self.space)
             .expect("the editor's document stays loaded");
         let gesture = self.draw.as_ref().map(|draw| &draw.gesture);
-        let erasing = gesture.map_or(&[][..], Gesture::erasing);
         let picked = gesture.and_then(Gesture::picked);
         let shift = gesture.map_or([0., 0.], Gesture::shift);
         let pointer = self.canvas.as_ref().map(|canvas| &canvas.pointer);
@@ -831,12 +833,29 @@ impl DocumentEditor {
         let mut screen = OnScreen::new(doc, frame, &self.view, &mut self.inks)
             .keeping(selected)
             .budget(ink::TESSELLATE_BUDGET);
+        let cuts: HashMap<StrokeId, &[Vec<[f32; 2]>]> = gesture
+            .map_or(&[][..], Gesture::cuts)
+            .iter()
+            .map(|cut| (cut.id, &cut.pieces[..]))
+            .collect();
         let mut ink: Vec<PlacedInk> = screen
             .shown()
             .iter()
-            .filter(|shown| !erasing.contains(&shown.stroke.id()))
-            .map(|shown| {
+            .flat_map(|shown| {
                 let id = shown.stroke.id();
+                let color = theme.ink(shown.stroke.color());
+                if let Some(pieces) = cuts.get(&id) {
+                    let width = shown.stroke.width();
+                    return pieces
+                        .iter()
+                        .map(|piece| PlacedInk {
+                            on: shown.origin.on,
+                            origin: shown.origin.at,
+                            mark: InkMark::Path(Rc::new(ink::tessellate(piece, width))),
+                            color,
+                        })
+                        .collect();
+                }
                 let moved = picked.is_some_and(|p| p.ids().contains(&id));
                 let carried = pick.is_some_and(|pick| {
                     let rides = matches!(shown.origin.on, InkOn::Box(ix)
@@ -852,12 +871,12 @@ impl DocumentEditor {
                 } else {
                     (shown.origin.on, shown.origin.at)
                 };
-                PlacedInk {
+                vec![PlacedInk {
                     on,
                     origin,
                     mark: shown.mark.offset(origin.from(shown.origin.at)),
-                    color: theme.ink(shown.stroke.color()),
-                }
+                    color,
+                }]
             })
             .collect();
         let selection = picked.and_then(|picked| screen.selection_box(picked, shift));
@@ -896,7 +915,9 @@ impl DocumentEditor {
             });
         }
         let live = match gesture {
-            Some(Gesture::Drawing(live)) => Some((live, false, self.pen.width, self.pen.color)),
+            Some(Gesture::Drawing(live)) => {
+                Some((live, false, self.style.pen.width, self.style.pen.color))
+            }
             Some(Gesture::Looping(live)) => Some((live, true, InkWidth::Fine, InkColor::Ink)),
             _ => None,
         };
@@ -1403,7 +1424,8 @@ impl DocumentEditor {
                 .document(self.space)
                 .expect("the editor's document stays loaded");
             let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
-            draw.gesture.press(at, frame.drawable_at(at), &mut screen);
+            draw.gesture
+                .press(at, frame.drawable_at(at), self.style.eraser, &mut screen);
             cx.notify();
             return;
         }
@@ -1535,13 +1557,18 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    /// Sizes the erasers while one is the tool, and else the pen.
     fn set_width(&mut self, width: InkWidth, cx: &mut Context<Self>) {
-        self.pen.width = width;
+        let tool = self
+            .draw
+            .as_ref()
+            .map_or(Tool::Pen, |draw| draw.gesture.tool());
+        *self.style.width(tool) = width;
         cx.notify();
     }
 
     fn set_color(&mut self, color: InkColor, cx: &mut Context<Self>) {
-        self.pen.color = color;
+        self.style.pen.color = color;
         cx.notify();
     }
 
@@ -1577,7 +1604,7 @@ impl DocumentEditor {
         };
         let at = self.view.to_page(event.position);
         let over_drawable = frame.drawable_at(at).is_some();
-        if over_drawable != draw.over_drawable || draw.gesture.tool() == Tool::Eraser {
+        if over_drawable != draw.over_drawable || draw.gesture.tool().erases().is_some() {
             draw.over_drawable = over_drawable;
             cx.notify();
         }
@@ -1598,9 +1625,9 @@ impl DocumentEditor {
         cx.notify();
     }
 
-    /// The button goes up: a stroke is added, or the erased strokes are
-    /// removed, each as one undo step. On a canvas the lasso's loop becomes
-    /// the pointer's pick.
+    /// The button goes up: a stroke is added, the erased strokes are cut
+    /// or removed, each as one undo step. On a canvas the lasso's loop
+    /// becomes the pointer's pick.
     fn draw_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draw) = &mut self.draw else {
             return;
@@ -1629,6 +1656,7 @@ impl DocumentEditor {
             None => {}
             Some(Done::Stroke(live)) => self.add_stroke(live, window, cx),
             Some(Done::Erase(ids)) => self.edit_ink(Edit::RemoveStrokes { ids }, window, cx),
+            Some(Done::Cut(cuts)) => self.edit_ink(Edit::CutStrokes { cuts }, window, cx),
             Some(Done::Move { ids, by }) => self.move_strokes(&ids, by, window, cx),
         }
     }
@@ -1713,7 +1741,7 @@ impl DocumentEditor {
     /// Simplifies a drawn stroke, anchors it by the rule on the sheet where
     /// it started, and adds it.
     fn add_stroke(&mut self, live: Live, window: &mut Window, cx: &mut Context<Self>) {
-        let PenStyle { width, color } = self.pen;
+        let PenStyle { width, color } = self.style.pen;
         let frame = self.fresh_frame(window, cx);
         let first = live.points[0];
         let drawn: Vec<[f32; 2]> = live.points.iter().map(|at| at.from(first)).collect();
@@ -1775,12 +1803,13 @@ impl DocumentEditor {
         Some(CursorStyle::Crosshair)
     }
 
-    /// Where the eraser's ring goes: around the pointer while the eraser
-    /// is the tool and the pointer is where a stroke may start.
-    fn eraser_ring(&self) -> bool {
-        self.draw
-            .as_ref()
-            .is_some_and(|draw| draw.over_drawable && draw.gesture.tool() == Tool::Eraser)
+    /// The radius of the eraser's ring around the pointer, while an eraser
+    /// is the tool and the pointer is where a stroke may start: the size a
+    /// drag that is down keeps, else the size the next one takes.
+    fn eraser_ring(&self) -> Option<f32> {
+        let draw = self.draw.as_ref()?;
+        (draw.over_drawable && draw.gesture.tool().erases().is_some())
+            .then(|| ink::eraser_radius(draw.gesture.erasing().unwrap_or(self.style.eraser)))
     }
 
     /// Extends the selection to the unit under the mouse, keeping the unit
@@ -1862,7 +1891,7 @@ impl Render for DocumentEditor {
         let toolbar = self
             .draw
             .as_ref()
-            .map(|draw| toolbar::toolbar(draw.gesture.tool(), self.pen, &self.focus, &theme));
+            .map(|draw| toolbar::toolbar(draw.gesture.tool(), self.style, &self.focus, &theme));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1976,6 +2005,9 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &ColorGreen, _, cx| e.set_color(InkColor::Green, cx)))
             .on_action(cx.listener(|e, _: &SelectPen, _, cx| e.choose(Tool::Pen, cx)))
             .on_action(cx.listener(|e, _: &SelectEraser, _, cx| e.choose(Tool::Eraser, cx)))
+            .on_action(
+                cx.listener(|e, _: &SelectStrokeEraser, _, cx| e.choose(Tool::StrokeEraser, cx)),
+            )
             .on_action(cx.listener(|e, _: &SelectLasso, _, cx| e.choose(Tool::Lasso, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))

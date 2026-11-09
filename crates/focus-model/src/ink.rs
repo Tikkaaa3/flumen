@@ -225,9 +225,281 @@ pub(crate) fn check_points(points: &[[f32; 2]]) -> Result<(), StrokeError> {
     Ok(())
 }
 
+/// A piece of a cut stroke shorter than this is dropped, as too small to
+/// see.
+const SLIVER: f64 = 0.5;
+
+type P = [f64; 2];
+
+/// What is left of a stroke's centre line `points` after an eraser of
+/// `radius` passed along `path`, both relative to the anchor's origin. One
+/// point of `path` is a circle. `None` when no part of the line comes
+/// within `radius` of the path. Else the parts farther than `radius`, in
+/// stroke order, each at least two points and `SLIVER` long, from a cut
+/// point through the stroke's own points to a cut point. A stroke of one
+/// point is a dot, erased whole.
+pub fn cut(points: &[[f32; 2]], path: &[[f32; 2]], radius: f32) -> Option<Vec<Vec<[f32; 2]>>> {
+    let wide = |[x, y]: [f32; 2]| [f64::from(x), f64::from(y)];
+    let r = f64::from(radius);
+    let reach = grow(bounds(points), radius);
+    let path: Vec<P> = path.iter().copied().map(wide).collect();
+    let eraser: Vec<[P; 2]> = match &path[..] {
+        [] => return None,
+        [at] => vec![[*at, *at]],
+        _ => path.windows(2).map(|w| [w[0], w[1]]).collect(),
+    };
+    let eraser: Vec<[P; 2]> = eraser
+        .into_iter()
+        .filter(|[a, b]| {
+            meets(
+                reach,
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[0].max(b[0]),
+                    a[1].max(b[1]),
+                ],
+            )
+        })
+        .collect();
+    let line: Vec<P> = points.iter().copied().map(wide).collect();
+    if let [dot] = line[..] {
+        let erased = eraser.iter().any(|s| covered(dot, dot, *s, r).is_some());
+        return erased.then(Vec::new);
+    }
+    // Places along the line as segment index plus the parameter on it.
+    let mut erased: Vec<(f64, f64)> = vec![];
+    for (i, w) in line.windows(2).enumerate() {
+        for s in &eraser {
+            if let Some((from, to)) = covered(w[0], w[1], *s, r) {
+                erased.push((i as f64 + from, i as f64 + to));
+            }
+        }
+    }
+    if erased.is_empty() {
+        return None;
+    }
+    erased.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let end = (line.len() - 1) as f64;
+    let mut kept = vec![];
+    let mut from = 0.;
+    for (a, b) in erased {
+        if a > from {
+            kept.push((from, a));
+        }
+        from = f64::max(from, b);
+    }
+    if from < end {
+        kept.push((from, end));
+    }
+    Some(
+        kept.into_iter()
+            .map(|(a, b)| piece(&line, a, b))
+            .filter(|piece| piece.len() >= 2 && length(piece) >= SLIVER)
+            .map(|piece| piece.iter().map(|[x, y]| [*x as f32, *y as f32]).collect())
+            .collect(),
+    )
+}
+
+fn grow([l, t, r, b]: [f32; 4], by: f32) -> [f64; 4] {
+    [l - by, t - by, r + by, b + by].map(f64::from)
+}
+
+fn meets(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// The part of the segment `p`-`q`, as parameters from 0 at `p` to 1 at
+/// `q`, within `r` of the segment `a`-`b`, when it has a length. That
+/// region is a capsule, which is convex, so the part is one interval: the
+/// span of where the line meets the discs at its ends and the band
+/// between them.
+fn covered(p: P, q: P, [a, b]: [P; 2], r: f64) -> Option<(f64, f64)> {
+    let d = [q[0] - p[0], q[1] - p[1]];
+    if d == [0., 0.] {
+        let e = [b[0] - a[0], b[1] - a[1]];
+        let ee = e[0] * e[0] + e[1] * e[1];
+        let t = if ee == 0. {
+            0.
+        } else {
+            (((p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1]) / ee).clamp(0., 1.)
+        };
+        let (x, y) = (a[0] + t * e[0] - p[0], a[1] + t * e[1] - p[1]);
+        return (x * x + y * y <= r * r).then_some((0., 1.));
+    }
+    let mut spans = vec![in_disc(p, d, a, r)];
+    if a != b {
+        spans.push(in_disc(p, d, b, r));
+        spans.push(in_band(p, d, a, b, r));
+    }
+    let (lo, hi) = spans
+        .into_iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (x, y)| {
+            (lo.min(x), hi.max(y))
+        });
+    let (lo, hi) = (lo.max(0.), hi.min(1.));
+    (lo < hi).then_some((lo, hi))
+}
+
+/// Where the line `p + t d` is within `r` of `c`. It goes from the point
+/// of the line nearest `c`, not from the quadratic's coefficients, which
+/// lose `r` when the segment is long next to it.
+fn in_disc(p: P, d: P, c: P, r: f64) -> Option<(f64, f64)> {
+    let o = [p[0] - c[0], p[1] - c[1]];
+    let dd = d[0] * d[0] + d[1] * d[1];
+    let t0 = -(o[0] * d[0] + o[1] * d[1]) / dd;
+    let near = [o[0] + t0 * d[0], o[1] + t0 * d[1]];
+    let left = r * r - (near[0] * near[0] + near[1] * near[1]);
+    (left >= 0.).then(|| {
+        let half = (left / dd).sqrt();
+        (t0 - half, t0 + half)
+    })
+}
+
+/// Where the line `p + t d` is within `r` of the segment `a`-`b` and
+/// beside it, between the lines square to it at its ends.
+fn in_band(p: P, d: P, a: P, b: P, r: f64) -> Option<(f64, f64)> {
+    let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+    let u = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+    let n = [-u[1], u[0]];
+    let o = [p[0] - a[0], p[1] - a[1]];
+    let dot = |v: P, w: P| v[0] * w[0] + v[1] * w[1];
+    let along = linear(dot(o, u), dot(d, u), 0., length)?;
+    let across = linear(dot(o, n), dot(d, n), -r, r)?;
+    let (lo, hi) = (along.0.max(across.0), along.1.min(across.1));
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// Where `c0 + t c1` lies in `lo..=hi`.
+fn linear(c0: f64, c1: f64, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    if c1 == 0. {
+        return (lo <= c0 && c0 <= hi).then_some((f64::NEG_INFINITY, f64::INFINITY));
+    }
+    let (x, y) = ((lo - c0) / c1, (hi - c0) / c1);
+    Some((x.min(y), x.max(y)))
+}
+
+/// The line from place `a` to place `b`, as `cut` numbers places, with
+/// the stroke's points strictly between them.
+fn piece(line: &[P], a: f64, b: f64) -> Vec<P> {
+    let at = |s: f64| {
+        let i = (s.floor() as usize).min(line.len() - 2);
+        let (p, q) = (line[i], line[i + 1]);
+        match s - i as f64 {
+            t if t <= 0. => p,
+            t if t >= 1. => q,
+            t => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])],
+        }
+    };
+    let first = a.floor() as usize + 1;
+    let last = b.ceil() as usize;
+    std::iter::once(at(a))
+        .chain((first..last).map(|k| line[k]))
+        .chain(std::iter::once(at(b)))
+        .collect()
+}
+
+fn length(points: &[P]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt())
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_eraser_through_the_middle_of_a_line_leaves_two_pieces_a_radius_either_side() {
+        let line = [[0., 0.], [100., 0.]];
+        assert_eq!(
+            cut(&line, &[[50., -20.], [50., 20.]], 6.),
+            Some(vec![vec![[0., 0.], [44., 0.]], vec![[56., 0.], [100., 0.]]])
+        );
+        assert_eq!(
+            cut(
+                &line,
+                &[[30., -20.], [30., 20.], [70., 20.], [70., -20.]],
+                6.
+            ),
+            Some(vec![
+                vec![[0., 0.], [24., 0.]],
+                vec![[36., 0.], [64., 0.]],
+                vec![[76., 0.], [100., 0.]]
+            ]),
+            "a path that crosses twice cuts twice"
+        );
+        assert_eq!(
+            cut(&line, &[[50., 3.]], 5.),
+            Some(vec![vec![[0., 0.], [46., 0.]], vec![[54., 0.], [100., 0.]]]),
+            "a press without moving is a circle, 4 either side at 3 off the line"
+        );
+    }
+
+    #[test]
+    fn an_eraser_over_one_end_leaves_one_piece() {
+        assert_eq!(
+            cut(&[[0., 0.], [100., 0.]], &[[0., -20.], [0., 20.]], 6.),
+            Some(vec![vec![[6., 0.], [100., 0.]]])
+        );
+    }
+
+    #[test]
+    fn an_eraser_along_the_whole_stroke_leaves_nothing_and_a_miss_leaves_it_alone() {
+        let line = [[0., 0.], [100., 0.]];
+        assert_eq!(cut(&line, &[[-10., 1.], [110., 1.]], 6.), Some(vec![]));
+        assert_eq!(cut(&line, &[[50., 7.], [60., 7.]], 6.), None, "7 away");
+        assert_eq!(cut(&line, &[[500., 500.]], 6.), None, "far away");
+        assert_eq!(cut(&line, &[], 6.), None, "no path");
+    }
+
+    #[test]
+    fn a_cut_keeps_the_strokes_own_points_and_cuts_across_a_corner() {
+        let bent = [[0., 0.], [50., 0.], [50., 50.]];
+        assert_eq!(
+            cut(&bent, &[[50., 0.]], 6.),
+            Some(vec![vec![[0., 0.], [44., 0.]], vec![[50., 6.], [50., 50.]]]),
+            "a circle on the corner takes 6 off each side of it"
+        );
+        let three = [[0., 0.], [50., 0.], [100., 0.]];
+        assert_eq!(
+            cut(&three, &[[80., -10.], [80., 10.]], 6.),
+            Some(vec![
+                vec![[0., 0.], [50., 0.], [74., 0.]],
+                vec![[86., 0.], [100., 0.]]
+            ]),
+            "the point at 50 is kept as it was"
+        );
+    }
+
+    #[test]
+    fn a_dot_goes_whole_or_stays() {
+        assert_eq!(cut(&[[3., 4.]], &[[0., 0.]], 6.), Some(vec![]), "5 away");
+        assert_eq!(
+            cut(&[[3., 4.]], &[[10., 4.], [10., 9.]], 6.),
+            None,
+            "7 away"
+        );
+    }
+
+    #[test]
+    fn a_circle_cuts_a_very_long_line_by_its_radius() {
+        assert_eq!(
+            cut(&[[-1e9, 0.], [1e9, 0.]], &[[0., 0.]], 6.),
+            Some(vec![vec![[-1e9, 0.], [-6., 0.]], vec![[6., 0.], [1e9, 0.]]])
+        );
+    }
+
+    #[test]
+    fn slivers_are_dropped() {
+        assert_eq!(
+            cut(&[[0., 0.], [100., 0.]], &[[6.25, -20.], [6.25, 20.]], 6.),
+            Some(vec![vec![[12.25, 0.], [100., 0.]]]),
+            "the quarter unit left of the cut goes"
+        );
+    }
 
     #[test]
     fn from_stored_needs_a_finite_canvas_origin() {
