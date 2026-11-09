@@ -220,8 +220,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             Vec::<Vec<focus_model::Change>>::new(),
+            Timestamp::from_millis(0),
         );
         let space = library.create_space(Layout::Pages, Timestamp::from_millis(1));
         for (n, text) in texts.iter().enumerate() {
@@ -261,8 +263,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             Vec::<Vec<focus_model::Change>>::new(),
+            Timestamp::from_millis(0),
         );
         let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
         for (n, text) in boxes.iter().enumerate() {

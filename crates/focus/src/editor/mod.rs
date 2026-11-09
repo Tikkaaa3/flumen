@@ -7,6 +7,7 @@ mod element;
 mod ink;
 mod input;
 mod layout;
+mod line_task;
 mod motion;
 mod painter;
 mod pointer;
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use focus_model::{
     Block, BlockId, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
     Mark, MarkSet, Point as Caret, Rev, Selected, Selection, SpaceId, Stroke, StrokeId,
-    StrokePlacement, Timestamp,
+    StrokePlacement,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyBinding,
@@ -31,6 +32,7 @@ use gpui::{
     Point, ScrollEvent, Subscription, Window, actions, div, point, prelude::*, px,
 };
 
+use crate::clock::Clock;
 use crate::report::{CanvasPaint, InkLine, InkReport, Measured, PageReport, PageSnapshot, Report};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
@@ -43,7 +45,7 @@ use ink::{
 use layout::{Affinity, BlockLayout, BlockStyle, Cache};
 use motion::{Dir, Unit};
 use pointer::Pointer;
-pub use replay::{Replay, Step, parse as parse_replay};
+pub use replay::{EditorReplay, EditorStep, parse_step as parse_replay_step};
 use surface::{
     Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
@@ -59,7 +61,7 @@ const CHASE_BUDGET: Duration = Duration::from_millis(8);
 const WHEEL_LINE: Pixels = px(26.);
 /// Windows scrolls this many lines per wheel notch unless the person
 /// changed it.
-const LINES_PER_NOTCH: f32 = 3.;
+pub const LINES_PER_NOTCH: f32 = 3.;
 /// How much of the mouse's distance past the viewport edge a drag scrolls
 /// per frame.
 const DRAG_SCROLL: f32 = 0.25;
@@ -123,6 +125,7 @@ actions!(
         SelectEraser,
         SelectStrokeEraser,
         SelectLasso,
+        TrackLine,
     ]
 );
 
@@ -171,6 +174,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-d", ToggleDraw, context),
         KeyBinding::new("escape", LeaveDraw, context),
+        KeyBinding::new("ctrl-shift-t", TrackLine, context),
     ]);
 }
 
@@ -235,6 +239,9 @@ pub struct DocumentEditor {
     drag: Option<Drag>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
+    /// Where the window's pointer is, for the checklist lines' task
+    /// buttons. `None` once it has left the window.
+    pointer: Option<Point<Pixels>>,
     style: DrawStyle,
     layouts: Cache,
     inks: InkCache,
@@ -313,6 +320,7 @@ impl DocumentEditor {
             typing_marks: None,
             drag: None,
             draw: None,
+            pointer: None,
             style: DrawStyle::default(),
             layouts: Cache::default(),
             inks: InkCache::default(),
@@ -639,9 +647,6 @@ impl DocumentEditor {
         if mode == PrepareMode::Paint {
             let _ = FIRST_FRAME_SHAPING.set((shaped, started.elapsed()));
             self.track_measuring(shaped, started.elapsed(), pending, &frame, cx);
-            if self.measuring.is_none() {
-                replay::start(window, cx);
-            }
             self.observe_pages(&frame, cx);
             self.observe_ink(&frame, cx);
             self.reveal = reveal && top < desired;
@@ -1003,9 +1008,10 @@ impl DocumentEditor {
             self.input_at = None;
             return false;
         };
+        let now = Clock::now(cx);
         let selected = self.library.update(cx, |library, _| {
             let edit = edit(library.document(space)?, at)?;
-            library.edit(space, at.into(), edit, Timestamp::now())
+            library.edit(space, at.into(), edit, now)
         });
         self.land(selected, window, cx)
     }
@@ -1020,9 +1026,10 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) -> bool {
         let space = self.space;
-        let selected = self.library.update(cx, |library, _| {
-            library.edit(space, at, edit, Timestamp::now())
-        });
+        let now = Clock::now(cx);
+        let selected = self
+            .library
+            .update(cx, |library, _| library.edit(space, at, edit, now));
         self.land(selected, window, cx)
     }
 
@@ -1060,8 +1067,8 @@ impl DocumentEditor {
     fn history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_input();
         let (space, canvas) = (self.space, self.canvas.is_some());
+        let now = Clock::now(cx);
         let restored = self.library.update(cx, |library, _| {
-            let now = Timestamp::now();
             let selected = if redo {
                 library.redo(space, now)
             } else {
@@ -2009,6 +2016,7 @@ impl Render for DocumentEditor {
                 cx.listener(|e, _: &SelectStrokeEraser, _, cx| e.choose(Tool::StrokeEraser, cx)),
             )
             .on_action(cx.listener(|e, _: &SelectLasso, _, cx| e.choose(Tool::Lasso, cx)))
+            .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
             .child(DocumentElement {

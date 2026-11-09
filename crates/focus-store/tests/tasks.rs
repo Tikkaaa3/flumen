@@ -1,0 +1,322 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use focus_model::{
+    BlockKind, Day, Edit, Ending, InsertBy, Interval, Layout, Library, MarkSet, Phase, Point,
+    Selection, Snapshot, SpaceId, State, Task, Timestamp,
+};
+use focus_store::{OpenError, Writer, start};
+use rusqlite::Connection;
+
+const MIN: i64 = 60_000;
+
+fn t(millis: i64) -> Timestamp {
+    Timestamp::from_millis(millis)
+}
+
+fn open(path: &Path, now: i64) -> (Writer, Library<Writer>) {
+    let (writer, snapshot) = start(path.to_owned()).wait().unwrap();
+    let library = Library::open(snapshot, writer.clone(), t(now));
+    (writer, library)
+}
+
+fn snapshot(path: &Path) -> Snapshot {
+    start(path.to_owned()).wait().unwrap().1
+}
+
+/// Types a checklist line reading `text` at the end of the Space's
+/// document and returns its block.
+fn checklist_line(library: &mut Library<Writer>, space: SpaceId, text: &str, now: i64) -> Point {
+    let end = library.document(space).unwrap().end().unwrap();
+    let edit = |library: &mut Library<Writer>, at: Point, edit: Edit| {
+        library
+            .edit(space, Selection::caret(at).into(), edit, t(now))
+            .and_then(|after| after.text())
+            .unwrap()
+            .head
+    };
+    let range = library.document(space).unwrap().range(end, end).unwrap();
+    let at = edit(
+        library,
+        end,
+        Edit::SetKind {
+            range,
+            kind: BlockKind::Check { done: false },
+        },
+    );
+    let range = library.document(space).unwrap().range(at, at).unwrap();
+    edit(
+        library,
+        at,
+        Edit::Insert {
+            range,
+            text: text.into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+    )
+}
+
+#[test]
+fn tasks_links_and_a_running_timer_come_back_and_catch_up_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let space = library.create_space(Layout::Pages, t(1000));
+    let milk = checklist_line(&mut library, space, "milk", 2000);
+    let tracked = library.promote_line(space, milk.block, t(3000)).unwrap();
+    let typed = library
+        .add_task("Call the bank", Day::from_civil(2026, 11, 9), t(4000))
+        .unwrap();
+    library.link_task(typed, space);
+    let gone = library.add_task("Old idea", None, t(5000)).unwrap();
+    library.delete_task(gone, t(6000));
+    let _ = library.focus_on_task(typed, t(10 * MIN));
+    let session = library.timer().session().unwrap();
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let tasks: Vec<Task> = [tracked, typed, gone]
+        .map(|id| library.task(id).unwrap().clone())
+        .into();
+    drop((library, writer));
+
+    let stored = snapshot(&path);
+    assert_eq!(stored.tasks, tasks, "every task comes back field by field");
+    assert_eq!(
+        stored.timer.state(),
+        State::Running {
+            interval: Interval::Focus(session),
+            since: t(10 * MIN),
+            banked_ms: 0,
+            length_ms: Some(25 * MIN)
+        },
+        "the timer is saved running"
+    );
+
+    let (writer, library) = open(&path, 500 * MIN);
+    assert_eq!(
+        library
+            .session(session)
+            .map(|s| (s.ended_at(), s.ending(), s.worked_ms())),
+        Some((Some(t(35 * MIN)), Some(Ending::Completed), 25 * MIN)),
+        "the interval ended at its planned time while the app was closed"
+    );
+    assert_eq!(library.session_spaces(session), vec![space]);
+    assert_eq!(
+        (library.task_spaces(tracked), library.task_spaces(typed)),
+        (vec![space], vec![space]),
+        "both tasks link the Space"
+    );
+    assert_eq!(
+        library
+            .task(tracked)
+            .unwrap()
+            .joined_line()
+            .map(|l| l.block()),
+        Some(milk.block),
+        "the tracked line is still joined"
+    );
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let caught_up = snapshot(&path);
+    assert_eq!(
+        caught_up.timer.state(),
+        State::Waiting {
+            next: Phase::ShortBreak
+        },
+        "the catch-up is saved"
+    );
+    assert_eq!(
+        caught_up
+            .sessions
+            .iter()
+            .map(|s| s.is_open())
+            .collect::<Vec<_>>(),
+        vec![false]
+    );
+}
+
+/// A task's title, done time, and joined flag, and its line's kind and done.
+type LineRow = (String, Option<i64>, i64, Option<String>, Option<i64>);
+
+#[test]
+fn checking_a_tracked_line_saves_its_block_and_task_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let space = library.create_space(Layout::Pages, t(1000));
+    let milk = checklist_line(&mut library, space, "milk", 2000);
+    let empty = {
+        let end = library.document(space).unwrap().end().unwrap();
+        let range = library.document(space).unwrap().range(end, end).unwrap();
+        library
+            .edit(
+                space,
+                Selection::caret(end).into(),
+                Edit::Break { range },
+                t(2500),
+            )
+            .and_then(|after| after.text())
+            .unwrap()
+            .head
+    };
+    let tracked = library.promote_line(space, milk.block, t(3000)).unwrap();
+    let untitled = library.promote_line(space, empty.block, t(3000)).unwrap();
+    library.set_task_done(tracked, true, t(4000)).unwrap();
+    library
+        .edit(
+            space,
+            Selection::caret(empty).into(),
+            Edit::BackspaceAtStart { block: empty.block },
+            t(5000),
+        )
+        .unwrap();
+    assert_eq!(
+        writer.flush(Duration::from_secs(2)),
+        Ok(()),
+        "an empty title on a line that left its task commits"
+    );
+    drop((library, writer));
+
+    let conn = Connection::open(&path).unwrap();
+    let rows: Vec<LineRow> = conn
+        .prepare(
+            "SELECT t.title, t.done_at, t.joined, b.kind, b.done
+             FROM task t LEFT JOIN block b ON b.id = t.line_block ORDER BY t.created_at, t.title DESC",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("milk".into(), Some(4000), 1, Some("check".into()), Some(1)),
+            (String::new(), None, 0, Some("p".into()), Some(0)),
+        ],
+        "the checked line and its done task, and the empty line's task left behind"
+    );
+    drop(conn);
+    let (_, library) = open(&path, 6000);
+    assert_eq!(
+        library.task(untitled).map(Task::display_title),
+        Some("Untitled task")
+    );
+}
+
+#[test]
+fn a_corrupt_task_session_or_timer_row_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let task = library.add_task("Write", None, t(10)).unwrap();
+    let _ = library.focus_on_task(task, t(20));
+    let session = library.timer().session().unwrap();
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let cases = [
+        (
+            "UPDATE task SET title = 'a' || char(10) || 'b'",
+            format!("task {task}: LineBreakInTitle"),
+        ),
+        (
+            "UPDATE session SET mode = 'sprint'",
+            format!("session {session}: unknown mode \"sprint\""),
+        ),
+        (
+            "UPDATE timer SET length_ms = NULL",
+            "timer: Running { interval: Focus(".to_owned()
+                + &session.to_string()
+                + "), since: Timestamp(20), banked_ms: 0, length_ms: None } can't happen in Pomodoro",
+        ),
+    ];
+    for (damage, reason) in cases {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("PRAGMA ignore_check_constraints = ON; {damage}"))
+            .unwrap();
+        drop(conn);
+        assert_eq!(
+            start(path.clone()).wait().map(|_| ()),
+            Err(OpenError::Corrupt { reason }),
+            "{damage}"
+        );
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE task SET title = 'Write';
+                 UPDATE session SET mode = 'pomodoro';
+                 UPDATE timer SET length_ms = 1500000;",
+            )
+            .unwrap();
+    }
+    assert_eq!(snapshot(&path).tasks.len(), 1, "the repaired rows load");
+}
+
+#[test]
+fn ten_thousand_tasks_and_sessions_load_and_the_time_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let spaces: Vec<SpaceId> = (0..20)
+        .map(|n| library.create_space(Layout::Pages, t(n)))
+        .collect();
+    let mut now = 1000;
+    for n in 0..10_000usize {
+        now += 10;
+        let due = (n % 3 == 0).then(|| Day::from_days(20_000 + (n % 60) as i32));
+        let task = library
+            .add_task(&format!("Task number {n}"), due, t(now))
+            .unwrap();
+        library.link_task(task, spaces[n % spaces.len()]);
+        if n % 4 == 0 {
+            library.set_task_done(task, true, t(now)).unwrap();
+        }
+        let _ = library.focus_on_task(task, t(now));
+        now += 2000;
+        let _ = library.stop_timer(t(now));
+    }
+    writer.flush(Duration::from_secs(30)).unwrap();
+    drop((library, writer));
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty = empty_dir.path().join("focus.db");
+    drop(start(empty.clone()).wait().unwrap());
+
+    let time = |path: &Path| {
+        let mut runs: Vec<(Duration, Duration, usize)> = (0..7)
+            .map(|_| {
+                let began = Instant::now();
+                let (writer, snapshot) = start(path.to_owned()).wait().unwrap();
+                let loaded = began.elapsed();
+                let rows = snapshot.tasks.len() + snapshot.sessions.len() + snapshot.links.len();
+                let began = Instant::now();
+                let library = Library::open(snapshot, writer.clone(), t(0));
+                let opened = began.elapsed();
+                drop((library, writer));
+                (loaded, opened, rows)
+            })
+            .collect();
+        runs.sort();
+        runs
+    };
+    let baseline = time(&empty);
+    let full = time(&path);
+    let median = |runs: &[(Duration, Duration, usize)]| runs[runs.len() / 2];
+    let (base_load, base_open, _) = median(&baseline);
+    let (load, open, rows) = median(&full);
+    eprintln!(
+        "load: 7 runs each, empty file median {base_load:?} (+ Library::open {base_open:?}), \
+         10,000 tasks, 10,000 sessions, and {} links median {load:?} (+ Library::open {open:?}), \
+         spread {:?} to {:?}",
+        rows - 20_000,
+        full[0].0,
+        full[6].0
+    );
+    assert_eq!(
+        rows, 40_000,
+        "10,000 tasks, 10,000 sessions, and 20,000 links"
+    );
+    assert!(load < Duration::from_millis(500), "loading took {load:?}");
+}

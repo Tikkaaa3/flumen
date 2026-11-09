@@ -555,7 +555,7 @@ impl DocumentEditor {
     /// whose text is empty goes with it, its ink pinned where it shows.
     /// The removal joins the step that emptied the box while that step is
     /// still the latest, and its "after" is `to`, so redo lands there.
-    fn leave(&mut self, to: &Selected, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave(&mut self, to: &Selected, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&Pointer::Editing { textbox }) = self.pointer() else {
             return;
         };

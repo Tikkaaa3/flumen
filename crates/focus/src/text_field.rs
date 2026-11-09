@@ -62,6 +62,9 @@ pub struct Edited(pub SharedString);
 /// Enter in the field. The field gives up focus, and a subscriber may take it.
 pub struct Submitted;
 
+/// Escape in the field. The field gives up focus.
+pub struct Cancelled;
+
 pub struct TextField {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -72,10 +75,13 @@ pub struct TextField {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Body-sized text, for fields inside a list.
+    compact: bool,
 }
 
 impl EventEmitter<Edited> for TextField {}
 impl EventEmitter<Submitted> for TextField {}
+impl EventEmitter<Cancelled> for TextField {}
 
 impl TextField {
     pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
@@ -89,7 +95,20 @@ impl TextField {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            compact: false,
         }
+    }
+
+    /// Body-sized text and a slimmer frame, for a field in a list row.
+    pub fn compact(self) -> Self {
+        TextField {
+            compact: true,
+            ..self
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.content
     }
 
     /// Replaces the text without emitting `Edited`, for showing a different
@@ -156,6 +175,7 @@ impl TextField {
     /// Every edit is already saved, so Enter and Escape only end editing.
     fn done(&mut self, _: &Done, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
+        cx.emit(Cancelled);
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
@@ -633,14 +653,14 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px(px(10.))
-            .py(px(6.))
+            .px(px(if self.compact { 8. } else { 10. }))
+            .py(px(if self.compact { 3. } else { 6. }))
             .rounded(px(6.))
             .border_1()
             .border_color(if focused { theme.accent } else { theme.border })
             .bg(theme.surface)
-            .text_size(px(20.))
-            .line_height(px(28.))
+            .text_size(px(if self.compact { 14. } else { 20. }))
+            .line_height(px(if self.compact { 20. } else { 28. }))
             .child(TextElement { field: cx.entity() })
     }
 }

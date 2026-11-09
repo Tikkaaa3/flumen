@@ -560,7 +560,7 @@ if ($null -eq $kill) { $kill = $try }
 $killDir = $kill.Dir
 $safe = $kill.Safe
 $db = & "$examples\check_db.exe" $killDir
-Check ($LASTEXITCODE -eq 0 -and $db -eq 'integrity=ok foreign-key-problems=0') "the killed app's database is clean ($db)"
+Check ($LASTEXITCODE -eq 0 -and $db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the killed app's database is clean ($db)"
 $killDump = Get-Dump $killDir
 $kept = Read-DumpStrokes $killDump
 "killed $($kill.SinceLast) ms after the last stroke; $($kept.Count) of 8 strokes stored"

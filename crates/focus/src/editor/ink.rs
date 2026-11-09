@@ -1951,8 +1951,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             Vec::<Vec<Change>>::new(),
+            Timestamp::from_millis(0),
         );
         let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
         let edit = Edit::AddBox {
@@ -1998,8 +2000,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             Vec::<Vec<Change>>::new(),
+            Timestamp::from_millis(0),
         );
         let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
         let edit = |library: &mut Library<_>, edit: Edit| {
@@ -2074,8 +2078,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             Vec::<Vec<Change>>::new(),
+            Timestamp::from_millis(0),
         );
         let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
         let edit = Edit::AddStroke {
@@ -2123,8 +2129,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             Vec::<Vec<Change>>::new(),
+            Timestamp::from_millis(0),
         );
         let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
         let ring: Vec<[f32; 2]> = (0..12)

@@ -1,9 +1,13 @@
 //! The one place where SQL rows meet domain types, in both directions.
 
+use std::collections::BTreeSet;
+
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, Change, Document, HeadingLevel, InkAnchor, InkColor,
-    InkWidth, Layout, Lifecycle, Mark, MarkSpan, Marks, OrderKey, Page, Snapshot, Space, SpaceId,
-    Stroke, StrokeId, TextBox, Timestamp, Title, UiState, Viewport,
+    Block, BlockId, BlockKind, BoxId, Change, Day, Document, Ending, FocusSession, HeadingLevel,
+    InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark,
+    MarkSpan, Marks, Mode, OrderKey, Page, Phase, Picks, Prefs, SessionId, Snapshot, Space,
+    SpaceId, State, Stroke, StrokeId, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Title,
+    UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -186,6 +190,87 @@ fn points_from_blob(blob: &[u8]) -> Option<Vec<[f32; 2]>> {
     )
 }
 
+fn mode_key(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Pomodoro => "pomodoro",
+        Mode::Stopwatch => "stopwatch",
+        Mode::Countdown => "countdown",
+    }
+}
+
+fn mode_from_key(key: &str) -> Option<Mode> {
+    Mode::ALL.into_iter().find(|mode| mode_key(*mode) == key)
+}
+
+fn ending_key(ending: Ending) -> &'static str {
+    match ending {
+        Ending::Completed => "completed",
+        Ending::Stopped => "stopped",
+    }
+}
+
+fn ending_from_key(key: &str) -> Option<Ending> {
+    [Ending::Completed, Ending::Stopped]
+        .into_iter()
+        .find(|ending| ending_key(*ending) == key)
+}
+
+fn phase_key(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Focus => "focus",
+        Phase::ShortBreak => "short",
+        Phase::LongBreak => "long",
+    }
+}
+
+fn phase_from_key(key: &str) -> Option<Phase> {
+    [Phase::Focus, Phase::ShortBreak, Phase::LongBreak]
+        .into_iter()
+        .find(|phase| phase_key(*phase) == key)
+}
+
+/// The stored `state`, `phase`, `session`, `since`, `banked_ms`, and
+/// `length_ms` columns.
+type TimerColumns = (
+    &'static str,
+    Option<&'static str>,
+    Option<[u8; 16]>,
+    Option<i64>,
+    i64,
+    Option<i64>,
+);
+
+fn timer_columns(state: State) -> TimerColumns {
+    let interval = |interval: Interval| {
+        (
+            Some(phase_key(interval.phase())),
+            interval.session().map(SessionId::to_bytes),
+        )
+    };
+    match state {
+        State::Idle => ("idle", None, None, None, 0, None),
+        State::Running {
+            interval: run,
+            since,
+            banked_ms,
+            length_ms,
+        } => {
+            let (phase, session) = interval(run);
+            let since = Some(since.as_millis());
+            ("running", phase, session, since, banked_ms, length_ms)
+        }
+        State::Paused {
+            interval: run,
+            banked_ms,
+            length_ms,
+        } => {
+            let (phase, session) = interval(run);
+            ("paused", phase, session, None, banked_ms, length_ms)
+        }
+        State::Waiting { next } => ("waiting", Some(phase_key(next)), None, None, 0, None),
+    }
+}
+
 /// Writes one full record. `layout`, `created_at`, a block's `space` and
 /// `textbox`, and a box's `space` are in the insert and never in the update. `INSERT OR REPLACE` would delete the old row and
 /// slip past the layout trigger, so it is never used.
@@ -215,14 +300,16 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::Ui(ui) => {
             conn.prepare_cached(
-                "INSERT INTO ui_state (id, page, open_space) VALUES (1, ?1, ?2)
+                "INSERT INTO ui_state (id, page, open_space, tasks_view) VALUES (1, ?1, ?2, ?3)
                  ON CONFLICT (id) DO UPDATE SET
                      page = excluded.page,
-                     open_space = excluded.open_space",
+                     open_space = excluded.open_space,
+                     tasks_view = excluded.tasks_view",
             )?
             .execute(params![
                 ui.page().key(),
                 ui.open_space().map(SpaceId::to_bytes),
+                ui.tasks_view().key(),
             ])?;
         }
         Change::Block(block) => {
@@ -326,6 +413,144 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 f64::from(view.zoom()),
             ])?;
         }
+        Change::Task(task) => {
+            let line = task.line();
+            conn.prepare_cached(
+                "INSERT INTO task (id, title, done_at, due, line_space, line_block, joined,
+                                   created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (id) DO UPDATE SET
+                     title = excluded.title,
+                     done_at = excluded.done_at,
+                     due = excluded.due,
+                     line_space = excluded.line_space,
+                     line_block = excluded.line_block,
+                     joined = excluded.joined,
+                     updated_at = excluded.updated_at,
+                     deleted_at = excluded.deleted_at",
+            )?
+            .execute(params![
+                task.id().to_bytes(),
+                task.title(),
+                task.done_at().map(Timestamp::as_millis),
+                task.due().map(Day::days),
+                line.map(|l| l.space().to_bytes()),
+                line.map(|l| l.block().to_bytes()),
+                line.is_some_and(|l| l.joined()),
+                task.created_at().as_millis(),
+                task.updated_at().as_millis(),
+                task.deleted_at().map(Timestamp::as_millis),
+            ])?;
+        }
+        Change::Session(session) => {
+            conn.prepare_cached(
+                "INSERT INTO session (id, mode, task, started_at, ended_at, worked_ms, ending)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET
+                     mode = excluded.mode,
+                     task = excluded.task,
+                     started_at = excluded.started_at,
+                     ended_at = excluded.ended_at,
+                     worked_ms = excluded.worked_ms,
+                     ending = excluded.ending",
+            )?
+            .execute(params![
+                session.id().to_bytes(),
+                mode_key(session.mode()),
+                session.task().map(TaskId::to_bytes),
+                session.started_at().as_millis(),
+                session.ended_at().map(Timestamp::as_millis),
+                session.worked_ms(),
+                session.ending().map(ending_key),
+            ])?;
+        }
+        Change::SessionRemoved { id } => {
+            conn.prepare_cached("DELETE FROM session WHERE id = ?1")?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::Link(link) => {
+            let (task, session) = match link.from() {
+                LinkFrom::Task(task) => (Some(task.to_bytes()), None),
+                LinkFrom::Session(session) => (None, Some(session.to_bytes())),
+            };
+            conn.prepare_cached(
+                "INSERT INTO link (id, task, session, space) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET
+                     task = excluded.task,
+                     session = excluded.session,
+                     space = excluded.space",
+            )?
+            .execute(params![
+                link.id().to_bytes(),
+                task,
+                session,
+                link.space().to_bytes()
+            ])?;
+        }
+        Change::LinkRemoved { id } => {
+            conn.prepare_cached("DELETE FROM link WHERE id = ?1")?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::Timer(timer) => {
+            let (state, phase, session, since, banked_ms, length_ms) = timer_columns(timer.state());
+            conn.prepare_cached(
+                "INSERT INTO timer (id, state, mode, phase, session, since, banked_ms, length_ms,
+                                    pick_task, done_in_cycle, high_water)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (id) DO UPDATE SET
+                     state = excluded.state,
+                     mode = excluded.mode,
+                     phase = excluded.phase,
+                     session = excluded.session,
+                     since = excluded.since,
+                     banked_ms = excluded.banked_ms,
+                     length_ms = excluded.length_ms,
+                     pick_task = excluded.pick_task,
+                     done_in_cycle = excluded.done_in_cycle,
+                     high_water = excluded.high_water",
+            )?
+            .execute(params![
+                state,
+                mode_key(timer.mode()),
+                phase,
+                session,
+                since,
+                banked_ms,
+                length_ms,
+                timer.picks().task().map(TaskId::to_bytes),
+                timer.done_in_cycle(),
+                timer.high_water().as_millis(),
+            ])?;
+            conn.prepare_cached("DELETE FROM timer_pick")?.execute([])?;
+            let mut pick = conn.prepare_cached("INSERT INTO timer_pick (space) VALUES (?1)")?;
+            for space in timer.picks().spaces() {
+                pick.execute(params![space.to_bytes()])?;
+            }
+        }
+        Change::Prefs(prefs) => {
+            conn.prepare_cached(
+                "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
+                                    sound, notify)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET
+                     focus_min = excluded.focus_min,
+                     short_min = excluded.short_min,
+                     long_min = excluded.long_min,
+                     long_every = excluded.long_every,
+                     countdown_min = excluded.countdown_min,
+                     sound = excluded.sound,
+                     notify = excluded.notify",
+            )?
+            .execute(params![
+                prefs.focus_min(),
+                prefs.short_break_min(),
+                prefs.long_break_min(),
+                prefs.long_every(),
+                prefs.countdown_min(),
+                prefs.sound(),
+                prefs.notify(),
+            ])?;
+        }
     }
     Ok(())
 }
@@ -342,11 +567,17 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         spaces.push(space_from_row(row)?);
     }
 
-    let (page, open_space) = conn
+    let (page, open_space, tasks_view) = conn
         .query_row(
-            "SELECT page, open_space FROM ui_state WHERE id = 1",
+            "SELECT page, open_space, tasks_view FROM ui_state WHERE id = 1",
             [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<Vec<u8>>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(|e| corrupt(format!("ui_state: {e}")))?
@@ -359,12 +590,278 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
                 .ok_or_else(|| corrupt("ui_state: open_space is not 16 bytes".into()))
         })
         .transpose()?;
+    let tasks_view = TasksView::from_key(&tasks_view)
+        .ok_or_else(|| corrupt(format!("ui_state: unknown tasks_view {tasks_view:?}")))?;
 
     Ok(Snapshot {
         spaces,
-        ui: UiState::new(page, open_space),
+        ui: UiState::new(page, open_space).with_tasks_view(tasks_view),
         open_document: None,
+        tasks: rows_of(
+            conn,
+            "SELECT id, title, done_at, due, line_space, line_block, joined, created_at,
+                    updated_at, deleted_at
+             FROM task ORDER BY created_at, id",
+            task_from_row,
+        )?,
+        sessions: rows_of(
+            conn,
+            "SELECT id, mode, task, started_at, ended_at, worked_ms, ending
+             FROM session ORDER BY started_at, id",
+            session_from_row,
+        )?,
+        links: rows_of(
+            conn,
+            "SELECT id, task, session, space FROM link ORDER BY id",
+            link_from_row,
+        )?,
+        timer: load_timer(conn)?,
+        prefs: load_prefs(conn)?,
     })
+}
+
+fn rows_of<T>(
+    conn: &Connection,
+    sql: &str,
+    parse: impl Fn(&Row) -> Result<T, OpenError>,
+) -> Result<Vec<T>, OpenError> {
+    let mut stmt = conn.prepare(sql).map_err(sql_error)?;
+    let mut rows = stmt.query([]).map_err(sql_error)?;
+    let mut parsed = vec![];
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        parsed.push(parse(row)?);
+    }
+    Ok(parsed)
+}
+
+/// A 16-byte id, or `Corrupt` naming where it was read.
+fn id_from<K>(raw: &[u8], place: impl FnOnce() -> String) -> Result<focus_model::Id<K>, OpenError> {
+    focus_model::Id::from_bytes(raw)
+        .ok_or_else(|| corrupt(format!("{}: {raw:02x?} is not 16 bytes", place())))
+}
+
+fn task_from_row(row: &Row) -> Result<Task, OpenError> {
+    let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("task: {e}")))?;
+    let id: TaskId = id_from(&raw_id, || "task: id".into())?;
+    let bad = |what: String| corrupt(format!("task {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+
+    let title: String = row.get(1).map_err(column)?;
+    let done_at: Option<i64> = row.get(2).map_err(column)?;
+    let due = match row.get::<_, Option<i64>>(3).map_err(column)? {
+        None => None,
+        Some(days) => Some(Day::from_days(
+            i32::try_from(days).map_err(|_| bad(format!("due {days} is out of range")))?,
+        )),
+    };
+    let joined: bool = row.get(6).map_err(column)?;
+    let line = match (
+        row.get::<_, Option<Vec<u8>>>(4).map_err(column)?,
+        row.get::<_, Option<Vec<u8>>>(5).map_err(column)?,
+    ) {
+        (None, None) => None,
+        (Some(space), Some(block)) => Some(Line::new(
+            id_from(&space, || format!("task {id}: line_space"))?,
+            id_from(&block, || format!("task {id}: line_block"))?,
+            joined,
+        )),
+        _ => return Err(bad("line_space and line_block aren't both set".into())),
+    };
+    let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
+    let deleted_at: Option<i64> = row.get(9).map_err(column)?;
+    Task::from_stored(
+        id,
+        title,
+        done_at.map(Timestamp::from_millis),
+        due,
+        line,
+        time(7).map_err(column)?,
+        time(8).map_err(column)?,
+        deleted_at.map(Timestamp::from_millis),
+    )
+    .map_err(|e| bad(format!("{e:?}")))
+}
+
+fn session_from_row(row: &Row) -> Result<FocusSession, OpenError> {
+    let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("session: {e}")))?;
+    let id: SessionId = id_from(&raw_id, || "session: id".into())?;
+    let bad = |what: String| corrupt(format!("session {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+
+    let mode: String = row.get(1).map_err(column)?;
+    let mode = mode_from_key(&mode).ok_or_else(|| bad(format!("unknown mode {mode:?}")))?;
+    let task = match row.get::<_, Option<Vec<u8>>>(2).map_err(column)? {
+        None => None,
+        Some(raw) => Some(id_from(&raw, || format!("session {id}: task"))?),
+    };
+    let started_at = Timestamp::from_millis(row.get(3).map_err(column)?);
+    let ended = match (
+        row.get::<_, Option<i64>>(4).map_err(column)?,
+        row.get::<_, Option<String>>(6).map_err(column)?,
+    ) {
+        (None, None) => None,
+        (Some(at), Some(ending)) => Some((
+            Timestamp::from_millis(at),
+            ending_from_key(&ending).ok_or_else(|| bad(format!("unknown ending {ending:?}")))?,
+        )),
+        _ => return Err(bad("ended_at and ending aren't both set".into())),
+    };
+    let worked_ms: i64 = row.get(5).map_err(column)?;
+    FocusSession::from_stored(id, mode, task, started_at, ended, worked_ms)
+        .ok_or_else(|| bad("it ends before it starts or worked_ms is negative".into()))
+}
+
+fn link_from_row(row: &Row) -> Result<Link, OpenError> {
+    let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("link: {e}")))?;
+    let id: LinkId = id_from(&raw_id, || "link: id".into())?;
+    let bad = |what: String| corrupt(format!("link {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+
+    let from = match (
+        row.get::<_, Option<Vec<u8>>>(1).map_err(column)?,
+        row.get::<_, Option<Vec<u8>>>(2).map_err(column)?,
+    ) {
+        (Some(task), None) => LinkFrom::Task(id_from(&task, || format!("link {id}: task"))?),
+        (None, Some(session)) => {
+            LinkFrom::Session(id_from(&session, || format!("link {id}: session"))?)
+        }
+        _ => {
+            return Err(bad(
+                "it names both or neither of a task and a session".into()
+            ));
+        }
+    };
+    let space: Vec<u8> = row.get(3).map_err(column)?;
+    let space = id_from(&space, || format!("link {id}: space"))?;
+    Ok(Link::from_stored(id, from, space))
+}
+
+type TimerRow = (
+    String,
+    String,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<i64>,
+    i64,
+    Option<i64>,
+    Option<Vec<u8>>,
+    i64,
+    i64,
+);
+
+fn load_timer(conn: &Connection) -> Result<Timer, OpenError> {
+    let bad = |what: String| corrupt(format!("timer: {what}"));
+    let (state, mode, phase, session, since, banked_ms, length_ms, pick_task, done, high_water): TimerRow = conn
+        .query_row(
+            "SELECT state, mode, phase, session, since, banked_ms, length_ms, pick_task,
+                    done_in_cycle, high_water
+             FROM timer WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| bad(e.to_string()))?
+        .ok_or_else(|| bad("there is no row".into()))?;
+
+    let mode = mode_from_key(&mode).ok_or_else(|| bad(format!("unknown mode {mode:?}")))?;
+    let phase = phase
+        .map(|key| phase_from_key(&key).ok_or_else(|| bad(format!("unknown phase {key:?}"))))
+        .transpose()?;
+    let session: Option<SessionId> = session
+        .map(|raw| id_from(&raw, || "timer: session".into()))
+        .transpose()?;
+    let interval = || match (phase, session) {
+        (Some(Phase::Focus), Some(session)) => Ok(Interval::Focus(session)),
+        (Some(Phase::ShortBreak), None) => Ok(Interval::ShortBreak),
+        (Some(Phase::LongBreak), None) => Ok(Interval::LongBreak),
+        _ => Err(bad(format!(
+            "phase {phase:?} with session {session:?} isn't an interval"
+        ))),
+    };
+    let state = match (state.as_str(), phase, since) {
+        ("idle", None, None) => State::Idle,
+        ("waiting", Some(next), None) => State::Waiting { next },
+        ("running", _, Some(since)) => State::Running {
+            interval: interval()?,
+            since: Timestamp::from_millis(since),
+            banked_ms,
+            length_ms,
+        },
+        ("paused", _, None) => State::Paused {
+            interval: interval()?,
+            banked_ms,
+            length_ms,
+        },
+        _ => {
+            return Err(bad(format!(
+                "{state:?} with phase {phase:?} and since {since:?}"
+            )));
+        }
+    };
+    let task = pick_task
+        .map(|raw| id_from(&raw, || "timer: pick_task".into()))
+        .transpose()?;
+    let spaces = rows_of(conn, "SELECT space FROM timer_pick ORDER BY space", |row| {
+        let raw: Vec<u8> = row.get(0).map_err(|e| bad(e.to_string()))?;
+        id_from(&raw, || "timer_pick: space".into())
+    })?;
+    let done =
+        u8::try_from(done).map_err(|_| bad(format!("done_in_cycle {done} is out of range")))?;
+    Timer::from_stored(
+        state,
+        mode,
+        Picks::new(task, spaces.into_iter().collect::<BTreeSet<_>>()),
+        done,
+        Timestamp::from_millis(high_water),
+    )
+    .ok_or_else(|| bad(format!("{state:?} can't happen in {mode:?}")))
+}
+
+fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
+    let bad = |what: String| corrupt(format!("prefs: {what}"));
+    let (focus, short, long, every, countdown, sound, notify): (
+        u16,
+        u16,
+        u16,
+        u8,
+        u16,
+        bool,
+        bool,
+    ) = conn
+        .query_row(
+            "SELECT focus_min, short_min, long_min, long_every, countdown_min, sound, notify
+             FROM prefs WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| bad(e.to_string()))?
+        .ok_or_else(|| bad("there is no row".into()))?;
+    Prefs::new(focus, short, long, every, countdown, sound, notify)
+        .ok_or_else(|| bad("a value is out of its range".into()))
 }
 
 fn space_from_row(row: &Row) -> Result<Space, OpenError> {

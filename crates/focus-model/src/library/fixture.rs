@@ -73,8 +73,10 @@ pub(super) fn lib_with_ink(blocks: &[(BlockKind, &str)], anchors: &[InkAnchor]) 
             spaces: vec![space_at(0)],
             ui: UiState::new(Page::Spaces, Some(space_id())),
             open_document: Some(Document::pages(space_id(), blocks, strokes).unwrap()),
+            ..Snapshot::default()
         },
         vec![],
+        Timestamp::from_millis(0),
     )
 }
 
@@ -272,8 +274,10 @@ pub(super) fn canvas_with_ink(boxes: &[&[(BlockKind, &str)]], anchors: &[InkAnch
             open_document: Some(
                 Document::canvas(space_id(), None, boxes, blocks, strokes).unwrap(),
             ),
+            ..Snapshot::default()
         },
         vec![],
+        Timestamp::from_millis(0),
     )
 }
 

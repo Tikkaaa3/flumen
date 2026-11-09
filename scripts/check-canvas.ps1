@@ -761,7 +761,7 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
 Check ($null -ne $kill) 'a kill landed inside the last move''s autosave window within three attempts'
 if ($null -eq $kill) { $kill = $try }
 $db = & "$examples\check_db.exe" $kill.Dir
-Check ($LASTEXITCODE -eq 0 -and $db -eq 'integrity=ok foreign-key-problems=0') "the killed app's database is clean ($db)"
+Check ($LASTEXITCODE -eq 0 -and $db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the killed app's database is clean ($db)"
 $killBlocks = Canvas-Blocks (Get-Dump $kill.Dir)
 $killedBox = if ($killBlocks.Count -ge 2 -and $killBlocks[0] -match '^box 0 (\S+),(\S+) 320$') { @((Read-Number $Matches[1]), (Read-Number $Matches[2])) } else { $null }
 $atFirst = $killedBox -and (Near $killedBox[0] 300) -and (Near $killedBox[1] 147)

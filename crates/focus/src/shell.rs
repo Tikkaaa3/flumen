@@ -1,15 +1,20 @@
 use std::time::{Duration, Instant};
 
-use focus_model::{Library, Page};
+use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
 use focus_store::{StoreEvent, Writer};
 use gpui::{
     Action, AnyElement, App, Bounds, Context, Entity, KeyBinding, SharedString, TitlebarOptions,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
+use crate::editor::DocumentEditor;
+use crate::focus_page::FocusPage;
 use crate::platform::UI_FONT;
+use crate::replay;
 use crate::spaces::SpacesPage;
+use crate::tasks::TasksPage;
 use crate::theme::Theme;
+use crate::ticker::Ticker;
 use crate::titlebar::title_bar;
 
 pub type AppLibrary = Library<Writer>;
@@ -27,6 +32,20 @@ pub struct Startup {
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = focus, no_json)]
 pub struct Navigate(pub Page);
+
+/// Goes to a task on the Tasks page, scrolls it into view, and highlights
+/// it for a moment.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct ShowTask(pub TaskId);
+
+/// Opens a tracked line's Space with the caret at the end of the line.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct OpenLine {
+    pub space: SpaceId,
+    pub block: BlockId,
+}
 
 /// The shortcut for each entry of `Page::ALL`, in the same order. The array
 /// length ties it to the page list at compile time.
@@ -123,6 +142,9 @@ enum SaveHealth {
 pub struct Shell {
     library: Entity<AppLibrary>,
     spaces: Entity<SpacesPage>,
+    tasks: Entity<TasksPage>,
+    focus: Entity<FocusPage>,
+    _ticker: Entity<Ticker>,
     save: SaveHealth,
 }
 
@@ -141,7 +163,23 @@ impl Shell {
             window.refresh();
         })
         .detach();
-        let spaces = cx.new(|cx| SpacesPage::new(library.clone(), writer.clone(), window, cx));
+        let tasks = cx.new(|cx| TasksPage::new(library.clone(), writer.clone(), window, cx));
+        let spaces = cx
+            .new(|cx| SpacesPage::new(library.clone(), writer.clone(), tasks.clone(), window, cx));
+        let focus = cx.new(|cx| FocusPage::new(library.clone(), cx));
+        let page = focus.downgrade();
+        let ticker = cx.new(|cx| Ticker::new(library.clone(), page, window, cx));
+        // App-level, as `Navigate` is, so the editor and the Linked panel
+        // reach the Tasks page, and the Tasks page the editor, wherever
+        // focus is.
+        let showing = tasks.downgrade();
+        App::on_action(cx, move |ShowTask(task): &ShowTask, cx| {
+            let _ = showing.update(cx, |page, cx| page.show_task(*task, cx));
+        });
+        let opening = spaces.downgrade();
+        App::on_action(cx, move |line: &OpenLine, cx| {
+            let _ = opening.update(cx, |page, cx| page.open_line(line.space, line.block, cx));
+        });
         let closing = spaces.clone();
         window.on_window_should_close(cx, move |_, cx| {
             closing.update(cx, |page, cx| page.save_view(cx));
@@ -164,9 +202,13 @@ impl Shell {
             }
         })
         .detach();
+        replay::start(window, cx);
         Shell {
             library,
             spaces,
+            tasks,
+            focus,
+            _ticker: ticker,
             save: SaveHealth::Saving,
         }
     }
@@ -174,6 +216,14 @@ impl Shell {
     /// Keeps where an open canvas is viewed, before the app quits.
     pub fn save_view(&self, cx: &mut App) {
         self.spaces.update(cx, |page, cx| page.save_view(cx));
+    }
+
+    /// The open Space's editor, while the Spaces page shows it.
+    pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
+        if self.library.read(cx).ui().page() != Page::Spaces {
+            return None;
+        }
+        self.spaces.read(cx).open_editor(cx)
     }
 
     fn rail(&self, current: Page, theme: &Theme) -> impl IntoElement {
@@ -190,32 +240,31 @@ impl Shell {
             .bg(theme.chrome)
             .border_r_1()
             .border_color(theme.border)
-            .children(
-                Page::ALL
-                    .into_iter()
-                    .zip(PAGE_KEYS)
-                    .map(|(page, (_, hint))| {
-                        let selected = page == current;
-                        div()
-                            .id(page.key())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(34.))
-                            .px(px(12.))
-                            .rounded(px(6.))
-                            .text_size(px(14.))
-                            .when(selected, |item| item.bg(theme.selected))
-                            .when(!selected, |item| {
-                                item.text_color(theme.muted).hover(move |s| s.bg(hover))
-                            })
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(Navigate(page).boxed_clone(), cx)
-                            })
-                            .child(page.label())
-                            .child(div().text_size(px(11.)).text_color(theme.muted).child(hint))
-                    }),
-            )
+            .children(Page::ALL.into_iter().zip(PAGE_KEYS).enumerate().map(
+                |(ix, (page, (_, hint)))| {
+                    let selected = page == current;
+                    div()
+                        .id(page.key())
+                        .relative()
+                        .child(replay::probe("rail", ix))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(34.))
+                        .px(px(12.))
+                        .rounded(px(6.))
+                        .text_size(px(14.))
+                        .when(selected, |item| item.bg(theme.selected))
+                        .when(!selected, |item| {
+                            item.text_color(theme.muted).hover(move |s| s.bg(hover))
+                        })
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Navigate(page).boxed_clone(), cx)
+                        })
+                        .child(page.label())
+                        .child(div().text_size(px(11.)).text_color(theme.muted).child(hint))
+                },
+            ))
     }
 
     fn banner(&self, theme: &Theme) -> Option<impl IntoElement> {
@@ -263,6 +312,7 @@ impl Render for Shell {
             .bg(theme.background)
             .text_color(theme.text)
             .font_family(UI_FONT)
+            .child(replay::frame_start())
             .child(title_bar("Focus", true, window, &theme))
             .children(self.banner(&theme))
             .child(
@@ -278,14 +328,8 @@ impl Render for Shell {
                             "Capture and your day at a glance arrive in a later version.",
                             &theme,
                         ),
-                        Page::Focus => placeholder(
-                            "Focus",
-                            "The focus timer arrives in a later version.",
-                            &theme,
-                        ),
-                        Page::Tasks => {
-                            placeholder("Tasks", "Tasks arrive in a later version.", &theme)
-                        }
+                        Page::Focus => self.focus.clone().into_any_element(),
+                        Page::Tasks => self.tasks.clone().into_any_element(),
                     }),
             )
     }

@@ -2,12 +2,13 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Selected, Selection,
-    SpaceId, Timestamp,
+    BlockKind, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Selected,
+    Selection, SpaceId, TextRange, Timestamp,
 };
 use focus_store::{AUTOSAVE_WINDOW, start};
 use rusqlite::Connection;
@@ -15,7 +16,21 @@ use rusqlite::Connection;
 const CHILD_DB: &str = "FOCUS_CRASH_CHILD_DB";
 const TYPING_CHILD_DB: &str = "FOCUS_TYPING_CHILD_DB";
 const CANVAS_CHILD_DB: &str = "FOCUS_CANVAS_CHILD_DB";
+const TASKS_CHILD_DB: &str = "FOCUS_TASKS_CHILD_DB";
 const KILLS: usize = 100;
+
+/// The tasks test's children write enough to delay another test's commits
+/// past the window its timing checks allow, so it runs alone. The others
+/// ran side by side before it existed and still do.
+static KILLERS: RwLock<()> = RwLock::new(());
+
+fn side_by_side() -> RwLockReadGuard<'static, ()> {
+    KILLERS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn alone() -> RwLockWriteGuard<'static, ()> {
+    KILLERS.write().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The child half. Without the variable it returns at once, so a normal test
 /// run passes it.
@@ -25,7 +40,7 @@ fn crash_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer);
+    let mut library = Library::open(snapshot, writer, Timestamp::now());
     let mut out = std::io::stdout().lock();
     loop {
         let id = library.create_space(Layout::Pages, Timestamp::now());
@@ -37,6 +52,7 @@ fn crash_child() {
 
 #[test]
 fn killed_writers_keep_a_gap_free_prefix() {
+    let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
@@ -156,7 +172,7 @@ fn typing_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer);
+    let mut library = Library::open(snapshot, writer, Timestamp::now());
     let space = match library.ui().open_space() {
         Some(space) => space,
         None => library.create_space(Layout::Pages, Timestamp::now()),
@@ -219,6 +235,7 @@ fn typing_child() {
 
 #[test]
 fn killed_typing_keeps_a_prefix_of_what_was_typed() {
+    let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
@@ -402,6 +419,272 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
     );
 }
 
+/// Adds a task named for its number every 5 ms, linked to the open Space,
+/// and reports the count after each. Every tenth focuses on the new task,
+/// which starts a Pomodoro or points the running one at it, every 250th
+/// stops the timer, and every 370th resets it, so sessions open, retarget,
+/// close, and go while tasks are added. Every 20th adds a checklist line and
+/// promotes it, and every 20th plus 10 checks or unchecks the newest
+/// tracked line from the Tasks page. Returns at once without the variable.
+#[test]
+fn tasks_child() {
+    let Some(path) = std::env::var_os(TASKS_CHILD_DB) else {
+        return;
+    };
+    let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
+    let mut library = Library::open(snapshot, writer, Timestamp::now());
+    let space = match library.ui().open_space() {
+        Some(space) => space,
+        None => library.create_space(Layout::Pages, Timestamp::now()),
+    };
+    let mut count = library
+        .tasks_open()
+        .iter()
+        .chain(library.tasks_done().iter())
+        .filter(|task| task.title().starts_with("task "))
+        .count();
+    let mut out = std::io::stdout().lock();
+    loop {
+        let now = Timestamp::now();
+        let task = library
+            .add_task(&format!("task {count}"), None, now)
+            .unwrap();
+        library.link_task(task, space);
+        count += 1;
+        if count % 10 == 0 {
+            let _ = library.focus_on_task(task, now);
+        }
+        if count % 250 == 0 {
+            let _ = library.stop_timer(now);
+        }
+        if count % 370 == 0 {
+            let _ = library.reset_timer(now);
+        }
+        if count % 20 == 0 {
+            let edit = |library: &mut Library<_>, make: &dyn Fn(TextRange) -> Edit| {
+                let end = library.document(space).unwrap().end().unwrap();
+                let range = library.document(space).unwrap().range(end, end).unwrap();
+                library
+                    .edit(space, Selection::caret(end).into(), make(range), now)
+                    .unwrap();
+            };
+            edit(&mut library, &|range| Edit::Break { range });
+            edit(&mut library, &|range| Edit::SetKind {
+                range,
+                kind: BlockKind::Check { done: false },
+            });
+            edit(&mut library, &|range| Edit::Insert {
+                range,
+                text: format!("line {count}"),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            });
+            let end = library.document(space).unwrap().end().unwrap();
+            library.promote_line(space, end.block, now).unwrap();
+        }
+        if count % 20 == 10
+            && let Some(newest) = library
+                .tasks_open()
+                .into_iter()
+                .chain(library.tasks_done())
+                .filter(|task| task.joined_line().is_some())
+                .max_by_key(|task| task.created_at())
+                .map(|task| (task.id(), task.is_done()))
+        {
+            library.set_task_done(newest.0, !newest.1, now).unwrap();
+        }
+        writeln!(out, "added {count}").unwrap();
+        out.flush().unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Counts of rows that break a rule the batches keep: a session without
+/// exactly one link, a joined task
+/// that doesn't mirror its block, an open session the timer doesn't name
+/// or a named one that isn't open, and an open session pointing at another
+/// task than the timer's pick.
+const BROKEN: &[(&str, &str)] = &[
+    (
+        "a session's links",
+        "SELECT count(*) FROM session s
+             WHERE (SELECT count(*) FROM link WHERE link.session = s.id) != 1",
+    ),
+    (
+        "a joined line's mirror",
+        "SELECT count(*) FROM task t LEFT JOIN block b ON b.id = t.line_block
+             WHERE t.joined = 1 AND (b.id IS NULL OR b.kind != 'check' OR b.text != t.title
+                 OR (t.done_at IS NOT NULL) != (b.done = 1))",
+    ),
+    (
+        "the timer's session",
+        "SELECT (SELECT count(*) FROM session WHERE ended_at IS NULL)
+             != (SELECT count(*) FROM timer t JOIN session s ON s.id = t.session
+                 WHERE s.ended_at IS NULL)",
+    ),
+    (
+        "the timer naming a closed session",
+        "SELECT count(*) FROM timer t JOIN session s ON s.id = t.session
+             WHERE s.ended_at IS NOT NULL",
+    ),
+    (
+        "the open session's task",
+        "SELECT count(*) FROM timer t JOIN session s ON s.id = t.session
+             WHERE s.task IS NOT t.pick_task",
+    ),
+];
+
+#[test]
+fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
+    let _turn = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let exe = std::env::current_exe().unwrap();
+    let mut rng = fastrand::Rng::with_seed(37);
+    let mut stored_before = 0;
+    let mut seen = [0usize; 4];
+    let mut unlinked_seen = 0;
+
+    for run in 0..KILLS {
+        let mut child = Command::new(&exe)
+            .args(["tasks_child", "--exact", "--nocapture", "--test-threads=1"])
+            .env(TASKS_CHILD_DB, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| {
+                    let (_, count) = line.split_once("added ")?;
+                    Some((Instant::now(), count.parse::<usize>().ok()?))
+                })
+                .collect::<Vec<_>>()
+        });
+        thread::sleep(Duration::from_millis(rng.u64(20..400)));
+        let killed_at = Instant::now();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let reported = reader.join().unwrap();
+
+        let conn = Connection::open(&path).unwrap();
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        let migrated: bool = conn
+            .query_row(
+                "SELECT count(*) = 1 FROM sqlite_schema WHERE name = 'timer'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !migrated {
+            continue;
+        }
+        let dangling: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(dangling, 0, "run {run}: no row names a missing one");
+        for (rule, sql) in BROKEN {
+            let broken: i64 = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(broken, 0, "run {run}: {rule}");
+        }
+        let mut numbers: Vec<usize> = conn
+            .prepare("SELECT title FROM task WHERE line_block IS NULL")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|title| title.unwrap()["task ".len()..].parse().unwrap())
+            .collect();
+        numbers.sort_unstable();
+        // Adding a task and linking it are two verbs, so a kill can land
+        // between their batches, at most once a run.
+        let unlinked: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM task t WHERE t.line_block IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM link WHERE link.task = t.id)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            unlinked as usize <= run + 1,
+            "run {run}: {unlinked} tasks lost their link, more than one a kill"
+        );
+        unlinked_seen = unlinked as usize;
+        let counts: [i64; 4] = [
+            "SELECT count(*) FROM session WHERE ending = 'stopped'",
+            "SELECT count(*) FROM session WHERE ended_at IS NULL",
+            "SELECT count(*) FROM task WHERE line_block IS NOT NULL",
+            "SELECT count(*) FROM task WHERE done_at IS NOT NULL",
+        ]
+        .map(|sql| conn.query_row(sql, [], |row| row.get(0)).unwrap());
+        drop(conn);
+        for (seen, count) in seen.iter_mut().zip(counts) {
+            *seen = (*seen).max(count as usize);
+        }
+
+        let stored = numbers.len();
+        assert_eq!(
+            numbers,
+            (0..stored).collect::<Vec<_>>(),
+            "run {run}: the stored tasks are the first ones added"
+        );
+        assert!(
+            stored >= stored_before,
+            "run {run}: earlier commits are still there"
+        );
+        let last_reported = reported.last().map_or(stored_before, |(_, n)| *n);
+        assert!(
+            stored <= last_reported + 1,
+            "run {run}: {stored} stored but {last_reported} reported"
+        );
+        let must_survive = reported
+            .iter()
+            .filter(|(at, _)| {
+                killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
+            })
+            .map(|(_, n)| *n)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            stored >= must_survive,
+            "run {run}: kept {stored} of the {must_survive} tasks added more than the window before the kill"
+        );
+        stored_before = stored;
+    }
+    eprintln!(
+        "tasks crash: {KILLS} kills, {stored_before} tasks stored, {unlinked_seen} without their link; at most {} stopped sessions, {} open, {} tracked lines, {} done tasks",
+        seen[0], seen[1], seen[2], seen[3]
+    );
+    assert!(
+        stored_before > KILLS * 10,
+        "the children did real work, stored {stored_before} tasks"
+    );
+    assert!(
+        seen.iter().all(|n| *n > 0),
+        "sessions stopped and stayed open, and lines were tracked and checked: {seen:?}"
+    );
+    let (writer, snapshot) = start(path).wait().expect("the killed file opens");
+    let library = Library::open(snapshot, writer, Timestamp::now());
+    assert_eq!(
+        library
+            .tasks_open()
+            .iter()
+            .chain(library.tasks_done().iter())
+            .filter(|task| task.title().starts_with("task "))
+            .count(),
+        stored_before,
+        "Library opens every stored task"
+    );
+}
+
 /// A block's box, as stored bytes, and its text.
 type BoxedText = (Option<Vec<u8>>, String);
 
@@ -432,7 +715,7 @@ fn canvas_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer);
+    let mut library = Library::open(snapshot, writer, Timestamp::now());
     let space = match library.ui().open_space() {
         Some(space) => space,
         None => library.create_space(Layout::Canvas, Timestamp::now()),
@@ -500,6 +783,7 @@ fn canvas_child() {
 
 #[test]
 fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
+    let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();

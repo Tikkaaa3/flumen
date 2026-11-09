@@ -31,7 +31,7 @@ fn spaces_and_session_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Focus").join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
 
     let t = Timestamp::from_millis;
     let notes = library.create_space(Layout::Pages, t(1_000));
@@ -102,7 +102,7 @@ fn the_database_refuses_a_layout_change() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     library.create_space(Layout::Pages, Timestamp::now());
     writer.flush(Duration::from_secs(2)).unwrap();
     drop((library, writer));
@@ -132,7 +132,7 @@ fn a_twenty_page_document_comes_back_field_by_field() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = library.create_space(Layout::Pages, Timestamp::now());
     sample::write_document(&mut library, space, 20);
     writer.flush(Duration::from_secs(5)).unwrap();
@@ -180,7 +180,7 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let pages = library.create_space(Layout::Pages, Timestamp::now());
     let doc = library.document(pages).unwrap();
     let start_point = doc.start().unwrap();
@@ -267,7 +267,7 @@ fn a_corrupt_stroke_row_names_the_stroke() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let pages = library.create_space(Layout::Pages, Timestamp::now());
     let doc = library.document(pages).unwrap();
     let start_point = doc.start().unwrap();
@@ -355,7 +355,7 @@ fn ink_moved_by_edits_comes_back_field_by_field() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = library.create_space(Layout::Pages, Timestamp::now());
     sample::write_document(&mut library, space, 2);
     let edit = |library: &mut Library<_>, at: Point, edit: Edit| {
@@ -467,7 +467,7 @@ fn the_pieces_of_a_cut_stroke_come_back_sharing_its_seq() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = library.create_space(Layout::Canvas, Timestamp::now());
     let edit = |library: &mut Library<_>, edit: Edit| {
         library
@@ -537,7 +537,7 @@ fn a_canvas_whose_box_was_removed_comes_back_with_its_ink_pinned() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = library.create_space(Layout::Canvas, Timestamp::now());
     let add_box = |library: &mut Library<_>, origin, text: &str| {
         let edit = Edit::AddBox {
@@ -648,7 +648,7 @@ fn a_canvas_view_comes_back_and_never_moves_updated_at() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
-    let mut library = Library::open(snapshot, writer.clone());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1_000));
     for (x, zoom) in [(10.0, 0.5), (-2500.25, 0.125), (-2500.25, 3.0)] {
         library.set_view(space, Viewport::new([x, 77.5], zoom).unwrap());

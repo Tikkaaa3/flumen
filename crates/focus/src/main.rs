@@ -1,13 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chime;
+mod clock;
 mod editor;
 mod error_window;
+mod focus_page;
+mod picker;
 mod platform;
+mod replay;
 mod report;
 mod shell;
 mod spaces;
+mod tasks;
 mod text_field;
 mod theme;
+mod ticker;
 mod titlebar;
 
 use std::path::PathBuf;
@@ -17,7 +24,8 @@ use focus_model::Library;
 use gpui::{App, AppContext, WindowAppearance};
 use gpui_platform::application;
 
-use crate::report::{CanvasReport, InkReport, PageReport, Report};
+use crate::clock::Clock;
+use crate::report::{CanvasReport, FocusReport, InkReport, PageReport, Report};
 use crate::shell::{Shell, Startup};
 use crate::theme::Theme;
 
@@ -28,9 +36,11 @@ struct Args {
     report_pages: bool,
     report_ink: bool,
     report_canvas: bool,
+    report_focus: bool,
     no_activate: bool,
-    replay: Option<Vec<editor::Step>>,
+    replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
+    clock_offset_ms: i64,
 }
 
 impl Args {
@@ -41,13 +51,18 @@ impl Args {
     /// that differed from the one before, for scripts that check breaks.
     /// `--report-ink` does the same for every stroke's anchor and place.
     /// `--report-canvas` does it for a canvas's boxes, its view, and what
-    /// the pointer is doing.
+    /// the pointer is doing. `--report-focus` does it for the Tasks view
+    /// and its rows.
     /// `--theme light|dark` replaces the Windows setting at launch, so
     /// scripts can capture both palettes. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
-    /// desktop to whoever is using it. `--replay <file>` feeds the events
-    /// in a JSON file to the editor once the open document is measured
-    /// (see `editor/replay.rs`).
+    /// desktop to whoever is using it. `--replay <file>` feeds the steps
+    /// in a JSON file to the window after its first frame, and quits with
+    /// exit code 3 when one fails (see `replay.rs`). `--clock-offset <ms>`
+    /// moves the app's
+    /// clock that far from the system's, and the app prints the offset as
+    /// `clock-offset=<ms>` when it quits, so a check can restart on the
+    /// same timeline.
     fn from_env() -> Result<Args, String> {
         let mut data_dir = None;
         let mut exit_after_first_frame = false;
@@ -55,9 +70,11 @@ impl Args {
         let mut report_pages = false;
         let mut report_ink = false;
         let mut report_canvas = false;
+        let mut report_focus = false;
         let mut no_activate = false;
         let mut replay = None;
         let mut appearance = None;
+        let mut clock_offset_ms = 0;
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -70,14 +87,23 @@ impl Args {
                 Some("--report-pages") => report_pages = true,
                 Some("--report-ink") => report_ink = true,
                 Some("--report-canvas") => report_canvas = true,
+                Some("--report-focus") => report_focus = true,
                 Some("--no-activate") => no_activate = true,
                 Some("--replay") => {
                     let file = args.next().ok_or("--replay needs a file")?;
                     let text = std::fs::read_to_string(&file)
                         .map_err(|e| format!("--replay {}: {e}", file.display()))?;
-                    let steps = editor::parse_replay(&text)
+                    let steps = replay::parse(&text)
                         .map_err(|e| format!("--replay {}: {e}", file.display()))?;
                     replay = Some(steps);
+                }
+                Some("--clock-offset") => {
+                    clock_offset_ms = args
+                        .next()
+                        .as_ref()
+                        .and_then(|a| a.to_str())
+                        .and_then(|a| a.parse().ok())
+                        .ok_or("--clock-offset needs whole milliseconds")?;
                 }
                 Some("--theme") => {
                     appearance = match args.next().as_ref().and_then(|a| a.to_str()) {
@@ -99,9 +125,11 @@ impl Args {
             report_pages,
             report_ink,
             report_canvas,
+            report_focus,
             no_activate,
             replay,
             appearance,
+            clock_offset_ms,
         })
     }
 }
@@ -125,6 +153,7 @@ fn main() {
         })
         .detach();
         Theme::init(args.appearance, cx);
+        Clock::init(args.clock_offset_ms, cx);
         if args.report_latency {
             cx.set_global(Report::default());
         }
@@ -137,8 +166,12 @@ fn main() {
         if args.report_canvas {
             cx.set_global(CanvasReport::default());
         }
+        if args.report_focus {
+            cx.set_global(FocusReport::default());
+        }
         if let Some(steps) = args.replay.take() {
-            cx.set_global(editor::Replay::new(steps));
+            cx.set_global(replay::Replay::new(steps));
+            cx.set_global(replay::Probes::default());
         }
 
         let app_ready = started.elapsed();
@@ -177,18 +210,28 @@ fn main() {
                     println!("{line}");
                 }
             }
+            if let Some(report) = cx.try_global::<FocusReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
             if let Some(report) = cx.try_global::<CanvasReport>() {
                 for line in report.lines() {
                     println!("{line}");
                 }
             }
+            println!("clock-offset={}", Clock::offset_ms(cx));
             async {}
         })
         .detach();
 
         text_field::bind_keys(cx);
+        tasks::bind_keys(cx);
+        picker::bind_keys(cx);
+        focus_page::bind_keys(cx);
         editor::bind_keys(cx);
-        let library = cx.new(|_| Library::open(snapshot, writer.clone()));
+        let now = Clock::now(cx);
+        let library = cx.new(|_| Library::open(snapshot, writer.clone(), now));
         shell::bind_navigation(library.clone(), cx);
         shell::open_main_window(
             library,
@@ -203,4 +246,7 @@ fn main() {
             cx,
         );
     });
+    if replay::failed() {
+        std::process::exit(3);
+    }
 }

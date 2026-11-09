@@ -8,7 +8,8 @@
 # sends no input through Windows and never takes the foreground. The two
 # outputs and the two dumps must be identical once the parts that differ by
 # nature are left out: the replay's wall-clock lines, block ids, which each
-# seed draws at random, and the ink-paint line, which counts frames.
+# seed draws at random, the ink-paint line, which counts frames, and the
+# clock-offset line, which builds before M5 don't print.
 param(
     [string]$Baseline = 'm4-prep',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-compare-pages')
@@ -85,7 +86,7 @@ function Invoke-Focus([string]$exe, [string]$dir) {
 
 function Get-Kept([string[]]$lines) {
     @($lines |
-            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' } |
+            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'clock-offset=*' } |
             ForEach-Object { $_ -replace ':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '' })
 }
 

@@ -1,5 +1,6 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
+mod day;
 mod document;
 mod edit;
 mod history;
@@ -7,14 +8,20 @@ mod id;
 mod ink;
 mod later;
 mod library;
+mod link;
 mod marks;
 mod order;
+mod prefs;
+mod session;
 mod space;
+mod task;
 mod textbox;
 mod time;
+mod timer;
 mod ui;
 mod viewport;
 
+pub use day::{Day, Weekday};
 pub use document::{
     Block, BlockError, BlockKind, Document, DocumentError, HeadingLevel, Marker, Point, Rev,
     Selected, Selection, TextRange,
@@ -22,12 +29,17 @@ pub use document::{
 pub use edit::{DeleteBy, Edit, InsertBy, StrokeCut, StrokeOrigin, StrokePlacement};
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
-pub use later::{FocusSession, Link, Tag, Task};
-pub use library::{Change, Library, Persist, Snapshot};
+pub use later::Tag;
+pub use library::{Change, Chime, Library, NeedsDocument, Persist, Snapshot};
+pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;
+pub use prefs::Prefs;
+pub use session::{Ending, FocusSession, Mode};
 pub use space::{Layout, Lifecycle, Space, Title};
+pub use task::{Line, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{TextBox, TextBoxError};
 pub use time::Timestamp;
-pub use ui::{Page, UiState};
+pub use timer::{Interval, Phase, Picks, SHORTEST_SESSION_MS, State, Timer};
+pub use ui::{Page, TasksView, UiState};
 pub use viewport::Viewport;

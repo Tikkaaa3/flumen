@@ -1,25 +1,36 @@
-use focus_model::{Layout, Page, Space, SpaceId, Timestamp};
+use std::collections::HashSet;
+
+use focus_model::{BlockId, Document, Layout, Page, Space, SpaceId, TaskId, Timestamp};
 use focus_store::{LoadError, Writer};
 use gpui::{
     Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, SharedString, Stateful,
     Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::clock::Clock;
 use crate::editor::DocumentEditor;
-use crate::shell::{AppLibrary, Navigate};
+use crate::focus_page::{minutes, mode_label};
+use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE};
+use crate::replay::probe;
+use crate::report::{FocusReport, LinkedSessionLine, LinkedSnapshot};
+use crate::shell::{AppLibrary, Navigate, ShowTask};
+use crate::tasks::dates;
+use crate::tasks::{TasksPage, check_box};
 use crate::text_field::{Edited, Submitted, TextField};
 use crate::theme::Theme;
+use crate::ticker::mode_key;
 
 const ROW_HEIGHT: f32 = 52.;
+const LINKED_WIDTH: f32 = 280.;
 
-fn layout_label(layout: Layout) -> &'static str {
+pub fn layout_label(layout: Layout) -> &'static str {
     match layout {
         Layout::Pages => "Pages",
         Layout::Canvas => "Canvas",
     }
 }
 
-fn display_title(space: &Space) -> SharedString {
+pub fn display_title(space: &Space) -> SharedString {
     match space.title() {
         Some(title) => title.as_str().to_owned().into(),
         None => "Untitled".into(),
@@ -40,6 +51,14 @@ pub struct SpacesPage {
     /// shows, so its caret and view survive going back to the list.
     editor: Option<Entity<DocumentEditor>>,
     document: DocumentState,
+    /// Checks and unchecks the Linked panel's tasks, loading a line's
+    /// document when it isn't in memory.
+    tasks: Entity<TasksPage>,
+    /// The Spaces whose Linked panel is open, for the session.
+    linked_open: HashSet<SpaceId>,
+    /// A line to put the caret at the end of once its Space's editor is
+    /// open.
+    pending_line: Option<(SpaceId, BlockId)>,
 }
 
 /// Where the open Space's document is, when it isn't in memory yet.
@@ -54,6 +73,7 @@ impl SpacesPage {
     pub fn new(
         library: Entity<AppLibrary>,
         store: Writer,
+        tasks: Entity<TasksPage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -71,9 +91,7 @@ impl SpacesPage {
         .detach();
         cx.subscribe(&title, |page, _, Edited(text), cx| {
             if let Some(id) = page.title_shows {
-                page.edit(cx, |library| {
-                    library.rename_space(id, text, Timestamp::now())
-                });
+                page.edit(cx, |library, now| library.rename_space(id, text, now));
             }
         })
         .detach();
@@ -90,6 +108,9 @@ impl SpacesPage {
             store,
             editor: None,
             document: DocumentState::Ready,
+            tasks,
+            linked_open: HashSet::new(),
+            pending_line: None,
         };
         page.sync(window, cx);
         page
@@ -101,6 +122,14 @@ impl SpacesPage {
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| editor.save_view(cx));
         }
+    }
+
+    /// The open Space's editor, when the page shows it.
+    pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
+        let open = self.library.read(cx).ui().open_space()?;
+        self.editor
+            .clone()
+            .filter(|editor| editor.read(cx).space() == open)
     }
 
     /// Follows the open Space. Closing it hands focus to the list, so keys
@@ -120,7 +149,31 @@ impl SpacesPage {
             }
         }
         self.sync_editor(changed, window, cx);
+        self.place_pending_line(window, cx);
         cx.notify();
+    }
+
+    /// Opens a tracked line's Space with the caret at the end of the
+    /// line, once its editor is open.
+    pub fn open_line(&mut self, space: SpaceId, block: BlockId, cx: &mut Context<Self>) {
+        self.pending_line = Some((space, block));
+        self.edit(cx, |library, _| library.open_space(space));
+    }
+
+    fn place_pending_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((space, block)) = self.pending_line else {
+            return;
+        };
+        if self.library.read(cx).ui().open_space() != Some(space) {
+            self.pending_line = None;
+            return;
+        }
+        let Some(editor) = self.open_editor(cx) else {
+            return;
+        };
+        self.pending_line = None;
+        editor.update(cx, |editor, cx| editor.caret_at_line_end(block, window, cx));
+        window.focus(&editor.focus_handle(cx), cx);
     }
 
     /// Keeps `editor` on the open Space, loading its document first when it
@@ -162,16 +215,8 @@ impl SpacesPage {
         let load = self.store.load_document(id, layout);
         cx.spawn_in(window, async move |page, cx| {
             let result = load.await;
-            let _ = page.update(cx, |page, cx| match result {
-                Ok(document) => page.library.update(cx, |library, cx| {
-                    library.attach_document(document);
-                    cx.notify();
-                }),
-                Err(error) => {
-                    let reason = match error {
-                        LoadError::Corrupt { reason } => reason,
-                        LoadError::Stopped => "the storage thread stopped".into(),
-                    };
+            let _ = page.update(cx, |page, cx| {
+                if let Err(reason) = attach_loaded(&page.library, result, cx) {
                     page.document = DocumentState::Failed(id, reason);
                     cx.notify();
                 }
@@ -189,17 +234,18 @@ impl SpacesPage {
         self.title.update(cx, |field, cx| field.set_text(&text, cx));
     }
 
-    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppLibrary)) {
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppLibrary, Timestamp)) {
+        let now = Clock::now(cx);
         self.library.update(cx, |library, cx| {
-            change(library);
+            change(library, now);
             cx.notify();
         });
     }
 
     fn create(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         self.showing_trash = false;
-        self.edit(cx, |library| {
-            library.create_space(layout, Timestamp::now());
+        self.edit(cx, |library, now| {
+            library.create_space(layout, now);
         });
         window.focus(&self.title.focus_handle(cx), cx);
     }
@@ -245,9 +291,12 @@ impl SpacesPage {
                         .flex()
                         .gap(px(8.))
                         .child(
-                            button("new-pages", "New Pages Space", theme).on_click(cx.listener(
-                                |page, _, window, cx| page.create(Layout::Pages, window, cx),
-                            )),
+                            button("new-pages", "New Pages Space", theme)
+                                .relative()
+                                .child(probe("new-pages", 0))
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.create(Layout::Pages, window, cx)
+                                })),
                         )
                         .child(button("new-canvas", "New Canvas Space", theme).on_click(
                             cx.listener(|page, _, window, cx| {
@@ -284,6 +333,7 @@ impl SpacesPage {
                 } else {
                     library.active().collect()
                 };
+                let first = range.start;
                 let rows: Vec<(SpaceId, SharedString, Layout)> = spaces
                     .get(range)
                     .unwrap_or_default()
@@ -291,9 +341,12 @@ impl SpacesPage {
                     .map(|space| (space.id(), display_title(space), space.layout()))
                     .collect();
                 rows.into_iter()
-                    .map(|(id, title, layout)| {
+                    .enumerate()
+                    .map(|(k, (id, title, layout))| {
                         let row = div()
                             .id(SharedString::from(id.to_string()))
+                            .relative()
+                            .child(probe("space-row", first + k))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -317,16 +370,14 @@ impl SpacesPage {
                         let row = if showing_trash {
                             row.child(button("restore", "Restore", &theme).on_click(cx.listener(
                                 move |page, _, _, cx| {
-                                    page.edit(cx, |library| {
-                                        library.restore_space(id, Timestamp::now())
-                                    })
+                                    page.edit(cx, |library, now| library.restore_space(id, now))
                                 },
                             )))
                         } else {
                             let hover = theme.hover;
                             row.hover(move |s| s.bg(hover)).on_click(cx.listener(
                                 move |page, _, _, cx| {
-                                    page.edit(cx, |library| library.open_space(id))
+                                    page.edit(cx, |library, _| library.open_space(id))
                                 },
                             ))
                         };
@@ -341,10 +392,39 @@ impl SpacesPage {
 
     fn open_space_panel(&self, space: &Space, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let id = space.id();
+        let linked = self.linked_tasks(id, cx);
+        let sessions = self.linked_sessions(id, cx);
+        let count = linked.len() + sessions.len();
+        let open = count > 0 && self.linked_open.contains(&id);
+        FocusReport::observe_linked(
+            cx,
+            LinkedSnapshot {
+                space: display_title(space).to_string(),
+                count,
+                open,
+                tasks: if open {
+                    linked
+                        .iter()
+                        .map(|task| (task.title.to_string(), task.done))
+                        .collect()
+                } else {
+                    vec![]
+                },
+                sessions: if open {
+                    sessions
+                        .iter()
+                        .map(|session| session.line.clone())
+                        .collect()
+                } else {
+                    vec![]
+                },
+            },
+        );
         let body = match (&self.editor, &self.document) {
             (Some(editor), _) => div()
                 .flex()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .rounded(px(8.))
                 .border_1()
@@ -379,16 +459,289 @@ impl SpacesPage {
                         window.dispatch_action(Navigate(Page::Spaces).boxed_clone(), cx)
                     }))
                     .child(div().flex_1().min_w_0().child(self.title.clone()))
+                    .when(count > 0, |header| {
+                        header.child(
+                            button("linked", "Linked", theme)
+                                .relative()
+                                .flex()
+                                .gap(px(6.))
+                                .when(open, |button| button.bg(theme.selected))
+                                .child(div().text_color(theme.muted).child(count.to_string()))
+                                .child(probe("space-linked", 0))
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    if !page.linked_open.remove(&id) {
+                                        page.linked_open.insert(id);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
-                        button("trash-open", "Move to Trash", theme).on_click(cx.listener(
-                            move |page, _, _, cx| {
-                                page.edit(cx, |library| library.trash_space(id, Timestamp::now()))
-                            },
-                        )),
+                        button("trash-open", "Move to Trash", theme)
+                            .relative()
+                            .child(probe("space-trash", 0))
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                page.edit(cx, |library, now| library.trash_space(id, now))
+                            })),
                     ),
             )
-            .child(body)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .when(open, |row| {
+                        // It floats over the document, so opening it never
+                        // refits a Pages sheet to a narrower view.
+                        row.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .flex()
+                                .flex_col()
+                                .p(px(8.))
+                                .child(self.linked_panel(id, linked, sessions, theme, cx)),
+                        )
+                    }),
+            )
             .into_any_element()
+    }
+
+    /// What the Linked panel lists for a Space: the live tasks that link to
+    /// it, oldest first.
+    fn linked_tasks(&self, space: SpaceId, cx: &App) -> Vec<LinkedTask> {
+        let library = self.library.read(cx);
+        library
+            .tasks_linking(space)
+            .into_iter()
+            .map(|task| LinkedTask {
+                id: task.id(),
+                title: task.display_title().trim().to_owned().into(),
+                done: task.is_done(),
+                read_only: task
+                    .joined_line()
+                    .is_some_and(|line| !library.space(line.space()).is_some_and(Space::is_active)),
+            })
+            .collect()
+    }
+
+    /// What the Linked panel lists of a Space's sessions: the ended ones
+    /// that link to it, newest first.
+    fn linked_sessions(&self, space: SpaceId, cx: &App) -> Vec<LinkedSession> {
+        let today = Clock::today(cx);
+        let library = self.library.read(cx);
+        library
+            .sessions_linking(space)
+            .into_iter()
+            .filter(|session| !session.is_open())
+            .map(|session| {
+                let at = platform::local_time(session.started_at());
+                LinkedSession {
+                    line: LinkedSessionLine {
+                        when: format!(
+                            "{} {:02}:{:02}",
+                            dates::past_heading(at.day, today),
+                            at.hour,
+                            at.minute
+                        ),
+                        focused: minutes(session.worked_ms()),
+                        mode: mode_key(session.mode()),
+                        task: session
+                            .task()
+                            .and_then(|id| library.task(id))
+                            .map(|task| task.display_title().trim().to_owned()),
+                    },
+                    mode: mode_label(session.mode()),
+                }
+            })
+            .collect()
+    }
+
+    /// The panel over the document's right side: the tasks that link to
+    /// the Space, with their boxes, then its sessions.
+    fn linked_panel(
+        &self,
+        space: SpaceId,
+        tasks: Vec<LinkedTask>,
+        sessions: Vec<LinkedSession>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hover = theme.hover;
+        let heading = |text: &'static str| {
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(text)
+        };
+        let has_tasks = !tasks.is_empty();
+        let has_sessions = !sessions.is_empty();
+        let session_rows = sessions.into_iter().enumerate().map(|(k, session)| {
+            let line = session.line;
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .px(px(8.))
+                .py(px(4.))
+                .child(probe("linked-session", k))
+                .child(match line.task {
+                    Some(title) => div().text_size(px(13.)).truncate().child(title),
+                    None => div()
+                        .text_size(px(13.))
+                        .text_color(theme.muted)
+                        .child("No task"),
+                })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(format!(
+                            "{} \u{b7} {} \u{b7} {}",
+                            line.when, line.focused, session.mode
+                        )),
+                )
+        });
+        let rows = tasks.into_iter().enumerate().map(|(k, task)| {
+            let id = task.id;
+            let check = check_box(format!("linked-check-{id}"), task.done, theme)
+                .child(probe("linked-check", k))
+                .when(task.read_only, |check| check.opacity(0.5))
+                .when(!task.read_only, |check| {
+                    check.on_click(cx.listener(move |page, _, _, cx| {
+                        page.tasks.update(cx, |tasks, cx| tasks.toggle_task(id, cx));
+                    }))
+                });
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_h(px(34.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .child(check)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("linked-task-{id}")))
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(2.))
+                        .text_size(px(13.))
+                        .truncate()
+                        .hover(move |s| s.underline())
+                        .when(task.done, |title| {
+                            title.line_through().text_color(theme.muted)
+                        })
+                        .child(probe("linked-task", k))
+                        .child(task.title)
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(ShowTask(id).boxed_clone(), cx)
+                        }),
+                )
+        });
+        div()
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .w(px(LINKED_WIDTH))
+            .gap(px(2.))
+            .p(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .child(div().text_size(px(14.)).child("Linked"))
+                    .child(
+                        div()
+                            .id("linked-close")
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(hover))
+                            .child(GLYPH_CLOSE)
+                            .child(probe("linked-close", 0))
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                page.linked_open.remove(&space);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("linked-rows")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(2.))
+                    .overflow_y_scroll()
+                    .when(has_tasks, |list| list.child(heading("Tasks")))
+                    .children(rows)
+                    .when(has_sessions, |list| {
+                        list.child(heading("Sessions").when(has_tasks, |h| h.pt(px(10.))))
+                    })
+                    .children(session_rows),
+            )
+            .into_any_element()
+    }
+}
+
+/// A session in the Linked panel, as the report prints it, with its mode
+/// as the panel shows it.
+struct LinkedSession {
+    line: LinkedSessionLine,
+    mode: &'static str,
+}
+
+/// A row of the Linked panel.
+struct LinkedTask {
+    id: TaskId,
+    title: SharedString,
+    done: bool,
+    /// Joined to a line in a trashed Space, so its box can't change.
+    read_only: bool,
+}
+
+/// Attaches a document the store loaded, or says why it couldn't load.
+pub fn attach_loaded(
+    library: &Entity<AppLibrary>,
+    loaded: Result<Document, LoadError>,
+    cx: &mut App,
+) -> Result<(), String> {
+    match loaded {
+        Ok(document) => {
+            let now = Clock::now(cx);
+            library.update(cx, |library, cx| {
+                library.attach_document(document, now);
+                cx.notify();
+            });
+            Ok(())
+        }
+        Err(LoadError::Corrupt { reason }) => Err(reason),
+        Err(LoadError::Stopped) => Err("the storage thread stopped".into()),
     }
 }
 

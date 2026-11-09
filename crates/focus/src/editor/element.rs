@@ -8,16 +8,19 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, DispatchPhase, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, Hitbox, HitboxBehavior, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PinchEvent, Pixels, ScrollEvent, Style, TextAlign, TextRun, Window, fill, font,
-    point, prelude::*, px, quad, relative, size, transparent_black,
+    App, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, ElementId,
+    ElementInputHandler, Entity, GlobalElementId, Hitbox, HitboxBehavior, LayoutId, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollEvent,
+    Style, TextAlign, TextRun, Window, fill, font, point, prelude::*, px, quad, relative, size,
+    transparent_black,
 };
 
+use super::line_task::{LineControl, LineTasks};
 use super::painter;
 use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
-use super::{DocumentEditor, PrepareMode, Replay, Wheeled};
-use crate::platform::UI_FONT;
+use super::{DocumentEditor, PrepareMode, Wheeled};
+use crate::platform::{CAPTION_FONT, GLYPH_LINE, UI_FONT};
+use crate::replay::{self, Replay};
 use crate::report::Report;
 use crate::theme::Theme;
 
@@ -36,6 +39,11 @@ pub struct Prepaint {
     overlay: Overlay,
     ink: Vec<PlacedInk>,
     selection: Option<PageRect>,
+    lines: LineTasks,
+    /// Each control's hitbox, in the order of `lines.controls`, and each
+    /// line's while a replay runs.
+    line_hitboxes: Vec<Hitbox>,
+    band_hitboxes: Vec<(usize, Hitbox)>,
     wheeled: Option<Wheeled>,
     prepared: Duration,
     prepaint_took: Duration,
@@ -87,7 +95,7 @@ impl Element for DocumentElement {
         let started = Instant::now();
         let sheets = sheets(bounds);
         let hitbox = window.insert_hitbox(sheets, HitboxBehavior::Normal);
-        self.editor.update(cx, |editor, cx| {
+        let mut prepaint = self.editor.update(cx, |editor, cx| {
             let focused = editor.focus.is_focused(window);
             // Only a focused editor sees `Space` go up, so focus that moved
             // away or was dropped ends a pan that `Space` held.
@@ -101,18 +109,48 @@ impl Element for DocumentElement {
             let wheeled = editor.time_frame(started, cx);
             let theme = *cx.global::<Theme>();
             let (ink, selection) = editor.placed_ink(&frame, &theme, window, cx);
+            let lines = editor.line_tasks(&frame, focused, cx);
+            editor.observe_lines(&frame, &lines, cx);
             Prepaint {
                 prepared,
                 overlay: editor.overlay(&frame, focused, cx),
                 ink,
                 selection,
+                lines,
+                line_hitboxes: vec![],
+                band_hitboxes: vec![],
                 wheeled,
                 view: editor.view,
                 hitbox,
                 frame,
                 prepaint_took: started.elapsed(),
             }
-        })
+        });
+        let drawing = self.editor.read(cx).draw.is_some();
+        let probing = replay::probing(cx);
+        window.with_content_mask(Some(ContentMask { bounds: sheets }), |window| {
+            if probing {
+                prepaint.band_hitboxes = prepaint
+                    .lines
+                    .bands
+                    .iter()
+                    .map(|(block, band)| {
+                        (*block, window.insert_hitbox(*band, HitboxBehavior::Normal))
+                    })
+                    .collect();
+            }
+            // In draw mode a mark only shows, so the pen draws over it.
+            if !drawing {
+                prepaint.line_hitboxes = prepaint
+                    .lines
+                    .controls
+                    .iter()
+                    .map(|control| window.insert_hitbox(control.bounds, HitboxBehavior::Normal))
+                    .collect();
+            }
+        });
+        prepaint.prepaint_took = started.elapsed();
+        prepaint
     }
 
     fn paint(
@@ -134,6 +172,9 @@ impl Element for DocumentElement {
             overlay,
             ink,
             selection,
+            lines,
+            line_hitboxes,
+            band_hitboxes,
             wheeled,
             prepared,
             prepaint_took,
@@ -158,6 +199,16 @@ impl Element for DocumentElement {
             Some(page) => page.to_string(),
             None => format!("{:.0}%", view.zoom() * 100.),
         };
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: sheets(bounds),
+            }),
+            |window| {
+                for control in &lines.controls {
+                    paint_line_task(control, &theme, window, cx);
+                }
+            },
+        );
         paint_strip(bounds, label, &theme, window, cx);
         let editor = self.editor.read(cx);
         if let Some(cursor) = editor
@@ -203,12 +254,61 @@ impl Element for DocumentElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        for line_hitbox in line_hitboxes.iter() {
+            window.set_cursor_style(CursorStyle::PointingHand, line_hitbox);
+        }
+        for (block, band) in band_hitboxes.drain(..) {
+            replay::register_probe("check-line", block, band, window, cx);
+        }
+        // The editor reads the window's pointer, so a replay's moves show
+        // a line's button as the real pointer's do.
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                editor.update(cx, |editor, cx| {
+                    editor.track_pointer(Some(event.position), cx)
+                });
+            }
+        });
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                editor.update(cx, |editor, cx| editor.track_pointer(None, cx));
+            }
+        });
         // A replay is the only pointer while it runs. Windows still sends
         // the real mouse's moves to the window under it, active or not,
         // and on a shared PC those would end a replayed press or drag.
-        if cx.has_global::<Replay>() {
-            return;
+        if !cx.has_global::<Replay>() {
+            self.editor_mouse(hitbox, window);
         }
+        // After the editor's own, so these hear a press first and keep it
+        // from placing the caret.
+        for (control, line_hitbox) in lines.controls.iter().zip(line_hitboxes.iter()) {
+            let name = if control.task.is_some() {
+                "line-mark"
+            } else {
+                "line-button"
+            };
+            let (editor, block, pressed) = (self.editor.clone(), control.id, line_hitbox.clone());
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && pressed.is_hovered(window)
+                {
+                    cx.stop_propagation();
+                    editor.update(cx, |editor, cx| editor.press_line_task(block, window, cx));
+                }
+            });
+            // After the press's handler, so the probe hears the press first.
+            replay::register_probe(name, control.block, line_hitbox.clone(), window, cx);
+        }
+    }
+}
+
+impl DocumentElement {
+    /// The editor's own mouse handlers, which a replay leaves out.
+    fn editor_mouse(&self, hitbox: &Hitbox, window: &mut Window) {
         let editor = self.editor.clone();
         let down = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -269,6 +369,48 @@ impl Element for DocumentElement {
             }
         });
     }
+}
+
+/// A line's task button, muted on a tint, or its mark, in the accent
+/// colour, each darker under the pointer.
+fn paint_line_task(control: &LineControl, theme: &Theme, window: &mut Window, cx: &mut App) {
+    let bounds = control.bounds;
+    let tint = match (control.task, control.hovered) {
+        (None, false) | (Some(_), true) => Some(theme.hover),
+        (None, true) => Some(theme.selected),
+        (Some(_), false) => None,
+    };
+    if let Some(tint) = tint {
+        window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
+    }
+    let run = TextRun {
+        len: GLYPH_LINE.len(),
+        font: font(CAPTION_FONT),
+        color: if control.task.is_some() {
+            theme.accent
+        } else {
+            theme.muted
+        },
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let glyph =
+        window
+            .text_system()
+            .shape_line(GLYPH_LINE.into(), bounds.size.height * 0.6, &[run], None);
+    let origin = point(
+        bounds.left() + (bounds.size.width - glyph.width) / 2.,
+        bounds.top(),
+    );
+    let _ = glyph.paint(
+        origin,
+        bounds.size.height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 /// The lasso's selection: a light tint under a dashed edge.

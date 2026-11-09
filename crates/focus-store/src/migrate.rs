@@ -10,6 +10,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_blocks.sql"),
     include_str!("../migrations/0003_strokes.sql"),
     include_str!("../migrations/0004_canvas.sql"),
+    include_str!("../migrations/0005_tasks.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -50,8 +51,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use focus_model::{
-        BlockKind, Document, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Lifecycle, Mark,
-        MarkSpan, Page, Snapshot, Space, SpaceId, Timestamp, Title, UiState,
+        BlockKind, Day, Document, Ending, FocusSession, HeadingLevel, InkAnchor, InkColor,
+        InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, Mark, MarkSpan, Mode, Page,
+        Picks, Prefs, Snapshot, Space, SpaceId, State, Task, TasksView, Timer, Timestamp, Title,
+        UiState,
     };
 
     use super::*;
@@ -185,7 +188,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            3 | 4 => vec![
+            3..=5 => vec![
                 (
                     1,
                     "text",
@@ -214,7 +217,7 @@ mod tests {
         match version {
             0 => None,
             1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![])]),
-            2..=4 => Some(vec![
+            2..=5 => Some(vec![
                 (
                     BlockKind::Heading(HeadingLevel::One),
                     "Café notes".into(),
@@ -238,24 +241,132 @@ mod tests {
         }
     }
 
+    /// The id of row `n` of the kind whose fixture ids end in `kind`, such
+    /// as `0xe0` for tasks.
+    fn row<K>(kind: u8, n: u8) -> focus_model::Id<K> {
+        let mut bytes = [0u8; 16];
+        bytes[0] = 0x01;
+        bytes[1] = 0x90;
+        bytes[14] = kind;
+        bytes[15] = n;
+        focus_model::Id::from_bytes(&bytes).unwrap()
+    }
+
+    fn t(millis: i64) -> Timestamp {
+        Timestamp::from_millis(millis)
+    }
+
+    type TaskRow<'a> = (
+        u8,
+        &'a str,
+        Option<i64>,
+        Option<Day>,
+        Option<Line>,
+        [i64; 2],
+        Option<i64>,
+    );
+
+    /// The tasks, sessions, links, timer, and prefs fixture v5 holds.
+    fn fixture_v5(snapshot: Snapshot) -> Snapshot {
+        let task = |(n, title, done, due, line, [created, updated], deleted): TaskRow| {
+            Task::from_stored(
+                row(0xe0, n),
+                title.into(),
+                done.map(t),
+                due,
+                line,
+                t(created),
+                t(updated),
+                deleted.map(t),
+            )
+            .unwrap()
+        };
+        let session = |n, mode, task: Option<u8>, started, ended: Option<(i64, Ending)>, worked| {
+            FocusSession::from_stored(
+                row(0xf0, n),
+                mode,
+                task.map(|n| row(0xe0, n)),
+                t(started),
+                ended.map(|(at, ending)| (t(at), ending)),
+                worked,
+            )
+            .unwrap()
+        };
+        let link = |n, from, space| Link::from_stored(row(0xa0, n), from, id(space));
+        let milk = Line::new(id(0x0a), row(0xb0, 0x03), true);
+        let note = Line::new(id(0x0b), row(0xb1, 0x01), false);
+        let due = Day::from_civil(2026, 11, 9);
+        Snapshot {
+            ui: snapshot.ui.with_tasks_view(TasksView::Today),
+            tasks: vec![
+                task((
+                    1,
+                    "Buy milk",
+                    Some(2500),
+                    None,
+                    Some(milk),
+                    [2400, 2500],
+                    None,
+                )),
+                task((2, "Call the bank", None, due, None, [2600, 2600], None)),
+                task((3, "Old idea", None, None, None, [2700, 2800], Some(2800))),
+                task((4, "Canvas note", None, None, Some(note), [2900, 2900], None)),
+            ],
+            sessions: vec![
+                session(
+                    1,
+                    Mode::Pomodoro,
+                    Some(2),
+                    3000,
+                    Some((1_503_000, Ending::Completed)),
+                    1_500_000,
+                ),
+                session(
+                    2,
+                    Mode::Stopwatch,
+                    None,
+                    2_000_000,
+                    Some((2_090_000, Ending::Stopped)),
+                    90_000,
+                ),
+                session(3, Mode::Pomodoro, Some(1), 3_000_000, None, 60_000),
+            ],
+            links: vec![
+                link(1, LinkFrom::Task(row(0xe0, 1)), 0x0a),
+                link(2, LinkFrom::Task(row(0xe0, 2)), 0x0a),
+                link(3, LinkFrom::Task(row(0xe0, 2)), 0x0b),
+                link(4, LinkFrom::Session(row(0xf0, 1)), 0x0a),
+                link(5, LinkFrom::Session(row(0xf0, 3)), 0x0a),
+            ],
+            timer: Timer::from_stored(
+                State::Paused {
+                    interval: Interval::Focus(row(0xf0, 3)),
+                    banked_ms: 60_000,
+                    length_ms: Some(1_500_000),
+                },
+                Mode::Pomodoro,
+                Picks::new(Some(row(0xe0, 1)), [id(0x0a)].into()),
+                1,
+                t(3_100_000),
+            )
+            .unwrap(),
+            prefs: Prefs::new(30, 5, 20, 3, 15, false, true).unwrap(),
+            ..snapshot
+        }
+    }
+
     /// What each fixture holds once it is opened, apart from its document.
     fn expected(version: usize) -> Snapshot {
+        let rows = |page, open| Snapshot {
+            spaces: fixture_spaces(),
+            ui: UiState::new(page, open),
+            ..Snapshot::default()
+        };
         match version {
-            0 => Snapshot {
-                spaces: vec![],
-                ui: UiState::new(Page::Spaces, None),
-                open_document: None,
-            },
-            1 => Snapshot {
-                spaces: fixture_spaces(),
-                ui: UiState::new(Page::Tasks, Some(id(0x0a))),
-                open_document: None,
-            },
-            2..=4 => Snapshot {
-                spaces: fixture_spaces(),
-                ui: UiState::new(Page::Spaces, Some(id(0x0a))),
-                open_document: None,
-            },
+            0 => Snapshot::default(),
+            1 => rows(Page::Tasks, Some(id(0x0a))),
+            2..=4 => rows(Page::Spaces, Some(id(0x0a))),
+            5 => fixture_v5(rows(Page::Tasks, Some(id(0x0a)))),
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }
@@ -533,6 +644,106 @@ mod tests {
     }
 
     #[test]
+    fn migration_5_keeps_one_owner_per_line_one_open_session_and_one_link_per_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let space = "X'000000000000000000000000000000a1'";
+        let block = "X'000000000000000000000000000000b1'";
+        conn.execute_batch(&format!(
+            "INSERT INTO space (id, layout, created_at, updated_at) VALUES ({space}, 'pages', 1, 1);
+             INSERT INTO task (id, title, line_space, line_block, joined, created_at, updated_at, deleted_at) VALUES
+                 (X'000000000000000000000000000000e1', '', {space}, {block}, 1, 1, 1, NULL),
+                 (X'000000000000000000000000000000e2', 'old', {space}, {block}, 0, 1, 2, 2);
+             INSERT INTO session (id, mode, started_at, worked_ms) VALUES
+                 (X'000000000000000000000000000000f1', 'stopwatch', 5, 0);
+             INSERT INTO link (id, task, space) VALUES
+                 (X'000000000000000000000000000000c1', X'000000000000000000000000000000e1', {space});
+             INSERT INTO link (id, session, space) VALUES
+                 (X'000000000000000000000000000000c2', X'000000000000000000000000000000f1', {space});"
+        ))
+        .unwrap();
+        let fails = |sql: String| conn.execute_batch(&sql).unwrap_err().to_string();
+
+        assert_eq!(
+            fails(format!(
+                "INSERT INTO task (id, title, line_space, line_block, joined, created_at, updated_at)
+                 VALUES (X'000000000000000000000000000000e3', 'two', {space}, {block}, 0, 1, 1)"
+            )),
+            "UNIQUE constraint failed: task.line_block",
+            "a second live owner of a line, beside a deleted one"
+        );
+        assert_eq!(
+            fails(
+                "INSERT INTO task (id, title, joined, created_at, updated_at)
+                 VALUES (X'000000000000000000000000000000e3', ' ', 0, 1, 1)"
+                    .into()
+            ),
+            "CHECK constraint failed: line_block IS NOT NULL OR length(trim(title)) > 0",
+            "a blank title needs a line"
+        );
+        assert_eq!(
+            fails(
+                "INSERT INTO session (id, mode, started_at, worked_ms)
+                 VALUES (X'000000000000000000000000000000f2', 'pomodoro', 6, 0)"
+                    .into()
+            ),
+            "UNIQUE constraint failed: index 'session_one_open'",
+            "a second open session"
+        );
+        assert_eq!(
+            fails(format!(
+                "INSERT INTO link (id, task, space)
+                 VALUES (X'000000000000000000000000000000c3', X'000000000000000000000000000000e1', {space})"
+            )),
+            "UNIQUE constraint failed: link.task, link.space",
+            "a task links a Space once"
+        );
+        conn.execute_batch(&format!(
+            "INSERT INTO link (id, task, space) VALUES
+                 (X'000000000000000000000000000000c4', X'000000000000000000000000000000e2', {space})"
+        ))
+        .unwrap();
+        assert_eq!(
+            fails(
+                "UPDATE timer SET state = 'running', phase = 'focus', since = 5, length_ms = 10"
+                    .into()
+            ),
+            "CHECK constraint failed: (session IS NOT NULL) = (state IN ('running', 'paused') AND phase = 'focus')",
+            "a focus phase names its session"
+        );
+        assert_eq!(
+            fails("UPDATE prefs SET long_every = 13".into()),
+            "CHECK constraint failed: long_every BETWEEN 2 AND 12"
+        );
+        assert_eq!(
+            fails("UPDATE ui_state SET tasks_view = 'inbox'".into()),
+            "CHECK constraint failed: tasks_view IN ('today', 'upcoming', 'all')"
+        );
+        let defaults: (String, String, i64, i64, i64) = conn
+            .query_row(
+                "SELECT t.state, u.tasks_view, p.focus_min, p.sound, p.notify
+                 FROM timer t, ui_state u, prefs p",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            defaults,
+            ("idle".into(), "all".into(), 25, 1, 0),
+            "the timer, the view, and the prefs start at their defaults"
+        );
+    }
+
+    #[test]
     fn a_newer_file_is_left_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
@@ -549,7 +760,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 4
+                supported: 5
             }),
             "a newer version is refused"
         );

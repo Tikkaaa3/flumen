@@ -19,7 +19,7 @@ use super::pointer::{PickInk, Pointer, Reshape, Under};
 use super::surface::{self, CanvasView, Frame, Metrics, Placed, Shown, Spot};
 use super::{
     DocumentEditor, FIRST_FRAME_SHAPING, LINES_PER_NOTCH, MEASURE_BUDGET, PrepareMode, WHEEL_LINE,
-    Wheeled, ink, replay,
+    Wheeled, ink,
 };
 use crate::report::{BoxLine, CanvasReport, CanvasSnapshot, Report, StrokeLine};
 
@@ -323,9 +323,6 @@ impl DocumentEditor {
             let took: Duration = started.elapsed();
             let _ = FIRST_FRAME_SHAPING.set((shaped, took));
             self.track_measuring(shaped, took, pending, &frame, cx);
-            if self.measuring.is_none() {
-                replay::start(window, cx);
-            }
             self.observe_canvas(&frame, cx);
             if revealed {
                 self.view_moved(cx);

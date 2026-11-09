@@ -2,6 +2,11 @@
 
 use std::path::PathBuf;
 
+use focus_model::{Day, Timestamp};
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::core::HSTRING;
+
 /// `%APPDATA%\Focus`, or `None` when `APPDATA` is not set.
 pub fn default_data_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("Focus"))
@@ -19,6 +24,237 @@ pub const GLYPH_CLOSE: &str = "\u{E8BB}";
 pub const GLYPH_PEN: &str = "\u{EF16}";
 pub const GLYPH_ERASER: &str = "\u{ED61}";
 pub const GLYPH_STROKE_ERASER: &str = "\u{ED60}";
+pub const GLYPH_CHECK: &str = "\u{E73E}";
+pub const GLYPH_LINK: &str = "\u{E71B}";
+pub const GLYPH_DELETE: &str = "\u{E74D}";
+pub const GLYPH_CALENDAR: &str = "\u{E787}";
+pub const GLYPH_LEFT: &str = "\u{E76B}";
+pub const GLYPH_RIGHT: &str = "\u{E76C}";
+pub const GLYPH_DOWN: &str = "\u{E70D}";
+pub const GLYPH_PLAY: &str = "\u{E768}";
+/// The mark of a task joined to a checklist line.
+pub const GLYPH_LINE: &str = "\u{E9D5}";
 
 /// Windows paints a hovered Close button this red.
 pub const CLOSE_HOVER: u32 = 0xc42b1c;
+
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[repr(C)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn FileTimeToSystemTime(file_time: *const FileTime, system_time: *mut SystemTime) -> i32;
+    fn SystemTimeToTzSpecificLocalTime(
+        time_zone: *const std::ffi::c_void,
+        universal: *const SystemTime,
+        local: *mut SystemTime,
+    ) -> i32;
+}
+
+/// Milliseconds from 1601-01-01, where Windows counts from, to 1970-01-01.
+const WINDOWS_EPOCH_MS: i64 = 11_644_473_600_000;
+
+/// A date and a time of day on the wall clock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LocalTime {
+    pub day: Day,
+    pub hour: u16,
+    pub minute: u16,
+}
+
+/// The local calendar date at `at`, by the time zone Windows is set to,
+/// with the daylight saving rules of that date. A time Windows can't
+/// convert falls back to the UTC date.
+pub fn local_day(at: Timestamp) -> Day {
+    local_time(at).day
+}
+
+/// The local date and time of day at `at`, as `local_day` reads it. A
+/// time Windows can't convert falls back to UTC.
+pub fn local_time(at: Timestamp) -> LocalTime {
+    let ms = at.as_millis();
+    let utc = LocalTime {
+        day: Day::from_days(ms.div_euclid(86_400_000) as i32),
+        hour: (ms.rem_euclid(86_400_000) / 3_600_000) as u16,
+        minute: (ms.rem_euclid(3_600_000) / 60_000) as u16,
+    };
+    let Some(ticks) = at
+        .as_millis()
+        .checked_add(WINDOWS_EPOCH_MS)
+        .and_then(|ms| ms.checked_mul(10_000))
+        .and_then(|t| u64::try_from(t).ok())
+    else {
+        return utc;
+    };
+    let file_time = FileTime {
+        low: ticks as u32,
+        high: (ticks >> 32) as u32,
+    };
+    let mut universal = SystemTime::default();
+    let mut local = SystemTime::default();
+    // SAFETY: both calls only read and write the structs passed, which are
+    // laid out as Windows' FILETIME and SYSTEMTIME, and a null time zone
+    // means the current one.
+    let converted = unsafe {
+        FileTimeToSystemTime(&file_time, &mut universal) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &universal, &mut local) != 0
+    };
+    let day = Day::from_civil(
+        i32::from(local.year),
+        u32::from(local.month),
+        u32::from(local.day),
+    );
+    match day {
+        Some(day) if converted => LocalTime {
+            day,
+            hour: local.hour,
+            minute: local.minute,
+        },
+        _ => utc,
+    }
+}
+
+const SND_ASYNC: u32 = 0x0001;
+const SND_NODEFAULT: u32 = 0x0002;
+const SND_MEMORY: u32 = 0x0004;
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(sound: *const u8, module: *const std::ffi::c_void, flags: u32) -> i32;
+}
+
+/// Starts playing a WAV file held in memory and returns at once. A sound
+/// that is still playing stops. False when Windows can't play it.
+pub fn play_wav(wav: &'static [u8]) -> bool {
+    // SAFETY: with SND_MEMORY the first argument is the WAV image itself,
+    // which is 'static, so it outlives the asynchronous playback.
+    unsafe {
+        PlaySoundW(
+            wav.as_ptr(),
+            std::ptr::null(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        ) != 0
+    }
+}
+
+/// The app id a toast is shown under. Windows takes the name it shows
+/// above the toast from its registry key.
+pub const APP_ID: &str = "Focus.App";
+
+/// Registers `APP_ID` under the current user, so an unpackaged app can show
+/// toasts under it with the name Focus. Writing it again changes nothing.
+pub fn register_app_id() -> windows::core::Result<()> {
+    let key = windows_registry::CURRENT_USER
+        .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
+    key.set_string("DisplayName", "Focus")
+}
+
+/// Shows a toast with a title and a line under `APP_ID`, and returns once
+/// Windows has it.
+pub fn show_toast(title: &str, body: &str) -> windows::core::Result<()> {
+    let xml = XmlDocument::new()?;
+    xml.LoadXml(&HSTRING::from(format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
+         </binding></visual><audio silent=\"true\"/></toast>",
+        xml_text(title),
+        xml_text(body)
+    )))?;
+    let toast = ToastNotification::CreateToastNotification(&xml)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
+}
+
+/// Registers the app id, as the notification switch does when it turns
+/// on. A failure is logged once, and the toasts it would allow just fail.
+pub fn register_toasts() {
+    if let Err(error) = register_app_id() {
+        log_toast_failure_once(&error);
+    }
+}
+
+/// Shows a toast on a thread of its own, so a slow WinRT call never holds
+/// up the window. A failure is logged once and changes nothing else.
+pub fn notify(title: &'static str, body: &'static str) {
+    std::thread::spawn(move || {
+        if let Err(error) = show_toast(title, body) {
+            log_toast_failure_once(&error);
+        }
+    });
+}
+
+fn log_toast_failure_once(error: &windows::core::Error) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| eprintln!("focus: a notification failed: {error}"));
+}
+
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Noon UTC is the same date in every zone from UTC-11 to UTC+11, which
+    /// covers the zones this PC is set to.
+    #[test]
+    fn noon_utc_is_that_date_locally() {
+        let noon = |y, m, d| {
+            let day = Day::from_civil(y, m, d).unwrap();
+            Timestamp::from_millis(i64::from(day.days()) * 86_400_000 + 12 * 3_600_000)
+        };
+        let days: Vec<(i32, u32, u32)> = [noon(2026, 11, 9), noon(2026, 6, 15), noon(2024, 2, 29)]
+            .into_iter()
+            .map(|at| local_day(at).civil())
+            .collect();
+        assert_eq!(days, vec![(2026, 11, 9), (2026, 6, 15), (2024, 2, 29)]);
+    }
+
+    use windows::UI::Notifications::NotificationSetting;
+
+    /// Whether Windows lets `APP_ID` show toasts, as its notification
+    /// settings say.
+    fn toast_setting() -> windows::core::Result<NotificationSetting> {
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Setting()
+    }
+
+    /// The spike for the toast. It writes the app id under the current user
+    /// and shows a real toast, so it runs only when asked:
+    /// `cargo test --release -p focus toast -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn an_unpackaged_app_shows_a_toast_under_its_registered_id() {
+        let started = std::time::Instant::now();
+        let registered = register_app_id();
+        println!("register_app_id: {registered:?} in {:?}", started.elapsed());
+        let key = windows_registry::CURRENT_USER
+            .open(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+            .and_then(|key| key.get_string("DisplayName"));
+        println!("DisplayName: {key:?}");
+        let setting = toast_setting();
+        println!("ToastNotifier::Setting: {setting:?}");
+        let started = std::time::Instant::now();
+        let shown = show_toast("Focus interval done", "Time for a short break.");
+        println!("show_toast: {shown:?} in {:?}", started.elapsed());
+        assert_eq!(key.as_deref().ok(), Some("Focus"));
+        assert_eq!(setting.ok(), Some(NotificationSetting::Enabled));
+        assert!(shown.is_ok());
+    }
+}

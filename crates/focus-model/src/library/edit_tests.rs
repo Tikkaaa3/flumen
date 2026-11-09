@@ -373,8 +373,10 @@ fn set_kind_to_code_clears_marks_and_joins_nothing() {
                 )
                 .unwrap(),
             ),
+            ..Snapshot::default()
         },
         vec![],
+        Timestamp::from_millis(0),
     );
 
     let edit = Edit::SetKind {
@@ -597,8 +599,10 @@ fn a_new_pages_space_writes_its_empty_paragraph_on_the_first_edit() {
             spaces: vec![],
             ui: UiState::new(Page::Spaces, None),
             open_document: None,
+            ..Snapshot::default()
         },
         vec![],
+        Timestamp::from_millis(0),
     );
     let space = lib.create_space(Layout::Pages, Timestamp::from_millis(10));
     let batches = recorded(&mut lib);
@@ -695,7 +699,10 @@ fn documents_attach_once_and_only_to_a_space_of_their_layout() {
         "a new canvas holds no block and has no start"
     );
 
-    lib.attach_document(Document::pages(pages, vec![], vec![]).unwrap());
+    lib.attach_document(
+        Document::pages(pages, vec![], vec![]).unwrap(),
+        Timestamp::from_millis(0),
+    );
 
     assert_eq!(
         blocks(&lib),
@@ -708,17 +715,23 @@ fn documents_attach_once_and_only_to_a_space_of_their_layout() {
             spaces: vec![space_at(0)],
             ui: UiState::new(Page::Spaces, None),
             open_document: None,
+            ..Snapshot::default()
         },
         vec![],
+        Timestamp::from_millis(0),
     );
     assert!(unloaded.needs_document(pages), "not loaded yet");
-    unloaded.attach_document(Document::canvas(pages, None, vec![], vec![], vec![]).unwrap());
+    unloaded.attach_document(
+        Document::canvas(pages, None, vec![], vec![], vec![]).unwrap(),
+        Timestamp::from_millis(0),
+    );
     assert!(
         unloaded.needs_document(pages),
         "a canvas document doesn't attach to a Pages Space"
     );
     unloaded.attach_document(
         Document::pages(pages, vec![block(id(1), &[0x10], P, "stored", &[])], vec![]).unwrap(),
+        Timestamp::from_millis(0),
     );
     assert!(!unloaded.needs_document(pages), "loaded");
     assert_eq!(

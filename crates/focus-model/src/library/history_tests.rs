@@ -362,7 +362,7 @@ fn random_strokes(rng: &mut fastrand::Rng, doc: &Document) -> Vec<StrokeId> {
     rng.choose_multiple(ids, count)
 }
 
-fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edit) {
+pub(super) fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edit) {
     let a = random_point(rng, doc);
     let b = if rng.bool() {
         a
@@ -508,7 +508,16 @@ impl Rows {
                 Change::TextBoxRemoved { id, .. } => {
                     self.boxes.remove(&id);
                 }
-                Change::Space(_) | Change::Ui(_) | Change::View { .. } => {}
+                Change::Space(_)
+                | Change::Ui(_)
+                | Change::View { .. }
+                | Change::Task(_)
+                | Change::Session(_)
+                | Change::SessionRemoved { .. }
+                | Change::Link(_)
+                | Change::LinkRemoved { .. }
+                | Change::Timer(_)
+                | Change::Prefs(_) => {}
             }
         }
         let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();

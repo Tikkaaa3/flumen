@@ -4,6 +4,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]
 //! cargo run --release -p focus-store --example seed -- <data-dir> --canvas <boxes> [--strokes <n>]
 //! cargo run --release -p focus-store --example seed -- <data-dir> --canvas-dense <n>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --tasks <n>
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -21,6 +22,14 @@
 //! adds a Canvas Space with no boxes and `n` canvas strokes in a grid of 40
 //! columns, all inside one screen at 100%. The same input always writes the
 //! same text and draws the same strokes.
+//!
+//! `--tasks` adds a Pages Space whose `n / 10` checklist lines are tracked
+//! tasks, every third of them checked, and five more Spaces to link. The
+//! other tasks are typed: a quarter undated, a quarter overdue, a quarter
+//! due today, and a quarter due in the next two weeks, every second one
+//! linked to a Space and every seventh done. Then `n / 2` Pomodoros run on
+//! them half an hour apart, ending an hour before now: two of every three
+//! complete and the third is stopped after ten minutes.
 
 #[path = "../tests/support/sample.rs"]
 mod sample;
@@ -30,8 +39,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use focus_model::{
-    BlockKind, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library,
-    MarkSet, Persist, Selected, Selection, SpaceId, TextRange, Timestamp,
+    BlockKind, Day, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library,
+    MarkSet, Persist, Selected, Selection, SpaceId, TaskId, TextRange, Timestamp,
 };
 
 const STROKE_POINTS: usize = 12;
@@ -59,7 +68,7 @@ const DENSE_STEP: [f32; 2] = [18., 8.];
 
 fn usage() -> ! {
     eprintln!(
-        "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>"
+        "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>"
     );
     std::process::exit(2);
 }
@@ -72,10 +81,29 @@ fn main() {
     let (writer, snapshot) = focus_store::start(PathBuf::from(dir).join("focus.db"))
         .wait()
         .expect("open the data folder");
-    let mut library = Library::open(snapshot, writer.clone());
     let number = |arg: Option<String>| -> usize {
         arg.and_then(|n| n.parse().ok()).unwrap_or_else(|| usage())
     };
+
+    if what == "--tasks" {
+        let n = number(args.next());
+        // Sessions are timed back from now, and the timer's time never runs
+        // backward, so the library opens at the first of them.
+        let first =
+            Timestamp::from_millis(Timestamp::now().as_millis() - n as i64 * SESSION_EVERY_MS);
+        let mut library = Library::open(snapshot, writer.clone(), first);
+        let seeded = seed_tasks(&mut library, n, first);
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the tasks");
+        println!(
+            "seeded {n} tasks: {} tracked lines, {} dated, {} done, {} links, {} sessions",
+            seeded.lines, seeded.dated, seeded.done, seeded.links, seeded.sessions
+        );
+        return;
+    }
+
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
 
     if what == "--canvas" || what == "--canvas-dense" {
         let n = number(args.next());
@@ -386,4 +414,107 @@ fn draw_strokes<P: Persist>(library: &mut Library<P>, space: SpaceId, n: usize) 
             )
             .expect("a stroke on a real character");
     }
+}
+
+const MINUTE_MS: i64 = 60_000;
+/// One seeded session starts every half hour, two sessions per task.
+const SESSION_EVERY_MS: i64 = 15 * MINUTE_MS;
+
+struct Seeded {
+    lines: usize,
+    dated: usize,
+    done: usize,
+    links: usize,
+    sessions: usize,
+}
+
+/// See `--tasks` in the module comment. `first` is when the first session
+/// starts, and every record is made with times from there on.
+fn seed_tasks<P: Persist>(library: &mut Library<P>, n: usize, first: Timestamp) -> Seeded {
+    let at = |ms: i64| Timestamp::from_millis(first.as_millis() + ms);
+    let space = library.create_space(Layout::Pages, at(0));
+    library.rename_space(space, &format!("{n} tasks"), at(0));
+    let others: Vec<SpaceId> = (1..=5)
+        .map(|k| {
+            let id = library.create_space(Layout::Pages, at(k));
+            library.rename_space(id, &format!("Linked Space {k}"), at(k));
+            id
+        })
+        .collect();
+    let mut seeded = Seeded {
+        lines: n / 10,
+        dated: 0,
+        done: 0,
+        links: 0,
+        sessions: n / 2,
+    };
+    for k in 0..seeded.lines {
+        let now = at(10 + k as i64);
+        let edit = |library: &mut Library<P>, make: &dyn Fn(TextRange) -> Edit| {
+            let end = library.document(space).unwrap().end().unwrap();
+            let range = library.document(space).unwrap().range(end, end).unwrap();
+            library
+                .edit(space, Selection::caret(end).into(), make(range), now)
+                .expect("each step changes the document");
+        };
+        if k > 0 {
+            edit(library, &|range| Edit::Break { range });
+        }
+        edit(library, &|range| Edit::SetKind {
+            range,
+            kind: BlockKind::Check { done: false },
+        });
+        edit(library, &|range| Edit::Insert {
+            range,
+            text: format!("Tracked line {k}"),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        });
+        let end = library.document(space).unwrap().end().unwrap();
+        let task = library
+            .promote_line(space, end.block, now)
+            .expect("a checklist line");
+        seeded.links += 1;
+        if k % 3 == 0 {
+            library.set_task_done(task, true, now).unwrap();
+            seeded.done += 1;
+        }
+    }
+    let today = Day::from_days((Timestamp::now().as_millis() / (24 * 60 * MINUTE_MS)) as i32);
+    let mut typed: Vec<TaskId> = vec![];
+    for k in seeded.lines..n {
+        let now = at(10 + k as i64);
+        let due = match k % 4 {
+            0 => None,
+            1 => Some(today.plus(-1 - (k % 5) as i32)),
+            2 => Some(today),
+            _ => Some(today.plus(1 + (k % 14) as i32)),
+        };
+        seeded.dated += usize::from(due.is_some());
+        let task = library
+            .add_task(&format!("Seeded task {k}"), due, now)
+            .expect("a title");
+        if k % 2 == 0 {
+            library.link_task(task, others[k % others.len()]);
+            seeded.links += 1;
+        }
+        if k % 7 == 0 {
+            library.set_task_done(task, true, now).unwrap();
+            seeded.done += 1;
+        }
+        typed.push(task);
+    }
+    for s in 0..seeded.sessions {
+        let start = s as i64 * 2 * SESSION_EVERY_MS + MINUTE_MS;
+        let task = typed[s % typed.len()];
+        let _ = library.focus_on_task(task, at(start));
+        seeded.links += library.task_spaces(task).len();
+        if s % 3 == 2 {
+            let _ = library.stop_timer(at(start + 10 * MINUTE_MS));
+        } else {
+            let _ = library.tick(at(start + 25 * MINUTE_MS));
+            let _ = library.stop_timer(at(start + 26 * MINUTE_MS));
+        }
+    }
+    seeded
 }

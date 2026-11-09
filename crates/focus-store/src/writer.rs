@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, BoxId, Change, Document, Layout, SpaceId, StrokeId};
+use focus_model::{
+    BlockId, BoxId, Change, Document, Layout, LinkId, SessionId, SpaceId, StrokeId, TaskId,
+};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::rows::{apply, load_document};
@@ -44,8 +46,8 @@ pub(crate) struct Committed {
 }
 
 /// Pending changes coalesce by record. The last write wins. A commit writes
-/// in key order, so a box is stored before the blocks that name it, which
-/// the database's same-Space trigger needs.
+/// in key order within each tier (see `tier`), so a box is stored before
+/// the blocks that name it, which the database's same-Space trigger needs.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Ui,
@@ -54,6 +56,11 @@ enum Key {
     Block(BlockId),
     Stroke(StrokeId),
     View(SpaceId),
+    Task(TaskId),
+    Session(SessionId),
+    Link(LinkId),
+    Timer,
+    Prefs,
 }
 
 fn key(change: &Change) -> Key {
@@ -67,6 +74,29 @@ fn key(change: &Change) -> Key {
         Change::TextBox(textbox) => Key::TextBox(textbox.id()),
         Change::TextBoxRemoved { id, .. } => Key::TextBox(*id),
         Change::View { space, .. } => Key::View(*space),
+        Change::Task(task) => Key::Task(task.id()),
+        Change::Session(session) => Key::Session(session.id()),
+        Change::SessionRemoved { id } => Key::Session(*id),
+        Change::Link(link) => Key::Link(link.id()),
+        Change::LinkRemoved { id } => Key::Link(*id),
+        Change::Timer(_) => Key::Timer,
+        Change::Prefs(_) => Key::Prefs,
+    }
+}
+
+/// Unique indexes check each statement at once, unlike the deferred
+/// foreign keys. So a commit applies every row that releases a link pair,
+/// a line, or the open session before any row that claims one, and a
+/// removed link and its replacement, a deleted task and the new owner of
+/// its line, or a stopped session and the next one meet no index in the
+/// wrong order, whichever way their ids sort.
+fn tier(change: &Change) -> u8 {
+    match change {
+        Change::LinkRemoved { .. } | Change::SessionRemoved { .. } => 0,
+        Change::Task(task) if task.deleted_at().is_some() || task.line().is_none() => 1,
+        Change::Session(session) if !session.is_open() => 1,
+        Change::Timer(_) | Change::Session(_) => 2,
+        _ => 3,
     }
 }
 
@@ -79,7 +109,15 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::TextBox(textbox) => textbox.space() == space,
         Change::TextBoxRemoved { space: of, .. } => *of == space,
         Change::View { space: of, .. } => *of == space,
-        Change::Space(_) | Change::Ui(_) => false,
+        Change::Space(_)
+        | Change::Ui(_)
+        | Change::Task(_)
+        | Change::Session(_)
+        | Change::SessionRemoved { .. }
+        | Change::Link(_)
+        | Change::LinkRemoved { .. }
+        | Change::Timer(_)
+        | Change::Prefs(_) => false,
     }
 }
 
@@ -219,7 +257,12 @@ impl Storage {
                                 | Key::Space(_)
                                 | Key::TextBox(_)
                                 | Key::Stroke(_)
-                                | Key::View(_) => None,
+                                | Key::View(_)
+                                | Key::Task(_)
+                                | Key::Session(_)
+                                | Key::Link(_)
+                                | Key::Timer
+                                | Key::Prefs => None,
                             })
                             .collect(),
                     });
@@ -256,7 +299,9 @@ impl Storage {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for change in self.pending.values() {
+        let mut ordered: Vec<&Change> = self.pending.values().collect();
+        ordered.sort_by_key(|change| tier(change));
+        for change in ordered {
             apply(&tx, change)?;
         }
         #[cfg(test)]
@@ -270,6 +315,10 @@ impl Storage {
         tx.commit()
     }
 }
+
+#[cfg(test)]
+#[path = "order_tests.rs"]
+mod order_tests;
 
 #[cfg(test)]
 mod tests {
@@ -322,7 +371,7 @@ mod tests {
         let path = dir.path().join("focus.db");
         let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
         let commits = writer.observe_commits();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
 
         let id = library.create_space(Layout::Pages, Timestamp::now());
         for i in 0..500 {
@@ -354,7 +403,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
         let commits = writer.observe_commits();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
 
         let id = library.create_space(Layout::Pages, Timestamp::now());
         let mut sent = vec![Instant::now()];
@@ -427,7 +476,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
         let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let space = library.create_space(Layout::Pages, Timestamp::now());
         let mut sink = writer.clone();
         let heading = BlockKind::Heading(HeadingLevel::Two);
@@ -536,7 +585,7 @@ b"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
         let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let space = library.create_space(Layout::Pages, Timestamp::now());
         let mut sink = writer.clone();
         let (first, second) = (
@@ -633,7 +682,7 @@ b"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
         let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let space = library.create_space(Layout::Canvas, Timestamp::now());
         let mut sink = writer.clone();
         let (first, second) = (
@@ -706,7 +755,7 @@ b"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
         let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let space = library.create_space(Layout::Canvas, Timestamp::now());
         let mut sink = writer.clone();
         let note = textbox(space, 1, [0.0, 0.0], 320.0, 0);
@@ -760,7 +809,7 @@ b"
         let path = dir.path().join("focus.db");
         let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
         writer.fail_next_commits(2);
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
 
         let id = library.create_space(Layout::Canvas, Timestamp::now());
         library.rename_space(id, "Kept", Timestamp::now());
@@ -805,7 +854,7 @@ b"
     fn a_batch_never_splits_across_commits() {
         let dir = tempfile::tempdir().unwrap();
         let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let space = library.create_space(Layout::Pages, Timestamp::now());
         writer.flush(Duration::from_secs(2)).unwrap();
         let commits = writer.observe_commits();
@@ -850,7 +899,7 @@ b"
     fn keystroke_commits_take_under_a_millisecond_at_p99() {
         let dir = tempfile::tempdir().unwrap();
         let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
-        let mut library = Library::open(snapshot, writer.clone());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let space = library.create_space(Layout::Pages, Timestamp::now());
         sample::write_document(&mut library, space, 20);
         writer.flush(Duration::from_secs(5)).unwrap();

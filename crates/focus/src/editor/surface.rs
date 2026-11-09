@@ -748,6 +748,24 @@ impl Text {
     }
 }
 
+/// The side of a checklist line's task button on screen, and its gap from
+/// the text's right edge, which clears a text box's width handle.
+const TASK_BUTTON: Pixels = px(20.);
+const TASK_BUTTON_GAP: Pixels = px(8.);
+
+/// A measured checklist line in view, by block index, as its task button
+/// sees it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CheckLine {
+    pub block: usize,
+    /// Where the pointer is on the line: its rows on each piece, across the
+    /// sheet on Pages, and across its box and the button on a canvas.
+    pub bands: Vec<PageRect>,
+    /// The button at the right end of the line's last row, when that row is
+    /// placed.
+    pub button: Option<PageRect>,
+}
+
 /// What the frame paints on top of the text.
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
@@ -885,9 +903,18 @@ impl Frame {
     /// The boxes any part of `view` shows, tested one by one, in paint
     /// order: a newer box over an older one. None on Pages.
     pub fn boxes_in(&self, view: &ViewMap) -> Vec<usize> {
+        self.boxes_reaching(view, px(0.))
+    }
+
+    /// `boxes_in`, counting each box `reach` wider on its right, where its
+    /// lines' task buttons sit.
+    fn boxes_reaching(&self, view: &ViewMap, reach: Pixels) -> Vec<usize> {
         let shown = view.page_bounds();
         let mut boxes: Vec<usize> = (0..self.boxes().len())
-            .filter(|&ix| self.boxes()[ix].bounds.intersects(&shown))
+            .filter(|&ix| {
+                let b = self.boxes()[ix].bounds;
+                Bounds::new(b.origin, size(b.size.width + reach, b.size.height)).intersects(&shown)
+            })
             .collect();
         boxes.sort_by_key(|&ix| self.boxes()[ix].seq);
         boxes
@@ -964,6 +991,74 @@ impl Frame {
         Some(PageRect(
             bounds.fold(first, |all, b| all.union(&b)).dilate(GROUP_PAD),
         ))
+    }
+
+    /// The measured checklist lines `view` shows, in flow order, for their
+    /// task buttons.
+    pub fn check_lines(&self, view: &ViewMap) -> Vec<CheckLine> {
+        let (top, bottom) = (view.top, view.top + view.height());
+        let gap = view.page_length(TASK_BUTTON_GAP);
+        let side = view.page_length(TASK_BUTTON);
+        let pieces: Vec<(&Piece, Pixels, Pixels)> = match &self.ground {
+            Ground::Sheets(sheets) => self
+                .visible(top, bottom)
+                .map(|piece| (piece, px(0.), sheets.paper.text_width()))
+                .collect(),
+            Ground::Canvas(columns) => self
+                .boxes_reaching(view, gap + side)
+                .into_iter()
+                .flat_map(|ix| {
+                    let column = &columns[ix];
+                    self.pieces[column.blocks.clone()]
+                        .iter()
+                        .map(move |piece| (piece, column.bounds.left(), column.bounds.size.width))
+                })
+                .collect(),
+        };
+        let mut lines: Vec<CheckLine> = vec![];
+        for (piece, left, width) in pieces {
+            let placed = &self.blocks[piece.block];
+            let (Marker::Check { .. }, Some(layout)) = (placed.marker, placed.layout()) else {
+                continue;
+            };
+            if !self.settled_block(piece.block) {
+                continue;
+            }
+            let height = layout.line_height();
+            let right = piece.origin.x + width;
+            let band = match &self.ground {
+                Ground::Sheets(sheets) => Bounds::new(
+                    point(px(0.), piece.origin.y),
+                    size(sheets.paper.size.width, self.piece_height(piece)),
+                ),
+                Ground::Canvas(_) => Bounds::new(
+                    point(left - BOX_PAD, piece.origin.y),
+                    size(
+                        right + gap + side - (left - BOX_PAD),
+                        self.piece_height(piece),
+                    ),
+                ),
+            };
+            let button = (piece.rows.end == layout.rows().len()).then(|| {
+                let row = piece.origin.y + height * (piece.rows.len() - 1) as f32;
+                PageRect(Bounds::new(
+                    point(right + gap, row + (height - side) / 2.),
+                    size(side, side),
+                ))
+            });
+            match lines.last_mut() {
+                Some(line) if line.block == piece.block => {
+                    line.bands.push(PageRect(band));
+                    line.button = line.button.or(button);
+                }
+                _ => lines.push(CheckLine {
+                    block: piece.block,
+                    bands: vec![PageRect(band)],
+                    button,
+                }),
+            }
+        }
+        lines
     }
 
     /// The pieces a point can hit: every piece on Pages, and the pieces of
@@ -2677,6 +2772,71 @@ mod tests {
         assert_eq!(frame.checkbox_at(at(30., 249.)), None, "the second piece");
         let guessed = place(vec![(guess(BlockKind::Check { done: false }, 1), check)]);
         assert_eq!(guessed.checkbox_at(at(30., 43.)), None, "an estimate");
+    }
+
+    #[test]
+    fn a_checklist_line_puts_its_task_button_after_its_last_row() {
+        let check = Marker::Check { done: false };
+        let frame = place(vec![
+            paragraph(4),
+            (layout(BlockKind::Check { done: false }, 3), check),
+            (guess(BlockKind::Check { done: false }, 1), check),
+        ]);
+        assert_eq!(
+            frame.check_lines(&view(0., 500.)),
+            vec![CheckLine {
+                block: 1,
+                bands: vec![rect(0., 138., 300., 164.), rect(0., 236., 300., 288.)],
+                button: Some(rect(288., 265., 308., 285.)),
+            }],
+            "the line crosses a break, and the estimate has no button"
+        );
+        assert_eq!(
+            frame.check_lines(&view(0., 150.)),
+            vec![CheckLine {
+                block: 1,
+                bands: vec![rect(0., 138., 300., 164.)],
+                button: None,
+            }],
+            "the last row is out of view"
+        );
+    }
+
+    #[test]
+    fn a_task_button_on_a_canvas_keeps_its_screen_size_beside_the_box() {
+        let a = textbox(1, [100., -50.], 320., 1);
+        let frame = place_canvas(
+            placed(vec![
+                (
+                    layout(BlockKind::Check { done: true }, 2),
+                    Marker::Check { done: true },
+                ),
+                paragraph(1),
+            ]),
+            vec![((&a).into(), 0..2)],
+        );
+        assert_eq!(
+            frame.check_lines(&canvas_view([0., -100.], 2., 800., 600.)),
+            vec![CheckLine {
+                block: 0,
+                bands: vec![rect(96., -50., 434., 2.)],
+                button: Some(rect(424., -16., 434., -6.)),
+            }]
+        );
+        assert_eq!(
+            frame.check_lines(&canvas_view([1000., -100.], 2., 800., 600.)),
+            vec![],
+            "the box is out of view"
+        );
+        assert_eq!(
+            frame.check_lines(&canvas_view([430., -100.], 2., 800., 600.)),
+            vec![CheckLine {
+                block: 0,
+                bands: vec![rect(96., -50., 434., 2.)],
+                button: Some(rect(424., -16., 434., -6.)),
+            }],
+            "the box's edge is just out of view, and its button is in it"
+        );
     }
 
     fn stale(rows: usize) -> (Metrics, Marker) {

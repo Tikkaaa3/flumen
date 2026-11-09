@@ -1,0 +1,1309 @@
+//! The Focus page: the timer's time, its mode, its buttons, what the
+//! session works on, the settings behind the gear, and the history of
+//! sessions by day.
+
+use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
+
+use focus_model::{
+    Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, State, TaskId,
+    Timestamp,
+};
+use gpui::{
+    Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
+    Stateful, Window, div, prelude::*, px, uniform_list,
+};
+
+use crate::clock::Clock;
+use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
+use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
+use crate::replay::{self, probe};
+use crate::report::{FaceSnapshot, FocusReport, HistoryDayLine, HistoryRowLine, HistorySnapshot};
+use crate::shell::AppLibrary;
+use crate::tasks::{Chip, Dismiss, chip_frame, dates, space_chip};
+use crate::theme::Theme;
+use crate::ticker::{Face, FaceState, mode_key, state_key, timer_verb};
+
+const CONTEXT: &str = "Focus";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some(CONTEXT))]);
+}
+
+/// The gear's glyph in Segoe Fluent Icons.
+const GLYPH_SETTINGS: &str = "\u{E713}";
+/// Each history line, a day's heading or a session, is this tall, so the
+/// list draws only the lines in view.
+const HISTORY_LINE: f32 = 36.;
+/// Chip probes are numbered ten per history row.
+const CHIPS_PER_ROW: usize = 10;
+
+enum Popup {
+    Settings,
+    Task(Entity<Picker>),
+    Spaces(Entity<Picker>),
+    /// Every Space chip of a history session.
+    Chips(SessionId),
+}
+
+/// Where a popup opens from.
+#[derive(Clone, Copy)]
+enum Place {
+    Gear,
+    Task,
+    Spaces,
+}
+
+/// A line of the history: a day's heading with its total, or a session.
+enum HistoryLine {
+    Day {
+        heading: String,
+        total: String,
+    },
+    Session {
+        /// Its index among the sessions, for its probes.
+        nth: usize,
+        id: SessionId,
+        time: String,
+        focused: String,
+        mode: Mode,
+        task: Option<SharedString>,
+        chips: Vec<Chip>,
+    },
+}
+
+pub struct FocusPage {
+    library: Entity<AppLibrary>,
+    focus: FocusHandle,
+    popup: Option<Popup>,
+    /// The history as the last render read it, for the list to draw from.
+    history: Vec<HistoryLine>,
+}
+
+/// One setting the gear's menu steps through.
+#[derive(Clone, Copy)]
+enum Setting {
+    Focus,
+    ShortBreak,
+    LongBreak,
+    LongEvery,
+    Countdown,
+}
+
+impl Setting {
+    const ALL: [Setting; 5] = [
+        Setting::Focus,
+        Setting::ShortBreak,
+        Setting::LongBreak,
+        Setting::LongEvery,
+        Setting::Countdown,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Setting::Focus => "Focus",
+            Setting::ShortBreak => "Short break",
+            Setting::LongBreak => "Long break",
+            Setting::LongEvery => "Long break every",
+            Setting::Countdown => "Countdown",
+        }
+    }
+
+    /// The probes of its minus and plus buttons.
+    fn probes(self) -> (&'static str, &'static str) {
+        match self {
+            Setting::Focus => ("pref-focus-less", "pref-focus-more"),
+            Setting::ShortBreak => ("pref-short-less", "pref-short-more"),
+            Setting::LongBreak => ("pref-long-less", "pref-long-more"),
+            Setting::LongEvery => ("pref-every-less", "pref-every-more"),
+            Setting::Countdown => ("pref-countdown-less", "pref-countdown-more"),
+        }
+    }
+
+    fn value(self, prefs: &Prefs) -> u16 {
+        match self {
+            Setting::Focus => prefs.focus_min(),
+            Setting::ShortBreak => prefs.short_break_min(),
+            Setting::LongBreak => prefs.long_break_min(),
+            Setting::LongEvery => u16::from(prefs.long_every()),
+            Setting::Countdown => prefs.countdown_min(),
+        }
+    }
+
+    fn unit(self, value: u16) -> String {
+        match self {
+            Setting::LongEvery => format!("{value} intervals"),
+            _ => format!("{value} min"),
+        }
+    }
+
+    /// The value one step up or down: a minute at a time to 10, then
+    /// five, and one interval at a time, within the setting's range.
+    fn step(self, value: u16, up: bool) -> u16 {
+        let (range, by_five): (RangeInclusive<u16>, bool) = match self {
+            Setting::LongEvery => (
+                u16::from(*Prefs::LONG_EVERY.start())..=u16::from(*Prefs::LONG_EVERY.end()),
+                false,
+            ),
+            Setting::Countdown => (Prefs::COUNTDOWN_MINUTES, true),
+            _ => (Prefs::INTERVAL_MINUTES, true),
+        };
+        let next = if up {
+            if by_five && value >= 10 {
+                (value / 5 + 1) * 5
+            } else {
+                value + 1
+            }
+        } else if by_five && value > 10 {
+            (value - 1) / 5 * 5
+        } else {
+            value.saturating_sub(1)
+        };
+        next.clamp(*range.start(), *range.end())
+    }
+
+    /// `prefs` with this setting at `value`.
+    fn set(self, prefs: &Prefs, value: u16) -> Option<Prefs> {
+        let mut values = [
+            prefs.focus_min(),
+            prefs.short_break_min(),
+            prefs.long_break_min(),
+            u16::from(prefs.long_every()),
+            prefs.countdown_min(),
+        ];
+        values[self as usize] = value;
+        Prefs::new(
+            values[0],
+            values[1],
+            values[2],
+            u8::try_from(values[3]).ok()?,
+            values[4],
+            prefs.sound(),
+            prefs.notify(),
+        )
+    }
+}
+
+/// Focused time as a person reads it: `25 min`, `1 h 5 min`, or `<1 min`.
+pub fn minutes(ms: i64) -> String {
+    if ms < 30_000 {
+        return "<1 min".into();
+    }
+    let total = (ms + 30_000) / 60_000;
+    match (total / 60, total % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+pub fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Pomodoro => "Pomodoro",
+        Mode::Stopwatch => "Stopwatch",
+        Mode::Countdown => "Countdown",
+    }
+}
+
+/// A day's sessions with the local time each started.
+type DaySessions<'a> = (Day, Vec<(LocalTime, &'a FocusSession)>);
+
+/// Ended sessions, newest first, under the local day each started on.
+fn by_day(
+    sessions: Vec<&FocusSession>,
+    local: impl Fn(Timestamp) -> LocalTime,
+) -> Vec<DaySessions<'_>> {
+    let mut days: Vec<DaySessions> = vec![];
+    for session in sessions {
+        let at = local(session.started_at());
+        match days.last_mut() {
+            Some((day, list)) if *day == at.day => list.push((at, session)),
+            _ => days.push((at.day, vec![(at, session)])),
+        }
+    }
+    days
+}
+
+impl FocusPage {
+    pub fn new(library: Entity<AppLibrary>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&library, |page, library, cx| {
+            if library.read(cx).ui().page() != Page::Focus {
+                page.popup = None;
+            }
+            cx.notify()
+        })
+        .detach();
+        FocusPage {
+            library,
+            focus: cx.focus_handle(),
+            popup: None,
+            history: vec![],
+        }
+    }
+
+    fn verb(
+        &mut self,
+        verb: &'static str,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut AppLibrary, Timestamp) -> focus_model::Chime,
+    ) {
+        timer_verb(&self.library, verb, cx, act);
+    }
+
+    fn set_picks(
+        &mut self,
+        task: Option<TaskId>,
+        spaces: BTreeSet<SpaceId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.verb("pick", cx, |library, now| {
+            library.set_picks(task, spaces, now)
+        });
+    }
+
+    fn open_task_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                "Find a task",
+                "No open task matches.",
+                ("task-picker-field", "task-picker-item"),
+                move |query, cx| {
+                    let library = library.read(cx);
+                    let picked = library.timer().picks().task();
+                    let query = query.trim().to_lowercase();
+                    library
+                        .tasks_open()
+                        .into_iter()
+                        .filter(|task| task.display_title().to_lowercase().contains(&query))
+                        .map(|task| PickRow {
+                            key: PickKey::Task(task.id()),
+                            title: task.display_title().trim().to_owned().into(),
+                            detail: None,
+                            checked: picked == Some(task.id()),
+                        })
+                        .collect()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(&picker, window, |page, _, picked: &Picked, window, cx| {
+            if let PickKey::Task(task) = picked.key {
+                let spaces = page.library.read(cx).timer().picks().spaces().clone();
+                let task = (!picked.checked).then_some(task);
+                page.set_picks(task, spaces, cx);
+            }
+            page.close_popup(window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
+            page.close_popup(window, cx);
+        })
+        .detach();
+        self.popup = Some(Popup::Task(picker));
+        cx.notify();
+    }
+
+    fn open_space_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                "Find a Space",
+                "No Space matches.",
+                ("picker-field", "picker-item"),
+                move |query, cx| {
+                    let library = library.read(cx);
+                    let picked = library.timer().picks().spaces();
+                    picker::space_rows(library, query, |space| picked.contains(&space), cx)
+                },
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&picker, |page, _, picked: &Picked, cx| {
+            if let PickKey::Space(space) = picked.key {
+                let picks = page.library.read(cx).timer().picks().clone();
+                let mut spaces = picks.spaces().clone();
+                if picked.checked {
+                    spaces.remove(&space);
+                } else {
+                    spaces.insert(space);
+                }
+                page.set_picks(picks.task(), spaces, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
+            page.close_popup(window, cx);
+        })
+        .detach();
+        self.popup = Some(Popup::Spaces(picker));
+        cx.notify();
+    }
+
+    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The open popup's frame, when it opens from `place`.
+    fn popup_from(
+        &self,
+        place: Place,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (body, anchor) = match (&self.popup, place) {
+            (Some(Popup::Settings), Place::Gear) => (self.settings(theme, cx), Anchor::TopRight),
+            (Some(Popup::Task(picker)), Place::Task) => {
+                (picker.clone().into_any_element(), Anchor::TopLeft)
+            }
+            (Some(Popup::Spaces(picker)), Place::Spaces) => {
+                (picker.clone().into_any_element(), Anchor::TopRight)
+            }
+            _ => return None,
+        };
+        let frame = popup_frame(body, anchor, theme, cx, |page, cx| {
+            page.popup = None;
+            cx.notify();
+        });
+        let at = div().absolute().top_full();
+        Some(
+            match anchor {
+                Anchor::TopLeft => at.left_0(),
+                _ => at.right_0(),
+            }
+            .child(frame)
+            .into_any_element(),
+        )
+    }
+
+    fn header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings_open = matches!(self.popup, Some(Popup::Settings));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .p(px(16.))
+            .child(div().text_size(px(20.)).child("Focus"))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        icon_button("focus-gear", GLYPH_SETTINGS, theme)
+                            .when(settings_open, |gear| gear.bg(theme.selected))
+                            .child(probe("focus-gear", 0))
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.popup = match page.popup {
+                                    Some(Popup::Settings) => None,
+                                    _ => Some(Popup::Settings),
+                                };
+                                // So Escape closes the menu.
+                                window.focus(&page.focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.popup_from(Place::Gear, theme, cx)),
+            )
+    }
+
+    fn settings(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let prefs = *self.library.read(cx).prefs();
+        let rows: Vec<_> = Setting::ALL
+            .into_iter()
+            .map(|setting| {
+                let value = setting.value(&prefs);
+                let (less, more) = setting.probes();
+                let stepper = |name: &'static str, glyph: &'static str, up: bool| {
+                    let next = setting.step(value, up);
+                    let disabled = next == value;
+                    text_button(name, glyph, theme)
+                        .w(px(26.))
+                        .justify_center()
+                        .when(disabled, |button| button.text_color(theme.border))
+                        .child(probe(name, 0))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            let library = page.library.clone();
+                            library.update(cx, |library, cx| {
+                                if let Some(changed) = setting.set(library.prefs(), next) {
+                                    library.set_prefs(changed);
+                                    cx.notify();
+                                }
+                            });
+                        }))
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .h(px(32.))
+                    .px(px(8.))
+                    .child(setting.label())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(stepper(less, "\u{2212}", false))
+                            .child(div().w(px(84.)).text_center().child(setting.unit(value)))
+                            .child(stepper(more, "+", true)),
+                    )
+            })
+            .collect();
+        let switch_row = |name: &'static str, label: &'static str, on: bool, sound: bool| {
+            div()
+                .id(name)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(32.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .hover(|s| s.bg(theme.hover))
+                .child(probe(name, 0))
+                .child(label)
+                .child(switch(on, theme))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.library.update(cx, |library, cx| {
+                        let prefs = *library.prefs();
+                        let (sound, notify) = if sound {
+                            (!on, prefs.notify())
+                        } else {
+                            (prefs.sound(), !on)
+                        };
+                        if let Some(changed) = Prefs::new(
+                            prefs.focus_min(),
+                            prefs.short_break_min(),
+                            prefs.long_break_min(),
+                            prefs.long_every(),
+                            prefs.countdown_min(),
+                            sound,
+                            notify,
+                        ) {
+                            library.set_prefs(changed);
+                            cx.notify();
+                        }
+                    });
+                    if !sound && !on && !replay::probing(cx) {
+                        platform::register_toasts();
+                    }
+                }))
+        };
+        div()
+            .w(px(320.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child("Lengths apply from the next interval."),
+            )
+            .children(rows)
+            .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
+            .child(switch_row(
+                "pref-sound",
+                "Sound when an interval ends",
+                prefs.sound(),
+                true,
+            ))
+            .child(switch_row(
+                "pref-notify",
+                "Notification when an interval ends",
+                prefs.notify(),
+                false,
+            ))
+            .into_any_element()
+    }
+
+    fn face(
+        &self,
+        face: Face,
+        mode: Mode,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let status = match (face.state, face.phase) {
+            (FaceState::Idle, _) => "Ready",
+            (FaceState::Paused, _) => "Paused",
+            (FaceState::Waiting, Some(Phase::Focus)) => "Back to focus",
+            (FaceState::Waiting, _) => "Break time",
+            (FaceState::Running, Some(Phase::ShortBreak)) => "Short break",
+            (FaceState::Running, Some(Phase::LongBreak)) => "Long break",
+            (FaceState::Running, _) => "Focus",
+        };
+        let idle = face.state == FaceState::Idle;
+        let modes: Vec<_> = Mode::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(k, each)| {
+                let selected = each == mode;
+                let hover = theme.hover;
+                div()
+                    .id(SharedString::from(format!("mode-{}", mode_key(each))))
+                    .relative()
+                    .px(px(14.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(selected, |tab| {
+                        tab.bg(theme.surface).border_color(theme.border)
+                    })
+                    .when(!selected, |tab| tab.text_color(theme.muted))
+                    .when(!selected && idle, |tab| tab.hover(move |s| s.bg(hover)))
+                    .when(!idle, |tab| tab.opacity(0.6))
+                    .child(probe("focus-mode", k))
+                    .child(mode_label(each))
+                    .when(idle, |tab| {
+                        tab.on_click(cx.listener(move |page, _, _, cx| {
+                            page.verb("mode", cx, |library, now| library.set_timer_mode(each, now))
+                        }))
+                    })
+            })
+            .collect();
+        let next_label = match face.phase {
+            Some(Phase::Focus) => "Start focus",
+            _ => "Start break",
+        };
+        let buttons: Vec<AnyElement> = match face.state {
+            FaceState::Idle => vec![
+                primary("focus-start", "Start", theme)
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.verb("start", cx, |library, now| library.start_timer(now))
+                    }))
+                    .into_any_element(),
+            ],
+            FaceState::Running | FaceState::Paused | FaceState::Waiting => {
+                let first = match face.state {
+                    FaceState::Running => secondary("focus-pause", "Pause", theme).on_click(
+                        cx.listener(|page, _, _, cx| {
+                            page.verb("pause", cx, |library, now| library.pause_timer(now))
+                        }),
+                    ),
+                    FaceState::Paused => primary("focus-resume", "Resume", theme).on_click(
+                        cx.listener(|page, _, _, cx| {
+                            page.verb("resume", cx, |library, now| library.resume_timer(now))
+                        }),
+                    ),
+                    _ => primary("focus-next", next_label, theme).on_click(cx.listener(
+                        |page, _, _, cx| {
+                            page.verb("next", cx, |library, now| library.start_next(now))
+                        },
+                    )),
+                };
+                vec![
+                    first.into_any_element(),
+                    secondary("focus-stop", "Stop", theme)
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.verb("stop", cx, |library, now| library.stop_timer(now))
+                        }))
+                        .into_any_element(),
+                    secondary("focus-reset", "Reset", theme)
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.verb("reset", cx, |library, now| library.reset_timer(now))
+                        }))
+                        .into_any_element(),
+                ]
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(8.))
+                    .bg(theme.chrome)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(modes),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(76.))
+                            .line_height(px(88.))
+                            .font_weight(gpui::FontWeight::LIGHT)
+                            .child(face.time()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(if face.state == FaceState::Waiting {
+                                theme.accent
+                            } else {
+                                theme.muted
+                            })
+                            .child(status),
+                    ),
+            )
+            .child(div().flex().gap(px(8.)).children(buttons))
+    }
+
+    fn working_on(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let library = self.library.read(cx);
+        let picks = library.timer().picks();
+        let task = picks.task().and_then(|id| library.task(id)).map(|task| {
+            (
+                SharedString::from(task.display_title().trim().to_owned()),
+                task.is_live(),
+            )
+        });
+        let chips: Vec<Chip> = picks
+            .spaces()
+            .iter()
+            .filter_map(|id| library.space(*id))
+            .map(Chip::of)
+            .collect();
+        let hover = theme.hover;
+        let task_button = match task {
+            Some((title, live)) => div()
+                .id("focus-task")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .rounded(px(13.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_size(px(13.))
+                .hover(move |s| s.bg(hover))
+                .child(probe("focus-task", 0))
+                .child(
+                    div()
+                        .max_w(px(260.))
+                        .truncate()
+                        .when(!live, |title| title.line_through().text_color(theme.muted))
+                        .child(title),
+                )
+                .when(!live, |chip| {
+                    chip.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child("Deleted"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("focus-task-clear")
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .rounded(px(9.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(8.))
+                        .text_color(theme.muted)
+                        .hover(move |s| s.bg(hover))
+                        .child(GLYPH_CLOSE)
+                        .child(probe("focus-task-clear", 0))
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            cx.stop_propagation();
+                            let spaces = page.library.read(cx).timer().picks().spaces().clone();
+                            page.set_picks(None, spaces, cx);
+                        })),
+                ),
+            None => text_button("focus-task", "Choose a task", theme)
+                .text_color(theme.accent)
+                .child(probe("focus-task", 0)),
+        }
+        .on_click(cx.listener(|page, _, window, cx| page.open_task_picker(window, cx)));
+        let chips: Vec<AnyElement> = chips
+            .iter()
+            .enumerate()
+            .map(|(k, chip)| {
+                space_chip(
+                    &self.library,
+                    "picks".into(),
+                    chip,
+                    ("focus-space-chip", "focus-space-restore", k),
+                    theme,
+                )
+            })
+            .collect();
+        let task_popup = self.popup_from(Place::Task, theme, cx);
+        let spaces_open = matches!(self.popup, Some(Popup::Spaces(_)));
+        let spaces_popup = self.popup_from(Place::Spaces, theme, cx);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child("Working on"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(6.))
+                    .max_w(px(560.))
+                    .child(div().relative().child(task_button).children(task_popup))
+                    .children(chips)
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                icon_button("focus-spaces", GLYPH_LINK, theme)
+                                    .when(spaces_open, |button| button.bg(theme.selected))
+                                    .child(probe("focus-spaces", 0))
+                                    .on_click(cx.listener(|page, _, window, cx| {
+                                        page.open_space_picker(window, cx)
+                                    })),
+                            )
+                            .children(spaces_popup),
+                    ),
+            )
+    }
+
+    /// Reads the history out of the library into lines, and reports it.
+    fn read_history(&mut self, cx: &mut Context<Self>) {
+        let today = Clock::today(cx);
+        let library = self.library.read(cx);
+        let days = by_day(library.history(), platform::local_time);
+        let mut lines = vec![];
+        let mut report = vec![];
+        let mut nth = 0;
+        for (day, sessions) in days {
+            let total_ms: i64 = sessions.iter().map(|(_, s)| s.worked_ms()).sum();
+            let heading = dates::past_heading(day, today);
+            lines.push(HistoryLine::Day {
+                heading: heading.clone(),
+                total: minutes(total_ms),
+            });
+            let mut rows = vec![];
+            for (at, session) in sessions {
+                let time = format!("{:02}:{:02}", at.hour, at.minute);
+                let task = session
+                    .task()
+                    .and_then(|id| library.task(id))
+                    .map(|task| task.display_title().trim().to_owned());
+                let chips: Vec<Chip> = library
+                    .session_spaces(session.id())
+                    .into_iter()
+                    .filter_map(|id| library.space(id))
+                    .map(Chip::of)
+                    .collect();
+                rows.push(HistoryRowLine {
+                    time: time.clone(),
+                    focused: minutes(session.worked_ms()),
+                    worked_ms: session.worked_ms(),
+                    mode: mode_key(session.mode()),
+                    ending: match session.ending() {
+                        Some(Ending::Completed) => "completed",
+                        Some(Ending::Stopped) => "stopped",
+                        None => "open",
+                    },
+                    task: task.clone(),
+                    spaces: chips
+                        .iter()
+                        .map(|chip| (chip.title.to_string(), chip.trashed))
+                        .collect(),
+                });
+                lines.push(HistoryLine::Session {
+                    nth,
+                    id: session.id(),
+                    time,
+                    focused: minutes(session.worked_ms()),
+                    mode: session.mode(),
+                    task: task.map(SharedString::from),
+                    chips,
+                });
+                nth += 1;
+            }
+            report.push(HistoryDayLine {
+                heading,
+                total: minutes(total_ms),
+                total_ms,
+                rows,
+            });
+        }
+        self.history = lines;
+        FocusReport::observe_history(cx, HistorySnapshot { days: report });
+    }
+
+    /// The `+n` chip after a session's first chips, which opens a popup of
+    /// all of them, each with its link and Restore.
+    fn more_chips(
+        &self,
+        (nth, id): (usize, SessionId),
+        chips: &[Chip],
+        hidden: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = matches!(self.popup, Some(Popup::Chips(shown)) if shown == id);
+        let popup = open.then(|| {
+            // The window is at least 420 px tall, so this list always fits
+            // inside it and scrolls when a session has more Spaces.
+            let body = div()
+                .id(format!("history-more-list-{id}"))
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(4.))
+                .children(chips.iter().enumerate().map(|(k, chip)| {
+                    space_chip(
+                        &self.library,
+                        format!("more-{id}"),
+                        chip,
+                        (
+                            "history-more-chip",
+                            "history-more-restore",
+                            nth * CHIPS_PER_ROW + k,
+                        ),
+                        theme,
+                    )
+                }))
+                .into_any_element();
+            let frame = popup_frame(body, Anchor::TopRight, theme, cx, |page, cx| {
+                page.popup = None;
+                cx.notify();
+            });
+            div().absolute().top_full().right_0().child(frame)
+        });
+        div()
+            .relative()
+            .child(
+                chip_frame(format!("more-{id}"), theme)
+                    .when(open, |chip| chip.bg(theme.selected))
+                    .text_color(theme.muted)
+                    .child(probe("history-more", nth))
+                    .child(format!("+{hidden}"))
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.popup = match page.popup {
+                            Some(Popup::Chips(shown)) if shown == id => None,
+                            _ => Some(Popup::Chips(id)),
+                        };
+                        // So Escape closes it.
+                        window.focus(&page.focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .children(popup)
+            .into_any_element()
+    }
+
+    fn history_line(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .w_full()
+            .h(px(HISTORY_LINE))
+            .px(px(12.));
+        match &self.history[ix] {
+            HistoryLine::Day { heading, total } => line
+                .justify_between()
+                .pt(px(8.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(heading.clone())
+                .child(total.clone())
+                .into_any_element(),
+            HistoryLine::Session {
+                nth,
+                id,
+                time,
+                focused,
+                mode,
+                task,
+                chips,
+            } => line
+                .id(SharedString::from(format!("session-{id}")))
+                .relative()
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .child(probe("history-row", *nth))
+                .child(
+                    div()
+                        .w(px(44.))
+                        .flex_none()
+                        .text_color(theme.muted)
+                        .child(time.clone()),
+                )
+                .child(div().w(px(56.)).flex_none().child(focused.clone()))
+                .child(
+                    div()
+                        .w(px(76.))
+                        .flex_none()
+                        .text_color(theme.muted)
+                        .child(mode_label(*mode)),
+                )
+                .child(match task {
+                    Some(title) => div().flex_1().min_w_0().truncate().child(title.clone()),
+                    None => div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.muted)
+                        .child("No task"),
+                })
+                .child({
+                    let shown = inline_chips(chips);
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(6.))
+                        .children(chips[..shown].iter().enumerate().map(|(k, chip)| {
+                            space_chip(
+                                &self.library,
+                                format!("{id}"),
+                                chip,
+                                ("history-chip", "history-restore", nth * CHIPS_PER_ROW + k),
+                                theme,
+                            )
+                        }))
+                        .when(shown < chips.len(), |row| {
+                            row.child(self.more_chips(
+                                (*nth, *id),
+                                chips,
+                                chips.len() - shown,
+                                theme,
+                                cx,
+                            ))
+                        })
+                })
+                .into_any_element(),
+        }
+    }
+}
+
+/// How many of a session's chips its history line shows before a `+n`
+/// chip. A chip is at most 180 px wide, and a trashed one with its Restore
+/// about 290, so two plain chips or one of any kind fit beside the time,
+/// the minutes, the mode, and the task.
+fn inline_chips(chips: &[Chip]) -> usize {
+    match chips {
+        [_, _] if chips.iter().all(|chip| !chip.trashed) => 2,
+        _ => chips.len().min(1),
+    }
+}
+
+fn switch(on: bool, theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(34.))
+        .h(px(18.))
+        .p(px(2.))
+        .rounded(px(9.))
+        .bg(if on { theme.accent } else { theme.muted })
+        .when(on, |track| track.justify_end())
+        .child(div().size(px(14.)).rounded(px(7.)).bg(theme.surface))
+}
+
+fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .justify_center()
+        .min_w(px(96.))
+        .px(px(18.))
+        .py(px(7.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme.accent)
+        .bg(theme.accent)
+        .text_color(theme.on_accent)
+        .text_size(px(14.))
+        .hover(|s| s.opacity(0.9))
+        .child(probe(id, 0))
+        .child(label)
+}
+
+fn secondary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .justify_center()
+        .min_w(px(96.))
+        .px(px(18.))
+        .py(px(7.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .text_size(px(14.))
+        .hover(move |s| s.bg(hover))
+        .child(probe(id, 0))
+        .child(label)
+}
+
+fn icon_button(id: &'static str, glyph: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(6.))
+        .font_family(CAPTION_FONT)
+        .text_size(px(13.))
+        .text_color(theme.muted)
+        .hover(move |s| s.bg(hover))
+        .child(glyph)
+}
+
+fn text_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .hover(move |s| s.bg(hover))
+        .child(label)
+}
+
+impl Focusable for FocusPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for FocusPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let now = Clock::now(cx);
+        let library = self.library.read(cx);
+        let face = Face::of(library.timer(), library.prefs(), now);
+        let mode = library.timer().mode();
+        let running = matches!(library.timer().state(), State::Running { .. });
+        FocusReport::observe_face(
+            cx,
+            FaceSnapshot {
+                state: state_key(face.state),
+                shown: face.time(),
+            },
+        );
+        self.read_history(cx);
+        let count = self.history.len();
+        let history: AnyElement = if count == 0 {
+            div()
+                .px(px(20.))
+                .py(px(8.))
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child("Finished sessions show here.")
+                .into_any_element()
+        } else {
+            uniform_list(
+                "focus-history",
+                count,
+                cx.processor(move |page, range: std::ops::Range<usize>, _, cx| {
+                    let theme = *cx.global::<Theme>();
+                    range.map(|ix| page.history_line(ix, &theme, cx)).collect()
+                }),
+            )
+            .flex_1()
+            .px(px(8.))
+            .into_any_element()
+        };
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.close_popup(window, cx)))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.header(&theme, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(18.))
+                    .mx(px(16.))
+                    .py(px(20.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .when(running, |card| card.border_color(theme.accent))
+                    .child(self.face(face, mode, &theme, cx))
+                    .child(self.working_on(&theme, cx)),
+            )
+            .child(
+                div()
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .pb(px(4.))
+                    .text_size(px(14.))
+                    .child("History"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(px(8.))
+                    .child(history),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focused_time_reads_in_minutes_and_hours() {
+        let read: Vec<String> = [0, 29_999, 30_000, 89_999, 1_500_000, 3_600_000, 3_930_000]
+            .into_iter()
+            .map(minutes)
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                "<1 min",
+                "<1 min",
+                "1 min",
+                "1 min",
+                "25 min",
+                "1 h",
+                "1 h 6 min"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_setting_steps_by_one_to_ten_then_by_five_within_its_range() {
+        let walk = |setting: Setting, from: u16, up: bool, steps: usize| {
+            let mut value = from;
+            let mut seen = vec![];
+            for _ in 0..steps {
+                value = setting.step(value, up);
+                seen.push(value);
+            }
+            seen
+        };
+        assert_eq!(
+            walk(Setting::Focus, 25, false, 6),
+            vec![20, 15, 10, 9, 8, 7]
+        );
+        assert_eq!(walk(Setting::Focus, 8, true, 4), vec![9, 10, 15, 20]);
+        assert_eq!(walk(Setting::Focus, 12, true, 1), vec![15]);
+        assert_eq!(walk(Setting::Focus, 12, false, 1), vec![10]);
+        assert_eq!(walk(Setting::Focus, 2, false, 3), vec![1, 1, 1]);
+        assert_eq!(walk(Setting::Focus, 175, true, 3), vec![180, 180, 180]);
+        assert_eq!(walk(Setting::Countdown, 595, true, 2), vec![600, 600]);
+        assert_eq!(walk(Setting::LongEvery, 11, true, 3), vec![12, 12, 12]);
+        assert_eq!(walk(Setting::LongEvery, 3, false, 2), vec![2, 2]);
+        let prefs = Setting::LongEvery.set(&Prefs::DEFAULT, 2).unwrap();
+        assert_eq!(
+            (prefs.focus_min(), prefs.long_every(), prefs.sound()),
+            (25, 2, true)
+        );
+    }
+
+    #[test]
+    fn a_history_line_shows_two_plain_chips_or_one_before_its_more_chip() {
+        let chip = |n: u8, trashed: bool| Chip {
+            space: SpaceId::from_bytes(&[n; 16]).unwrap(),
+            title: format!("Space {n}").into(),
+            trashed,
+            line: None,
+        };
+        let shown: Vec<usize> = [
+            vec![],
+            vec![chip(1, true)],
+            vec![chip(1, false), chip(2, false)],
+            vec![chip(1, false), chip(2, true)],
+            vec![chip(1, false), chip(2, false), chip(3, false)],
+        ]
+        .iter()
+        .map(|chips| inline_chips(chips))
+        .collect();
+        assert_eq!(shown, vec![0, 1, 2, 1, 1]);
+    }
+
+    #[test]
+    fn history_groups_sessions_by_the_local_day_they_started() {
+        use focus_model::{Change, Library, Page, Snapshot, UiState};
+        let mut library: Library<Vec<Vec<Change>>> = Library::open(
+            Snapshot {
+                ui: UiState::new(Page::Focus, None),
+                ..Snapshot::default()
+            },
+            vec![],
+            Timestamp::from_millis(0),
+        );
+        let day = 86_400_000;
+        let at = |ms: i64| Timestamp::from_millis(ms);
+        for start in [day - 120_000, day + 3_600_000, day + 7_200_000] {
+            let _ = library.start_timer(at(start));
+            let _ = library.stop_timer(at(start + 60_000));
+        }
+        let utc = |at: Timestamp| LocalTime {
+            day: Day::from_days(at.as_millis().div_euclid(day) as i32),
+            hour: (at.as_millis().rem_euclid(day) / 3_600_000) as u16,
+            minute: (at.as_millis().rem_euclid(3_600_000) / 60_000) as u16,
+        };
+        type Started = (u16, u16, i64);
+        let days: Vec<(i32, Vec<Started>)> = by_day(library.history(), utc)
+            .into_iter()
+            .map(|(day, sessions)| {
+                (
+                    day.days(),
+                    sessions
+                        .into_iter()
+                        .map(|(at, s)| (at.hour, at.minute, s.worked_ms()))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            days,
+            vec![
+                (1, vec![(2, 0, 60_000), (1, 0, 60_000)]),
+                (0, vec![(23, 58, 60_000)]),
+            ]
+        );
+    }
+}

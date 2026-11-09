@@ -1,10 +1,10 @@
-//! Numbers `--report-latency`, `--report-pages`, `--report-ink`, and
-//! `--report-canvas` print when the app quits.
+//! Numbers `--report-latency`, `--report-pages`, `--report-ink`,
+//! `--report-canvas`, and `--report-focus` print when the app quits.
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use focus_model::{BlockId, BlockKind, BoxId, HeadingLevel};
+use focus_model::{BlockId, BlockKind, BoxId, Day, HeadingLevel, TasksView};
 use gpui::{App, Global};
 
 /// Present only under `--report-latency`.
@@ -675,6 +675,390 @@ fn kind_name(kind: BlockKind) -> &'static str {
     }
 }
 
+/// Present only under `--report-focus`. Like `CanvasReport`, it keeps each
+/// settled state of the Tasks page that differs from the one before, in
+/// memory until quit, with the wall clock in ms when it was first drawn, so
+/// a check can time a linger against the replay's steps.
+#[derive(Default)]
+pub struct FocusReport {
+    pub tasks: Vec<(u128, TasksSnapshot)>,
+    pub lines: Vec<(u128, LinesSnapshot)>,
+    pub linked: Vec<(u128, LinkedSnapshot)>,
+    pub timer: Vec<(u128, TimerSnapshot)>,
+    pub faces: Vec<(u128, FaceSnapshot)>,
+    pub history: Vec<(u128, HistorySnapshot)>,
+    /// The verb that found an interval ended, each time the chime would
+    /// play.
+    pub sounds: Vec<(u128, &'static str)>,
+    /// The verb, the title, and the line of each toast the app would show.
+    pub toasts: Vec<(u128, &'static str, &'static str, &'static str)>,
+}
+
+/// The timer as the ticker last showed it, on the Focus page and in the
+/// window title.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TimerSnapshot {
+    pub state: &'static str,
+    pub mode: &'static str,
+    /// The running or paused phase, or the one `Waiting` waits for.
+    pub phase: Option<&'static str>,
+    pub shown: String,
+    pub title: String,
+    pub task: Option<String>,
+    pub spaces: Vec<String>,
+    /// Pomodoro focus intervals finished since the last long break.
+    pub cycle: u8,
+}
+
+/// The time as the Focus page last drew it, which only a redraw of the
+/// page changes, unlike the ticker's `TimerSnapshot`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FaceSnapshot {
+    pub state: &'static str,
+    pub shown: String,
+}
+
+/// The Focus page's history, newest day first.
+#[derive(Clone, PartialEq, Debug)]
+pub struct HistorySnapshot {
+    pub days: Vec<HistoryDayLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct HistoryDayLine {
+    pub heading: String,
+    pub total: String,
+    pub total_ms: i64,
+    pub rows: Vec<HistoryRowLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct HistoryRowLine {
+    /// The time of day it started.
+    pub time: String,
+    pub focused: String,
+    pub worked_ms: i64,
+    pub mode: &'static str,
+    pub ending: &'static str,
+    pub task: Option<String>,
+    /// Each Space chip's title and whether that Space is in the Trash.
+    pub spaces: Vec<(String, bool)>,
+}
+
+/// The open editor's checklist lines in view, as one frame drew them.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LinesSnapshot {
+    pub space: String,
+    /// The caret's block index and byte offset.
+    pub caret: Option<(usize, u32)>,
+    /// The lines showing the task button, by block index.
+    pub buttons: Vec<usize>,
+    /// The tracked lines showing the task mark.
+    pub marks: Vec<MarkLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct MarkLine {
+    pub block: usize,
+    pub task: String,
+    pub done: bool,
+}
+
+/// The open Space's Linked button and panel.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LinkedSnapshot {
+    pub space: String,
+    /// What the header button counts, 0 while it is hidden.
+    pub count: usize,
+    pub open: bool,
+    /// The panel's tasks with their done state, while it is open.
+    pub tasks: Vec<(String, bool)>,
+    /// The panel's ended sessions, newest first, while it is open.
+    pub sessions: Vec<LinkedSessionLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct LinkedSessionLine {
+    /// The day and the time of day it started, such as `Today 14:05`.
+    pub when: String,
+    pub focused: String,
+    pub mode: &'static str,
+    pub task: Option<String>,
+}
+
+/// The Tasks page as one frame drew it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TasksSnapshot {
+    pub view: TasksView,
+    /// All's Done group: whether it is open, and how many tasks it holds.
+    pub done_group: Option<(bool, usize)>,
+    /// The title the status line offers to bring back.
+    pub undo: Option<String>,
+    /// The row shown from elsewhere, while it is highlighted.
+    pub highlight: Option<usize>,
+    /// The visible rows, in order, the Done group's last.
+    pub rows: Vec<TaskLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct TaskLine {
+    /// Upcoming's day heading over the row, or "Done".
+    pub heading: Option<String>,
+    pub title: String,
+    pub done: bool,
+    pub due: Option<Day>,
+    pub overdue: bool,
+    /// Joined to a checklist line.
+    pub line: bool,
+    /// Joined to a line in a trashed Space, so it can't change.
+    pub read_only: bool,
+    /// Each chip's Space title and whether that Space is in the Trash.
+    pub links: Vec<(String, bool)>,
+}
+
+impl Global for FocusReport {}
+
+/// The wall clock, which the replay's step lines print too.
+pub fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+impl FocusReport {
+    pub fn observe_tasks(cx: &mut App, snapshot: TasksSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().tasks, snapshot);
+        }
+    }
+
+    pub fn observe_lines(cx: &mut App, snapshot: LinesSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().lines, snapshot);
+        }
+    }
+
+    pub fn observe_linked(cx: &mut App, snapshot: LinkedSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().linked, snapshot);
+        }
+    }
+
+    pub fn observe_timer(cx: &mut App, snapshot: TimerSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().timer, snapshot);
+        }
+    }
+
+    pub fn observe_face(cx: &mut App, snapshot: FaceSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().faces, snapshot);
+        }
+    }
+
+    pub fn observe_history(cx: &mut App, snapshot: HistorySnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().history, snapshot);
+        }
+    }
+
+    pub fn sound(cx: &mut App, verb: &'static str) {
+        if cx.has_global::<FocusReport>() {
+            cx.global_mut::<FocusReport>()
+                .sounds
+                .push((unix_ms(), verb));
+        }
+    }
+
+    pub fn toast(cx: &mut App, verb: &'static str, title: &'static str, body: &'static str) {
+        if cx.has_global::<FocusReport>() {
+            cx.global_mut::<FocusReport>()
+                .toasts
+                .push((unix_ms(), verb, title, body));
+        }
+    }
+
+    /// A header line per snapshot, counted from 1, then a line per row and
+    /// a line per chip under it. Titles are quoted as Rust quotes them, and
+    /// a day prints as `YYYY-MM-DD`. `-` is none.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![];
+        for (n, (at, s)) in self.tasks.iter().enumerate() {
+            let group = match s.done_group {
+                None => "-".to_owned(),
+                Some((open, count)) => {
+                    format!("{}:{count}", if open { "open" } else { "closed" })
+                }
+            };
+            let undo = s.undo.as_ref().map_or("-".to_owned(), |t| format!("{t:?}"));
+            let highlight = s.highlight.map_or("-".to_owned(), |ix| ix.to_string());
+            lines.push(format!(
+                "tasks snapshot={} view={} rows={} done-group={group} undo={undo} \
+                 highlight={highlight} unix-ms={at}",
+                n + 1,
+                s.view.key(),
+                s.rows.len(),
+            ));
+            for (ix, row) in s.rows.iter().enumerate() {
+                let heading = row
+                    .heading
+                    .as_ref()
+                    .map_or("-".to_owned(), |h| format!("{h:?}"));
+                let due = row.due.map_or("-".to_owned(), |due| {
+                    let (y, m, d) = due.civil();
+                    format!("{y:04}-{m:02}-{d:02}")
+                });
+                lines.push(format!(
+                    "task-row ix={ix} heading={heading} title={:?} done={} due={due} overdue={} \
+                     line={} read-only={} links={}",
+                    row.title,
+                    row.done,
+                    row.overdue,
+                    row.line,
+                    row.read_only,
+                    row.links.len()
+                ));
+                for (space, trashed) in &row.links {
+                    lines.push(format!(
+                        "task-link row={ix} space={space:?} trashed={trashed}"
+                    ));
+                }
+            }
+        }
+        for (n, (at, s)) in self.lines.iter().enumerate() {
+            let caret = s.caret.map_or("-".to_owned(), |(block, offset)| {
+                format!("{block}:{offset}")
+            });
+            let buttons = match &s.buttons[..] {
+                [] => "-".to_owned(),
+                blocks => blocks
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            };
+            lines.push(format!(
+                "space-lines snapshot={} space={:?} caret={caret} buttons={buttons} marks={} \
+                 unix-ms={at}",
+                n + 1,
+                s.space,
+                s.marks.len()
+            ));
+            for mark in &s.marks {
+                lines.push(format!(
+                    "line-mark block={} task={:?} done={}",
+                    mark.block, mark.task, mark.done
+                ));
+            }
+        }
+        for (n, (at, s)) in self.linked.iter().enumerate() {
+            lines.push(format!(
+                "linked snapshot={} space={:?} count={} open={} unix-ms={at}",
+                n + 1,
+                s.space,
+                s.count,
+                s.open
+            ));
+            for (ix, (title, done)) in s.tasks.iter().enumerate() {
+                lines.push(format!("linked-task ix={ix} title={title:?} done={done}"));
+            }
+            for (ix, session) in s.sessions.iter().enumerate() {
+                lines.push(format!(
+                    "linked-session ix={ix} when={:?} focused={:?} mode={} task={}",
+                    session.when,
+                    session.focused,
+                    session.mode,
+                    session
+                        .task
+                        .as_ref()
+                        .map_or("-".to_owned(), |t| format!("{t:?}"))
+                ));
+            }
+        }
+        let quoted =
+            |text: &Option<String>| text.as_ref().map_or("-".to_owned(), |t| format!("{t:?}"));
+        for (n, (at, s)) in self.timer.iter().enumerate() {
+            lines.push(format!(
+                "timer snapshot={} state={} mode={} phase={} shown={} title={:?} task={} \
+                 spaces={} cycle={} unix-ms={at}",
+                n + 1,
+                s.state,
+                s.mode,
+                s.phase.unwrap_or("-"),
+                s.shown,
+                s.title,
+                quoted(&s.task),
+                s.spaces.len(),
+                s.cycle,
+            ));
+            for space in &s.spaces {
+                lines.push(format!("timer-pick space={space:?}"));
+            }
+        }
+        for (n, (at, s)) in self.faces.iter().enumerate() {
+            lines.push(format!(
+                "focus-face snapshot={} state={} shown={} unix-ms={at}",
+                n + 1,
+                s.state,
+                s.shown
+            ));
+        }
+        for (n, (at, s)) in self.history.iter().enumerate() {
+            let rows: usize = s.days.iter().map(|day| day.rows.len()).sum();
+            lines.push(format!(
+                "history snapshot={} days={} rows={rows} unix-ms={at}",
+                n + 1,
+                s.days.len()
+            ));
+            let mut row_ix = 0;
+            for (ix, day) in s.days.iter().enumerate() {
+                lines.push(format!(
+                    "history-day ix={ix} heading={:?} total={:?} total-ms={} rows={}",
+                    day.heading,
+                    day.total,
+                    day.total_ms,
+                    day.rows.len()
+                ));
+                for row in &day.rows {
+                    lines.push(format!(
+                        "history-row ix={row_ix} day={ix} time={} focused={:?} worked-ms={} \
+                         mode={} ending={} task={} links={}",
+                        row.time,
+                        row.focused,
+                        row.worked_ms,
+                        row.mode,
+                        row.ending,
+                        quoted(&row.task),
+                        row.spaces.len()
+                    ));
+                    for (space, trashed) in &row.spaces {
+                        lines.push(format!(
+                            "history-link row={row_ix} space={space:?} trashed={trashed}"
+                        ));
+                    }
+                    row_ix += 1;
+                }
+            }
+        }
+        for (at, verb) in &self.sounds {
+            lines.push(format!("sound verb={verb} unix-ms={at}"));
+        }
+        for (at, verb, title, body) in &self.toasts {
+            lines.push(format!(
+                "toast verb={verb} title={title:?} body={body:?} unix-ms={at}"
+            ));
+        }
+        lines
+    }
+}
+
+/// Keeps `snapshot` with the time when it differs from the last one kept.
+fn keep_changed<T: PartialEq>(kept: &mut Vec<(u128, T)>, snapshot: T) {
+    if kept.last().map(|(_, last)| last) != Some(&snapshot) {
+        kept.push((unix_ms(), snapshot));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,6 +1336,249 @@ mod tests {
                 "zoom-gap-ms n=1 p50=8.33 p95=8.33 max=8.33",
             ],
             "the wheel's lines follow the frame lines, a zoom's after a pan's"
+        );
+    }
+
+    #[test]
+    fn tasks_lines_print_each_snapshot_with_its_rows_and_chips() {
+        let row = |title: &str, done, due: Option<Day>, links: Vec<(String, bool)>| TaskLine {
+            heading: None,
+            title: title.into(),
+            done,
+            due,
+            overdue: false,
+            line: false,
+            read_only: false,
+            links,
+        };
+        let mut report = FocusReport::default();
+        report.tasks.push((
+            1_000,
+            TasksSnapshot {
+                view: TasksView::All,
+                done_group: Some((false, 1)),
+                undo: None,
+                highlight: None,
+                rows: vec![row(
+                    "Buy \"milk\"",
+                    false,
+                    Day::from_civil(2026, 11, 9),
+                    vec![("Notes".into(), false), ("Old".into(), true)],
+                )],
+            },
+        ));
+        report.tasks.push((
+            4_250,
+            TasksSnapshot {
+                view: TasksView::Upcoming,
+                done_group: None,
+                undo: Some("Gone".into()),
+                highlight: Some(0),
+                rows: vec![TaskLine {
+                    heading: Some("Tomorrow".into()),
+                    overdue: true,
+                    line: true,
+                    read_only: true,
+                    ..row("", true, None, vec![])
+                }],
+            },
+        ));
+        assert_eq!(
+            report.lines(),
+            vec![
+                "tasks snapshot=1 view=all rows=1 done-group=closed:1 undo=- highlight=- unix-ms=1000",
+                "task-row ix=0 heading=- title=\"Buy \\\"milk\\\"\" done=false due=2026-11-09 \
+                 overdue=false line=false read-only=false links=2",
+                "task-link row=0 space=\"Notes\" trashed=false",
+                "task-link row=0 space=\"Old\" trashed=true",
+                "tasks snapshot=2 view=upcoming rows=1 done-group=- undo=\"Gone\" highlight=0 \
+                 unix-ms=4250",
+                "task-row ix=0 heading=\"Tomorrow\" title=\"\" done=true due=- overdue=true \
+                 line=true read-only=true links=0",
+            ]
+        );
+    }
+    #[test]
+    fn space_lines_and_the_linked_panel_print_each_change() {
+        let mut report = FocusReport::default();
+        report.lines.push((
+            2_000,
+            LinesSnapshot {
+                space: "Plan".into(),
+                caret: Some((2, 14)),
+                buttons: vec![2, 5],
+                marks: vec![MarkLine {
+                    block: 0,
+                    task: "Buy \"bread\"".into(),
+                    done: true,
+                }],
+            },
+        ));
+        report.lines.push((
+            2_500,
+            LinesSnapshot {
+                space: "Board".into(),
+                caret: None,
+                buttons: vec![],
+                marks: vec![],
+            },
+        ));
+        report.linked.push((
+            3_000,
+            LinkedSnapshot {
+                space: "Plan".into(),
+                count: 2,
+                open: true,
+                tasks: vec![("Buy \"bread\"".into(), true), ("Call".into(), false)],
+                sessions: vec![
+                    LinkedSessionLine {
+                        when: "Today 14:05".into(),
+                        focused: "25 min".into(),
+                        mode: "pomodoro",
+                        task: Some("Buy \"bread\"".into()),
+                    },
+                    LinkedSessionLine {
+                        when: "Wednesday 4 November 09:30".into(),
+                        focused: "<1 min".into(),
+                        mode: "stopwatch",
+                        task: None,
+                    },
+                ],
+            },
+        ));
+        report.linked.push((
+            3_100,
+            LinkedSnapshot {
+                space: "Board".into(),
+                count: 0,
+                open: false,
+                tasks: vec![],
+                sessions: vec![],
+            },
+        ));
+        assert_eq!(
+            report.lines(),
+            vec![
+                "space-lines snapshot=1 space=\"Plan\" caret=2:14 buttons=2,5 marks=1 unix-ms=2000",
+                "line-mark block=0 task=\"Buy \\\"bread\\\"\" done=true",
+                "space-lines snapshot=2 space=\"Board\" caret=- buttons=- marks=0 unix-ms=2500",
+                "linked snapshot=1 space=\"Plan\" count=2 open=true unix-ms=3000",
+                "linked-task ix=0 title=\"Buy \\\"bread\\\"\" done=true",
+                "linked-task ix=1 title=\"Call\" done=false",
+                "linked-session ix=0 when=\"Today 14:05\" focused=\"25 min\" mode=pomodoro task=\"Buy \\\"bread\\\"\"",
+                "linked-session ix=1 when=\"Wednesday 4 November 09:30\" focused=\"<1 min\" mode=stopwatch task=-",
+                "linked snapshot=2 space=\"Board\" count=0 open=false unix-ms=3100",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_timer_history_and_sounds_print_each_change() {
+        let mut report = FocusReport::default();
+        report.timer.push((
+            5_000,
+            TimerSnapshot {
+                state: "running",
+                mode: "pomodoro",
+                phase: Some("focus"),
+                shown: "24:13".into(),
+                title: "24:13 \u{b7} Focus".into(),
+                task: Some("Write \"it\"".into()),
+                spaces: vec!["Plan".into(), "Board".into()],
+                cycle: 1,
+            },
+        ));
+        report.timer.push((
+            6_000,
+            TimerSnapshot {
+                state: "idle",
+                mode: "stopwatch",
+                phase: None,
+                shown: "00:00".into(),
+                title: "Focus".into(),
+                task: None,
+                spaces: vec![],
+                cycle: 0,
+            },
+        ));
+        let row = |time: &str, task: Option<&str>, spaces: Vec<(String, bool)>| HistoryRowLine {
+            time: time.into(),
+            focused: "25 min".into(),
+            worked_ms: 1_500_000,
+            mode: "pomodoro",
+            ending: "completed",
+            task: task.map(Into::into),
+            spaces,
+        };
+        report.history.push((
+            7_000,
+            HistorySnapshot {
+                days: vec![
+                    HistoryDayLine {
+                        heading: "Today".into(),
+                        total: "50 min".into(),
+                        total_ms: 3_000_000,
+                        rows: vec![
+                            row("14:05", Some("Write"), vec![("Old".into(), true)]),
+                            row("09:30", None, vec![]),
+                        ],
+                    },
+                    HistoryDayLine {
+                        heading: "Yesterday".into(),
+                        total: "25 min".into(),
+                        total_ms: 1_500_000,
+                        rows: vec![row("23:59", None, vec![])],
+                    },
+                ],
+            },
+        ));
+        report.faces.push((
+            5_010,
+            FaceSnapshot {
+                state: "running",
+                shown: "24:13".into(),
+            },
+        ));
+        report.faces.push((
+            6_010,
+            FaceSnapshot {
+                state: "idle",
+                shown: "00:00".into(),
+            },
+        ));
+        report.sounds.push((8_000, "tick"));
+        report.sounds.push((9_000, "pause"));
+        report.toasts.push((
+            9_000,
+            "pause",
+            "Focus interval done",
+            "Time for a short break.",
+        ));
+        assert_eq!(
+            report.lines(),
+            vec![
+                "timer snapshot=1 state=running mode=pomodoro phase=focus shown=24:13 \
+                 title=\"24:13 \u{b7} Focus\" task=\"Write \\\"it\\\"\" spaces=2 cycle=1 unix-ms=5000",
+                "timer-pick space=\"Plan\"",
+                "timer-pick space=\"Board\"",
+                "timer snapshot=2 state=idle mode=stopwatch phase=- shown=00:00 title=\"Focus\" \
+                 task=- spaces=0 cycle=0 unix-ms=6000",
+                "focus-face snapshot=1 state=running shown=24:13 unix-ms=5010",
+                "focus-face snapshot=2 state=idle shown=00:00 unix-ms=6010",
+                "history snapshot=1 days=2 rows=3 unix-ms=7000",
+                "history-day ix=0 heading=\"Today\" total=\"50 min\" total-ms=3000000 rows=2",
+                "history-row ix=0 day=0 time=14:05 focused=\"25 min\" worked-ms=1500000 \
+                 mode=pomodoro ending=completed task=\"Write\" links=1",
+                "history-link row=0 space=\"Old\" trashed=true",
+                "history-row ix=1 day=0 time=09:30 focused=\"25 min\" worked-ms=1500000 \
+                 mode=pomodoro ending=completed task=- links=0",
+                "history-day ix=1 heading=\"Yesterday\" total=\"25 min\" total-ms=1500000 rows=1",
+                "history-row ix=2 day=1 time=23:59 focused=\"25 min\" worked-ms=1500000 \
+                 mode=pomodoro ending=completed task=- links=0",
+                "sound verb=tick unix-ms=8000",
+                "sound verb=pause unix-ms=9000",
+                "toast verb=pause title=\"Focus interval done\" body=\"Time for a short break.\" unix-ms=9000",
+            ]
         );
     }
 }

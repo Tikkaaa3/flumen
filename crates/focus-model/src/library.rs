@@ -4,11 +4,16 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
-use crate::id::{BlockId, BoxId, SpaceId, StrokeId};
+use crate::id::{BlockId, BoxId, LinkId, SessionId, SpaceId, StrokeId};
 use crate::ink::Stroke;
+use crate::link::Link;
+use crate::prefs::Prefs;
+use crate::session::FocusSession;
 use crate::space::{Layout, Lifecycle, Space, Title};
+use crate::task::Task;
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
+use crate::timer::Timer;
 use crate::ui::{Page, UiState};
 use crate::viewport::Viewport;
 
@@ -43,6 +48,21 @@ pub enum Change {
         space: SpaceId,
         view: Viewport,
     },
+    Task(Task),
+    Session(FocusSession),
+    /// Keyed like `Session`. A removed session's links are removed in the
+    /// same batch.
+    SessionRemoved {
+        id: SessionId,
+    },
+    Link(Link),
+    /// Keyed like `Link`.
+    LinkRemoved {
+        id: LinkId,
+    },
+    /// The whole timer, picks included. One per database.
+    Timer(Timer),
+    Prefs(Prefs),
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -58,14 +78,21 @@ impl Persist for Vec<Vec<Change>> {
     }
 }
 
-/// What the store loads at startup.
-#[derive(Clone, PartialEq, Debug)]
+/// What the store loads at startup. Tasks, sessions, links, the timer, and
+/// the prefs are small, so all of them load.
+#[derive(Clone, PartialEq, Default, Debug)]
 pub struct Snapshot {
     pub spaces: Vec<Space>,
     pub ui: UiState,
     /// The open Space's document when it is active, loaded while GPUI
     /// starts so the first frame shows the text.
     pub open_document: Option<Document>,
+    pub tasks: Vec<Task>,
+    pub sessions: Vec<FocusSession>,
+    pub links: Vec<Link>,
+    /// As stored. `Library::open` repairs it and catches it up.
+    pub timer: Timer,
+    pub prefs: Prefs,
 }
 
 /// The single owner of the state the UI renders.
@@ -81,8 +108,19 @@ pub struct Library<P: Persist> {
     /// Loaded at most once per session and never evicted, so a document's
     /// rows are never pending in the store while it loads.
     documents: HashMap<SpaceId, Loaded>,
+    tasks: Tasks,
+    links: Links,
+    sessions: BTreeMap<SessionId, FocusSession>,
+    timer: Timer,
+    prefs: Prefs,
     sink: P,
 }
+
+/// What a verb that changes a tracked line returns when the line's
+/// document isn't in memory. The caller loads the document, attaches it,
+/// and calls the verb again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NeedsDocument(pub SpaceId);
 
 /// A document with its undo history, which is shared by every view of it.
 struct Loaded {
@@ -100,9 +138,10 @@ impl Loaded {
 }
 
 impl<P: Persist> Library<P> {
-    /// Clears an `open_space` that names a missing or trashed Space, and
-    /// persists the repair.
-    pub fn open(snapshot: Snapshot, sink: P) -> Self {
+    /// Clears an `open_space` that names a missing or trashed Space, checks
+    /// the tracked lines of the open document, repairs the timer and its
+    /// sessions, and catches the timer up to `now`, persisting each repair.
+    pub fn open(snapshot: Snapshot, sink: P, now: Timestamp) -> Self {
         let mut library = Library {
             spaces: snapshot
                 .spaces
@@ -111,18 +150,28 @@ impl<P: Persist> Library<P> {
                 .collect(),
             ui: snapshot.ui,
             documents: HashMap::new(),
+            tasks: Tasks::new(snapshot.tasks),
+            links: Links::new(snapshot.links),
+            sessions: snapshot
+                .sessions
+                .into_iter()
+                .map(|session| (session.id(), session))
+                .collect(),
+            timer: snapshot.timer,
+            prefs: snapshot.prefs,
             sink,
         };
         if let Some(document) = snapshot.open_document {
-            library.attach_document(document);
+            library.attach_document(document, now);
         }
         if let Some(id) = library.ui.open_space()
             && !library.is_active(id)
         {
             let mut batch = vec![];
-            library.set_ui(UiState::new(library.ui.page(), None), &mut batch);
+            library.set_ui(library.ui.showing(library.ui.page(), None), &mut batch);
             library.commit(batch);
         }
+        library.resume_timer_at_load(now);
         library
     }
 
@@ -134,7 +183,7 @@ impl<P: Persist> Library<P> {
         self.documents
             .insert(id, Loaded::new(Document::new(id, layout)));
         let mut batch = vec![Change::Space(space)];
-        self.set_ui(UiState::new(Page::Spaces, Some(id)), &mut batch);
+        self.set_ui(self.ui.showing(Page::Spaces, Some(id)), &mut batch);
         self.commit(batch);
         id
     }
@@ -164,7 +213,7 @@ impl<P: Persist> Library<P> {
             true
         });
         if self.ui.open_space() == Some(id) {
-            self.set_ui(UiState::new(self.ui.page(), None), &mut batch);
+            self.set_ui(self.ui.showing(self.ui.page(), None), &mut batch);
         }
         self.commit(batch);
     }
@@ -186,7 +235,7 @@ impl<P: Persist> Library<P> {
     pub fn open_space(&mut self, id: SpaceId) {
         if self.is_active(id) {
             let mut batch = vec![];
-            self.set_ui(UiState::new(Page::Spaces, Some(id)), &mut batch);
+            self.set_ui(self.ui.showing(Page::Spaces, Some(id)), &mut batch);
             self.commit(batch);
         }
     }
@@ -200,7 +249,7 @@ impl<P: Persist> Library<P> {
             self.ui.open_space()
         };
         let mut batch = vec![];
-        self.set_ui(UiState::new(page, open), &mut batch);
+        self.set_ui(self.ui.showing(page, open), &mut batch);
         self.commit(batch);
     }
 
@@ -242,20 +291,25 @@ impl<P: Persist> Library<P> {
         self.is_active(space) && !self.documents.contains_key(&space)
     }
 
-    /// Adds a document the store loaded. Persists nothing. Ignored when the
-    /// document is already in memory, because memory is newer, or when it
-    /// was built for another layout than its Space's.
-    pub fn attach_document(&mut self, document: Document) {
+    /// Adds a document the store loaded. Ignored when the document is
+    /// already in memory, because memory is newer, or when it was built for
+    /// another layout than its Space's. Batches commit whole, so the
+    /// document's tracked lines already agree with their tasks unless the
+    /// file was edited by hand, and any difference is repaired in one batch.
+    pub fn attach_document(&mut self, document: Document, now: Timestamp) {
         let space = document.space();
-        if self
-            .spaces
-            .get(&space)
-            .is_some_and(|s| s.layout() == document.layout())
+        if self.documents.contains_key(&space)
+            || self
+                .spaces
+                .get(&space)
+                .is_none_or(|s| s.layout() != document.layout())
         {
-            self.documents
-                .entry(space)
-                .or_insert_with(|| Loaded::new(document));
+            return;
         }
+        let mut batch = vec![];
+        self.tasks.check(&document, now, &mut batch);
+        self.documents.insert(space, Loaded::new(document));
+        self.commit(batch);
     }
 
     /// Applies one edit to an active Space's document at what the view has
@@ -281,6 +335,7 @@ impl<P: Persist> Library<P> {
         let Library {
             spaces,
             documents,
+            tasks,
             sink,
             ..
         } = self;
@@ -297,7 +352,7 @@ impl<P: Persist> Library<P> {
         if records.is_empty() {
             return Some(selected);
         }
-        let mut batch = changes(document, &records);
+        let mut batch = changes(document, &records, tasks, now);
         touch(spaces, space, now, &mut batch);
         sink.persist(batch);
         history.record(document, records, at, selected.clone(), applied.class, now);
@@ -308,7 +363,7 @@ impl<P: Persist> Library<P> {
             let mut tx = Tx::new(document);
             let shortcut = apply_shortcut(&mut tx, head, kind);
             let records = tx.finish();
-            let mut batch = changes(document, &records);
+            let mut batch = changes(document, &records, tasks, now);
             touch(spaces, space, now, &mut batch);
             sink.persist(batch);
             history.record(
@@ -363,6 +418,7 @@ impl<P: Persist> Library<P> {
         let Library {
             spaces,
             documents,
+            tasks,
             sink,
             ..
         } = self;
@@ -374,7 +430,7 @@ impl<P: Persist> Library<P> {
         }
         let records = tx.finish();
         if !records.is_empty() {
-            let mut batch = changes(document, &records);
+            let mut batch = changes(document, &records, tasks, now);
             touch(spaces, space, now, &mut batch);
             sink.persist(batch);
         }
@@ -422,26 +478,37 @@ impl<P: Persist> Library<P> {
     }
 }
 
-/// The current state of every block and stroke in `records`, as changes.
-fn changes(document: &Document, records: &Records) -> Vec<Change> {
+/// The current state of every block, stroke, and box in `records`, as
+/// changes. The one place document records become a batch, so it also
+/// keeps each tracked line's task mirroring its block, in the same batch.
+fn changes(
+    document: &Document,
+    records: &Records,
+    tasks: &mut Tasks,
+    now: Timestamp,
+) -> Vec<Change> {
     let space = document.space();
-    records
-        .iter()
-        .map(|record| match record.id() {
-            RecordId::Block(id) => match document.block(id) {
-                Some(block) => Change::Block(block.clone()),
-                None => Change::BlockRemoved { space, id },
-            },
-            RecordId::Stroke(id) => match document.stroke(id) {
+    let mut batch = Vec::with_capacity(records.len());
+    for record in records {
+        match record.id() {
+            RecordId::Block(id) => {
+                batch.push(match document.block(id) {
+                    Some(block) => Change::Block(block.clone()),
+                    None => Change::BlockRemoved { space, id },
+                });
+                tasks.mirror(document, id, now, &mut batch);
+            }
+            RecordId::Stroke(id) => batch.push(match document.stroke(id) {
                 Some(stroke) => Change::Stroke(stroke.clone()),
                 None => Change::StrokeRemoved { space, id },
-            },
-            RecordId::TextBox(id) => match document.textbox(id) {
+            }),
+            RecordId::TextBox(id) => batch.push(match document.textbox(id) {
                 Some(textbox) => Change::TextBox(textbox.clone()),
                 None => Change::TextBoxRemoved { space, id },
-            },
-        })
-        .collect()
+            }),
+        }
+    }
+    batch
 }
 
 /// Moves the Space's `updated_at` to `now` and adds it to the batch when
@@ -461,6 +528,14 @@ fn touch(
     }
 }
 
+mod focus;
+mod links;
+mod tasks;
+
+pub use focus::Chime;
+use links::Links;
+use tasks::Tasks;
+
 #[cfg(test)]
 mod canvas_tests;
 #[cfg(test)]
@@ -468,9 +543,13 @@ mod edit_tests;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod focus_tests;
+#[cfg(test)]
 mod history_tests;
 #[cfg(test)]
 mod ink_tests;
+#[cfg(test)]
+mod tasks_tests;
 
 #[cfg(test)]
 mod tests {
@@ -498,8 +577,10 @@ mod tests {
                 spaces: vec![],
                 ui: UiState::new(Page::Spaces, None),
                 open_document: None,
+                ..Snapshot::default()
             },
             vec![],
+            Timestamp::from_millis(0),
         )
     }
 
@@ -767,8 +848,10 @@ mod tests {
                     spaces: vec![trashed.clone()],
                     ui: UiState::new(Page::Tasks, Some(open_space)),
                     open_document: None,
+                    ..Snapshot::default()
                 },
                 vec![],
+                Timestamp::from_millis(0),
             );
 
             assert_eq!(
@@ -799,8 +882,10 @@ mod tests {
                 )],
                 ui: UiState::new(Page::Focus, Some(id)),
                 open_document: None,
+                ..Snapshot::default()
             },
             vec![],
+            Timestamp::from_millis(0),
         );
 
         assert_eq!(

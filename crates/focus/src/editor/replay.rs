@@ -1,31 +1,21 @@
-//! `--replay <file>`: timed pointer, key, and text events fed to the
-//! editor's own handlers once the first measuring pass settles. Nothing
-//! goes through Windows, so a replay moves no real cursor and needs no
-//! foreground. The real mouse reaches no handler while a replay runs.
-//!
-//! The file is a JSON list. `at` is milliseconds after the replay starts:
+//! The replay steps the open editor runs (see `crate::replay` for the
+//! file and the steps the window runs). Each goes to the editor's own
+//! handlers, through the editor that is open when the step runs:
 //!
 //! ```json
 //! [
-//!   {"at": 0, "key": "ctrl-d"},
 //!   {"at": 50, "down": {"page": 1, "x": 120, "y": 300}},
 //!   {"at": 60, "move": {"block": 3, "offset": 10, "dx": -4, "dy": 30}},
 //!   {"at": 70, "up": {"block": 3, "offset": 10, "dx": -4, "dy": 30}},
 //!   {"at": 90, "down": {"page": 1, "x": 120, "y": 300}, "clicks": 2},
-//!   {"at": 200, "text": "Hello"},
-//!   {"at": 250, "action": "editor::SelectEraser"},
 //!   {"at": 300, "wheel": 3},
 //!   {"at": 310, "wheel": -1, "ctrl": true, "over": {"x": 200, "y": 150}},
 //!   {"at": 320, "touchpad": {"dx": -40, "dy": 12.5}},
 //!   {"at": 330, "pinch": 0.1, "over": {"x": 200, "y": 150}},
 //!   {"at": 340, "pinch": "end", "over": {"x": 200, "y": 150}},
-//!   {"at": 350, "hold": "space"},
 //!   {"at": 360, "down": {"x": 400, "y": 300}, "button": "middle"},
-//!   {"at": 370, "release": "space"},
-//!   {"at": 380, "blur": true},
 //!   {"at": 385, "compose": "かな", "range": [0, 3], "selected": [2, 2]},
-//!   {"at": 390, "commit": "仮名"},
-//!   {"at": 400, "quit": true}
+//!   {"at": 390, "commit": "仮名"}
 //! ]
 //! ```
 //!
@@ -36,12 +26,7 @@
 //! pans to show a character point. A view point is in
 //! window pixels from the editor view's top-left corner, wherever the view
 //! is. An `up` moves the pointer there before it releases. A `button` is
-//! `left`, the default, or `middle`. Keys go through GPUI's keystroke
-//! dispatch, so bindings fire, and text goes through the input handler one
-//! character at a time, like typing. `hold` presses a key without releasing
-//! it, and `release` lets it go. An action is dispatched by its name to the
-//! focused editor, as a toolbar button does. `blur` takes focus from the
-//! editor, as clicking elsewhere does. `compose` and `commit` call the
+//! `left`, the default, or `middle`. `compose` and `commit` call the
 //! text input handler as an IME does: `compose` marks text, replacing
 //! `range` if given, else the composition or the selection, and selects
 //! `selected` within it; `commit` replaces the same way and ends the
@@ -52,18 +37,13 @@
 //! it sideways, as the Windows backend reports it. A touchpad step pans by
 //! exact pixels. A pinch step scales by 1 plus its number around `over`,
 //! starting a pinch if none is running, and `"pinch": "end"` ends it.
-//! `over` is a view point and defaults to the view's centre. Each step
-//! prints a line with the wall clock once it has run, so a script can time
-//! a kill.
-
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+//! `over` is a view point and defaults to the view's centre.
 
 use std::ops::Range;
 
 use gpui::{
-    App, Context, EntityInputHandler, Global, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, OperatingSystem, PinchEvent, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
+    Context, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
 };
 use serde_json::Value;
 
@@ -71,36 +51,13 @@ use super::layout::Affinity;
 use super::surface::{PagePoint, PageRect, Spot};
 use super::{DocumentEditor, LINES_PER_NOTCH};
 
-/// The steps waiting for the first settled frame. Only `--replay` sets it.
-pub struct Replay(Option<Vec<Step>>);
-
-impl Global for Replay {}
-
-impl Replay {
-    pub fn new(steps: Vec<Step>) -> Replay {
-        Replay(Some(steps))
-    }
-}
-
 #[derive(Clone, PartialEq, Debug)]
-pub struct Step {
-    at: Duration,
-    event: Event,
-}
-
-#[derive(Clone, PartialEq, Debug)]
-enum Event {
+pub enum EditorStep {
     Down(Target, usize, MouseButton),
     Move(Target),
     Up(Target, MouseButton),
-    Key(Keystroke),
-    Hold(Keystroke),
-    Release(Keystroke),
-    Text(String),
-    Action(String),
     Wheel(Wheel),
     Pinch(Option<f32>, Option<[f32; 2]>),
-    Blur,
     Compose {
         text: String,
         range: Option<Range<usize>>,
@@ -110,12 +67,11 @@ enum Event {
         text: String,
         range: Option<Range<usize>>,
     },
-    Quit,
 }
 
 /// A wheel turn or a touchpad pan, and where the pointer is.
 #[derive(Clone, PartialEq, Debug)]
-struct Wheel {
+pub struct Wheel {
     turn: Turn,
     shift: bool,
     ctrl: bool,
@@ -128,32 +84,8 @@ enum Turn {
     Exact([f32; 2]),
 }
 
-impl Event {
-    fn name(&self) -> &'static str {
-        match self {
-            Event::Down(..) => "down",
-            Event::Move(_) => "move",
-            Event::Up(..) => "up",
-            Event::Key(_) => "key",
-            Event::Hold(_) => "hold",
-            Event::Release(_) => "release",
-            Event::Text(_) => "text",
-            Event::Action(_) => "action",
-            Event::Wheel(wheel) => match wheel.turn {
-                Turn::Notches(_) => "wheel",
-                Turn::Exact(_) => "touchpad",
-            },
-            Event::Pinch(..) => "pinch",
-            Event::Blur => "blur",
-            Event::Compose { .. } => "compose",
-            Event::Commit { .. } => "commit",
-            Event::Quit => "quit",
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Target {
+pub enum Target {
     /// From the top-left corner of a sheet, counted from 0.
     Page {
         page: usize,
@@ -172,56 +104,58 @@ enum Target {
     },
 }
 
-/// Reads a replay file, or says which step is wrong and why.
-pub fn parse(text: &str) -> Result<Vec<Step>, String> {
-    let steps: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let mut parsed = Vec::with_capacity(steps.len());
-    for (ix, step) in steps.iter().enumerate() {
-        let step = parse_step(step).map_err(|why| format!("step {ix}: {why}"))?;
-        if parsed.last().is_some_and(|last: &Step| step.at < last.at) {
-            return Err(format!("step {ix}: at goes back in time"));
-        }
-        parsed.push(step);
-    }
-    if let Some(ix) = parsed.iter().position(|step| step.event == Event::Quit)
-        && ix + 1 != parsed.len()
-    {
-        return Err(format!("step {ix}: quit must be the last step"));
-    }
-    Ok(parsed)
+/// What one replay's editor steps carry from one to the next.
+#[derive(Default)]
+pub struct EditorReplay {
+    /// The button a `down` pressed and no `up` has released yet.
+    pressed: Option<MouseButton>,
+    pinching: bool,
 }
 
-fn parse_step(step: &Value) -> Result<Step, String> {
-    let at = step["at"].as_u64().ok_or("at must be milliseconds")?;
-    let keystroke = |key: &Value| {
-        let key = key.as_str().ok_or("a key must be a string")?;
-        Keystroke::parse_with_os(key, OperatingSystem::Windows)
-            .map_err(|_| format!("{key:?} is not a keystroke"))
-    };
+impl EditorStep {
+    pub fn name(&self) -> &'static str {
+        match self {
+            EditorStep::Down(..) => "down",
+            EditorStep::Move(_) => "move",
+            EditorStep::Up(..) => "up",
+            EditorStep::Wheel(wheel) => match wheel.turn {
+                Turn::Notches(_) => "wheel",
+                Turn::Exact(_) => "touchpad",
+            },
+            EditorStep::Pinch(..) => "pinch",
+            EditorStep::Compose { .. } => "compose",
+            EditorStep::Commit { .. } => "commit",
+        }
+    }
+}
+
+/// Reads a step the editor runs, or `None` when `step` names none of
+/// them.
+pub fn parse_step(step: &Value) -> Option<Result<EditorStep, String>> {
+    let kinds = [
+        "down", "move", "up", "wheel", "touchpad", "pinch", "compose", "commit",
+    ];
+    kinds
+        .iter()
+        .any(|kind| step.get(kind).is_some())
+        .then(|| parse_editor(step))
+}
+
+fn parse_editor(step: &Value) -> Result<EditorStep, String> {
     let flag = |name: &str| step.get(name).is_some_and(|v| v.as_bool() == Some(true));
     let over = step.get("over").map(parse_view_point).transpose()?;
-    let event = if let Some(target) = step.get("down") {
+    Ok(if let Some(target) = step.get("down") {
         let clicks = step.get("clicks").map_or(Some(1), Value::as_u64);
         let clicks = clicks
             .filter(|n| *n >= 1)
             .ok_or("clicks must be 1 or more")?;
-        Event::Down(parse_target(target)?, clicks as usize, parse_button(step)?)
+        EditorStep::Down(parse_target(target)?, clicks as usize, parse_button(step)?)
     } else if let Some(target) = step.get("move") {
-        Event::Move(parse_target(target)?)
+        EditorStep::Move(parse_target(target)?)
     } else if let Some(target) = step.get("up") {
-        Event::Up(parse_target(target)?, parse_button(step)?)
-    } else if let Some(key) = step.get("key") {
-        Event::Key(keystroke(key)?)
-    } else if let Some(key) = step.get("hold") {
-        Event::Hold(keystroke(key)?)
-    } else if let Some(key) = step.get("release") {
-        Event::Release(keystroke(key)?)
-    } else if let Some(text) = step.get("text") {
-        Event::Text(text.as_str().ok_or("text must be a string")?.to_owned())
-    } else if let Some(action) = step.get("action") {
-        Event::Action(action.as_str().ok_or("action must be a name")?.to_owned())
+        EditorStep::Up(parse_target(target)?, parse_button(step)?)
     } else if let Some(notches) = step.get("wheel") {
-        Event::Wheel(Wheel {
+        EditorStep::Wheel(Wheel {
             turn: Turn::Notches(notches.as_f64().ok_or("wheel must be a number")? as f32),
             shift: flag("shift"),
             ctrl: flag("ctrl"),
@@ -234,7 +168,7 @@ fn parse_step(step: &Value) -> Result<Step, String> {
                 .map(|v| v as f32)
                 .ok_or_else(|| format!("touchpad {name} must be a number"))
         };
-        Event::Wheel(Wheel {
+        EditorStep::Wheel(Wheel {
             turn: Turn::Exact([number("dx")?, number("dy")?]),
             shift: false,
             ctrl: flag("ctrl"),
@@ -245,32 +179,19 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             Some("end") => None,
             _ => Some(pinch.as_f64().ok_or("pinch must be a number or \"end\"")? as f32),
         };
-        Event::Pinch(by, over)
-    } else if step.get("blur").is_some() {
-        Event::Blur
+        EditorStep::Pinch(by, over)
     } else if let Some(text) = step.get("compose") {
-        Event::Compose {
+        EditorStep::Compose {
             text: text.as_str().ok_or("compose must be a string")?.to_owned(),
             range: parse_range(step, "range")?,
             selected: parse_range(step, "selected")?,
         }
-    } else if let Some(text) = step.get("commit") {
-        Event::Commit {
+    } else {
+        let text = &step["commit"];
+        EditorStep::Commit {
             text: text.as_str().ok_or("commit must be a string")?.to_owned(),
             range: parse_range(step, "range")?,
         }
-    } else if step.get("quit").is_some() {
-        Event::Quit
-    } else {
-        return Err(
-            "no down, move, up, key, hold, release, text, action, wheel, touchpad, \
-                    pinch, blur, compose, commit, or quit"
-                .into(),
-        );
-    };
-    Ok(Step {
-        at: Duration::from_millis(at),
-        event,
     })
 }
 
@@ -348,106 +269,48 @@ fn parse_target(target: &Value) -> Result<Target, String> {
     })
 }
 
-fn unix_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-}
-
-/// Starts the replay the first time it is called with steps waiting.
-pub fn start(window: &Window, cx: &mut Context<DocumentEditor>) {
-    let Some(steps) = cx
-        .try_global::<Replay>()
-        .is_some()
-        .then(|| cx.global_mut::<Replay>().0.take())
-        .flatten()
-    else {
-        return;
-    };
-    cx.spawn_in(window, async move |editor, cx| {
-        let mut last = Duration::ZERO;
-        let mut pressed = None;
-        let mut pinching = false;
-        for (ix, step) in steps.into_iter().enumerate() {
-            // Each step waits its gap after the previous one ran, so a stall
-            // never bunches later steps together.
-            cx.background_executor()
-                .timer(step.at.saturating_sub(last))
-                .await;
-            last = step.at;
-            let name = step.event.name();
-            let ran = match step.event {
-                Event::Key(keystroke) | Event::Hold(keystroke) => cx.update(|window, cx| {
-                    window.dispatch_keystroke(keystroke, cx);
-                }),
-                Event::Release(keystroke) => cx.update(|window, cx| {
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-                }),
-                Event::Text(text) => cx.update(|window, cx| type_text(&text, window, cx)),
-                Event::Action(name) => cx.update(|window, cx| match cx.build_action(&name, None) {
-                    Ok(action) => window.dispatch_action(action, cx),
-                    Err(_) => eprintln!("replay: no action named {name}"),
-                }),
-                Event::Wheel(wheel) => editor.update_in(cx, |editor, window, cx| {
-                    editor.replay_wheel(&wheel, window, cx)
-                }),
-                Event::Blur => cx.update(|window, cx| window.blur(cx)),
-                Event::Compose {
-                    text,
-                    range,
-                    selected,
-                } => editor.update_in(cx, |editor, window, cx| {
-                    editor.replace_and_mark_text_in_range(range, &text, selected, window, cx)
-                }),
-                Event::Commit { text, range } => editor.update_in(cx, |editor, window, cx| {
-                    editor.replace_text_in_range(range, &text, window, cx)
-                }),
-                Event::Pinch(by, over) => {
-                    let started = pinching;
-                    pinching = by.is_some();
-                    editor.update_in(cx, |editor, window, cx| {
-                        editor.replay_pinch(by, over, started, window, cx)
-                    })
-                }
-                Event::Quit => {
-                    println!("replay step={ix} quit unix-ms={}", unix_ms());
-                    let _ = cx.update(|_, cx| cx.quit());
-                    return;
-                }
-                pointer => {
-                    let was = pressed;
-                    pressed = match pointer {
-                        Event::Down(_, _, button) => Some(button),
-                        Event::Up(..) => None,
-                        _ => pressed,
-                    };
-                    editor.update_in(cx, |editor, window, cx| {
-                        editor.replay_pointer(&pointer, was, window, cx)
-                    })
-                }
-            };
-            if ran.is_err() {
-                return;
-            }
-            println!("replay step={ix} {name} unix-ms={}", unix_ms());
-        }
-    })
-    .detach();
-}
-
-fn type_text(text: &str, window: &mut Window, cx: &mut App) {
-    for ch in text.chars() {
-        let ch = ch.to_string();
-        let keystroke = Keystroke {
-            modifiers: Modifiers::default(),
-            key: ch.clone(),
-            key_char: Some(ch),
-        };
-        window.dispatch_keystroke(keystroke, cx);
-    }
-}
-
 impl DocumentEditor {
+    /// True once the first measuring pass has settled, which is when the
+    /// view first shows the document as it will stay.
+    pub fn measured(&self) -> bool {
+        self.measuring.is_none()
+    }
+
+    /// Runs one step through this editor's own handlers.
+    pub fn replay(
+        &mut self,
+        step: EditorStep,
+        state: &mut EditorReplay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match step {
+            EditorStep::Wheel(wheel) => self.replay_wheel(&wheel, window, cx),
+            EditorStep::Compose {
+                text,
+                range,
+                selected,
+            } => self.replace_and_mark_text_in_range(range, &text, selected, window, cx),
+            EditorStep::Commit { text, range } => {
+                self.replace_text_in_range(range, &text, window, cx)
+            }
+            EditorStep::Pinch(by, over) => {
+                let started = state.pinching;
+                state.pinching = by.is_some();
+                self.replay_pinch(by, over, started, window, cx)
+            }
+            pointer => {
+                let was = state.pressed;
+                state.pressed = match pointer {
+                    EditorStep::Down(_, _, button) => Some(button),
+                    EditorStep::Up(..) => None,
+                    _ => state.pressed,
+                };
+                self.replay_pointer(&pointer, was, window, cx)
+            }
+        }
+    }
+
     /// The window position of a view point, or the view's centre.
     fn replay_over(&self, over: Option<[f32; 2]>) -> Point<Pixels> {
         let viewport = self.view.viewport();
@@ -541,12 +404,14 @@ impl DocumentEditor {
     /// `pressed` is the button that was down before this event.
     fn replay_pointer(
         &mut self,
-        event: &Event,
+        event: &EditorStep,
         pressed: Option<MouseButton>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Event::Down(target, ..) | Event::Move(target) | Event::Up(target, _)) = event else {
+        let (EditorStep::Down(target, ..) | EditorStep::Move(target) | EditorStep::Up(target, _)) =
+            event
+        else {
             return;
         };
         let Some(position) = self.replay_target(*target, window, cx) else {
@@ -555,7 +420,7 @@ impl DocumentEditor {
         };
         let modifiers = Modifiers::default();
         match event {
-            Event::Down(_, clicks, button) => {
+            EditorStep::Down(_, clicks, button) => {
                 let down = MouseDownEvent {
                     button: *button,
                     position,
@@ -568,7 +433,7 @@ impl DocumentEditor {
                     _ => self.canvas_middle_down(position, cx),
                 }
             }
-            Event::Move(_) | Event::Up(..) => {
+            EditorStep::Move(_) | EditorStep::Up(..) => {
                 let moved = MouseMoveEvent {
                     position,
                     pressed_button: pressed,
@@ -576,8 +441,8 @@ impl DocumentEditor {
                 };
                 self.mouse_move(&moved, window, cx);
                 match event {
-                    Event::Up(_, MouseButton::Left) => self.mouse_up(window, cx),
-                    Event::Up(..) => self.canvas_middle_up(cx),
+                    EditorStep::Up(_, MouseButton::Left) => self.mouse_up(window, cx),
+                    EditorStep::Up(..) => self.canvas_middle_up(cx),
                     _ => {}
                 }
             }
@@ -590,33 +455,32 @@ impl DocumentEditor {
 mod tests {
     use super::*;
 
+    fn parse(text: &str) -> Vec<Option<Result<EditorStep, String>>> {
+        let steps: Vec<Value> = serde_json::from_str(text).unwrap();
+        steps.iter().map(parse_step).collect()
+    }
+
     #[test]
-    fn a_replay_file_reads_every_kind_of_step() {
+    fn every_editor_step_reads_and_other_steps_are_left_alone() {
         let steps = parse(
             r#"[
-                {"at": 0, "key": "ctrl-d"},
                 {"at": 5, "down": {"page": 2, "x": 10, "y": 20.5}, "clicks": 2},
                 {"at": 5, "move": {"block": 3, "offset": 7, "dx": -1, "dy": 4}},
                 {"at": 9, "up": {"block": 3, "offset": 7, "dx": -1, "dy": 4}},
-                {"at": 10, "text": "hé"},
-                {"at": 11, "action": "editor::SelectLasso"},
                 {"at": 12, "wheel": -2.5},
                 {"at": 13, "wheel": 1, "shift": true},
                 {"at": 14, "wheel": -1, "ctrl": true, "over": {"x": 200, "y": 150.5}},
                 {"at": 15, "touchpad": {"dx": -40, "dy": 12.5}},
                 {"at": 16, "pinch": 0.1, "over": {"x": 1, "y": 2}},
                 {"at": 17, "pinch": "end"},
-                {"at": 18, "hold": "space"},
                 {"at": 19, "down": {"x": 400, "y": 300}, "button": "middle"},
                 {"at": 19, "up": {"x": 300, "y": 250}, "button": "middle"},
-                {"at": 19, "release": "space"},
-                {"at": 19, "blur": true},
                 {"at": 19, "compose": "かな", "range": [0, 3], "selected": [2, 2]},
                 {"at": 19, "commit": "仮名"},
-                {"at": 20, "quit": true}
+                {"at": 20, "key": "ctrl-d"},
+                {"at": 20, "click": "task-check"}
             ]"#,
-        )
-        .unwrap();
+        );
         let char_at = Target::Char {
             at: Spot {
                 block: 3,
@@ -626,112 +490,75 @@ mod tests {
             dy: 4.,
         };
         let wheel = |turn, shift, ctrl, over| {
-            Event::Wheel(Wheel {
+            Some(Ok(EditorStep::Wheel(Wheel {
                 turn,
                 shift,
                 ctrl,
                 over,
-            })
+            })))
         };
-        let space = Keystroke::parse("space").unwrap();
         assert_eq!(
-            steps
-                .iter()
-                .map(|s| (s.at.as_millis(), s.event.clone()))
-                .collect::<Vec<_>>(),
+            steps,
             vec![
-                (0, Event::Key(Keystroke::parse("ctrl-d").unwrap())),
-                (
-                    5,
-                    Event::Down(
-                        Target::Page {
-                            page: 1,
-                            x: 10.,
-                            y: 20.5
-                        },
-                        2,
-                        MouseButton::Left
-                    )
-                ),
-                (5, Event::Move(char_at)),
-                (9, Event::Up(char_at, MouseButton::Left)),
-                (10, Event::Text("hé".into())),
-                (11, Event::Action("editor::SelectLasso".into())),
-                (12, wheel(Turn::Notches(-2.5), false, false, None)),
-                (13, wheel(Turn::Notches(1.), true, false, None)),
-                (
-                    14,
-                    wheel(Turn::Notches(-1.), false, true, Some([200., 150.5]))
-                ),
-                (15, wheel(Turn::Exact([-40., 12.5]), false, false, None)),
-                (16, Event::Pinch(Some(0.1), Some([1., 2.]))),
-                (17, Event::Pinch(None, None)),
-                (18, Event::Hold(space.clone())),
-                (
-                    19,
-                    Event::Down(Target::View { x: 400., y: 300. }, 1, MouseButton::Middle)
-                ),
-                (
-                    19,
-                    Event::Up(Target::View { x: 300., y: 250. }, MouseButton::Middle)
-                ),
-                (19, Event::Release(space)),
-                (19, Event::Blur),
-                (
-                    19,
-                    Event::Compose {
-                        text: "かな".into(),
-                        range: Some(0..3),
-                        selected: Some(2..2),
-                    }
-                ),
-                (
-                    19,
-                    Event::Commit {
-                        text: "仮名".into(),
-                        range: None
-                    }
-                ),
-                (20, Event::Quit),
+                Some(Ok(EditorStep::Down(
+                    Target::Page {
+                        page: 1,
+                        x: 10.,
+                        y: 20.5
+                    },
+                    2,
+                    MouseButton::Left
+                ))),
+                Some(Ok(EditorStep::Move(char_at))),
+                Some(Ok(EditorStep::Up(char_at, MouseButton::Left))),
+                wheel(Turn::Notches(-2.5), false, false, None),
+                wheel(Turn::Notches(1.), true, false, None),
+                wheel(Turn::Notches(-1.), false, true, Some([200., 150.5])),
+                wheel(Turn::Exact([-40., 12.5]), false, false, None),
+                Some(Ok(EditorStep::Pinch(Some(0.1), Some([1., 2.])))),
+                Some(Ok(EditorStep::Pinch(None, None))),
+                Some(Ok(EditorStep::Down(
+                    Target::View { x: 400., y: 300. },
+                    1,
+                    MouseButton::Middle
+                ))),
+                Some(Ok(EditorStep::Up(
+                    Target::View { x: 300., y: 250. },
+                    MouseButton::Middle
+                ))),
+                Some(Ok(EditorStep::Compose {
+                    text: "かな".into(),
+                    range: Some(0..3),
+                    selected: Some(2..2),
+                })),
+                Some(Ok(EditorStep::Commit {
+                    text: "仮名".into(),
+                    range: None
+                })),
+                None,
+                None,
             ]
         );
     }
 
     #[test]
-    fn a_bad_replay_file_names_the_step() {
-        let bad = |text: &str| parse(text).unwrap_err();
-        assert_eq!(
-            bad(r#"[{"at": 1}]"#),
-            "step 0: no down, move, up, key, hold, release, text, action, wheel, touchpad, \
-             pinch, blur, compose, commit, or quit"
-        );
-        assert_eq!(
-            bad(r#"[{"at": 0, "action": 3}]"#),
-            "step 0: action must be a name"
-        );
-        assert_eq!(
-            bad(r#"[{"at": 5, "key": "a"}, {"at": 4, "key": "b"}]"#),
-            "step 1: at goes back in time"
-        );
+    fn a_bad_editor_step_says_why() {
+        let bad = |text: &str| parse(text).remove(0).unwrap().unwrap_err();
         assert_eq!(
             bad(r#"[{"at": 0, "down": {"page": 0, "x": 1, "y": 1}}]"#),
-            "step 0: sheets count from 1"
-        );
-        assert_eq!(
-            bad(r#"[{"at": 0, "quit": true}, {"at": 1, "key": "a"}]"#),
-            "step 0: quit must be the last step"
+            "sheets count from 1"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "down": {"x": 1, "y": 1}, "button": "right"}]"#),
-            "step 0: button must be left or middle"
+            "button must be left or middle"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "pinch": "start"}]"#),
-            "step 0: pinch must be a number or \"end\""
+            "pinch must be a number or \"end\""
         );
         assert_eq!(
             bad(r#"[{"at": 0, "compose": "a", "range": [3, 1]}]"#),
-            "step 0: range must be [start, end] with start <= end"
+            "range must be [start, end] with start <= end"
         );
     }
 }

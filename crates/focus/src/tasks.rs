@@ -1,0 +1,1524 @@
+//! The Tasks page: Today, Upcoming, and All, the field that adds a task,
+//! and each task's row with its box, title, due date, and Space chips.
+
+pub mod dates;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use focus_model::{
+    BlockId, Day, NeedsDocument, Page, Space, SpaceId, Task, TaskId, TasksView, Timestamp, UiState,
+};
+use focus_store::Writer;
+use gpui::{
+    Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    HoverListenerMode, KeyBinding, ScrollHandle, SharedString, Stateful, Subscription, Window,
+    actions, div, prelude::*, px,
+};
+
+use crate::clock::Clock;
+use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
+use crate::platform::{
+    CAPTION_FONT, GLYPH_CALENDAR, GLYPH_CHECK, GLYPH_DELETE, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
+    GLYPH_LINK, GLYPH_PLAY, GLYPH_RIGHT,
+};
+use crate::replay::probe;
+use crate::report::{FocusReport, TaskLine, TasksSnapshot};
+use crate::shell::{AppLibrary, OpenLine};
+use crate::spaces::{attach_loaded, display_title};
+use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::theme::Theme;
+use crate::ticker::timer_verb;
+
+actions!(tasks, [Dismiss, RenameSelected]);
+
+const CONTEXT: &str = "Tasks";
+/// How long a checked task stays in its place with the pointer off it.
+const LINGER: Duration = Duration::from_secs(3);
+/// How long the status line offers to undo a delete.
+const UNDO_FOR: Duration = Duration::from_secs(8);
+/// How long a task shown from elsewhere stays highlighted.
+const HIGHLIGHT_FOR: Duration = Duration::from_millis(1500);
+/// Chip probes are numbered ten per row.
+const CHIPS_PER_ROW: usize = 10;
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
+        KeyBinding::new("f2", RenameSelected, Some(CONTEXT)),
+    ]);
+}
+
+fn view_label(view: TasksView) -> &'static str {
+    match view {
+        TasksView::Today => "Today",
+        TasksView::Upcoming => "Upcoming",
+        TasksView::All => "All",
+    }
+}
+
+/// The view the window shows, or `None` on another page.
+fn shown_view(ui: &UiState) -> Option<TasksView> {
+    (ui.page() == Page::Tasks).then(|| ui.tasks_view())
+}
+
+/// The day a task typed into each view is due.
+fn due_on_add(view: TasksView, today: Day) -> Option<Day> {
+    match view {
+        TasksView::Today => Some(today),
+        TasksView::Upcoming => Some(today.plus(1)),
+        TasksView::All => None,
+    }
+}
+
+/// The open tasks a view lists, with the lingering checked ones kept in
+/// the places they had, in the view's order: by day in Upcoming, and by
+/// creation everywhere.
+fn listed<'a>(
+    view: TasksView,
+    today: Day,
+    open: Vec<&'a Task>,
+    lingering: impl Iterator<Item = &'a Task>,
+) -> Vec<&'a Task> {
+    let fits = |task: &Task| match view {
+        TasksView::Today => task.due().is_some_and(|due| due <= today),
+        TasksView::Upcoming => task.due().is_some_and(|due| due > today),
+        TasksView::All => true,
+    };
+    let mut tasks = open;
+    tasks.extend(lingering.filter(|task| task.is_live() && task.is_done() && fits(task)));
+    tasks.sort_by_key(|task| {
+        let day = (view == TasksView::Upcoming).then(|| task.due());
+        (day, task.created_at(), task.id())
+    });
+    tasks.dedup_by_key(|task| task.id());
+    tasks
+}
+
+/// A verb the page may have to call again once a document has loaded.
+#[derive(Clone)]
+enum LineVerb {
+    Done(TaskId, bool),
+    Rename(TaskId, String),
+    Restore(TaskId),
+}
+
+impl LineVerb {
+    /// Whether `other` sets what this sets, so only the later one counts.
+    fn replaces(&self, other: &LineVerb) -> bool {
+        match (self, other) {
+            (LineVerb::Done(a, _), LineVerb::Done(b, _))
+            | (LineVerb::Rename(a, _), LineVerb::Rename(b, _))
+            | (LineVerb::Restore(a), LineVerb::Restore(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn apply(&self, library: &mut AppLibrary, now: Timestamp) -> Result<(), NeedsDocument> {
+        match self {
+            LineVerb::Done(id, done) => library.set_task_done(*id, *done, now),
+            LineVerb::Rename(id, text) => library.rename_task(*id, text, now),
+            LineVerb::Restore(id) => library.restore_task(*id, now),
+        }
+    }
+}
+
+struct Rename {
+    task: TaskId,
+    field: Entity<TextField>,
+    _blur: Subscription,
+}
+
+enum Popup {
+    Date {
+        task: TaskId,
+        month: (i32, u32),
+    },
+    Picker {
+        task: TaskId,
+        picker: Entity<Picker>,
+    },
+}
+
+impl Popup {
+    fn task(&self) -> TaskId {
+        match self {
+            Popup::Date { task, .. } | Popup::Picker { task, .. } => *task,
+        }
+    }
+}
+
+struct Deleted {
+    task: TaskId,
+    title: SharedString,
+    token: u64,
+}
+
+/// One Space chip on a row.
+pub struct Chip {
+    pub space: SpaceId,
+    pub title: SharedString,
+    pub trashed: bool,
+    /// The block of the task's joined line, on the chip of its Space, which
+    /// comes first and opens the line.
+    pub line: Option<BlockId>,
+}
+
+impl Chip {
+    pub fn of(space: &Space) -> Chip {
+        Chip {
+            space: space.id(),
+            title: display_title(space),
+            trashed: !space.is_active(),
+            line: None,
+        }
+    }
+}
+
+/// A Space's chip, which opens the Space, or its joined line when it has
+/// one. A trashed Space's chip is struck through with "In Trash" and
+/// Restore, except on a joined line, whose row offers "Restore the Space"
+/// itself. `owner` tells apart chips of one Space on different rows, and
+/// `probes` names the chip's probe and Restore's, with their index.
+pub fn space_chip(
+    library: &Entity<AppLibrary>,
+    owner: String,
+    chip: &Chip,
+    probes: (&'static str, &'static str, usize),
+    theme: &Theme,
+) -> AnyElement {
+    let (chip_probe, restore_probe, nth) = probes;
+    let space = chip.space;
+    let frame = chip_frame(format!("chip-{owner}-{space}"), theme)
+        .child(probe(chip_probe, nth))
+        .when(chip.line.is_some(), |frame| {
+            frame.child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme.accent)
+                    .child(GLYPH_LINE),
+            )
+        })
+        .child(
+            div()
+                .max_w(px(160.))
+                .truncate()
+                .when(chip.trashed, |title| title.line_through())
+                .child(chip.title.clone()),
+        );
+    let library = library.clone();
+    if !chip.trashed {
+        let line = chip.line;
+        return frame
+            .on_click(move |_, window, cx| match line {
+                Some(block) => window.dispatch_action(OpenLine { space, block }.boxed_clone(), cx),
+                None => library.update(cx, |library, cx| {
+                    library.open_space(space);
+                    cx.notify();
+                }),
+            })
+            .into_any_element();
+    }
+    let restore = chip.line.is_none();
+    frame
+        .text_color(theme.muted)
+        .child(div().text_size(px(11.)).child("In Trash"))
+        .when(restore, |frame| {
+            frame.child(
+                div()
+                    .id(SharedString::from(format!("restore-{owner}-{space}")))
+                    .relative()
+                    .px(px(6.))
+                    .rounded(px(8.))
+                    .text_color(theme.accent)
+                    .hover(|s| s.underline())
+                    .child(probe(restore_probe, nth))
+                    .child("Restore")
+                    .on_click(move |_, _, cx| {
+                        let now = Clock::now(cx);
+                        library.update(cx, |library, cx| {
+                            library.restore_space(space, now);
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// What a row shows, read out of the library before building it.
+struct RowData {
+    id: TaskId,
+    heading: Option<String>,
+    title: SharedString,
+    done: bool,
+    due: Option<Day>,
+    line: bool,
+    /// The trashed Space of a joined line, which makes the row read only.
+    trashed_line: Option<SpaceId>,
+    chips: Vec<Chip>,
+}
+
+impl RowData {
+    fn read(task: &Task, heading: Option<String>, library: &AppLibrary) -> RowData {
+        let line = task.joined_line();
+        let mut spaces = library.task_spaces(task.id());
+        if let Some(line) = line {
+            spaces.retain(|space| *space != line.space());
+            spaces.insert(0, line.space());
+        }
+        let chips = spaces
+            .into_iter()
+            .filter_map(|id| library.space(id).map(|space| (id, space)))
+            .map(|(id, space)| Chip {
+                line: line.filter(|l| l.space() == id).map(|l| l.block()),
+                ..Chip::of(space)
+            })
+            .collect();
+        RowData {
+            id: task.id(),
+            heading,
+            title: task.display_title().trim().to_owned().into(),
+            done: task.is_done(),
+            due: task.due(),
+            line: line.is_some(),
+            trashed_line: line
+                .map(|l| l.space())
+                .filter(|space| !library.space(*space).is_some_and(Space::is_active)),
+            chips,
+        }
+    }
+
+    fn report(&self, today: Day) -> TaskLine {
+        TaskLine {
+            heading: self.heading.clone(),
+            title: self.title.to_string(),
+            done: self.done,
+            due: self.due,
+            overdue: self.overdue(today),
+            line: self.line,
+            read_only: self.trashed_line.is_some(),
+            links: self
+                .chips
+                .iter()
+                .map(|chip| (chip.title.to_string(), chip.trashed))
+                .collect(),
+        }
+    }
+
+    fn overdue(&self, today: Day) -> bool {
+        !self.done && self.due.is_some_and(|due| due < today)
+    }
+}
+
+pub struct TasksPage {
+    library: Entity<AppLibrary>,
+    store: Writer,
+    focus: FocusHandle,
+    add: Entity<TextField>,
+    rename: Option<Rename>,
+    /// The row a single click picked, which `F2` renames.
+    selected: Option<TaskId>,
+    hovered: Option<TaskId>,
+    /// Tasks checked here that keep their place, each with the token of
+    /// its running countdown.
+    lingering: HashMap<TaskId, u64>,
+    popup: Option<Popup>,
+    done_open: bool,
+    deleted: Option<Deleted>,
+    /// Why a document couldn't load for a change.
+    problem: Option<SharedString>,
+    /// The changes waiting for each Space's document to load, the latest
+    /// of each kind per task, in the order they were made.
+    loading: HashMap<SpaceId, Vec<LineVerb>>,
+    next_token: u64,
+    /// The page and view the last frame showed, so leaving either ends
+    /// every linger.
+    shown: Option<TasksView>,
+    /// A task shown from elsewhere, with the token of its countdown.
+    highlight: Option<(TaskId, u64)>,
+    /// A task the next frame scrolls into view.
+    reveal: Option<TaskId>,
+    scroll: ScrollHandle,
+}
+
+impl TasksPage {
+    pub fn new(
+        library: Entity<AppLibrary>,
+        store: Writer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let add = cx.new(|cx| TextField::new("Add a task", cx).compact());
+        cx.subscribe_in(&add, window, |page, field, _: &Submitted, window, cx| {
+            let text = field.read(cx).text().to_owned();
+            let today = Clock::today(cx);
+            let due = due_on_add(page.library.read(cx).ui().tasks_view(), today);
+            page.change(cx, |library, now| {
+                library.add_task(&text, due, now);
+            });
+            field.update(cx, |field, cx| field.set_text("", cx));
+            window.focus(&field.focus_handle(cx), cx);
+        })
+        .detach();
+        cx.observe(&library, |page, library, cx| {
+            let view = shown_view(library.read(cx).ui());
+            if view != page.shown {
+                page.leave_view(cx);
+                page.shown = view;
+            }
+        })
+        .detach();
+        let shown = shown_view(library.read(cx).ui());
+        TasksPage {
+            library,
+            store,
+            focus: cx.focus_handle(),
+            add,
+            rename: None,
+            selected: None,
+            hovered: None,
+            lingering: HashMap::new(),
+            popup: None,
+            done_open: false,
+            deleted: None,
+            problem: None,
+            loading: HashMap::new(),
+            next_token: 0,
+            shown,
+            highlight: None,
+            reveal: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn token(&mut self) -> u64 {
+        self.next_token += 1;
+        self.next_token
+    }
+
+    fn leave_view(&mut self, cx: &mut Context<Self>) {
+        self.lingering.clear();
+        self.popup = None;
+        // The field leaves with the view, and its blur would come too late.
+        self.end_rename(true, cx);
+        self.selected = None;
+        // A row that leaves the screen never hears the pointer leave it.
+        self.hovered = None;
+    }
+
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppLibrary, Timestamp)) {
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            change(library, now);
+            cx.notify();
+        });
+    }
+
+    /// Calls a verb that may need its line's document, loading and
+    /// attaching that document first when it isn't in memory, as the
+    /// Spaces page does. A verb made while the document loads waits for
+    /// the same load.
+    fn line_verb(&mut self, verb: LineVerb, cx: &mut Context<Self>) {
+        let now = Clock::now(cx);
+        let result = self.library.update(cx, |library, cx| {
+            let result = verb.apply(library, now);
+            cx.notify();
+            result
+        });
+        let Err(NeedsDocument(space)) = result else {
+            return;
+        };
+        if let Some(waiting) = self.loading.get_mut(&space) {
+            waiting.retain(|earlier| !verb.replaces(earlier));
+            waiting.push(verb);
+            return;
+        }
+        let Some(layout) = self.library.read(cx).space(space).map(Space::layout) else {
+            return;
+        };
+        self.loading.insert(space, vec![verb]);
+        let load = self.store.load_document(space, layout);
+        cx.spawn(async move |page, cx| {
+            let loaded = load.await;
+            let _ = page.update(cx, |page, cx| {
+                let waiting = page.loading.remove(&space).unwrap_or_default();
+                if let Err(reason) = attach_loaded(&page.library, loaded, cx) {
+                    page.problem = Some(format!("The Space can't be opened: {reason}").into());
+                    cx.notify();
+                    return;
+                }
+                let now = Clock::now(cx);
+                let again = page.library.update(cx, |library, cx| {
+                    let results: Vec<_> = waiting
+                        .iter()
+                        .map(|verb| verb.apply(library, now))
+                        .collect();
+                    cx.notify();
+                    results
+                });
+                if again.iter().any(Result::is_err) {
+                    page.problem = Some("The Space's document didn't load.".into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether `id` is done, counting a check that waits for its document.
+    fn shown_done(&self, id: TaskId, cx: &App) -> Option<bool> {
+        let waiting = self
+            .loading
+            .values()
+            .flat_map(|verbs| verbs.iter().rev())
+            .find_map(|verb| match *verb {
+                LineVerb::Done(task, done) if task == id => Some(done),
+                _ => None,
+            });
+        waiting.or_else(|| self.library.read(cx).task(id).map(Task::is_done))
+    }
+
+    /// Goes to the Tasks page in a view that lists `id`, opening the Done
+    /// group for a done task, then scrolls the task into view and
+    /// highlights it for `HIGHLIGHT_FOR`.
+    pub fn show_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        let today = Clock::today(cx);
+        let library = self.library.read(cx);
+        let task = library.task(id).filter(|task| task.is_live());
+        let view = library.ui().tasks_view();
+        let listed = task.is_some_and(|task| {
+            !task.is_done()
+                && match view {
+                    TasksView::Today => task.due().is_some_and(|due| due <= today),
+                    TasksView::Upcoming => task.due().is_some_and(|due| due > today),
+                    TasksView::All => true,
+                }
+        });
+        let view = if listed { view } else { TasksView::All };
+        if task.is_some_and(Task::is_done) {
+            self.done_open = true;
+        }
+        let found = task.is_some();
+        self.library.update(cx, |library, cx| {
+            library.set_tasks_view(view);
+            library.navigate(Page::Tasks);
+            cx.notify();
+        });
+        if !found {
+            return;
+        }
+        let token = self.token();
+        self.highlight = Some((id, token));
+        self.reveal = Some(id);
+        cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(HIGHLIGHT_FOR).await;
+            let _ = page.update(cx, |page, cx| {
+                if page.highlight.is_some_and(|(_, t)| t == token) {
+                    page.highlight = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Checks or unchecks a task from outside the page, such as the Linked
+    /// panel, through the same path as its box here.
+    pub fn toggle_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        if let Some(done) = self.shown_done(id, cx) {
+            self.line_verb(LineVerb::Done(id, !done), cx);
+        }
+    }
+
+    /// The library's observer ends the lingers when the view changes.
+    fn set_view(&mut self, view: TasksView, cx: &mut Context<Self>) {
+        self.library.update(cx, |library, cx| {
+            library.set_tasks_view(view);
+            cx.notify();
+        });
+    }
+
+    fn toggle_done(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        let Some(done) = self.shown_done(id, cx) else {
+            return;
+        };
+        if done {
+            self.lingering.remove(&id);
+        } else {
+            let token = self.token();
+            self.lingering.insert(id, token);
+            if self.hovered != Some(id) {
+                self.count_down(id, token, cx);
+            }
+        }
+        self.line_verb(LineVerb::Done(id, !done), cx);
+    }
+
+    /// Ends the linger of `id` after `LINGER`, unless the pointer came
+    /// back or the linger ended since.
+    fn count_down(&mut self, id: TaskId, token: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(LINGER).await;
+            let _ = page.update(cx, |page, cx| {
+                if page.lingering.get(&id) == Some(&token) {
+                    page.lingering.remove(&id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// GPUI may tell the row the pointer entered before the one it left,
+    /// so leaving only clears `hovered` when it still names this row.
+    fn hover(&mut self, id: TaskId, over: bool, cx: &mut Context<Self>) {
+        if over {
+            self.hovered = Some(id);
+        } else if self.hovered == Some(id) {
+            self.hovered = None;
+        }
+        if self.lingering.contains_key(&id) {
+            let token = self.token();
+            self.lingering.insert(id, token);
+            if !over {
+                self.count_down(id, token, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_rename(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let Some(task) = library.task(id) else {
+            return;
+        };
+        let read_only = task
+            .joined_line()
+            .is_some_and(|line| !library.space(line.space()).is_some_and(Space::is_active));
+        if read_only {
+            return;
+        }
+        let title = task.title().trim().to_owned();
+        let field = cx.new(|cx| {
+            let mut field = TextField::new("Task title", cx).compact();
+            field.set_text(&title, cx);
+            field
+        });
+        cx.subscribe_in(&field, window, |page, _, _: &Submitted, window, cx| {
+            page.end_rename(true, cx);
+            window.focus(&page.focus, cx);
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
+            page.end_rename(false, cx);
+            window.focus(&page.focus, cx);
+        })
+        .detach();
+        // Focus that moved on stays where it went, such as the add field.
+        let _blur = cx.on_blur(&field.focus_handle(cx), window, |page, _, cx| {
+            page.end_rename(true, cx);
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.popup = None;
+        self.selected = Some(id);
+        self.rename = Some(Rename {
+            task: id,
+            field,
+            _blur,
+        });
+        cx.notify();
+    }
+
+    /// Ends a rename, keeping the typed title when `keep`. False when no
+    /// rename was going on.
+    fn end_rename(&mut self, keep: bool, cx: &mut Context<Self>) -> bool {
+        let Some(rename) = self.rename.take() else {
+            return false;
+        };
+        if keep {
+            let text = rename.field.read(cx).text().to_owned();
+            self.line_verb(LineVerb::Rename(rename.task, text), cx);
+        }
+        cx.notify();
+        true
+    }
+
+    fn delete(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        let Some(title) = self.library.read(cx).task(id).map(Task::display_title) else {
+            return;
+        };
+        let title: SharedString = title.trim().to_owned().into();
+        self.change(cx, |library, now| library.delete_task(id, now));
+        self.lingering.remove(&id);
+        self.popup = None;
+        let token = self.token();
+        self.deleted = Some(Deleted {
+            task: id,
+            title,
+            token,
+        });
+        cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = page.update(cx, |page, cx| {
+                if page.deleted.as_ref().is_some_and(|d| d.token == token) {
+                    page.deleted = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Starts focus on the task, or points the running session at it, and
+    /// goes to the Focus page.
+    fn focus_on(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        timer_verb(&self.library, "focus", cx, |library, now| {
+            library.focus_on_task(id, now)
+        });
+        self.library.update(cx, |library, cx| {
+            library.navigate(Page::Focus);
+            cx.notify();
+        });
+    }
+
+    fn undo_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(deleted) = self.deleted.take() {
+            self.line_verb(LineVerb::Restore(deleted.task), cx);
+        }
+    }
+
+    fn open_date_menu(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let today = Clock::today(cx);
+        let shown = self
+            .library
+            .read(cx)
+            .task(id)
+            .and_then(Task::due)
+            .unwrap_or(today)
+            .civil();
+        self.popup = Some(Popup::Date {
+            task: id,
+            month: (shown.0, shown.1),
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn open_picker(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                "Find a Space",
+                "No Space matches.",
+                ("picker-field", "picker-item"),
+                move |query, cx| {
+                    let library = library.read(cx);
+                    let linked = library.task_spaces(id);
+                    picker::space_rows(library, query, |space| linked.contains(&space), cx)
+                },
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&picker, move |page, _, picked: &Picked, cx| {
+            if let PickKey::Space(space) = picked.key {
+                page.toggle_link(id, space, picked.checked, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
+            page.popup = None;
+            window.focus(&page.focus, cx);
+            cx.notify();
+        })
+        .detach();
+        self.popup = Some(Popup::Picker { task: id, picker });
+        cx.notify();
+    }
+
+    fn toggle_link(&mut self, task: TaskId, space: SpaceId, linked: bool, cx: &mut Context<Self>) {
+        self.change(cx, |library, _| {
+            if linked {
+                library.unlink_task(task, space);
+            } else {
+                library.link_task(task, space);
+            }
+        });
+    }
+
+    fn set_due(&mut self, id: TaskId, due: Option<Day>, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.change(cx, |library, now| library.set_due(id, due, now));
+    }
+
+    /// The rows the view shows, read out of the library.
+    fn rows(&self, today: Day, cx: &App) -> (Vec<RowData>, Option<Vec<RowData>>) {
+        let library = self.library.read(cx);
+        let view = library.ui().tasks_view();
+        let open = match view {
+            TasksView::Today => library.tasks_today(today),
+            TasksView::Upcoming => library.tasks_upcoming(today),
+            TasksView::All => library.tasks_open(),
+        };
+        let lingering = self.lingering.keys().filter_map(|id| library.task(*id));
+        let mut last_day = None;
+        let rows = listed(view, today, open, lingering)
+            .into_iter()
+            .map(|task| {
+                let heading = match (view, task.due()) {
+                    (TasksView::Upcoming, Some(due)) if last_day != Some(due) => {
+                        last_day = Some(due);
+                        Some(dates::heading(due, today))
+                    }
+                    _ => None,
+                };
+                RowData::read(task, heading, library)
+            })
+            .collect();
+        let done = (view == TasksView::All).then(|| {
+            library
+                .tasks_done()
+                .into_iter()
+                .filter(|task| !self.lingering.contains_key(&task.id()))
+                .map(|task| RowData::read(task, None, library))
+                .collect()
+        });
+        (rows, done)
+    }
+
+    fn header(&self, view: TasksView, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = TasksView::ALL.into_iter().enumerate().map(|(k, each)| {
+            let selected = each == view;
+            let hover = theme.hover;
+            div()
+                .id(each.key())
+                .relative()
+                .px(px(14.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .when(selected, |tab| {
+                    tab.bg(theme.surface).border_color(theme.border)
+                })
+                .when(!selected, |tab| {
+                    tab.text_color(theme.muted).hover(move |s| s.bg(hover))
+                })
+                .child(probe("tasks-view", k))
+                .child(view_label(each))
+                .on_click(cx.listener(move |page, _, _, cx| page.set_view(each, cx)))
+        });
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .p(px(16.))
+            .child(div().text_size(px(20.)).child("Tasks"))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(8.))
+                    .bg(theme.chrome)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(tabs),
+            )
+    }
+
+    fn row(
+        &self,
+        ix: usize,
+        row: &RowData,
+        today: Day,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = row.id;
+        let read_only = row.trashed_line.is_some();
+        let popup_here = self.popup.as_ref().is_some_and(|p| p.task() == id);
+        let renaming = self.rename.as_ref().filter(|r| r.task == id);
+        let hovered = (self.hovered == Some(id) || popup_here) && renaming.is_none();
+        let selected = self.selected == Some(id);
+        let highlighted = self.highlight.is_some_and(|(task, _)| task == id);
+        let hover = theme.hover;
+
+        let check = check_box(format!("check-{id}"), row.done, theme)
+            .when(read_only, |check| check.opacity(0.5))
+            .when(!read_only, |check| {
+                check.on_click(cx.listener(move |page, _, _, cx| page.toggle_done(id, cx)))
+            })
+            .child(probe("task-check", ix));
+
+        let title: AnyElement = match renaming {
+            Some(rename) => div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                // GPUI tells a blur only to an active window, and a press
+                // elsewhere ends the rename either way.
+                .on_mouse_down_out(cx.listener(|page, _, _, cx| {
+                    page.end_rename(true, cx);
+                }))
+                .child(rename.field.clone())
+                .child(probe("task-rename", 0))
+                .into_any_element(),
+            None => div()
+                .id(SharedString::from(format!("title-{id}")))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .py(px(2.))
+                .text_size(px(14.))
+                .truncate()
+                .when(row.done, |title| {
+                    title.line_through().text_color(theme.muted)
+                })
+                .child(probe("task-title", ix))
+                .child(row.title.clone())
+                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        page.start_rename(id, window, cx);
+                    } else {
+                        page.selected = Some(id);
+                        window.focus(&page.focus, cx);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+        };
+
+        let due: Option<AnyElement> = match row.due {
+            Some(due) => {
+                let overdue = row.overdue(today);
+                Some(
+                    chip_frame(format!("due-{id}"), theme)
+                        .when(overdue, |chip| {
+                            chip.bg(theme.warning)
+                                .border_color(theme.warning)
+                                .text_color(theme.warning_text)
+                        })
+                        .child(probe("task-due", ix))
+                        .child(dates::chip(due, today))
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            page.open_date_menu(id, window, cx)
+                        }))
+                        .into_any_element(),
+                )
+            }
+            None => None,
+        };
+
+        let chips: Vec<AnyElement> = row
+            .chips
+            .iter()
+            .enumerate()
+            .map(|(k, chip)| {
+                space_chip(
+                    &self.library,
+                    format!("{id}"),
+                    chip,
+                    ("task-chip", "task-chip-restore", ix * CHIPS_PER_ROW + k),
+                    theme,
+                )
+            })
+            .collect();
+
+        let date_button = (hovered && row.due.is_none()).then(|| {
+            icon_button(format!("due-{id}"), GLYPH_CALENDAR, theme)
+                .child(probe("task-due", ix))
+                .on_click(
+                    cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
+                )
+        });
+        // The buttons keep their room while hidden, so the chips never
+        // shift under the pointer.
+        let actions = div()
+            .flex()
+            .flex_none()
+            .justify_end()
+            .gap(px(2.))
+            .w(px(106.))
+            .when(hovered, |actions| {
+                actions
+                    .children(date_button)
+                    .child(
+                        icon_button(format!("focus-{id}"), GLYPH_PLAY, theme)
+                            .child(probe("task-focus", ix))
+                            .on_click(cx.listener(move |page, _, _, cx| page.focus_on(id, cx))),
+                    )
+                    .child(
+                        icon_button(format!("link-{id}"), GLYPH_LINK, theme)
+                            .child(probe("task-link", ix))
+                            .on_click(cx.listener(move |page, _, window, cx| {
+                                page.open_picker(id, window, cx)
+                            })),
+                    )
+                    .child(
+                        icon_button(format!("delete-{id}"), GLYPH_DELETE, theme)
+                            .child(probe("task-delete", ix))
+                            .on_click(cx.listener(move |page, _, _, cx| page.delete(id, cx))),
+                    )
+            });
+
+        let restore_space = row.trashed_line.map(|space| {
+            text_button(format!("restore-space-{id}"), "Restore the Space", theme)
+                .child(probe("task-restore-space", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.change(cx, |library, now| library.restore_space(space, now))
+                }))
+        });
+
+        let popup = self
+            .popup
+            .as_ref()
+            .filter(|popup| popup.task() == id)
+            .map(|popup| self.popup_element(popup, today, theme, cx));
+
+        div()
+            .id(SharedString::from(format!("task-{id}")))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_h(px(40.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .when(selected, |row| row.bg(theme.selected))
+            .when(!selected, |row| row.hover(move |s| s.bg(hover)))
+            .when(highlighted, |row| row.bg(theme.selection))
+            .on_hover(cx.listener(move |page, over: &bool, _, cx| page.hover(id, *over, cx)))
+            // A key press under a still pointer must not end the hover, or
+            // it would start a checked row's linger.
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .child(probe("task-row", ix))
+            .child(check)
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .max_w(px(420.))
+                    .overflow_hidden()
+                    .children(restore_space)
+                    .children(due)
+                    .children(chips),
+            )
+            .child(actions)
+            .children(popup)
+            .into_any_element()
+    }
+
+    fn popup_element(
+        &self,
+        popup: &Popup,
+        today: Day,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let body = match popup {
+            Popup::Date { task, month } => self.date_menu(*task, *month, today, theme, cx),
+            Popup::Picker { picker, .. } => picker.clone().into_any_element(),
+        };
+        div()
+            .absolute()
+            .top_full()
+            .right(px(12.))
+            .child(popup_frame(
+                body,
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, cx| {
+                    page.popup = None;
+                    cx.notify();
+                },
+            ))
+            .into_any_element()
+    }
+
+    fn date_menu(
+        &self,
+        task: TaskId,
+        (year, month): (i32, u32),
+        today: Day,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let due = self.library.read(cx).task(task).and_then(Task::due);
+        let quick = [
+            ("date-today", "Today", today),
+            ("date-tomorrow", "Tomorrow", today.plus(1)),
+            ("date-monday", "Next Monday", dates::next_monday(today)),
+        ]
+        .into_iter()
+        .map(|(name, label, day)| {
+            menu_item(name, theme)
+                .justify_between()
+                .child(probe(name, 0))
+                .child(label)
+                .child(div().text_color(theme.muted).child(dates::short(day)))
+                .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
+        });
+        let step = |name: &'static str, glyph: &'static str, by: i32| {
+            div()
+                .id(name)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(26.))
+                .rounded(px(6.))
+                .font_family(CAPTION_FONT)
+                .text_size(px(10.))
+                .hover(|s| s.bg(theme.hover))
+                .child(probe(name, 0))
+                .child(glyph)
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    if let Some(Popup::Date { month, .. }) = &mut page.popup {
+                        *month = dates::step_month(*month, by);
+                    }
+                    cx.notify();
+                }))
+        };
+        let weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|name| {
+            div()
+                .w(px(32.))
+                .text_center()
+                .text_size(px(11.))
+                .text_color(theme.muted)
+                .child(name)
+        });
+        let weeks = dates::month_weeks(year, month).into_iter().map(|week| {
+            div().flex().children(week.map(|day| {
+                let Some(day) = day else {
+                    return div().w(px(32.)).h(px(28.)).into_any_element();
+                };
+                let picked = due == Some(day);
+                let date = day.civil().2;
+                div()
+                    .id(SharedString::from(format!("day-{}", day.days())))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(32.))
+                    .h(px(28.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .when(day == today && !picked, |cell| {
+                        cell.border_1().border_color(theme.accent)
+                    })
+                    .when(picked, |cell| {
+                        cell.bg(theme.accent).text_color(theme.on_accent)
+                    })
+                    .when(!picked, |cell| cell.hover(|s| s.bg(theme.hover)))
+                    .child(probe("date-day", date as usize - 1))
+                    .child(date.to_string())
+                    .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
+                    .into_any_element()
+            }))
+        });
+        div()
+            .w(px(236.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(quick)
+            .child(separator(theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(4.))
+                    .child(step("date-prev", GLYPH_LEFT, -1))
+                    .child(format!("{} {year}", dates::month_name(month)))
+                    .child(step("date-next", GLYPH_RIGHT, 1)),
+            )
+            .child(div().flex().px(px(4.)).children(weekdays))
+            .child(div().flex().flex_col().px(px(4.)).children(weeks))
+            .child(separator(theme))
+            .child(
+                menu_item("date-clear", theme)
+                    .text_color(if due.is_some() {
+                        theme.text
+                    } else {
+                        theme.muted
+                    })
+                    .child(probe("date-clear", 0))
+                    .child("Clear")
+                    .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, None, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text: SharedString = match (&self.deleted, &self.problem) {
+            (Some(deleted), _) => format!("Deleted \u{201c}{}\u{201d}", deleted.title).into(),
+            (None, Some(problem)) => problem.clone(),
+            (None, None) => return None,
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .h(px(40.))
+                .mx(px(16.))
+                .mb(px(8.))
+                .px(px(12.))
+                .rounded(px(8.))
+                .bg(theme.chrome)
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(13.))
+                .child(div().truncate().child(text))
+                .when(self.deleted.is_some(), |line| {
+                    line.child(
+                        text_button("tasks-undo".to_owned(), "Undo", theme)
+                            .child(probe("tasks-undo", 0))
+                            .on_click(cx.listener(|page, _, _, cx| page.undo_delete(cx))),
+                    )
+                })
+                .when(self.deleted.is_none(), |line| {
+                    line.child(
+                        text_button("tasks-problem".to_owned(), "Dismiss", theme).on_click(
+                            cx.listener(|page, _, _, cx| {
+                                page.problem = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+/// A task's box, checked or not, as the Tasks page and the Linked panel
+/// show it.
+pub fn check_box(id: String, done: bool, theme: &Theme) -> Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if done { theme.accent } else { theme.muted })
+        .when(done, |check| {
+            check.bg(theme.accent).child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme.on_accent)
+                    .child(GLYPH_CHECK),
+            )
+        })
+}
+
+pub fn chip_frame(id: String, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(px(11.))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(12.))
+        .hover(move |s| s.bg(hover))
+}
+
+fn icon_button(id: String, glyph: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded(px(6.))
+        .font_family(CAPTION_FONT)
+        .text_size(px(12.))
+        .text_color(theme.muted)
+        .hover(move |s| s.bg(hover))
+        .child(glyph)
+}
+
+fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex_none()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .text_color(theme.accent)
+        .hover(move |s| s.bg(hover))
+        .child(label)
+}
+
+fn menu_item(id: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    menu_item_id(id.into(), theme)
+}
+
+fn menu_item_id(id: SharedString, theme: &Theme) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .hover(move |s| s.bg(hover))
+}
+
+fn separator(theme: &Theme) -> impl IntoElement {
+    div().h(px(1.)).my(px(4.)).bg(theme.border)
+}
+
+impl Focusable for TasksPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TasksPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let today = Clock::today(cx);
+        let view = self.library.read(cx).ui().tasks_view();
+        let (rows, done) = self.rows(today, cx);
+        let done_count = done.as_ref().map(Vec::len);
+        let shown_done = done.filter(|_| self.done_open).unwrap_or_default();
+
+        let mut report_rows: Vec<TaskLine> = rows.iter().map(|row| row.report(today)).collect();
+        report_rows.extend(shown_done.iter().map(|row| TaskLine {
+            heading: Some("Done".into()),
+            ..row.report(today)
+        }));
+        let highlight = self
+            .highlight
+            .and_then(|(id, _)| rows.iter().chain(&shown_done).position(|row| row.id == id));
+        FocusReport::observe_tasks(
+            cx,
+            TasksSnapshot {
+                view,
+                done_group: done_count.map(|count| (self.done_open, count)),
+                undo: self.deleted.as_ref().map(|d| d.title.to_string()),
+                highlight,
+                rows: report_rows,
+            },
+        );
+
+        let empty = rows.is_empty().then(|| {
+            let note = match view {
+                TasksView::Today => "Nothing is due today.",
+                TasksView::Upcoming => "Nothing is due later.",
+                TasksView::All => "No tasks yet. Add one below.",
+            };
+            div()
+                .px(px(20.))
+                .py(px(8.))
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child(note)
+        });
+        let mut list: Vec<AnyElement> = vec![];
+        // The list's child that holds the task to scroll to.
+        let mut reveal = None;
+        for (ix, row) in rows.iter().enumerate() {
+            if let Some(heading) = &row.heading {
+                list.push(
+                    div()
+                        .px(px(12.))
+                        .pt(px(if ix == 0 { 0. } else { 12. }))
+                        .pb(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child(heading.clone())
+                        .into_any_element(),
+                );
+            }
+            if self.reveal == Some(row.id) {
+                reveal = Some(list.len());
+            }
+            list.push(self.row(ix, row, today, &theme, cx));
+        }
+        let before_list = usize::from(empty.is_some());
+        let add = div()
+            .relative()
+            .px(px(10.))
+            .py(px(6.))
+            .child(self.add.clone())
+            .child(probe("tasks-add", 0));
+        let done_group = done_count.filter(|count| *count > 0).map(|count| {
+            let open = self.done_open;
+            let hover = theme.hover;
+            div()
+                .id("tasks-done")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .mt(px(12.))
+                .mx(px(10.))
+                .px(px(8.))
+                .h(px(28.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .hover(move |s| s.bg(hover))
+                .child(probe("tasks-done", 0))
+                .child(
+                    div()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(9.))
+                        .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
+                )
+                .child(format!("Done \u{00b7} {count}"))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.done_open = !page.done_open;
+                    cx.notify();
+                }))
+        });
+        let first_done = rows.len();
+        let before_done = before_list + list.len() + 1 + usize::from(done_group.is_some());
+        let reveal = reveal.map(|k| before_list + k).or_else(|| {
+            let k = shown_done
+                .iter()
+                .position(|row| Some(row.id) == self.reveal)?;
+            Some(before_done + k)
+        });
+        if let Some(child) = reveal {
+            self.scroll.scroll_to_item(child);
+            self.reveal = None;
+        }
+        let done_rows: Vec<AnyElement> = shown_done
+            .iter()
+            .enumerate()
+            .map(|(k, row)| self.row(first_done + k, row, today, &theme, cx))
+            .collect();
+        let status = self.status(&theme, cx);
+
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
+                if page.popup.take().is_none() {
+                    page.selected = None;
+                }
+                window.focus(&page.focus, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|page, _: &RenameSelected, window, cx| {
+                if let Some(id) = page.selected.or(page.hovered) {
+                    page.start_rename(id, window, cx);
+                }
+            }))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.header(view, &theme, cx))
+            .child(
+                div()
+                    .id("tasks-list")
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .pb(px(16.))
+                    .children(empty)
+                    .children(list)
+                    .child(add)
+                    .children(done_group)
+                    .children(done_rows),
+            )
+            .children(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use focus_model::{Change, Library, Snapshot};
+
+    fn library() -> Library<Vec<Vec<Change>>> {
+        Library::open(
+            Snapshot {
+                ui: UiState::new(Page::Tasks, None),
+                ..Snapshot::default()
+            },
+            vec![],
+            Timestamp::from_millis(0),
+        )
+    }
+
+    #[test]
+    fn a_checked_task_keeps_its_place_while_it_lingers() {
+        let mut library = library();
+        let today = Day::from_civil(2026, 11, 9).unwrap();
+        let at = Timestamp::from_millis;
+        let a = library.add_task("a", Some(today), at(1)).unwrap();
+        let b = library.add_task("b", Some(today.plus(2)), at(2)).unwrap();
+        let c = library.add_task("c", None, at(3)).unwrap();
+        let d = library.add_task("d", Some(today.plus(1)), at(4)).unwrap();
+        library.set_task_done(a, true, at(5)).unwrap();
+        library.set_task_done(b, true, at(5)).unwrap();
+        let titles = |view, lingering: &[TaskId]| -> Vec<String> {
+            let open = match view {
+                TasksView::Today => library.tasks_today(today),
+                TasksView::Upcoming => library.tasks_upcoming(today),
+                TasksView::All => library.tasks_open(),
+            };
+            let lingering = lingering.iter().filter_map(|id| library.task(*id));
+            listed(view, today, open, lingering)
+                .into_iter()
+                .map(|task| task.title().to_owned())
+                .collect()
+        };
+        assert_eq!(titles(TasksView::All, &[]), vec!["c", "d"]);
+        assert_eq!(titles(TasksView::All, &[a, b]), vec!["a", "b", "c", "d"]);
+        assert_eq!(titles(TasksView::Today, &[a, b]), vec!["a"]);
+        assert_eq!(titles(TasksView::Upcoming, &[a, b]), vec!["d", "b"]);
+        assert_eq!(titles(TasksView::Upcoming, &[c, d]), vec!["d"]);
+    }
+
+    #[test]
+    fn a_task_typed_in_a_view_is_due_on_its_nearest_day() {
+        let today = Day::from_civil(2026, 11, 9).unwrap();
+        let dues: Vec<Option<(i32, u32, u32)>> = TasksView::ALL
+            .into_iter()
+            .map(|view| due_on_add(view, today).map(Day::civil))
+            .collect();
+        assert_eq!(dues, vec![Some((2026, 11, 9)), Some((2026, 11, 10)), None]);
+    }
+}
