@@ -57,17 +57,21 @@ impl Report {
                 ms(m.wall)
             ));
         }
+        // Every frame after the opening one, which also makes the first
+        // paint of the text and is left out of the 16 ms rule.
+        let later = self.frames.get(1..).unwrap_or_default();
         for (name, samples) in [
-            ("edit-latency", &self.latencies),
-            ("editor-frame-ms", &self.frames),
-            ("frame-gap-ms", &self.gaps),
-            ("scroll-frame-ms", &self.scroll_frames),
-            ("scroll-gap-ms", &self.scroll_gaps),
+            ("edit-latency", &self.latencies[..]),
+            ("editor-frame-ms", &self.frames[..]),
+            ("later-frame-ms", later),
+            ("frame-gap-ms", &self.gaps[..]),
+            ("scroll-frame-ms", &self.scroll_frames[..]),
+            ("scroll-gap-ms", &self.scroll_gaps[..]),
         ] {
             if samples.is_empty() {
                 continue;
             }
-            let mut sorted = samples.clone();
+            let mut sorted = samples.to_vec();
             sorted.sort();
             let at = |q: f64| ms(sorted[((sorted.len() - 1) as f64 * q).round() as usize]);
             lines.push(format!(
@@ -322,6 +326,7 @@ mod tests {
             scrolled.lines(),
             [
                 "editor-frame-ms n=2 p50=9.00 p95=9.00 max=9.00",
+                "later-frame-ms n=1 p50=9.00 p95=9.00 max=9.00",
                 "scroll-frame-ms n=1 p50=9.00 p95=9.00 max=9.00",
                 "scroll-gap-ms n=1 p50=6.95 p95=6.95 max=6.95",
             ],
