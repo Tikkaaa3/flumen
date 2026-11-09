@@ -9,6 +9,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_blocks.sql"),
     include_str!("../migrations/0003_strokes.sql"),
+    include_str!("../migrations/0004_canvas.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -162,11 +163,12 @@ mod tests {
         strokes
             .into_iter()
             .map(|s| {
-                let (kind, at) = match s.anchor() {
-                    InkAnchor::Text { at, .. } => ("text", at),
-                    InkAnchor::Margin { at, .. } => ("margin", at),
+                let (kind, block, at) = match s.anchor() {
+                    InkAnchor::Text { block, at } => ("text", block, at),
+                    InkAnchor::Margin { block, at } => ("margin", block, at),
+                    InkAnchor::Canvas { .. } => unreachable!("every fixture opens a Pages Space"),
                 };
-                let block = document.index_of(s.anchor().point().block).unwrap();
+                let block = document.index_of(block).unwrap();
                 (
                     block,
                     kind,
@@ -183,7 +185,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            3 => vec![
+            3 | 4 => vec![
                 (
                     1,
                     "text",
@@ -212,7 +214,7 @@ mod tests {
         match version {
             0 => None,
             1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![])]),
-            2 | 3 => Some(vec![
+            2..=4 => Some(vec![
                 (
                     BlockKind::Heading(HeadingLevel::One),
                     "Café notes".into(),
@@ -249,7 +251,7 @@ mod tests {
                 ui: UiState::new(Page::Tasks, Some(id(0x0a))),
                 open_document: None,
             },
-            2 | 3 => Snapshot {
+            2..=4 => Snapshot {
                 spaces: fixture_spaces(),
                 ui: UiState::new(Page::Spaces, Some(id(0x0a))),
                 open_document: None,
@@ -326,6 +328,210 @@ mod tests {
         }
     }
 
+    type StoredStroke = (
+        Vec<u8>,
+        Vec<u8>,
+        Option<Vec<u8>>,
+        String,
+        Option<i64>,
+        i64,
+        Vec<u8>,
+    );
+
+    fn stored_strokes(conn: &Connection) -> Vec<StoredStroke> {
+        conn.prepare("SELECT id, space, block, anchor, at, seq, points FROM stroke ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn migration_4_rebuilds_the_stroke_table_keeping_every_stroke() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(&std::fs::read_to_string(fixture_path(3)).unwrap())
+            .unwrap();
+        let before = stored_strokes(&conn);
+
+        migrate(&mut conn, MIGRATIONS).unwrap();
+
+        assert_eq!(before.len(), 2, "fixture v3 holds two strokes");
+        assert_eq!(
+            stored_strokes(&conn),
+            before,
+            "every stroke row comes through the rebuild unchanged"
+        );
+        let origins: Vec<(Option<f64>, Option<f64>)> = conn
+            .prepare("SELECT x, y FROM stroke")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            origins,
+            vec![(None, None), (None, None)],
+            "text and margin strokes have no canvas origin"
+        );
+        let problems: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(problems, 0, "every stroke still names its block");
+    }
+
+    #[test]
+    fn migration_4_keeps_boxes_in_their_space_and_canvas_strokes_off_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        conn.execute_batch(
+            "INSERT INTO space (id, layout, created_at, updated_at) VALUES
+                 (X'000000000000000000000000000000a1', 'canvas', 1, 1),
+                 (X'000000000000000000000000000000a2', 'canvas', 1, 1);
+             INSERT INTO textbox (id, space, x, y, width, seq) VALUES
+                 (X'000000000000000000000000000000d1', X'000000000000000000000000000000a1', 0, 0, 320, 0),
+                 (X'000000000000000000000000000000d2', X'000000000000000000000000000000a1', 9, 9, 320, 1);
+             INSERT INTO block (id, space, ord, kind, done, text, marks, textbox) VALUES
+                 (X'000000000000000000000000000000b1', X'000000000000000000000000000000a1', X'80', 'p', 0, 'x', '',
+                  X'000000000000000000000000000000d1');",
+        )
+        .unwrap();
+        let fails = |sql: &str| conn.execute_batch(sql).unwrap_err().to_string();
+
+        assert_eq!(
+            fails(
+                "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox) VALUES
+                     (X'000000000000000000000000000000b2', X'000000000000000000000000000000a2', X'80', 'p', 0, '', '',
+                      X'000000000000000000000000000000d1')"
+            ),
+            "block.textbox belongs to another space",
+            "a block can't join a box of another Space"
+        );
+        assert_eq!(
+            fails(
+                "UPDATE block SET textbox = X'000000000000000000000000000000d2'
+                 WHERE id = X'000000000000000000000000000000b1'"
+            ),
+            "block.textbox is fixed at creation",
+            "a block can't change box"
+        );
+        let canvas = |block: &str, at: &str, x: &str| {
+            format!(
+                "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points) VALUES
+                     (X'000000000000000000000000000000c1', X'000000000000000000000000000000a1', {block}, 'canvas',
+                      {at}, {x}, 2.5, 'fine', 'ink', 0, X'0000000000000000')"
+            )
+        };
+        let check = "CHECK constraint failed: CASE anchor\n        WHEN 'canvas' THEN block IS NULL AND at IS NULL AND x IS NOT NULL AND y IS NOT NULL\n        ELSE block IS NOT NULL AND at IS NOT NULL AND x IS NULL AND y IS NULL\n    END";
+        assert_eq!(
+            fails(&canvas("X'000000000000000000000000000000b1'", "0", "1.5")),
+            check,
+            "a canvas stroke names no block"
+        );
+        assert_eq!(
+            fails(&canvas("NULL", "NULL", "NULL")),
+            check,
+            "a canvas stroke has an origin"
+        );
+        conn.execute_batch(&canvas("NULL", "NULL", "1.5")).unwrap();
+        let origin: (f64, f64) = conn
+            .query_row("SELECT x, y FROM stroke", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(origin, (1.5, 2.5), "a canvas stroke stores its origin");
+    }
+
+    #[test]
+    fn fixture_v4_loads_its_canvas_with_boxes_ink_and_both_anchors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&std::fs::read_to_string(fixture_path(4)).unwrap())
+            .unwrap();
+        drop(conn);
+
+        let document =
+            crate::rows::load_document(&Connection::open(&path).unwrap(), id(0x0b), Layout::Canvas)
+                .unwrap();
+
+        let boxes: Vec<([f32; 2], f32, u64)> = document
+            .boxes()
+            .map(|b| (b.origin(), b.width(), b.seq()))
+            .collect();
+        assert_eq!(
+            boxes,
+            vec![([-120.5, 40.0], 320.0, 0), ([600.0, -80.25], 200.0, 1)],
+            "both boxes, field by field"
+        );
+        let blocks: Vec<(Option<u64>, BlockKind, &str)> = document
+            .iter()
+            .map(|(b, _)| {
+                let seq = b
+                    .textbox()
+                    .and_then(|id| document.textbox(id))
+                    .map(|t| t.seq());
+                (seq, b.kind(), b.text())
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            vec![
+                (Some(0), BlockKind::Paragraph, "Canvas note"),
+                (Some(0), BlockKind::Bulleted, "item"),
+                (Some(1), BlockKind::Heading(HeadingLevel::Two), "Second box"),
+            ],
+            "each block in its box"
+        );
+        let ink: Vec<(InkAnchor, InkColor, Vec<[f32; 2]>)> = document
+            .strokes()
+            .map(|s| (s.anchor(), s.color(), s.points().to_vec()))
+            .collect();
+        let first = document.get(0).unwrap().id();
+        assert_eq!(
+            ink,
+            vec![
+                (
+                    InkAnchor::Text {
+                        block: first,
+                        at: 7
+                    },
+                    InkColor::Blue,
+                    vec![[2.0, 2.0]]
+                ),
+                (
+                    InkAnchor::Canvas {
+                        origin: [900.5, -12.0]
+                    },
+                    InkColor::Green,
+                    vec![[0.0, 0.0], [3.5, -1.0]]
+                ),
+            ],
+            "a text stroke and a canvas stroke"
+        );
+        assert_eq!(
+            document.view().map(|v| (v.corner(), v.zoom())),
+            Some(([-40.0, -40.0], 1.25)),
+            "the saved view"
+        );
+    }
+
     #[test]
     fn a_newer_file_is_left_untouched() {
         let dir = tempfile::tempdir().unwrap();
@@ -343,7 +549,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 3
+                supported: 4
             }),
             "a newer version is refused"
         );

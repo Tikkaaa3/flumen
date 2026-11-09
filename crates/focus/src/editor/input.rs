@@ -1,26 +1,85 @@
-//! The platform text input handler. The IME sees the whole document as one
-//! UTF-16 string, and every offset goes through `Document::to_utf16` and
-//! `Document::from_utf16`.
+//! The platform text input handler. The IME sees one UTF-16 string: the
+//! whole document on Pages, and the caret's text box on a canvas, so a
+//! composition can't reach another box. Every offset goes through
+//! `ime_offset` and `ime_point`. A pending click on a canvas is an empty
+//! string with the caret at 0, and the first text typed or composed there
+//! starts a box.
 
 use std::ops::Range;
 
 use focus_model::{InsertBy, Point as Caret, Selection};
-use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
+use gpui::{App, Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 
 use super::DocumentEditor;
 use super::layout::Affinity;
 use super::surface::Spot;
+use crate::report::ImeState;
 
 impl DocumentEditor {
+    /// Where the IME's string starts in the document's UTF-16 string, and
+    /// its length. `None` without a caret.
+    fn ime_span(&self, cx: &App) -> Option<(usize, usize)> {
+        let (start, end) = self.scope_ends(cx)?;
+        let doc = self.document(cx);
+        let base = doc.to_utf16(start);
+        Some((base, doc.to_utf16(end) - base))
+    }
+
+    /// The point at an offset in the IME's string, clamped to its end.
+    fn ime_point(&self, offset: usize, cx: &App) -> Option<Caret> {
+        let (base, len) = self.ime_span(cx)?;
+        self.document(cx).from_utf16(base + offset.min(len))
+    }
+
+    /// A point's offset in the IME's string, clamped to it.
+    fn ime_offset(&self, point: Caret, cx: &App) -> usize {
+        let (base, len) = self.ime_span(cx).unwrap_or_default();
+        self.document(cx)
+            .to_utf16(point)
+            .saturating_sub(base)
+            .min(len)
+    }
+
+    /// What the IME sees, for `--report-canvas`: its string's length, the
+    /// selected range, and the composition, as `selected_text_range` and
+    /// `marked_text_range` answer.
+    pub(super) fn ime_state(&self, cx: &App) -> ImeState {
+        let len = self.ime_span(cx).map_or(0, |(_, len)| len);
+        let selected = match (self.pending(), self.selection) {
+            (Some(_), _) => Some(0..0),
+            (None, Some(selection)) => {
+                let (anchor, head) = (
+                    self.ime_offset(selection.anchor, cx),
+                    self.ime_offset(selection.head, cx),
+                );
+                Some(anchor.min(head)..anchor.max(head))
+            }
+            (None, None) => None,
+        };
+        let marked = self
+            .marked
+            .map(|(start, end)| self.ime_offset(start, cx)..self.ime_offset(end, cx));
+        ImeState {
+            len,
+            selected,
+            marked,
+        }
+    }
+
     /// What typed or composed text replaces: the range the IME named, else
     /// the composition, else the selection.
-    fn target(&self, range: Option<Range<usize>>, cx: &Context<Self>) -> (Caret, Caret) {
-        let doc = self.document(cx);
-        match (range, self.marked) {
-            (Some(range), _) => (doc.from_utf16(range.start), doc.from_utf16(range.end)),
+    fn target(&self, range: Option<Range<usize>>, cx: &Context<Self>) -> Option<(Caret, Caret)> {
+        Some(match (range, self.marked) {
+            (Some(range), _) => (
+                self.ime_point(range.start, cx)?,
+                self.ime_point(range.end, cx)?,
+            ),
             (None, Some(marked)) => marked,
-            (None, None) => (self.selection.anchor, self.selection.head),
-        }
+            (None, None) => {
+                let selection = self.selection?;
+                (selection.anchor, selection.head)
+            }
+        })
     }
 }
 
@@ -32,10 +91,13 @@ impl EntityInputHandler for DocumentEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let doc = self.document(cx);
-        let range = doc.range(doc.from_utf16(range.start), doc.from_utf16(range.end))?;
-        *adjusted = Some(doc.to_utf16(range.start())..doc.to_utf16(range.end()));
-        Some(doc.text_in(range))
+        let (start, end) = (
+            self.ime_point(range.start, cx)?,
+            self.ime_point(range.end, cx)?,
+        );
+        let range = self.document(cx).range(start, end)?;
+        *adjusted = Some(self.ime_offset(range.start(), cx)..self.ime_offset(range.end(), cx));
+        Some(self.document(cx).text_in(range))
     }
 
     fn selected_text_range(
@@ -44,9 +106,15 @@ impl EntityInputHandler for DocumentEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let doc = self.document(cx);
-        let anchor = doc.to_utf16(self.selection.anchor);
-        let head = doc.to_utf16(self.selection.head);
+        if self.pending().is_some() {
+            return Some(UTF16Selection {
+                range: 0..0,
+                reversed: false,
+            });
+        }
+        let selection = self.selection?;
+        let anchor = self.ime_offset(selection.anchor, cx);
+        let head = self.ime_offset(selection.head, cx);
         Some(UTF16Selection {
             range: anchor.min(head)..anchor.max(head),
             reversed: head < anchor,
@@ -55,8 +123,7 @@ impl EntityInputHandler for DocumentEditor {
 
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
         let (start, end) = self.marked?;
-        let doc = self.document(cx);
-        Some(doc.to_utf16(start)..doc.to_utf16(end))
+        Some(self.ime_offset(start, cx)..self.ime_offset(end, cx))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -72,12 +139,17 @@ impl EntityInputHandler for DocumentEditor {
         cx: &mut Context<Self>,
     ) {
         self.begin_input();
+        if self.start_box(text, InsertBy::Typing, window, cx) {
+            return;
+        }
         let by = if self.marked.is_some() {
             InsertBy::CompositionUpdate
         } else {
             InsertBy::Typing
         };
-        let target = self.target(range, cx);
+        let Some(target) = self.target(range, cx) else {
+            return;
+        };
         self.marked = None;
         self.insert(target, text, by, window, cx);
     }
@@ -91,34 +163,50 @@ impl EntityInputHandler for DocumentEditor {
         cx: &mut Context<Self>,
     ) {
         self.begin_input();
-        let target = self.target(range, cx);
-        let Some(range) = self.document(cx).range(target.0, target.1) else {
-            return;
-        };
-        // A delete keeps the first block's id and the offset where it
-        // starts, so this stays where the composed text begins.
-        let start = range.start();
-        let by = if self.marked.is_some() {
-            InsertBy::CompositionUpdate
+        let start = if self.pending().is_some() {
+            if !self.start_box(text, InsertBy::Composition, window, cx) {
+                return;
+            }
+            let Some((start, _)) = self.scope_ends(cx) else {
+                return;
+            };
+            start
         } else {
-            InsertBy::Composition
+            let Some(target) = self.target(range, cx) else {
+                return;
+            };
+            let Some(range) = self.document(cx).range(target.0, target.1) else {
+                return;
+            };
+            // A delete keeps the first block's id and the offset where it
+            // starts, so this stays where the composed text begins.
+            let start = range.start();
+            let by = if self.marked.is_some() {
+                InsertBy::CompositionUpdate
+            } else {
+                InsertBy::Composition
+            };
+            self.marked = None;
+            if !self.insert(target, text, by, window, cx) {
+                return;
+            }
+            start
         };
-        self.marked = None;
-        if !self.insert(target, text, by, window, cx) {
-            return;
-        }
         // The model may have split the text into blocks or dropped control
         // characters, so the composition ends at the caret it returned.
-        let end = self.selection.head;
-        let doc = self.document(cx);
-        let base = doc.to_utf16(start);
-        self.selection = match selected {
-            Some(selected) => Selection {
-                anchor: doc.from_utf16(base + selected.start),
-                head: doc.from_utf16(base + selected.end),
-            },
-            None => Selection::caret(end),
+        let Some(end) = self.selection.map(|selection| selection.head) else {
+            return;
         };
+        let base = self.ime_offset(start, cx);
+        let selection = selected
+            .and_then(|selected| {
+                Some(Selection {
+                    anchor: self.ime_point(base + selected.start, cx)?,
+                    head: self.ime_point(base + selected.end, cx)?,
+                })
+            })
+            .unwrap_or(Selection::caret(end));
+        self.selection = Some(selection);
         self.marked = (start != end).then_some((start, end));
         cx.notify();
     }
@@ -133,10 +221,12 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(row) = self.pending_row() {
+            return Some(self.view.to_screen(row));
+        }
         let frame = self.fresh_frame(window, cx);
-        let doc = self.document(cx);
         let spot = |utf16: usize| {
-            let at = doc.from_utf16(utf16);
+            let at = self.ime_point(utf16, cx)?;
             Some(Spot {
                 block: frame.index_of(at.block)?,
                 offset: at.offset,
@@ -154,11 +244,14 @@ impl EntityInputHandler for DocumentEditor {
     ) -> Option<usize> {
         let frame = self.fresh_frame(window, cx);
         let (spot, _) = frame.hit(self.view.to_page(point))?;
+        if !self.scope(cx)?.contains(&spot.block) {
+            return None;
+        }
         let at = Caret {
             block: frame.id(spot.block),
             offset: spot.offset,
         };
-        Some(self.document(cx).to_utf16(at))
+        Some(self.ime_offset(at, cx))
     }
 
     fn set_selected_text_range(
@@ -167,11 +260,13 @@ impl EntityInputHandler for DocumentEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doc = self.document(cx);
-        self.selection = Selection {
-            anchor: doc.from_utf16(range.start),
-            head: doc.from_utf16(range.end),
+        let (Some(anchor), Some(head)) = (
+            self.ime_point(range.start, cx),
+            self.ime_point(range.end, cx),
+        ) else {
+            return;
         };
+        self.selection = Some(Selection { anchor, head });
         self.affinity = Affinity::Downstream;
         self.goal_x = None;
         self.typing_marks = None;
@@ -179,6 +274,6 @@ impl EntityInputHandler for DocumentEditor {
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
-        Some(self.document(cx).utf16_len())
+        Some(self.ime_span(cx).map_or(0, |(_, len)| len))
     }
 }

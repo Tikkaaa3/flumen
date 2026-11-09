@@ -1,6 +1,8 @@
 use super::fixture::*;
 use super::*;
-use crate::{BlockKind, DeleteBy, HeadingLevel, InsertBy, Mark, MarkSet, MarkSpan, Point};
+use crate::{
+    BlockKind, DeleteBy, HeadingLevel, InsertBy, Mark, MarkSet, MarkSpan, Point, Selection,
+};
 
 #[test]
 fn typing_persists_the_block_and_the_space() {
@@ -327,13 +329,13 @@ fn set_kind_converts_every_touched_block_and_splits_code_lines() {
     let line = id_at(&lib, 2);
     assert_eq!(
         after,
-        Some(Selection {
+        Some(Selected::Text(Selection {
             anchor: at(1, 0),
             head: Point {
                 block: line,
                 offset: 2
             }
-        }),
+        })),
         "a point on the code's second line moves to that line's block"
     );
     assert_eq!(
@@ -361,7 +363,7 @@ fn set_kind_to_code_clears_marks_and_joins_nothing() {
             spaces: vec![space_at(0)],
             ui: UiState::new(Page::Spaces, Some(space_id())),
             open_document: Some(
-                Document::from_stored(
+                Document::pages(
                     space_id(),
                     vec![
                         block(id(1), &[0x10], P, "ab", &spans),
@@ -609,7 +611,7 @@ fn a_new_pages_space_writes_its_empty_paragraph_on_the_first_edit() {
     );
 
     let doc = lib.document(space).unwrap();
-    let placeholder = doc.start();
+    let placeholder = doc.start().unwrap();
     let range = doc.range(placeholder, placeholder).unwrap();
     lib.edit(space, caret(placeholder), Edit::Break { range }, NOW);
 
@@ -668,7 +670,7 @@ fn edits_to_missing_blocks_or_trashed_spaces_change_nothing() {
 }
 
 #[test]
-fn documents_attach_once_and_only_to_pages_spaces() {
+fn documents_attach_once_and_only_to_a_space_of_their_layout() {
     let mut lib = lib_with(&[(P, "in memory")]);
     let pages = space_id();
     let canvas = lib.create_space(Layout::Canvas, NOW);
@@ -680,15 +682,20 @@ fn documents_attach_once_and_only_to_pages_spaces() {
     );
     assert!(
         !lib.needs_document(canvas),
-        "a Canvas Space has no document"
+        "a new Canvas Space starts with one"
     );
     assert!(
         !lib.needs_document(new_pages),
         "a new Pages Space starts with one"
     );
-    assert_eq!(lib.document(canvas), None, "no document for Canvas");
+    let empty = lib.document(canvas).unwrap();
+    assert_eq!(
+        (empty.layout(), empty.iter().len(), empty.start()),
+        (Layout::Canvas, 0, None),
+        "a new canvas holds no block and has no start"
+    );
 
-    lib.attach_document(Document::from_stored(pages, vec![], vec![]).unwrap());
+    lib.attach_document(Document::pages(pages, vec![], vec![]).unwrap());
 
     assert_eq!(
         blocks(&lib),
@@ -705,9 +712,13 @@ fn documents_attach_once_and_only_to_pages_spaces() {
         vec![],
     );
     assert!(unloaded.needs_document(pages), "not loaded yet");
+    unloaded.attach_document(Document::canvas(pages, None, vec![], vec![], vec![]).unwrap());
+    assert!(
+        unloaded.needs_document(pages),
+        "a canvas document doesn't attach to a Pages Space"
+    );
     unloaded.attach_document(
-        Document::from_stored(pages, vec![block(id(1), &[0x10], P, "stored", &[])], vec![])
-            .unwrap(),
+        Document::pages(pages, vec![block(id(1), &[0x10], P, "stored", &[])], vec![]).unwrap(),
     );
     assert!(!unloaded.needs_document(pages), "loaded");
     assert_eq!(

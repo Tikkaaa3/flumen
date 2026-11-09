@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    BlockKind, DeleteBy, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Lifecycle, MarkSet,
-    MarkSpan, Marks, OrderKey, Point, TextRange,
+    BlockKind, BoxId, DeleteBy, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Lifecycle,
+    MarkSet, MarkSpan, Marks, OrderKey, Point, Selected, Selection, TextBox, TextRange,
 };
 
 pub(super) type Lib = Library<Vec<Vec<Change>>>;
@@ -42,6 +42,7 @@ pub(super) fn block(
     Block::from_stored(
         id,
         space_id(),
+        None,
         OrderKey::from_bytes(order.to_vec()).unwrap(),
         kind,
         text.into(),
@@ -71,7 +72,7 @@ pub(super) fn lib_with_ink(blocks: &[(BlockKind, &str)], anchors: &[InkAnchor]) 
         Snapshot {
             spaces: vec![space_at(0)],
             ui: UiState::new(Page::Spaces, Some(space_id())),
-            open_document: Some(Document::from_stored(space_id(), blocks, strokes).unwrap()),
+            open_document: Some(Document::pages(space_id(), blocks, strokes).unwrap()),
         },
         vec![],
     )
@@ -130,8 +131,8 @@ pub(super) fn at(n: u8, offset: u32) -> Point {
     }
 }
 
-pub(super) fn caret(point: Point) -> Selection {
-    Selection::caret(point)
+pub(super) fn caret(point: Point) -> Selected {
+    Selected::Text(Selection::caret(point))
 }
 
 pub(super) fn doc(lib: &Lib) -> &Document {
@@ -158,16 +159,11 @@ pub(super) fn recorded(lib: &mut Lib) -> Vec<Vec<Change>> {
     std::mem::take(&mut lib.sink)
 }
 
-pub(super) fn apply_at(lib: &mut Lib, at: Selection, edit: Edit) -> Option<Selection> {
-    lib.edit(space_id(), at, edit, NOW)
+pub(super) fn apply_at(lib: &mut Lib, at: impl Into<Selected>, edit: Edit) -> Option<Selected> {
+    lib.edit(space_id(), at.into(), edit, NOW)
 }
 
-pub(super) fn type_text(
-    lib: &mut Lib,
-    point: Point,
-    text: &str,
-    by: InsertBy,
-) -> Option<Selection> {
+pub(super) fn type_text(lib: &mut Lib, point: Point, text: &str, by: InsertBy) -> Option<Selected> {
     let edit = Edit::Insert {
         range: range(lib, point, point),
         text: text.into(),
@@ -177,14 +173,14 @@ pub(super) fn type_text(
     apply_at(lib, caret(point), edit)
 }
 
-pub(super) fn enter(lib: &mut Lib, point: Point) -> Option<Selection> {
+pub(super) fn enter(lib: &mut Lib, point: Point) -> Option<Selected> {
     let edit = Edit::Break {
         range: range(lib, point, point),
     };
     apply_at(lib, caret(point), edit)
 }
 
-pub(super) fn delete(lib: &mut Lib, a: Point, b: Point, by: DeleteBy) -> Option<Selection> {
+pub(super) fn delete(lib: &mut Lib, a: Point, b: Point, by: DeleteBy) -> Option<Selected> {
     let edit = Edit::Delete {
         range: range(lib, a, b),
         by,
@@ -192,10 +188,103 @@ pub(super) fn delete(lib: &mut Lib, a: Point, b: Point, by: DeleteBy) -> Option<
     apply_at(lib, caret(b), edit)
 }
 
-pub(super) fn backspace_at_start(lib: &mut Lib, n: u8) -> Option<Selection> {
+pub(super) fn backspace_at_start(lib: &mut Lib, n: u8) -> Option<Selected> {
     apply_at(
         lib,
         caret(at(n, 0)),
         Edit::BackspaceAtStart { block: id(n) },
     )
+}
+
+pub(super) fn bx(n: u8) -> BoxId {
+    BoxId::from_bytes(&[0x30 + n; 16]).unwrap()
+}
+
+pub(super) fn canvas_at(updated: i64) -> Space {
+    Space::from_stored(
+        space_id(),
+        Layout::Canvas,
+        None,
+        Lifecycle::Active,
+        Timestamp::from_millis(0),
+        Timestamp::from_millis(updated),
+    )
+    .unwrap()
+}
+
+/// Box `k` as `canvas_with` stores it: origin `[k * 100, 0]`, 320 wide,
+/// seq `k - 1`.
+pub(super) fn stored_box(k: u8) -> TextBox {
+    TextBox::from_stored(
+        bx(k),
+        space_id(),
+        [f32::from(k) * 100.0, 0.0],
+        320.0,
+        u64::from(k) - 1,
+    )
+    .unwrap()
+}
+
+pub(super) fn boxed(
+    id: BlockId,
+    order: &[u8],
+    kind: BlockKind,
+    text: &str,
+    in_box: BoxId,
+) -> Block {
+    Block::from_stored(
+        id,
+        space_id(),
+        Some(in_box),
+        OrderKey::from_bytes(order.to_vec()).unwrap(),
+        kind,
+        text.into(),
+        Marks::plain(text.len() as u32),
+    )
+    .unwrap()
+}
+
+/// An open canvas whose box `k` holds `boxes[k - 1]`. Blocks are numbered
+/// and keyed across the boxes as `lib_with` numbers them.
+pub(super) fn canvas_with(boxes: &[&[(BlockKind, &str)]]) -> Lib {
+    canvas_with_ink(boxes, &[])
+}
+
+/// Like `canvas_with`, plus stroke `n` at `anchors[n - 1]` with seq `n - 1`.
+pub(super) fn canvas_with_ink(boxes: &[&[(BlockKind, &str)]], anchors: &[InkAnchor]) -> Lib {
+    let mut blocks = vec![];
+    for (texts, k) in boxes.iter().zip(1u8..) {
+        for (kind, text) in texts.iter() {
+            let n = blocks.len() as u8 + 1;
+            blocks.push(boxed(id(n), &[n * 0x10], *kind, text, bx(k)));
+        }
+    }
+    let boxes = (1..=boxes.len() as u8).map(stored_box).collect();
+    let strokes = anchors
+        .iter()
+        .zip(1u8..)
+        .map(|(anchor, n)| stroke(n, *anchor))
+        .collect();
+    Library::open(
+        Snapshot {
+            spaces: vec![canvas_at(0)],
+            ui: UiState::new(Page::Spaces, Some(space_id())),
+            open_document: Some(
+                Document::canvas(space_id(), None, boxes, blocks, strokes).unwrap(),
+            ),
+        },
+        vec![],
+    )
+}
+
+/// Every block's box and text, in document order.
+pub(super) fn boxed_blocks(lib: &Lib) -> Vec<(Option<BoxId>, String)> {
+    doc(lib)
+        .iter()
+        .map(|(b, _)| (b.textbox(), b.text().to_owned()))
+        .collect()
+}
+
+pub(super) fn canvas_touched() -> Change {
+    Change::Space(canvas_at(1000))
 }

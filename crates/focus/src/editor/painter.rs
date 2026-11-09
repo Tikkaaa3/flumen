@@ -2,10 +2,14 @@
 //! from the one shaping and is multiplied by `zoom`, so a row paints the
 //! same glyphs at every size.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Hsla, Pixels, Point, StrikethroughStyle, UnderlineStyle, Window, fill, point, px, size,
+    Bounds, FontId, GlyphId, Hsla, Pixels, Point, StrikethroughStyle, UnderlineStyle, Window, fill,
+    point, px, size,
 };
 
 use super::layout::RowInk;
@@ -17,6 +21,9 @@ pub struct Place {
     pub origin: Point<Pixels>,
     pub line_height: Pixels,
     pub zoom: f32,
+    /// The scale glyphs rasterize at, which is `zoom` except during a pinch
+    /// on a canvas.
+    pub text_zoom: f32,
 }
 
 /// How a row's text looks.
@@ -37,6 +44,78 @@ pub fn backgrounds(row: &RowInk, at: Place, color: Hsla, window: &mut Window) {
     }
 }
 
+/// How long one frame may spend painting rows with glyphs not painted
+/// before at their size. GPUI rasterizes a glyph inside the frame that
+/// first paints it, so a zoom to a new step or a scroll into new text
+/// could spend 10 ms on it at once. Past the budget, such a row paints as
+/// a bar and fills in over the next frames, as new ink does.
+pub const RASTER_BUDGET: Duration = Duration::from_millis(1);
+
+/// The glyphs painted so far at each size, and this frame's budget for new
+/// ones. GPUI keeps a glyph's raster for the window's life, and Focus
+/// paints on one thread, so one set serves every frame.
+#[derive(Default)]
+struct Raster {
+    seen: HashSet<(FontId, GlyphId, u32)>,
+    /// Set by `begin_frame`; `None` paints every row, as tests do.
+    budget: Option<Duration>,
+    /// When the frame's budget ends, from its first new row.
+    until: Option<Instant>,
+    deferred: bool,
+}
+
+thread_local! {
+    static RASTER: RefCell<Raster> = RefCell::new(Raster::default());
+}
+
+/// Starts a frame's budget for new glyphs.
+pub fn begin_frame(budget: Duration) {
+    RASTER.with_borrow_mut(|raster| {
+        raster.budget = Some(budget);
+        raster.until = None;
+        raster.deferred = false;
+    });
+}
+
+/// Ends the frame's budget, and says whether a row waited for the next.
+pub fn end_frame() -> bool {
+    RASTER.with_borrow_mut(|raster| {
+        raster.budget = None;
+        raster.deferred
+    })
+}
+
+/// Whether `row` may paint its glyphs at `size` this frame: always when
+/// they were all painted at that size before, and otherwise while the
+/// frame's budget lasts, at least one row a frame.
+fn may_paint(row: &RowInk, size: Pixels) -> bool {
+    let size = f32::from(size).to_bits();
+    RASTER.with_borrow_mut(|raster| {
+        let new = |raster: &Raster| {
+            row.glyphs
+                .iter()
+                .any(|glyph| !raster.seen.contains(&(glyph.font, glyph.id, size)))
+        };
+        if !new(raster) {
+            return true;
+        }
+        if let (Some(budget), now) = (raster.budget, Instant::now()) {
+            match raster.until {
+                None => raster.until = Some(now + budget),
+                Some(until) if now >= until => {
+                    raster.deferred = true;
+                    return false;
+                }
+                Some(_) => {}
+            }
+        }
+        for glyph in &row.glyphs {
+            raster.seen.insert((glyph.font, glyph.id, size));
+        }
+        true
+    })
+}
+
 /// One layer per row, as GPUI's `paint_line` uses one per line, so the
 /// scene orders the row once instead of once per glyph. The layer reaches a
 /// line into the rows above and below. GPUI sorts sprites that share an
@@ -44,7 +123,13 @@ pub fn backgrounds(row: &RowInk, at: Place, color: Hsla, window: &mut Window) {
 /// two touching rows with one order could blend an overlapping descender
 /// differently from one launch to the next. Overlapping layers get rising
 /// orders instead.
+///
+/// A row whose new glyphs must wait for the next frame paints as a bar.
 pub fn text(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Window) {
+    if !may_paint(row, font_size * at.text_zoom) {
+        bar(row, font_size, at, ink.text, window);
+        return;
+    }
     let zoom = at.zoom;
     let height = at.line_height * zoom;
     let bounds = Bounds::new(
@@ -54,9 +139,25 @@ pub fn text(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut 
     window.paint_layer(bounds, |window| glyphs(row, font_size, at, ink, window));
 }
 
+/// A row's text as one bar in `color` as wide as the row, rounded at its
+/// ends, where its lowercase letters would stand: from half the font size
+/// above the baseline down to it.
+pub fn bar(row: &RowInk, font_size: Pixels, at: Place, color: Hsla, window: &mut Window) {
+    if row.width <= px(0.) {
+        return;
+    }
+    let zoom = at.zoom;
+    let height = font_size * 0.5 * zoom;
+    let bounds = Bounds::new(
+        point(at.origin.x, at.origin.y + row.baseline * zoom - height),
+        size(row.width * zoom, height),
+    );
+    window.paint_quad(fill(bounds, color).corner_radii(height / 2.));
+}
+
 fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Window) {
     let zoom = at.zoom;
-    let font_size = font_size * zoom;
+    let font_size = font_size * at.text_zoom;
     let baseline = at.origin.y + row.baseline * zoom;
     let mut x = at.origin.x;
     for glyph in &row.glyphs {
@@ -93,6 +194,66 @@ fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Wi
                 color: Some(ink.text),
                 wavy: false,
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::layout::GlyphInk;
+
+    fn row(ids: &[u32]) -> RowInk {
+        RowInk {
+            glyphs: ids
+                .iter()
+                .map(|&id| GlyphInk {
+                    font: FontId(1),
+                    id: GlyphId(id),
+                    advance: px(8.),
+                    rise: px(0.),
+                    emoji: false,
+                })
+                .collect(),
+            ..RowInk::default()
+        }
+    }
+
+    #[test]
+    fn new_glyphs_past_the_budget_wait_for_the_next_frame() {
+        let (a, b) = (row(&[1, 2]), row(&[3]));
+        begin_frame(Duration::ZERO);
+        assert!(
+            may_paint(&a, px(16.)),
+            "the first row with new glyphs always paints"
+        );
+        assert!(
+            !may_paint(&b, px(16.)),
+            "with the budget spent, the next new row waits"
+        );
+        assert!(
+            may_paint(&row(&[2, 1]), px(16.)),
+            "glyphs painted before paint any time"
+        );
+        assert!(end_frame(), "the frame says a row waited");
+
+        begin_frame(Duration::ZERO);
+        assert!(
+            may_paint(&b, px(16.)),
+            "the waiting row paints first on the next frame"
+        );
+        assert!(
+            !may_paint(&a, px(20.)),
+            "the same glyphs at a new size are new"
+        );
+        assert!(end_frame());
+
+        begin_frame(Duration::from_secs(60));
+        assert!(may_paint(&a, px(20.)) && may_paint(&row(&[4]), px(20.)));
+        assert!(!end_frame(), "within the budget no row waits");
+        assert!(
+            may_paint(&row(&[5]), px(20.)),
+            "outside a frame every row paints"
         );
     }
 }

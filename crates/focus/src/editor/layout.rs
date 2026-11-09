@@ -532,48 +532,54 @@ fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
         .collect()
 }
 
-/// Shaped layouts by block, all at one width. An entry is valid while its
-/// block's `Rev` is unchanged, so a keystroke reshapes the one block it
-/// changed, and the theme and the IME composition reshape nothing.
+/// Shaped layouts by block, each at the width it was shaped for. An entry
+/// is valid while its block's `Rev` and its width are unchanged, so a
+/// keystroke reshapes the one block it changed, a box's new width reshapes
+/// that box's blocks, and the theme and the IME composition reshape
+/// nothing.
+#[derive(Default)]
 pub struct Cache {
-    width: Pixels,
-    map: HashMap<BlockId, (Rev, Rc<BlockLayout>)>,
+    map: HashMap<BlockId, Shaped>,
     /// Blocks shaped since the cache was made, for `--report-pages`.
     shapes: u64,
 }
 
-impl Cache {
-    pub fn new(width: Pixels) -> Cache {
-        Cache {
-            width,
-            map: HashMap::new(),
-            shapes: 0,
-        }
-    }
+struct Shaped {
+    rev: Rev,
+    width: Pixels,
+    layout: Rc<BlockLayout>,
+}
 
-    pub fn fresh(&self, id: BlockId, rev: Rev) -> Option<Rc<BlockLayout>> {
+impl Cache {
+    pub fn fresh(&self, id: BlockId, rev: Rev, width: Pixels) -> Option<Rc<BlockLayout>> {
         self.map
             .get(&id)
-            .filter(|(cached, _)| *cached == rev)
-            .map(|(_, layout)| layout.clone())
+            .filter(|shaped| shaped.rev == rev && shaped.width == width)
+            .map(|shaped| shaped.layout.clone())
     }
 
     /// The row count of an outdated layout, the best guess for a block
-    /// whose text changed since.
+    /// whose text or width changed since.
     pub fn stale_rows(&self, id: BlockId) -> Option<NonZeroUsize> {
         self.map
             .get(&id)
-            .and_then(|(_, layout)| NonZeroUsize::new(layout.rows.len()))
+            .and_then(|shaped| NonZeroUsize::new(shaped.layout.rows.len()))
     }
 
-    /// A guess at the rows of a block that was never shaped.
-    pub fn estimate(&self, block: &Block) -> NonZeroUsize {
-        estimate(block, self.width)
-    }
-
-    pub fn shape(&mut self, block: &Block, rev: Rev, window: &Window) -> Rc<BlockLayout> {
-        let layout = Rc::new(shape(block, self.width, window));
-        self.map.insert(block.id(), (rev, layout.clone()));
+    pub fn shape(
+        &mut self,
+        block: &Block,
+        rev: Rev,
+        width: Pixels,
+        window: &Window,
+    ) -> Rc<BlockLayout> {
+        let layout = Rc::new(shape(block, width, window));
+        let shaped = Shaped {
+            rev,
+            width,
+            layout: layout.clone(),
+        };
+        self.map.insert(block.id(), shaped);
         self.shapes += 1;
         layout
     }
@@ -594,7 +600,7 @@ impl Cache {
 
 /// A guess at a block's rows before it is shaped: an average glyph of half
 /// the font size, wrapped at `width`.
-fn estimate(block: &Block, width: Pixels) -> NonZeroUsize {
+pub fn estimate(block: &Block, width: Pixels) -> NonZeroUsize {
     let style = BlockStyle::of(block.kind());
     let per_row =
         (f32::from(wrap_width(&style, width)) / (f32::from(style.font_size) * 0.5)).max(1.);
@@ -622,6 +628,7 @@ mod tests {
             Block::from_stored(
                 BlockId::from_bytes(&[1; 16]).unwrap(),
                 SpaceId::from_bytes(&[2; 16]).unwrap(),
+                None,
                 OrderKey::from_bytes(vec![0x80]).unwrap(),
                 kind,
                 text.into(),

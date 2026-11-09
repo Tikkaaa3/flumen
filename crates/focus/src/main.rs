@@ -17,8 +17,8 @@ use focus_model::Library;
 use gpui::{App, AppContext, WindowAppearance};
 use gpui_platform::application;
 
-use crate::report::{InkReport, PageReport, Report};
-use crate::shell::Startup;
+use crate::report::{CanvasReport, InkReport, PageReport, Report};
+use crate::shell::{Shell, Startup};
 use crate::theme::Theme;
 
 struct Args {
@@ -27,6 +27,7 @@ struct Args {
     report_latency: bool,
     report_pages: bool,
     report_ink: bool,
+    report_canvas: bool,
     no_activate: bool,
     replay: Option<Vec<editor::Step>>,
     appearance: Option<WindowAppearance>,
@@ -39,6 +40,8 @@ impl Args {
     /// `--report-pages` prints, when the app quits, each settled placement
     /// that differed from the one before, for scripts that check breaks.
     /// `--report-ink` does the same for every stroke's anchor and place.
+    /// `--report-canvas` does it for a canvas's boxes, its view, and what
+    /// the pointer is doing.
     /// `--theme light|dark` replaces the Windows setting at launch, so
     /// scripts can capture both palettes. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
@@ -51,6 +54,7 @@ impl Args {
         let mut report_latency = false;
         let mut report_pages = false;
         let mut report_ink = false;
+        let mut report_canvas = false;
         let mut no_activate = false;
         let mut replay = None;
         let mut appearance = None;
@@ -65,6 +69,7 @@ impl Args {
                 Some("--report-latency") => report_latency = true,
                 Some("--report-pages") => report_pages = true,
                 Some("--report-ink") => report_ink = true,
+                Some("--report-canvas") => report_canvas = true,
                 Some("--no-activate") => no_activate = true,
                 Some("--replay") => {
                     let file = args.next().ok_or("--replay needs a file")?;
@@ -93,6 +98,7 @@ impl Args {
             report_latency,
             report_pages,
             report_ink,
+            report_canvas,
             no_activate,
             replay,
             appearance,
@@ -128,6 +134,9 @@ fn main() {
         if args.report_ink {
             cx.set_global(InkReport::default());
         }
+        if args.report_canvas {
+            cx.set_global(CanvasReport::default());
+        }
         if let Some(steps) = args.replay.take() {
             cx.set_global(editor::Replay::new(steps));
         }
@@ -144,6 +153,14 @@ fn main() {
         // the blocking flush always gets its full timeout.
         let quit_writer = writer.clone();
         cx.on_app_quit(move |cx| {
+            // A quit with the window still open, as `--replay` does, saves
+            // the canvas view first. Closing the window saves it as it
+            // closes.
+            for window in cx.windows() {
+                if let Some(shell) = window.downcast::<Shell>() {
+                    let _ = shell.update(cx, |shell, _, cx| shell.save_view(cx));
+                }
+            }
             let _ = quit_writer.flush(Duration::from_secs(2));
             if let Some(report) = cx.try_global::<Report>() {
                 for line in report.lines() {
@@ -156,6 +173,11 @@ fn main() {
                 }
             }
             if let Some(report) = cx.try_global::<InkReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
+            if let Some(report) = cx.try_global::<CanvasReport>() {
                 for line in report.lines() {
                     println!("{line}");
                 }

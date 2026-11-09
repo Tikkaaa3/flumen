@@ -1,7 +1,8 @@
 //! The one element that shows a document. It fills the editor's viewport,
 //! so it paints every frame and always registers the input handler, even
-//! with the caret scrolled away. The sheets take all of it but a status
-//! strip along the bottom, which shows the page number.
+//! with the caret scrolled away. The sheets or the canvas take all of it
+//! but a status strip along the bottom, which shows the page number, or a
+//! canvas's zoom.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -9,13 +10,14 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, DispatchPhase, ElementId, ElementInputHandler, Entity,
     GlobalElementId, Hitbox, HitboxBehavior, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollEvent, Style, TextAlign, TextRun, Window, fill, font, point,
-    prelude::*, px, quad, relative, size, transparent_black,
+    MouseUpEvent, PinchEvent, Pixels, ScrollEvent, Style, TextAlign, TextRun, Window, fill, font,
+    point, prelude::*, px, quad, relative, size, transparent_black,
 };
 
 use super::ink::ERASER_RADIUS;
+use super::painter;
 use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
-use super::{DocumentEditor, PrepareMode};
+use super::{DocumentEditor, PrepareMode, Replay, Wheeled};
 use crate::platform::UI_FONT;
 use crate::report::Report;
 use crate::theme::Theme;
@@ -35,7 +37,8 @@ pub struct Prepaint {
     overlay: Overlay,
     ink: Vec<PlacedInk>,
     selection: Option<PageRect>,
-    wheeled: bool,
+    wheeled: Option<Wheeled>,
+    prepared: Duration,
     prepaint_took: Duration,
 }
 
@@ -86,14 +89,21 @@ impl Element for DocumentElement {
         let sheets = sheets(bounds);
         let hitbox = window.insert_hitbox(sheets, HitboxBehavior::Normal);
         self.editor.update(cx, |editor, cx| {
+            let focused = editor.focus.is_focused(window);
+            // Only a focused editor sees `Space` go up, so focus that moved
+            // away or was dropped ends a pan that `Space` held.
+            if !focused {
+                editor.end_space_pan(cx);
+            }
             let frame = editor.prepare(sheets, PrepareMode::Paint, window, cx);
+            let prepared = started.elapsed();
             editor.follow_composition(window);
             editor.time_drawn_inputs(window, cx);
             let wheeled = editor.time_frame(started, cx);
-            let focused = editor.focus.is_focused(window);
             let theme = *cx.global::<Theme>();
             let (ink, selection) = editor.placed_ink(&frame, &theme, window, cx);
             Prepaint {
+                prepared,
                 overlay: editor.overlay(&frame, focused, cx),
                 ink,
                 selection,
@@ -126,9 +136,17 @@ impl Element for DocumentElement {
             ink,
             selection,
             wheeled,
+            prepared,
             prepaint_took,
         } = prepaint;
-        frame.paint(view, overlay, ink, &theme, window);
+        painter::begin_frame(painter::RASTER_BUDGET);
+        let ink_painted = frame.paint(view, overlay, ink, &theme, window);
+        let text_waits = painter::end_frame();
+        if text_waits {
+            let editor = self.editor.clone();
+            window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
+        }
+        let painted = started.elapsed();
         if let Some(rect) = selection {
             window.with_content_mask(
                 Some(ContentMask {
@@ -137,15 +155,16 @@ impl Element for DocumentElement {
                 |window| paint_selection(view.to_screen(*rect), &theme, window),
             );
         }
-        paint_strip(
-            bounds,
-            frame.page_number(view).to_string(),
-            &theme,
-            window,
-            cx,
-        );
+        let label = match frame.page_number(view) {
+            Some(page) => page.to_string(),
+            None => format!("{:.0}%", view.zoom() * 100.),
+        };
+        paint_strip(bounds, label, &theme, window, cx);
         let editor = self.editor.read(cx);
-        if let Some(cursor) = editor.draw_cursor(frame, view, *selection, window) {
+        if let Some(cursor) = editor
+            .draw_cursor(frame, view, selection.or(overlay.marks.group), window)
+            .or_else(|| editor.canvas_cursor())
+        {
             window.set_cursor_style(cursor, hitbox);
         }
         if editor.eraser_ring() {
@@ -154,8 +173,28 @@ impl Element for DocumentElement {
         let took = *prepaint_took + started.elapsed();
         Report::record(cx, |report| {
             report.frames.push(took);
-            if *wheeled {
-                report.scroll_frames.push(took);
+            report.prepares.push(*prepared);
+            report.inks.push(*prepaint_took - *prepared);
+            report.paints.push(painted);
+            let (ink, text) = ink_painted.unwrap_or_default();
+            report.ink_paints.push(ink);
+            report.text_paints.push(text);
+            if text_waits {
+                report.text_deferred += 1;
+                if let Some((_, filled)) = report.canvas_frames.last_mut() {
+                    *filled = false;
+                }
+            }
+            let kind = match wheeled {
+                Some(Wheeled::Scroll) => "pan",
+                Some(Wheeled::Zoom) => "zoom",
+                None => "other",
+            };
+            report.frame_kinds.push((view.zoom(), kind));
+            match wheeled {
+                Some(Wheeled::Scroll) => report.scroll_frames.push(took),
+                Some(Wheeled::Zoom) => report.zoom_frames.push(took),
+                None => {}
             }
         });
 
@@ -165,6 +204,12 @@ impl Element for DocumentElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        // A replay is the only pointer while it runs. Windows still sends
+        // the real mouse's moves to the window under it, active or not,
+        // and on a shared PC those would end a replayed press or drag.
+        if cx.has_global::<Replay>() {
+            return;
+        }
         let editor = self.editor.clone();
         let down = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -176,10 +221,33 @@ impl Element for DocumentElement {
             }
         });
         let editor = self.editor.clone();
+        let middle = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Middle
+                && middle.is_hovered(window)
+            {
+                editor.update(cx, |editor, cx| {
+                    editor.canvas_middle_down(event.position, cx)
+                });
+            }
+        });
+        let editor = self.editor.clone();
         let wheel = hitbox.clone();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && wheel.should_handle_scroll(window) {
                 editor.update(cx, |editor, cx| editor.scroll_wheel(event, cx));
+            }
+        });
+        // A pinch starts over the canvas, and its moves, end, or cancel
+        // reach it wherever the pointer has gone since.
+        let editor = self.editor.clone();
+        let pinch = hitbox.clone();
+        window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && (pinch.is_hovered(window) || editor.read(cx).pinching())
+            {
+                editor.update(cx, |editor, cx| editor.pinch(event, cx));
             }
         });
         // A drag keeps following the mouse outside the viewport, so these
@@ -192,8 +260,13 @@ impl Element for DocumentElement {
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                editor.update(cx, |editor, cx| editor.mouse_up(window, cx));
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            match event.button {
+                MouseButton::Left => editor.update(cx, |editor, cx| editor.mouse_up(window, cx)),
+                MouseButton::Middle => editor.update(cx, |editor, cx| editor.canvas_middle_up(cx)),
+                _ => {}
             }
         });
     }

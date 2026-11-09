@@ -1,9 +1,17 @@
-//! Prints every active Pages Space's document in a canonical form, so two
-//! dumps compare with a plain diff. Block ids and keys are left out, and a
-//! stroke names its block by index. Strokes follow the blocks in paint
-//! order, one line each:
+//! Prints every active Space's document in a canonical form, so two dumps
+//! compare with a plain diff. Block ids and keys are left out, and a stroke
+//! names its block by index. Strokes follow the blocks in paint order, one
+//! line each:
 //!
 //! stroke <seq> text|margin <block index> <at> <width> <color> <points> <x>,<y>
+//! stroke <seq> canvas <origin x>,<origin y> <width> <color> <points> <x>,<y>
+//!
+//! Pages Spaces come first, so a folder without a Canvas Space dumps as it
+//! did before canvases. A Canvas Space's header ends in `canvas`, then its
+//! saved view, if any, and each box before its blocks:
+//!
+//! view <x>,<y> <zoom>
+//! box <seq> <x>,<y> <width>
 //!
 //! The time each load took goes to stderr.
 //!
@@ -59,13 +67,17 @@ fn line(block: &Block) -> String {
 }
 
 fn stroke_line(document: &Document, stroke: &Stroke) -> String {
-    let (anchor, at) = match stroke.anchor() {
-        InkAnchor::Text { at, .. } => ("text", at),
-        InkAnchor::Margin { at, .. } => ("margin", at),
+    let in_text = |name, block| {
+        let ix = document
+            .index_of(block)
+            .expect("a loaded stroke's block is in its document");
+        format!("{name} {ix}")
     };
-    let block = document
-        .index_of(stroke.anchor().point().block)
-        .expect("a loaded stroke's block is in its document");
+    let anchor = match stroke.anchor() {
+        InkAnchor::Text { block, at } => format!("{} {at}", in_text("text", block)),
+        InkAnchor::Margin { block, at } => format!("{} {at}", in_text("margin", block)),
+        InkAnchor::Canvas { origin: [x, y] } => format!("canvas {x},{y}"),
+    };
     let width = match stroke.width() {
         InkWidth::Fine => "fine",
         InkWidth::Medium => "medium",
@@ -79,10 +91,26 @@ fn stroke_line(document: &Document, stroke: &Stroke) -> String {
     };
     let [x, y] = stroke.points()[0];
     format!(
-        "stroke {} {anchor} {block} {at} {width} {color} {} {x},{y}",
+        "stroke {} {anchor} {width} {color} {} {x},{y}",
         stroke.seq(),
         stroke.points().len()
     )
+}
+
+/// The blocks, each box's header before its run.
+fn print_blocks(document: &Document) {
+    let mut shown = None;
+    for (block, _) in document.iter() {
+        if let Some(id) = block.textbox()
+            && shown != Some(id)
+        {
+            let textbox = document.textbox(id).expect("a block's box is loaded");
+            let [x, y] = textbox.origin();
+            println!("box {} {x},{y} {}", textbox.seq(), textbox.width());
+            shown = Some(id);
+        }
+        println!("{}", line(block));
+    }
 }
 
 fn main() {
@@ -93,15 +121,12 @@ fn main() {
     let (writer, snapshot) = focus_store::start(PathBuf::from(dir).join("focus.db"))
         .wait()
         .expect("open the data folder");
-    let mut spaces: Vec<&Space> = snapshot
-        .spaces
-        .iter()
-        .filter(|s| s.is_active() && s.layout() == Layout::Pages)
-        .collect();
-    spaces.sort_by_key(|s| (s.created_at(), s.id()));
+    let mut spaces: Vec<&Space> = snapshot.spaces.iter().filter(|s| s.is_active()).collect();
+    spaces.sort_by_key(|s| (s.layout() == Layout::Canvas, s.created_at(), s.id()));
     for space in spaces {
         let began = Instant::now();
-        let document = block_on(writer.load_document(space.id())).expect("load the document");
+        let document =
+            block_on(writer.load_document(space.id(), space.layout())).expect("load the document");
         eprintln!(
             "loaded {} blocks of {} in {:?}",
             document.iter().len(),
@@ -109,10 +134,15 @@ fn main() {
             began.elapsed()
         );
         let title = space.title().map_or("Untitled", |t| t.as_str());
-        println!("space {:?}", title);
-        for (block, _) in document.iter() {
-            println!("{}", line(block));
+        match space.layout() {
+            Layout::Pages => println!("space {:?}", title),
+            Layout::Canvas => println!("space {:?} canvas", title),
         }
+        if let Some(view) = document.view() {
+            let [x, y] = view.corner();
+            println!("view {x},{y} {}", view.zoom());
+        }
+        print_blocks(&document);
         let mut strokes: Vec<&Stroke> = document.strokes().collect();
         strokes.sort_by_key(|s| s.seq());
         for stroke in strokes {

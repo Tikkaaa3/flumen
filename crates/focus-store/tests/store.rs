@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use focus_model::{
     Block, BlockKind, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
-    Library, Lifecycle, Mark, MarkSet, Page, Point, Selection, Space, Stroke, Timestamp, UiState,
+    Library, Lifecycle, Mark, MarkSet, Page, Point, Selected, Selection, Space, Stroke,
+    StrokeOrigin, TextBox, Timestamp, UiState, Viewport,
 };
 use focus_store::{LoadError, OpenError, start};
 use rusqlite::Connection;
@@ -166,7 +167,7 @@ fn a_twenty_page_document_comes_back_field_by_field() {
         Some(written.clone()),
         "the open document is in the startup snapshot"
     );
-    let loaded = block_on(writer.load_document(space)).unwrap();
+    let loaded = block_on(writer.load_document(space, Layout::Pages)).unwrap();
     assert_eq!(
         blocks_of(&loaded),
         written,
@@ -182,11 +183,11 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
     let mut library = Library::open(snapshot, writer.clone());
     let pages = library.create_space(Layout::Pages, Timestamp::now());
     let doc = library.document(pages).unwrap();
-    let start_point = doc.start();
+    let start_point = doc.start().unwrap();
     let range = doc.range(start_point, start_point).unwrap();
     library.edit(
         pages,
-        Selection::caret(start_point),
+        Selection::caret(start_point).into(),
         Edit::Insert {
             range,
             text: "hello".into(),
@@ -221,7 +222,7 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
 
         let (writer, _) = start(path.clone()).wait().unwrap();
         assert_eq!(
-            block_on(writer.load_document(pages)),
+            block_on(writer.load_document(pages, Layout::Pages)),
             Err(LoadError::Corrupt {
                 reason: reason.clone()
             }),
@@ -250,7 +251,7 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
         snapshot.open_document, None,
         "nothing open, nothing prefetched"
     );
-    let repaired = block_on(writer.load_document(pages)).unwrap();
+    let repaired = block_on(writer.load_document(pages, Layout::Pages)).unwrap();
     assert_eq!(
         repaired
             .iter()
@@ -269,11 +270,11 @@ fn a_corrupt_stroke_row_names_the_stroke() {
     let mut library = Library::open(snapshot, writer.clone());
     let pages = library.create_space(Layout::Pages, Timestamp::now());
     let doc = library.document(pages).unwrap();
-    let start_point = doc.start();
+    let start_point = doc.start().unwrap();
     let range = doc.range(start_point, start_point).unwrap();
     library.edit(
         pages,
-        Selection::caret(start_point),
+        Selection::caret(start_point).into(),
         Edit::Insert {
             range,
             text: "é".into(),
@@ -359,7 +360,7 @@ fn ink_moved_by_edits_comes_back_field_by_field() {
     sample::write_document(&mut library, space, 2);
     let edit = |library: &mut Library<_>, at: Point, edit: Edit| {
         library
-            .edit(space, Selection::caret(at), edit, Timestamp::now())
+            .edit(space, Selection::caret(at).into(), edit, Timestamp::now())
             .unwrap();
     };
     let point = |library: &Library<_>, ix: usize, offset: u32| Point {
@@ -435,7 +436,7 @@ fn ink_moved_by_edits_comes_back_field_by_field() {
         .map(|s| {
             written
                 .iter()
-                .position(|b| b.id() == s.anchor().point().block)
+                .position(|b| Some(b.id()) == s.anchor().point().map(|at| at.block))
                 .unwrap()
         })
         .collect();
@@ -453,10 +454,159 @@ fn ink_moved_by_edits_comes_back_field_by_field() {
         (written.clone(), ink.clone()),
         "the startup snapshot has the blocks and the ink"
     );
-    let loaded = block_on(writer.load_document(space)).unwrap();
+    let loaded = block_on(writer.load_document(space, Layout::Pages)).unwrap();
     assert_eq!(
         strokes_of(&loaded),
         ink,
         "load_document reads the same strokes"
     );
+}
+
+/// Boxes, blocks, and strokes, as a reopened canvas compares them.
+fn canvas_of(document: &Document) -> (Vec<TextBox>, Vec<Block>, Vec<Stroke>) {
+    (
+        document.boxes().cloned().collect(),
+        blocks_of(document),
+        strokes_of(document),
+    )
+}
+
+#[test]
+fn a_canvas_whose_box_was_removed_comes_back_with_its_ink_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone());
+    let space = library.create_space(Layout::Canvas, Timestamp::now());
+    let add_box = |library: &mut Library<_>, origin, text: &str| {
+        let edit = Edit::AddBox {
+            origin,
+            text: text.into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        };
+        library
+            .edit(space, Selected::Nothing, edit, Timestamp::now())
+            .and_then(|after| after.text())
+            .unwrap()
+            .head
+    };
+    let kept = add_box(&mut library, [-300.0, 20.5], "stays\nhere");
+    let gone = add_box(&mut library, [900.0, 4000.0], "circled");
+    for (anchor, color) in [
+        (
+            InkAnchor::Text {
+                block: gone.block,
+                at: 2,
+            },
+            InkColor::Red,
+        ),
+        (
+            InkAnchor::Text {
+                block: kept.block,
+                at: 1,
+            },
+            InkColor::Blue,
+        ),
+        (
+            InkAnchor::Canvas {
+                origin: [-12.0, 7.25],
+            },
+            InkColor::Green,
+        ),
+    ] {
+        let edit = Edit::AddStroke {
+            anchor,
+            width: InkWidth::Bold,
+            color,
+            points: vec![[0.5, -1.0], [3.0, 2.0]],
+        };
+        library
+            .edit(space, Selected::Nothing, edit, Timestamp::now())
+            .unwrap();
+    }
+    let document = library.document(space).unwrap();
+    let doomed = document.block(gone.block).unwrap().textbox().unwrap();
+    let circle = document
+        .strokes()
+        .find(|s| s.color() == InkColor::Red)
+        .unwrap()
+        .id();
+    let edit = Edit::RemoveObjects {
+        boxes: vec![doomed],
+        strokes: vec![],
+        kept: vec![StrokeOrigin {
+            id: circle,
+            origin: [905.5, 4010.0],
+        }],
+    };
+    library
+        .edit(space, Selected::Nothing, edit, Timestamp::now())
+        .unwrap();
+    assert_eq!(
+        writer.flush(Duration::from_secs(2)),
+        Ok(()),
+        "the box, its block, and the pinned stroke commit together"
+    );
+    let written = canvas_of(library.document(space).unwrap());
+    drop((library, writer));
+
+    assert_eq!(
+        (written.0.len(), written.1.len(), written.2.len()),
+        (1, 2, 3),
+        "one box of two blocks and all three strokes"
+    );
+    assert_eq!(
+        written
+            .2
+            .iter()
+            .find(|s| s.id() == circle)
+            .unwrap()
+            .anchor(),
+        InkAnchor::Canvas {
+            origin: [905.5, 4010.0]
+        },
+        "the circle is pinned"
+    );
+    let (writer, reopened) = start(path).wait().unwrap();
+    assert_eq!(
+        reopened.open_document.as_ref().map(canvas_of),
+        Some(written.clone()),
+        "the open canvas is in the startup snapshot"
+    );
+    let loaded = block_on(writer.load_document(space, Layout::Canvas)).unwrap();
+    assert_eq!(
+        canvas_of(&loaded),
+        written,
+        "load_document reads the same canvas"
+    );
+}
+
+#[test]
+fn a_canvas_view_comes_back_and_never_moves_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone());
+    let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1_000));
+    for (x, zoom) in [(10.0, 0.5), (-2500.25, 0.125), (-2500.25, 3.0)] {
+        library.set_view(space, Viewport::new([x, 77.5], zoom).unwrap());
+    }
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (writer, reopened) = start(path).wait().unwrap();
+    let view = reopened.open_document.as_ref().and_then(Document::view);
+    assert_eq!(
+        view.map(|v| (v.corner(), v.zoom())),
+        Some(([-2500.25, 77.5], 3.0)),
+        "the startup snapshot has the last view"
+    );
+    assert_eq!(
+        reopened.spaces[0].updated_at(),
+        Timestamp::from_millis(1_000),
+        "viewing left updated_at at creation"
+    );
+    let loaded = block_on(writer.load_document(space, Layout::Canvas)).unwrap();
+    assert_eq!(loaded.view(), view, "load_document reads the same view");
 }

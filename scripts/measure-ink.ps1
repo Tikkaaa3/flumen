@@ -8,8 +8,8 @@
 # about 30 frames a second. Runs interleave three cases:
 #   main   the 20-page document without ink, on a build of -Baseline
 #   ink    the 20-page document with 10,000 strokes, scrolled top to bottom
-#   dense  2,000 strokes on the first sheet, scrolled two notches down and
-#          up again, twenty times
+#   dense  2,000 strokes on the first sheet, scrolled six notches down and
+#          up again in one unbroken sweep, ten times
 # Each launch prints its --report-latency lines when it quits.
 # editor-frame-ms is every editor frame's prepaint and paint, and is the
 # only line both builds print. later-frame-ms leaves out the opening
@@ -160,12 +160,7 @@ function Invoke-Scroll([string]$exe, [string]$name) {
         Start-Sleep -Milliseconds 2500
         $at = Get-WheelPoint $h
         if ($name -eq 'dense') {
-            for ($i = 0; $i -lt 20; $i++) {
-                Send-WheelRun $h $at[0] $at[1] 2 $GapMs
-                Start-Sleep -Milliseconds 100
-                Send-WheelRun $h $at[0] $at[1] -2 $GapMs
-                Start-Sleep -Milliseconds 100
-            }
+            Send-WheelSweep $h $at[0] $at[1] @(1..10 | ForEach-Object { 6; -6 }) $GapMs
         } else {
             Send-WheelRun $h $at[0] $at[1] $Notches $GapMs
         }
@@ -189,6 +184,7 @@ for ($r = 1; $r -le $Runs; $r++) {
         $results[$name] += $report
         $s = $report.Stats
         "run $r $name editor-frame $(& $show $s['editor-frame-ms']) | later-frame $(& $show $s['later-frame-ms']) | scroll-frame $(& $show $s['scroll-frame-ms']) | scroll-gap $(& $show $s['scroll-gap-ms'])"
+        $report.Lines | Where-Object { $_ -like 'scroll-gap-worst *' } | ForEach-Object { "  $_" }
     }
 }
 
@@ -217,8 +213,10 @@ $ink = Summarize 'ink' 'scroll-gap-ms'
 $dense = Summarize 'dense' 'later-frame-ms'
 $denseAll = Summarize 'dense' 'editor-frame-ms'
 $denseScroll = Summarize 'dense' 'scroll-frame-ms'
+$denseGap = Summarize 'dense' 'scroll-gap-ms'
 ''
 'against the design (test app C culled: frame interval 6.93 ms p50, 9.30 ms p95; dense sheet: every frame after the opening one under 16 ms)'
 "ink scroll-gap p50 $('{0:N2}' -f $ink.P50) ms $(if ($ink.P50 -le 6.93) { 'meets' } else { 'misses' }) 6.93; p95 $('{0:N2}' -f $ink.P95) ms $(if ($ink.P95 -le 9.30) { 'meets' } else { 'misses' }) 9.30"
-"dense every frame after the opening: max $('{0:N2}' -f $dense.Max) ms $(if ($dense.Max -lt 16) { 'meets' } else { 'misses' }) 16 (opening included, for the record: max $('{0:N2}' -f $denseAll.Max) ms)"
+"dense every frame after the opening, whole frames (scroll-gap-ms max over an unbroken sweep): $('{0:N2}' -f $denseGap.Max) ms $(if ($denseGap.Max -lt 16) { 'meets' } else { 'misses' }) 16"
+"dense editor CPU per frame after the opening (later-frame-ms max, for the record): $('{0:N2}' -f $dense.Max) ms; opening included: $('{0:N2}' -f $denseAll.Max) ms"
 "dense frames the wheel drew: max $('{0:N2}' -f $denseScroll.Max) ms $(if ($denseScroll.Max -lt 16) { 'meets' } else { 'misses' }) 16"

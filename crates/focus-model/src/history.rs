@@ -1,12 +1,13 @@
-use crate::document::{Document, Point, Records, Selection};
+use crate::document::{Document, Point, Record, Records, Selected, Selection};
 use crate::edit::Class;
+use crate::id::BoxId;
 use crate::time::Timestamp;
 
 const GROUP_PAUSE_MS: i64 = 1_000;
 const MAX_STEPS: usize = 500;
 
 /// Undo restores records instead of inverting operations. A step holds the
-/// before-state of every block and stroke its edits changed. Applying it through a Tx
+/// before-state of every block, stroke, and box its edits changed. Applying it through a Tx
 /// captures the states it overwrites, which become the step for the other
 /// direction, so one path serves undo and redo and redo brings back the
 /// original block ids. In memory only.
@@ -19,10 +20,10 @@ pub(crate) struct History {
 
 pub(crate) struct Step {
     pub(crate) records: Records,
-    /// The selection to return when this step is applied.
-    pub(crate) restore: Selection,
-    /// The selection to return when the step built from this one is applied.
-    pub(crate) other: Selection,
+    /// What to select when this step is applied.
+    pub(crate) restore: Selected,
+    /// What to select when the step built from this one is applied.
+    pub(crate) other: Selected,
 }
 
 /// The step the next typing, composition, or character delete may join.
@@ -34,20 +35,28 @@ struct Open {
 }
 
 impl History {
-    /// Records an edit made at `at` that left `after`. Clears redo.
+    /// Records an edit made at `at` that left `after`. Clears redo. An empty
+    /// box's removal joins the latest step, the one with nothing to redo
+    /// after it, when that step emptied the box.
     pub(crate) fn record(
         &mut self,
         doc: &Document,
         records: Records,
-        at: Selection,
-        after: Selection,
+        at: Selected,
+        after: Selected,
         class: Class,
         now: Timestamp,
     ) {
+        let latest = self.redo.is_empty();
         self.redo.clear();
         let open = self.open.take();
+        let caret = after.text().map(|after| after.head);
+        let joins = |top: &Step| match class {
+            Class::EmptyBoxRemoval(id) => latest && top.emptied(id),
+            _ => open.is_some_and(|open| open.joins(class, &at, now)),
+        };
         match self.undo.last_mut() {
-            Some(top) if open.is_some_and(|open| open.joins(class, at, now)) => {
+            Some(top) if joins(top) => {
                 for record in records {
                     if !top.records.iter().any(|seen| seen.id() == record.id()) {
                         top.records.push(record);
@@ -71,9 +80,10 @@ impl History {
             self.undo.pop();
             return;
         }
-        self.open = (class != Class::Standalone).then_some(Open {
+        let groups = !matches!(class, Class::Standalone | Class::EmptyBoxRemoval(_));
+        self.open = caret.filter(|_| groups).map(|caret| Open {
             class,
-            caret: after.head,
+            caret,
             at: now,
             ends_blank: matches!(
                 class,
@@ -104,11 +114,22 @@ impl History {
     }
 }
 
+impl Step {
+    /// True when the step changed text of the box that was there before it.
+    /// Called while the box is empty, so the step left it empty.
+    fn emptied(&self, id: BoxId) -> bool {
+        self.records.iter().any(|record| {
+            matches!(record, Record::Block(_, Some(block))
+                if block.textbox() == Some(id) && !block.text().is_empty())
+        })
+    }
+}
+
 impl Open {
     /// A composition update always joins its composition. Otherwise: same
     /// class, from the caret the last edit left, within the pause, and not a
     /// space typed right after a word.
-    fn joins(&self, class: Class, at: Selection, now: Timestamp) -> bool {
+    fn joins(&self, class: Class, at: &Selected, now: Timestamp) -> bool {
         if class == Class::CompositionUpdate {
             return matches!(self.class, Class::Composition | Class::CompositionUpdate);
         }
@@ -130,7 +151,7 @@ impl Open {
         ) && !self.ends_blank;
         let elapsed = now.as_millis() - self.at.as_millis();
         same_class
-            && at == Selection::caret(self.caret)
+            && *at == Selected::Text(Selection::caret(self.caret))
             && (0..GROUP_PAUSE_MS).contains(&elapsed)
             && !blank_after_word
     }

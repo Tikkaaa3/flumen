@@ -1,14 +1,16 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::document::{Block, Document, RecordId, Records, Selection, Tx};
+use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
-use crate::id::{BlockId, SpaceId, StrokeId};
+use crate::id::{BlockId, BoxId, SpaceId, StrokeId};
 use crate::ink::Stroke;
 use crate::space::{Layout, Lifecycle, Space, Title};
+use crate::textbox::TextBox;
 use crate::time::Timestamp;
 use crate::ui::{Page, UiState};
+use crate::viewport::Viewport;
 
 /// One durable fact, always a full record. Applying the last change per
 /// record reaches the same rows as applying all of them.
@@ -30,6 +32,17 @@ pub enum Change {
         space: SpaceId,
         id: StrokeId,
     },
+    TextBox(TextBox),
+    /// Keyed like `TextBox`, as `BlockRemoved` is keyed like `Block`.
+    TextBoxRemoved {
+        space: SpaceId,
+        id: BoxId,
+    },
+    /// Where a canvas was last viewed, one per Space.
+    View {
+        space: SpaceId,
+        view: Viewport,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -50,8 +63,8 @@ impl Persist for Vec<Vec<Change>> {
 pub struct Snapshot {
     pub spaces: Vec<Space>,
     pub ui: UiState,
-    /// The open Space's document when it is an active Pages Space, loaded
-    /// while GPUI starts so the first frame shows the text.
+    /// The open Space's document when it is active, loaded while GPUI
+    /// starts so the first frame shows the text.
     pub open_document: Option<Document>,
 }
 
@@ -118,9 +131,8 @@ impl<P: Persist> Library<P> {
         let space = Space::new(layout, now);
         let id = space.id();
         self.spaces.insert(id, space.clone());
-        if layout == Layout::Pages {
-            self.documents.insert(id, Loaded::new(Document::empty(id)));
-        }
+        self.documents
+            .insert(id, Loaded::new(Document::new(id, layout)));
         let mut batch = vec![Change::Space(space)];
         self.set_ui(UiState::new(Page::Spaces, Some(id)), &mut batch);
         self.commit(batch);
@@ -225,22 +237,20 @@ impl<P: Persist> Library<P> {
         self.documents.get(&space).map(|loaded| &loaded.document)
     }
 
-    /// True for an active Pages Space whose document isn't in memory yet.
+    /// True for an active Space whose document isn't in memory yet.
     pub fn needs_document(&self, space: SpaceId) -> bool {
-        self.is_active(space)
-            && self.spaces[&space].layout() == Layout::Pages
-            && !self.documents.contains_key(&space)
+        self.is_active(space) && !self.documents.contains_key(&space)
     }
 
     /// Adds a document the store loaded. Persists nothing. Ignored when the
-    /// document is already in memory, because memory is newer, or when its
-    /// Space isn't a Pages Space.
+    /// document is already in memory, because memory is newer, or when it
+    /// was built for another layout than its Space's.
     pub fn attach_document(&mut self, document: Document) {
         let space = document.space();
         if self
             .spaces
             .get(&space)
-            .is_some_and(|s| s.layout() == Layout::Pages)
+            .is_some_and(|s| s.layout() == document.layout())
         {
             self.documents
                 .entry(space)
@@ -248,11 +258,12 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Applies one edit to an active Space's document at the view's
-    /// selection. Returns the selection after it, or `None` when the Space
-    /// can't be edited, the edit names a missing block or stroke, or its
-    /// points are empty or not finite. A stroke edit keeps the selection, so
-    /// undoing it doesn't move the caret. An edit that leaves every block and
+    /// Applies one edit to an active Space's document at what the view has
+    /// selected. Returns what is selected after it, or `None` when the Space
+    /// can't be edited, the edit names a missing block or stroke, its points
+    /// are empty or not finite, or it edits text without a text selection.
+    /// A stroke edit keeps the selection, so undoing it doesn't move the
+    /// caret. An edit that leaves every block and
     /// stroke as it was persists nothing and records no step, but still
     /// returns where the selection lands, so pasting "a" over a selected "a"
     /// collapses the selection. A Markdown shortcut is a second batch and a
@@ -260,10 +271,10 @@ impl<P: Persist> Library<P> {
     pub fn edit(
         &mut self,
         space: SpaceId,
-        at: Selection,
+        at: Selected,
         edit: Edit,
         now: Timestamp,
-    ) -> Option<Selection> {
+    ) -> Option<Selected> {
         if !self.is_active(space) {
             return None;
         }
@@ -274,24 +285,28 @@ impl<P: Persist> Library<P> {
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
-        let at = document.clamp_selection(at)?;
+        let at = document.clamp_selected(at)?;
         let edit = edit.validated(document)?;
 
         let mut tx = Tx::new(document);
-        let applied = apply(&mut tx, at, &edit);
+        let applied = apply(&mut tx, &at, &edit)?;
         let records = tx.finish();
+        let selected = document
+            .clamp_selected(applied.selected)
+            .unwrap_or(Selected::Nothing);
         if records.is_empty() {
-            return Some(applied.selection);
+            return Some(selected);
         }
         let mut batch = changes(document, &records);
         touch(spaces, space, now, &mut batch);
         sink.persist(batch);
-        history.record(document, records, at, applied.selection, applied.class, now);
-        let mut selection = applied.selection;
+        history.record(document, records, at, selected.clone(), applied.class, now);
 
-        if let Some(kind) = shortcut(document, &edit, selection.head) {
+        if let Some(head) = selected.text().map(|s| s.head)
+            && let Some(kind) = shortcut(document, &edit, head)
+        {
             let mut tx = Tx::new(document);
-            let shortcut = apply_shortcut(&mut tx, selection.head, kind);
+            let shortcut = apply_shortcut(&mut tx, head, kind);
             let records = tx.finish();
             let mut batch = changes(document, &records);
             touch(spaces, space, now, &mut batch);
@@ -299,25 +314,39 @@ impl<P: Persist> Library<P> {
             history.record(
                 document,
                 records,
-                selection,
-                shortcut.selection,
+                selected,
+                shortcut.selected.clone(),
                 shortcut.class,
                 now,
             );
-            selection = shortcut.selection;
+            return Some(shortcut.selected);
         }
-        Some(selection)
+        Some(selected)
     }
 
-    /// Restores the blocks and strokes of the last step and returns the
-    /// selection from before it. Persists like an edit.
-    pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selection> {
+    /// Keeps where an active canvas is viewed. Persists it when it changed,
+    /// with no undo step and without moving the Space's `updated_at`,
+    /// since viewing isn't editing.
+    pub fn set_view(&mut self, space: SpaceId, view: Viewport) {
+        if !self.is_active(space) {
+            return;
+        }
+        if let Some(loaded) = self.documents.get_mut(&space)
+            && loaded.document.set_view(view)
+        {
+            self.sink.persist(vec![Change::View { space, view }]);
+        }
+    }
+
+    /// Restores the records of the last step and returns what was selected
+    /// before it. Persists like an edit.
+    pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
         self.step(space, now, History::take_undo, History::push_redo)
     }
 
-    /// Restores the blocks and strokes of the last undone step and returns
-    /// the selection from after it.
-    pub fn redo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selection> {
+    /// Restores the records of the last undone step and returns what was
+    /// selected after it.
+    pub fn redo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
         self.step(space, now, History::take_redo, History::push_undo)
     }
 
@@ -327,7 +356,7 @@ impl<P: Persist> Library<P> {
         now: Timestamp,
         take: fn(&mut History) -> Option<Step>,
         push_reverse: fn(&mut History, Step),
-    ) -> Option<Selection> {
+    ) -> Option<Selected> {
         if !self.is_active(space) {
             return None;
         }
@@ -349,6 +378,7 @@ impl<P: Persist> Library<P> {
             touch(spaces, space, now, &mut batch);
             sink.persist(batch);
         }
+        let restored = step.restore.clone();
         push_reverse(
             history,
             Step {
@@ -357,7 +387,7 @@ impl<P: Persist> Library<P> {
                 other: step.restore,
             },
         );
-        Some(step.restore)
+        Some(restored)
     }
 
     fn is_active(&self, id: SpaceId) -> bool {
@@ -406,6 +436,10 @@ fn changes(document: &Document, records: &Records) -> Vec<Change> {
                 Some(stroke) => Change::Stroke(stroke.clone()),
                 None => Change::StrokeRemoved { space, id },
             },
+            RecordId::TextBox(id) => match document.textbox(id) {
+                Some(textbox) => Change::TextBox(textbox.clone()),
+                None => Change::TextBoxRemoved { space, id },
+            },
         })
         .collect()
 }
@@ -427,6 +461,8 @@ fn touch(
     }
 }
 
+#[cfg(test)]
+mod canvas_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]

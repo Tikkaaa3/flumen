@@ -142,6 +142,11 @@ impl Shell {
         })
         .detach();
         let spaces = cx.new(|cx| SpacesPage::new(library.clone(), writer.clone(), window, cx));
+        let closing = spaces.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing.update(cx, |page, cx| page.save_view(cx));
+            true
+        });
         cx.spawn(async move |shell, cx| {
             while let Some(event) = writer.next_event().await {
                 let save = match event {
@@ -164,6 +169,11 @@ impl Shell {
             spaces,
             save: SaveHealth::Saving,
         }
+    }
+
+    /// Keeps where an open canvas is viewed, before the app quits.
+    pub fn save_view(&self, cx: &mut App) {
+        self.spaces.update(cx, |page, cx| page.save_view(cx));
     }
 
     fn rail(&self, current: Page, theme: &Theme) -> impl IntoElement {

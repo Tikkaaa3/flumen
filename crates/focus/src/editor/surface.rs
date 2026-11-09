@@ -1,16 +1,21 @@
-//! Where block rows go on A4 sheets, and the one mapping from page units to
-//! the window. Nothing outside this file knows the sheet size, the margins,
-//! the gap, the desk, or the zoom.
+//! Where block rows go, on A4 sheets or in a canvas's text boxes, and the
+//! one mapping from page units to the window. Nothing outside this file
+//! knows the sheet size, the margins, the gap, the desk, how a box stacks
+//! its blocks, or how the zoom maps. Canvas units are page units.
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, Marker};
+use focus_model::{BlockId, BlockKind, BoxId, Marker, TextBox, Viewport};
 use gpui::{
-    Bounds, ContentMask, Corners, Hsla, Path, PathVertex, Pixels, Point, ShapedLine, SharedString,
-    Size, TextRun, Window, black, fill, font, point, px, size,
+    BorderStyle, Bounds, ContentMask, Corners, Hsla, Path, PathVertex, Pixels, Point, ShapedLine,
+    SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
+    transparent_black,
 };
 
 use super::layout::{Affinity, BlockLayout, BlockStyle, label_ink};
@@ -33,6 +38,30 @@ const ZOOM_STEPS: f32 = 40.;
 /// Room kept between a revealed caret and the viewport edge, in screen
 /// pixels.
 const REVEAL_MARGIN: Pixels = px(24.);
+/// A canvas zooms in steps of 2^(1/8), about 9% apart: 2^(k/8) for each k
+/// here, from the first step above 10% to 400%.
+const CANVAS_STEPS: RangeInclusive<i32> = -26..=16;
+/// How far a box's opaque ground reaches past its text, in canvas units,
+/// so a box over another keeps a little space around its own text.
+const BOX_PAD: Pixels = px(4.);
+/// How tall the band above a box is where a press takes its grip, in
+/// screen pixels, so it is as easy to grab at any zoom.
+const GRIP_BAND: Pixels = px(14.);
+/// How far either side of a box's right edge a press takes its handle, in
+/// screen pixels.
+const HANDLE_REACH: Pixels = px(5.);
+/// How far the box around a selection reaches past what it holds, in
+/// canvas units.
+const GROUP_PAD: Pixels = px(8.);
+/// How far a canvas reaches from its origin in every direction, in canvas
+/// units. Panning stops there.
+const CANVAS_EDGE: f32 = 1_000_000.;
+/// A new canvas opens at 100% with its origin this far in from the view's
+/// top-left corner.
+const NEW_CANVAS_INSET: f32 = 40.;
+/// Below this zoom a canvas paints each row of text as a bar, since glyphs
+/// smaller than about 6 px can't be read.
+const BARS_BELOW: f32 = super::ink::FAR_BELOW;
 
 /// A sheet and its margins, in page units: 1 unit is 1 CSS px at 96 dpi.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -113,7 +142,8 @@ impl Surface {
         ViewMap {
             viewport,
             zoom,
-            width: self.paper.size.width,
+            text_zoom: zoom,
+            across: Across::Centred(self.paper.size.width),
             top: px(0.),
         }
     }
@@ -177,11 +207,81 @@ impl Surface {
         Frame {
             blocks,
             pieces,
-            paper,
-            pages,
-            height: paper.top(pages - 1) + paper.size.height + paper.desk,
-            frontier,
+            index: OnceCell::new(),
+            ground: Ground::Sheets(Sheets {
+                paper,
+                pages,
+                height: paper.top(pages - 1) + paper.size.height + paper.desk,
+                frontier,
+            }),
         }
+    }
+}
+
+/// A text box where a frame shows it, which a move or a resize in
+/// progress changes from where it is stored.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shown {
+    pub id: BoxId,
+    pub seq: u64,
+    pub origin: [f32; 2],
+    pub width: f32,
+}
+
+impl From<&TextBox> for Shown {
+    fn from(textbox: &TextBox) -> Shown {
+        Shown {
+            id: textbox.id(),
+            seq: textbox.seq(),
+            origin: textbox.origin(),
+            width: textbox.width(),
+        }
+    }
+}
+
+/// Places each box's blocks as one column at the box's origin, as a sheet
+/// stacks them: `before` collapses at the box's top, and a code block keeps
+/// its padding. `boxes` gives each box with its run of `blocks`, in block
+/// order, and every block is in one. A block is shaped at its box's width,
+/// and its piece holds all its rows.
+pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> Frame {
+    let mut pieces = Vec::with_capacity(blocks.len());
+    let mut columns = Vec::with_capacity(boxes.len());
+    for (column, (textbox, run)) in boxes.into_iter().enumerate() {
+        let [x, top] = textbox.origin.map(px);
+        let mut y = top;
+        for ix in run.clone() {
+            let placed = &blocks[ix];
+            let style = placed.style();
+            let rows = placed.rows();
+            y += if ix == run.start {
+                px(0.)
+            } else {
+                style.before
+            } + style.pad;
+            pieces.push(Piece {
+                block: ix,
+                page: column,
+                rows: 0..rows,
+                origin: point(x, y),
+            });
+            y += style.line_height * rows as f32 + style.pad;
+        }
+        columns.push(Column {
+            id: textbox.id,
+            seq: textbox.seq,
+            measured: blocks[run.clone()]
+                .iter()
+                .all(|placed| placed.layout().is_some()),
+            blocks: run,
+            bounds: Bounds::new(point(x, top), size(px(textbox.width), y - top)),
+        });
+    }
+    Frame {
+        blocks,
+        pieces,
+        index: OnceCell::new(),
+        ground: Ground::Canvas(columns),
     }
 }
 
@@ -234,30 +334,85 @@ impl Placed {
 }
 
 /// Rows of one block that sit together on one sheet. A block cut by a page
-/// break has a piece on each sheet. The rows of a stale or estimated block
-/// are its guess.
+/// break has a piece on each sheet. On a canvas a block is one piece. The
+/// rows of a stale or estimated block are its guess.
 #[derive(Clone, PartialEq, Debug)]
 struct Piece {
     block: usize,
+    /// The sheet, or on a canvas the box by its index in `Ground::Canvas`.
     page: usize,
     rows: Range<usize>,
     /// The top-left of the first row's line box, at the block's left edge.
     origin: Point<Pixels>,
 }
 
-/// One placement of the whole document on sheets, in page units. x = 0 is
+/// One placement of the whole document, in page units. On Pages, x = 0 is
 /// the sheet's left edge and y = 0 the top of the desk above the first
-/// sheet.
+/// sheet. On a canvas they are the canvas origin.
 pub struct Frame {
     blocks: Vec<Placed>,
-    /// In flow order, which is also top to bottom.
+    /// In flow order, which on Pages is also top to bottom.
     pieces: Vec<Piece>,
+    /// Each block's index by id, made the first time one is looked up, since
+    /// a kept canvas frame answers many lookups.
+    index: OnceCell<HashMap<BlockId, usize>>,
+    ground: Ground,
+}
+
+/// What a frame's pieces sit on.
+enum Ground {
+    Sheets(Sheets),
+    /// The boxes in block order.
+    Canvas(Vec<Column>),
+}
+
+struct Sheets {
     paper: Paper,
     pages: usize,
     height: Pixels,
     /// The first block that was never measured, and the y where its space
     /// begins. A stale block doesn't count.
     frontier: Option<(usize, Pixels)>,
+}
+
+/// A text box as one frame places it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Column {
+    pub id: BoxId,
+    pub seq: u64,
+    /// Its blocks, by index, which are also its pieces.
+    pub blocks: Range<usize>,
+    /// The box's origin and width, and the height of its text.
+    pub bounds: Bounds<Pixels>,
+    /// Whether every block is measured and none is stale, so its height is
+    /// final.
+    pub measured: bool,
+}
+
+/// Where on a text box a point is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoxPart {
+    /// The handle on its right edge, which drags its width.
+    Handle,
+    /// The band above its top edge, which picks it up.
+    Grip,
+    /// Inside its bounds.
+    Text,
+}
+
+/// What the pointer shows over a canvas's boxes, by box id.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct CanvasMarks {
+    /// The boxes that show their grip and their handle.
+    pub handles: Vec<BoxId>,
+    /// The picked boxes, each outlined.
+    pub picked: Vec<BoxId>,
+    /// The box around the whole selection, when it shows.
+    pub group: Option<PageRect>,
+    /// The rectangle being dragged out to pick boxes.
+    pub marquee: Option<PageRect>,
+    /// Where a pending click will start a box when you type.
+    pub pending: Option<PagePoint>,
 }
 
 /// A measured row on a sheet: its piece, its block's layout, its index in
@@ -281,6 +436,10 @@ impl PagePoint {
         PagePoint(point(self.0.x + px(by[0]), self.0.y + px(by[1])))
     }
 
+    pub fn coords(self) -> [f32; 2] {
+        [self.0.x, self.0.y].map(f32::from)
+    }
+
     /// How far this point is from `origin`, as a stroke stores it.
     pub fn from(self, origin: PagePoint) -> [f32; 2] {
         [
@@ -289,7 +448,6 @@ impl PagePoint {
         ]
     }
 
-    #[cfg(test)]
     pub fn new(x: f32, y: f32) -> PagePoint {
         PagePoint(point(px(x), px(y)))
     }
@@ -316,6 +474,19 @@ impl PageRect {
         PagePoint(self.0.origin)
     }
 
+    /// Whether `other` is wholly inside this rectangle.
+    pub fn holds(self, other: Bounds<Pixels>) -> bool {
+        self.0.left() <= other.left()
+            && self.0.top() <= other.top()
+            && self.0.right() >= other.right()
+            && self.0.bottom() >= other.bottom()
+    }
+
+    /// Whether `other` is wholly inside this rectangle.
+    pub fn encloses(self, other: PageRect) -> bool {
+        self.holds(other.0)
+    }
+
     /// This rectangle with `by` more on every side.
     pub fn grow(self, by: f32) -> PageRect {
         PageRect(self.0.dilate(px(by)))
@@ -324,22 +495,90 @@ impl PageRect {
     pub fn contains(self, at: PagePoint) -> bool {
         self.0.contains(&at.0)
     }
+
+    /// A box in page units, such as a text box's bounds.
+    pub fn of(bounds: Bounds<Pixels>) -> PageRect {
+        PageRect(bounds)
+    }
+
+    /// Edges `[left, top, right, bottom]` measured from `origin`, as a
+    /// stroke keeps its bounds.
+    pub fn from_edges(origin: PagePoint, [l, t, r, b]: [f32; 4]) -> PageRect {
+        let at = |x: f32, y: f32| origin.offset([x, y]).0;
+        PageRect(Bounds::from_corners(at(l, t), at(r, b)))
+    }
+
+    pub fn union(self, other: PageRect) -> PageRect {
+        PageRect(self.0.union(&other.0))
+    }
+
+    /// This rectangle moved by `by` page units.
+    pub fn offset(self, by: [f32; 2]) -> PageRect {
+        PageRect(Bounds::new(self.origin().offset(by).0, self.0.size))
+    }
+
+    /// Whether the two share any point, edges included.
+    pub fn meets(self, other: PageRect) -> bool {
+        self.0.left() <= other.0.right()
+            && other.0.left() <= self.0.right()
+            && self.0.top() <= other.0.bottom()
+            && other.0.top() <= self.0.bottom()
+    }
+}
+
+/// Where a stroke may start, and what the stroke being drawn belongs to: a
+/// sheet on Pages, or anywhere on a canvas.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drawable {
+    Sheet(usize),
+    Canvas,
+}
+
+/// What a stroke's ink sits on in one frame: a sheet, which clips it; the
+/// text of a box, by its index in `Frame::boxes`, which it paints with; or
+/// the bare canvas.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InkOn {
+    Sheet(usize),
+    Box(usize),
+    Canvas,
+}
+
+impl From<Drawable> for InkOn {
+    fn from(on: Drawable) -> InkOn {
+        match on {
+            Drawable::Sheet(page) => InkOn::Sheet(page),
+            Drawable::Canvas => InkOn::Canvas,
+        }
+    }
+}
+
+/// What a view shows the ink of.
+#[derive(Clone, PartialEq, Debug)]
+pub enum InkInView {
+    /// The sheets in view: a stroke shows when its anchor resolves on one.
+    Sheets(Range<usize>),
+    /// The part of a canvas in view: a stroke shows when its bounds meet
+    /// it, wherever its anchor is.
+    Bounds(PageRect),
 }
 
 /// What a stroke attaches to, by block index.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum InkSpot {
     /// Follows the character at the spot.
     Text(Spot),
     /// Follows the row that holds the spot, beside the text area.
     Margin(Spot),
+    /// Stays at a place on a canvas.
+    Canvas(PagePoint),
 }
 
-/// Where an anchor resolves in one frame: the sheet its ink is clipped to
-/// and the origin its points are measured from.
+/// Where an anchor resolves in one frame: what its ink sits on and the
+/// origin its points are measured from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct InkOrigin {
-    pub page: usize,
+    pub on: InkOn,
     pub at: PagePoint,
 }
 
@@ -388,14 +627,125 @@ impl fmt::Display for PageNumber {
     }
 }
 
-/// A stroke resolved for one frame: its sheet, its anchor's origin, and its
-/// path at zoom 1 in page units from that origin. Painted in the order
-/// given, over the sheet's text and clipped to the sheet.
+/// A stroke resolved for one frame: what it sits on, its anchor's origin,
+/// and its path at zoom 1 in page units from that origin. Painted in the
+/// order given: over a sheet's text and clipped to the sheet, over a box's
+/// text and under newer boxes, or over every box.
 pub struct PlacedInk {
-    pub page: usize,
+    pub on: InkOn,
     pub origin: PagePoint,
-    pub path: Rc<Path<Pixels>>,
+    pub mark: InkMark,
     pub color: Hsla,
+}
+
+/// What paints a stroke: its path, at zoom 1 in page units from its
+/// anchor's origin, or on a far-out canvas a dot over what it covers.
+#[derive(Clone)]
+pub enum InkMark {
+    Path(Rc<Path<Pixels>>),
+    Dot(PageRect),
+}
+
+impl InkMark {
+    /// The same mark for a stroke moved by `by` page units.
+    pub fn offset(&self, by: [f32; 2]) -> InkMark {
+        match self {
+            InkMark::Path(path) => InkMark::Path(path.clone()),
+            InkMark::Dot(rect) => InkMark::Dot(rect.offset(by)),
+        }
+    }
+}
+
+/// A stroke's mark in window pixels, ready to paint.
+enum Mark {
+    Path(Path<Pixels>),
+    Dot(Bounds<Pixels>),
+}
+
+/// Adds the time since its start to a total when dropped, however the
+/// scope it guards ends.
+struct TookInto<'a>(&'a std::cell::Cell<Duration>, Instant);
+
+impl Drop for TookInto<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + self.1.elapsed());
+    }
+}
+
+/// What one layer of ink paints, in stroke order: one path for each run of
+/// strokes of one colour, and a dot as a round quad as wide as what its
+/// stroke covers, and at least a pixel. GPUI paints the quads of one draw
+/// order before its paths, and every run of paths costs it a pass over the
+/// whole window, so a layer that holds both paths and dots paints its dots
+/// as squares in the paths instead, keeping stroke order in one pass.
+fn layer_marks(view: &ViewMap, layer: &[&PlacedInk]) -> Vec<(Mark, Hsla)> {
+    let has = |dot: bool| {
+        layer
+            .iter()
+            .any(|ink| matches!(ink.mark, InkMark::Dot(_)) == dot)
+    };
+    let mixed = has(true) && has(false);
+    let mut marks: Vec<(Mark, Hsla)> = vec![];
+    for ink in layer {
+        let square = match &ink.mark {
+            InkMark::Path(path) => {
+                match marks.last_mut() {
+                    Some((Mark::Path(run), color)) if *color == ink.color => {
+                        view.extend_path(run, ink.origin.0, path);
+                    }
+                    _ => marks.push((Mark::Path(view.path(ink.origin.0, path)), ink.color)),
+                }
+                continue;
+            }
+            InkMark::Dot(rect) => {
+                let rect = view.rect(rect.0);
+                let across = rect.size.width.max(rect.size.height).max(px(1.));
+                Bounds::new(
+                    rect.center() - point(across, across) / 2.,
+                    size(across, across),
+                )
+            }
+        };
+        if !mixed {
+            marks.push((Mark::Dot(square), ink.color));
+            continue;
+        }
+        match marks.last_mut() {
+            Some((Mark::Path(run), color)) if *color == ink.color => push_square(run, square),
+            _ => {
+                let mut run = Path::new(square.origin);
+                push_square(&mut run, square);
+                marks.push((Mark::Path(run), ink.color));
+            }
+        }
+    }
+    marks
+}
+
+/// Adds `square` to `path` as two triangles.
+fn push_square(path: &mut Path<Pixels>, square: Bounds<Pixels>) {
+    let (a, b) = (square.origin, square.top_right());
+    let (c, d) = (square.bottom_right(), square.bottom_left());
+    let inside = (point(0., 1.), point(0., 1.), point(0., 1.));
+    path.push_triangle((a, b, c), inside);
+    path.push_triangle((a, c, d), inside);
+}
+
+/// How a frame paints text: as glyphs, or on a canvas below 40% as one
+/// rounded bar per row, as wide as the row's text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Text {
+    Glyphs,
+    Bars,
+}
+
+impl Text {
+    pub fn on_canvas(view: &ViewMap) -> Text {
+        match view.zoom < BARS_BELOW {
+            true => Text::Bars,
+            false => Text::Glyphs,
+        }
+    }
 }
 
 /// What the frame paints on top of the text.
@@ -404,6 +754,8 @@ pub struct Overlay {
     pub selection: Option<(Spot, Spot)>,
     /// The IME composition, inside one block.
     pub composition: Option<(usize, Range<u32>)>,
+    /// Grips, handles, outlines, and the marquee, on a canvas.
+    pub marks: CanvasMarks,
 }
 
 impl Frame {
@@ -416,23 +768,47 @@ impl Frame {
     }
 
     pub fn index_of(&self, id: BlockId) -> Option<usize> {
-        self.blocks.iter().position(|placed| placed.id == id)
+        let index = self.index.get_or_init(|| {
+            self.blocks
+                .iter()
+                .enumerate()
+                .map(|(ix, placed)| (placed.id, ix))
+                .collect()
+        });
+        index.get(&id).copied()
     }
 
     pub fn layout(&self, block: usize) -> Option<&Rc<BlockLayout>> {
         self.blocks.get(block)?.layout()
     }
 
-    pub fn height(&self) -> Pixels {
-        self.height
+    fn sheets(&self) -> Option<&Sheets> {
+        match &self.ground {
+            Ground::Sheets(sheets) => Some(sheets),
+            Ground::Canvas(_) => None,
+        }
     }
 
+    /// The boxes in block order. None on Pages.
+    pub fn boxes(&self) -> &[Column] {
+        match &self.ground {
+            Ground::Sheets(_) => &[],
+            Ground::Canvas(columns) => columns,
+        }
+    }
+
+    /// Pages only, so 0 on a canvas.
+    pub fn height(&self) -> Pixels {
+        self.sheets().map_or(px(0.), |sheets| sheets.height)
+    }
+
+    /// Pages only, so 0 on a canvas.
     pub fn pages(&self) -> usize {
-        self.pages
+        self.sheets().map_or(0, |sheets| sheets.pages)
     }
 
     pub fn frontier(&self) -> Option<usize> {
-        self.frontier.map(|(block, _)| block)
+        self.sheets()?.frontier.map(|(block, _)| block)
     }
 
     /// Whether every block is measured and none is stale, so every break
@@ -442,19 +818,21 @@ impl Frame {
     }
 
     /// The page under the view's centre line. A centre in a gap counts as
-    /// the page below it.
-    pub fn page_number(&self, view: &ViewMap) -> PageNumber {
+    /// the page below it. `None` on a canvas.
+    pub fn page_number(&self, view: &ViewMap) -> Option<PageNumber> {
+        let sheets = self.sheets()?;
         let centre = view.top + view.height() / 2.;
-        PageNumber {
-            page: self.paper.page_or_next(centre, self.pages),
-            of: self.measured().then_some(self.pages),
-        }
+        Some(PageNumber {
+            page: sheets.paper.page_or_next(centre, sheets.pages),
+            of: self.measured().then_some(sheets.pages),
+        })
     }
 
     /// Where each page's text starts: the block and the byte offset of the
-    /// page's first row. `None` until every block is measured.
+    /// page's first row. `None` until every block is measured, and on a
+    /// canvas.
     pub fn page_starts(&self) -> Option<Vec<Spot>> {
-        if !self.measured() {
+        if self.sheets().is_none() || !self.measured() {
             return None;
         }
         let mut starts: Vec<Spot> = vec![];
@@ -471,8 +849,9 @@ impl Frame {
         Some(starts)
     }
 
-    /// The page a caret is drawn on, from 0.
+    /// The page a caret is drawn on, from 0. `None` on a canvas.
     pub fn page_of(&self, at: Spot, affinity: Affinity) -> Option<usize> {
+        self.sheets()?;
         let row = self
             .blocks
             .get(at.block)?
@@ -483,14 +862,120 @@ impl Frame {
             .map(|piece| piece.page)
     }
 
-    /// Whether a block sits above the frontier, so its place is final.
+    /// Whether a block's place is final: on Pages, it sits above the
+    /// frontier, and on a canvas, every block of its box is measured.
     fn settled_block(&self, block: usize) -> bool {
-        self.frontier.is_none_or(|(frontier, _)| block < frontier)
+        match &self.ground {
+            Ground::Sheets(sheets) => sheets.frontier.is_none_or(|(frontier, _)| block < frontier),
+            Ground::Canvas(columns) => self
+                .pieces
+                .get(block)
+                .is_some_and(|piece| columns[piece.page].measured),
+        }
     }
 
-    /// The y above which every break is final.
+    /// The y above which every break is final. Pages only, so 0 on a
+    /// canvas.
     pub fn settled(&self) -> Pixels {
-        self.frontier.map_or(self.height, |(_, y)| y)
+        self.sheets().map_or(px(0.), |sheets| {
+            sheets.frontier.map_or(sheets.height, |(_, y)| y)
+        })
+    }
+
+    /// The boxes any part of `view` shows, tested one by one, in paint
+    /// order: a newer box over an older one. None on Pages.
+    pub fn boxes_in(&self, view: &ViewMap) -> Vec<usize> {
+        let shown = view.page_bounds();
+        let mut boxes: Vec<usize> = (0..self.boxes().len())
+            .filter(|&ix| self.boxes()[ix].bounds.intersects(&shown))
+            .collect();
+        boxes.sort_by_key(|&ix| self.boxes()[ix].seq);
+        boxes
+    }
+
+    /// The blocks of the boxes `view` shows that are stale or estimated.
+    pub fn unshaped_in(&self, view: &ViewMap) -> Vec<usize> {
+        self.boxes_in(view)
+            .into_iter()
+            .flat_map(|ix| self.boxes()[ix].blocks.clone())
+            .filter(|&block| self.blocks[block].layout().is_none())
+            .collect()
+    }
+
+    /// The topmost box under `at`, by its index in `boxes`.
+    pub fn box_at(&self, at: PagePoint) -> Option<usize> {
+        let boxes = self.boxes();
+        (0..boxes.len())
+            .filter(|&ix| boxes[ix].bounds.contains(&at.0))
+            .max_by_key(|&ix| boxes[ix].seq)
+    }
+
+    /// The part of the topmost box a point is on, by the box's index in
+    /// `boxes`: its handle, its grip, or its text, in that order of
+    /// preference within one box. The grip and the handle reach a fixed
+    /// distance on screen, whatever the zoom.
+    pub fn part_at(&self, at: PagePoint, view: &ViewMap) -> Option<(usize, BoxPart)> {
+        let boxes = self.boxes();
+        let (reach, band) = (view.page_length(HANDLE_REACH), view.page_length(GRIP_BAND));
+        let at = at.0;
+        let mut order: Vec<usize> = (0..boxes.len()).collect();
+        order.sort_by_key(|&ix| std::cmp::Reverse(boxes[ix].seq));
+        order.into_iter().find_map(|ix| {
+            let b = boxes[ix].bounds;
+            let part = if (b.right() - reach..=b.right() + reach).contains(&at.x)
+                && (b.top()..=b.bottom()).contains(&at.y)
+            {
+                BoxPart::Handle
+            } else if (b.left()..=b.right()).contains(&at.x)
+                && (b.top() - band..b.top()).contains(&at.y)
+            {
+                BoxPart::Grip
+            } else if b.contains(&at) {
+                BoxPart::Text
+            } else {
+                return None;
+            };
+            Some((ix, part))
+        })
+    }
+
+    /// The box holding block `block`, by its index in `boxes`.
+    pub fn box_of(&self, block: usize) -> Option<usize> {
+        self.boxes()
+            .iter()
+            .position(|column| column.blocks.contains(&block))
+    }
+
+    /// The box around every box `picked` names and every rectangle in
+    /// `ink`, with `GROUP_PAD` to spare, or `None` when there is nothing to
+    /// hold.
+    pub fn group_bounds(
+        &self,
+        picked: impl Fn(BoxId) -> bool,
+        ink: impl IntoIterator<Item = PageRect>,
+    ) -> Option<PageRect> {
+        let mut bounds = self
+            .boxes()
+            .iter()
+            .filter(|column| picked(column.id))
+            .map(|column| column.bounds)
+            .chain(ink.into_iter().map(|rect| rect.0));
+        let first = bounds.next()?;
+        Some(PageRect(
+            bounds.fold(first, |all, b| all.union(&b)).dilate(GROUP_PAD),
+        ))
+    }
+
+    /// The pieces a point can hit: every piece on Pages, and the pieces of
+    /// the box under it on a canvas.
+    fn pieces_at(&self, at: PagePoint) -> &[Piece] {
+        match &self.ground {
+            Ground::Sheets(_) => &self.pieces,
+            Ground::Canvas(columns) => match self.box_at(at) {
+                Some(ix) => &self.pieces[columns[ix].blocks.clone()],
+                None => &[],
+            },
+        }
     }
 
     /// The top that shows as much of `desired` as the settle rule allows:
@@ -709,12 +1194,28 @@ impl Frame {
     /// The caret position nearest a point: the row under it, or the nearest
     /// measured row when it falls between or beyond pieces, in a margin or
     /// in a gap between sheets.
+    /// On a canvas only the box under the point counts.
     pub fn hit(&self, at: PagePoint) -> Option<(Spot, Affinity)> {
-        let at = at.0;
-        let measured = self
+        self.hit_among(self.pieces_at(at), at)
+    }
+
+    /// The caret position nearest a point among the pieces of `blocks`
+    /// only, so a drag that leaves a text box keeps selecting in it.
+    pub fn hit_in(&self, at: PagePoint, blocks: Range<usize>) -> Option<(Spot, Affinity)> {
+        let from = self
             .pieces
+            .partition_point(|piece| piece.block < blocks.start);
+        let to = self
+            .pieces
+            .partition_point(|piece| piece.block < blocks.end);
+        self.hit_among(&self.pieces[from..to], at)
+    }
+
+    fn hit_among(&self, pieces: &[Piece], at: PagePoint) -> Option<(Spot, Affinity)> {
+        let measured = pieces
             .iter()
             .filter(|piece| self.blocks[piece.block].layout().is_some());
+        let at = at.0;
         let (piece, row) = self.nearest_row(measured, at.y)?;
         let layout = self.blocks[piece.block].layout()?;
         let x = at.x - piece.origin.x - layout.style.inset;
@@ -730,31 +1231,39 @@ impl Frame {
 
     /// Where a caret lands `distance` below the middle of its row, or above
     /// it when `distance` is negative, aiming at `goal_x` from the block's
-    /// left edge as Up and Down do. The target row is the one nearest that
-    /// y, measured or not, so the caret never lands on a distant measured
-    /// row while the near one is only a guess.
+    /// left edge as Up and Down do, among the pieces of `blocks`: every
+    /// block on Pages, a text box's on a canvas. The target row is the one
+    /// nearest that y, measured or not, so the caret never lands on a
+    /// distant measured row while the near one is only a guess.
     pub fn landing(
         &self,
         from: Spot,
         affinity: Affinity,
         goal_x: Pixels,
         distance: Pixels,
+        blocks: Range<usize>,
     ) -> Landing {
         let Some(caret) = self.caret_bounds(from, affinity) else {
             return Landing::Measure(from.block);
         };
+        let from = self
+            .pieces
+            .partition_point(|piece| piece.block < blocks.start);
+        let to = self
+            .pieces
+            .partition_point(|piece| piece.block < blocks.end);
+        let pieces = &self.pieces[from..to];
         let y = caret.top() + caret.size.height / 2. + distance;
-        let Some((piece, row)) = self.nearest_row(self.pieces.iter(), y) else {
+        let Some((piece, row)) = self.nearest_row(pieces.iter(), y) else {
             return Landing::Start;
         };
         let Some(layout) = self.blocks[piece.block].layout() else {
             return Landing::Measure(piece.block);
         };
-        if self.pieces.first().is_some_and(|first| y < first.origin.y) {
+        if pieces.first().is_some_and(|first| y < first.origin.y) {
             return Landing::Start;
         }
-        if self
-            .pieces
+        if pieces
             .last()
             .is_some_and(|last| y >= last.origin.y + self.piece_height(last))
         {
@@ -788,10 +1297,11 @@ impl Frame {
     }
 
     /// The checklist block whose checkbox is at `at`, with a little slack.
+    /// On a canvas only the box under the point counts.
     pub fn checkbox_at(&self, at: PagePoint) -> Option<usize> {
+        let pieces = self.pieces_at(at);
         let at = at.0;
-        let piece = self
-            .pieces
+        let piece = pieces
             .iter()
             .rev()
             .find(|piece| piece.rows.start == 0 && piece.origin.y <= at.y + CHECKBOX)?;
@@ -800,10 +1310,30 @@ impl Frame {
             .map(|_| piece.block)
     }
 
+    /// Where a stroke may start at `at`: the sheet under it on Pages, and
+    /// anywhere on a canvas.
+    pub fn drawable_at(&self, at: PagePoint) -> Option<Drawable> {
+        match &self.ground {
+            Ground::Sheets(_) => self.sheet_at(at).map(Drawable::Sheet),
+            Ground::Canvas(_) => Some(Drawable::Canvas),
+        }
+    }
+
+    /// What `view` shows the ink of: the sheets in view on Pages, and the
+    /// rectangle in view on a canvas.
+    pub fn ink_in_view(&self, view: &ViewMap) -> InkInView {
+        match &self.ground {
+            Ground::Sheets(_) => InkInView::Sheets(self.pages_in(view)),
+            Ground::Canvas(_) => InkInView::Bounds(PageRect(view.page_bounds())),
+        }
+    }
+
     /// The sheet under `at`, not counting the desk around and between them.
+    /// `None` on a canvas.
     pub fn sheet_at(&self, at: PagePoint) -> Option<usize> {
-        let page = self.paper.page_at(at.0.y, self.pages);
-        let sheet = self.paper.sheet(page);
+        let Sheets { paper, pages, .. } = self.sheets()?;
+        let page = paper.page_at(at.0.y, *pages);
+        let sheet = paper.sheet(page);
         let inside = at.0.x >= sheet.left()
             && at.0.x < sheet.right()
             && at.0.y >= sheet.top()
@@ -812,15 +1342,19 @@ impl Frame {
     }
 
     /// The sheet under `at`, or the one above the gap or desk that holds
-    /// it.
+    /// it. Pages only, so 0 on a canvas.
     pub fn sheet_near(&self, at: PagePoint) -> usize {
-        self.paper.page_at(at.0.y, self.pages)
+        self.sheets()
+            .map_or(0, |sheets| sheets.paper.page_at(at.0.y, sheets.pages))
     }
 
-    /// The sheets `view` shows any part of.
+    /// The sheets `view` shows any part of. None on a canvas.
     pub fn pages_in(&self, view: &ViewMap) -> Range<usize> {
-        let first = self.paper.page_at(view.top, self.pages);
-        let last = self.paper.page_at(view.top + view.height(), self.pages);
+        let Some(Sheets { paper, pages, .. }) = self.sheets() else {
+            return 0..0;
+        };
+        let first = paper.page_at(view.top, *pages);
+        let last = paper.page_at(view.top + view.height(), *pages);
         first..last + 1
     }
 
@@ -840,18 +1374,22 @@ impl Frame {
     }
 
     /// A point given from a sheet's top-left corner, as `--replay` names
-    /// one, or `None` past the last sheet.
+    /// one, or `None` past the last sheet and on a canvas.
     pub fn sheet_point(&self, page: usize, x: f32, y: f32) -> Option<PagePoint> {
-        (page < self.pages).then(|| {
-            let sheet = self.paper.sheet(page);
+        let Sheets { paper, pages, .. } = self.sheets()?;
+        (page < *pages).then(|| {
+            let sheet = paper.sheet(page);
             PagePoint(point(sheet.left() + px(x), sheet.top() + px(y)))
         })
     }
 
     /// `at` measured from the top-left corner of sheet `page`, as
-    /// `--report-ink` prints it.
+    /// `--report-ink` prints it, or from the origin on a canvas.
     pub fn on_sheet(&self, page: usize, at: PagePoint) -> [f32; 2] {
-        at.from(PagePoint(self.paper.sheet(page).origin))
+        let corner = self
+            .sheets()
+            .map_or(Point::default(), |sheets| sheets.paper.sheet(page).origin);
+        at.from(PagePoint(corner))
     }
 
     /// The measured, settled rows on sheet `page` in flow order, each with
@@ -924,39 +1462,53 @@ impl Frame {
                 offset: layout.rows()[piece.rows.end - 1].bytes.start,
             }));
         };
-        let at = |offset| Spot {
-            block: piece.block,
-            offset,
-        };
-        let bytes = &layout.rows()[row].bytes;
         if !over_text {
-            return Some(InkSpot::Margin(at(bytes.start)));
+            return Some(InkSpot::Margin(Spot {
+                block: piece.block,
+                offset: layout.rows()[row].bytes.start,
+            }));
         }
-        // A wrapping row's end is the next row's first character, so it
-        // would put the origin on the next row, maybe on the next sheet.
-        let wraps = layout
-            .rows()
-            .get(row + 1)
-            .is_some_and(|next| next.line == layout.rows()[row].line);
-        let x = centre.x - line.left();
-        let offset = layout.rows()[row]
-            .stops
-            .iter()
-            .filter(|(byte, _)| !wraps || *byte < bytes.end)
-            .min_by(|(_, a), (_, b)| {
-                f32::from((*a - x).abs()).total_cmp(&f32::from((*b - x).abs()))
+        Some(nearest_character((piece, layout, row, line), centre))
+    }
+
+    /// What a stroke drawn on a canvas with `bounds` follows when the
+    /// bounds touch the line box of a row in a box: the character nearest
+    /// the centre, by the rule `anchor_ink` follows on a sheet, run on the
+    /// rows of the topmost such box. `None` when they touch no row, so the
+    /// stroke stays on the bare canvas.
+    pub fn anchor_on_canvas(&self, bounds: PageRect) -> Option<InkSpot> {
+        let bounds = bounds.0;
+        let boxes = self.boxes();
+        let top = (0..boxes.len())
+            .filter(|&ix| {
+                self.sheet_rows(ix)
+                    .any(|(.., line)| line.intersects(&bounds))
             })
-            .map_or(bytes.start, |(byte, _)| *byte);
-        Some(InkSpot::Text(at(offset)))
+            .max_by_key(|&ix| boxes[ix].seq)?;
+        let centre = bounds.center();
+        Some(nearest_character(
+            self.nearest_on_sheet(top, centre.y)?,
+            centre,
+        ))
     }
 
     /// Where an anchor resolves: for `Text`, the caret's x at the
     /// character's leading edge and the top of its row's line box; for
     /// `Margin`, the text area's left edge and the top of the row that
-    /// holds the spot. `None` while the block isn't measured or sits at or
-    /// below the frontier, so ink waits for its text like the text does.
+    /// holds the spot; for `Canvas`, its place. `None` while the block isn't
+    /// measured or sits at or below the frontier, so ink waits for its text
+    /// like the text does, and for `Margin` on a canvas, which has no
+    /// margin.
     pub fn ink_origin(&self, spot: InkSpot) -> Option<InkOrigin> {
-        let (InkSpot::Text(at) | InkSpot::Margin(at)) = spot;
+        let at = match spot {
+            InkSpot::Text(at) | InkSpot::Margin(at) => at,
+            InkSpot::Canvas(at) => {
+                return Some(InkOrigin {
+                    on: InkOn::Canvas,
+                    at,
+                });
+            }
+        };
         if !self.settled_block(at.block) {
             return None;
         }
@@ -967,11 +1519,15 @@ impl Frame {
             .find(|piece| piece.rows.contains(&row))?;
         let top = piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32;
         let x = match spot {
-            InkSpot::Text(_) => piece.origin.x + layout.style.inset + layout.x_for(row, at.offset),
-            InkSpot::Margin(_) => self.paper.margin,
+            InkSpot::Margin(_) => self.sheets()?.paper.margin,
+            _ => piece.origin.x + layout.style.inset + layout.x_for(row, at.offset),
+        };
+        let on = match &self.ground {
+            Ground::Sheets(_) => InkOn::Sheet(piece.page),
+            Ground::Canvas(_) => InkOn::Box(piece.page),
         };
         Some(InkOrigin {
-            page: piece.page,
+            on,
             at: PagePoint(point(x, top)),
         })
     }
@@ -988,21 +1544,24 @@ impl Frame {
         let last = piece.rows.end == layout.rows().len();
         let above = if first { pad } else { px(0.) };
         let below = if last { pad } else { px(0.) };
+        let width = match &self.ground {
+            Ground::Sheets(sheets) => sheets.paper.text_width(),
+            Ground::Canvas(columns) => columns[piece.page].bounds.size.width,
+        };
         let bounds = Bounds::new(
             point(piece.origin.x, piece.origin.y - above),
-            size(
-                self.paper.text_width(),
-                above + self.piece_height(piece) + below,
-            ),
+            size(width, above + self.piece_height(piece) + below),
         );
         Some((bounds, first, last))
     }
 
     /// Paints the desk, the sheets in view, and on each sheet its code
     /// panels, inline-code backgrounds, selection, text, and the ink in
-    /// view, then the caret.
+    /// view, then the caret. A canvas paints its boxes in view on the bare
+    /// surface instead.
     /// Stale and estimated pieces paint as empty paper, and so does every
     /// piece at or below the frontier, whose place can still move.
+    /// Paints the frame, and returns how long its ink and its text took.
     pub fn paint(
         &self,
         view: &ViewMap,
@@ -1010,11 +1569,17 @@ impl Frame {
         ink: &[PlacedInk],
         theme: &Theme,
         window: &mut Window,
-    ) {
+    ) -> Option<(Duration, Duration)> {
+        let paper = match &self.ground {
+            Ground::Sheets(sheets) => sheets.paper,
+            Ground::Canvas(_) => return Some(self.paint_canvas(view, overlay, ink, theme, window)),
+        };
         window.paint_quad(fill(view.viewport, theme.desk));
         let (top, bottom) = (view.top, view.top + view.height());
+        let ink_took = std::cell::Cell::new(Duration::ZERO);
+        let text_took = std::cell::Cell::new(Duration::ZERO);
         for page in self.pages_in(view) {
-            let sheet = view.rect(self.paper.sheet(page));
+            let sheet = view.rect(paper.sheet(page));
             window.paint_quad(fill(sheet, theme.surface));
             let from = self.pieces.partition_point(|piece| piece.page < page);
             let to = self.pieces.partition_point(|piece| piece.page <= page);
@@ -1028,16 +1593,174 @@ impl Frame {
                 })
                 .collect();
             window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
-                self.paint_sheet(&pieces, view, overlay, theme, window);
-                for ink in ink.iter().filter(|ink| ink.page == page) {
-                    let bounds = ink.path.bounds;
-                    let origin = ink.origin.0;
-                    if origin.y + bounds.bottom() >= top && origin.y + bounds.top() <= bottom {
-                        window.paint_path(view.path(origin, &ink.path), ink.color);
+                {
+                    let _took = TookInto(&text_took, Instant::now());
+                    self.paint_sheet(&pieces, view, overlay, Text::Glyphs, theme, window);
+                }
+                let _took = TookInto(&ink_took, Instant::now());
+                // One path for each run of strokes of one colour, in order,
+                // so GPUI takes one path where it took hundreds. Each run's
+                // vertices are counted first, so its buffer is made once at
+                // its size instead of growing by doubling.
+                let shown: Vec<(&PlacedInk, &Path<Pixels>)> = ink
+                    .iter()
+                    .filter(|ink| ink.on == InkOn::Sheet(page))
+                    .filter_map(|ink| match &ink.mark {
+                        InkMark::Path(path) => Some((ink, &**path)),
+                        InkMark::Dot(_) => None,
+                    })
+                    .filter(|(ink, path)| {
+                        let y = ink.origin.0.y;
+                        y + path.bounds.bottom() >= top && y + path.bounds.top() <= bottom
+                    })
+                    .collect();
+                for run in shown.chunk_by(|a, b| a.0.color == b.0.color) {
+                    let (first, path) = run[0];
+                    let mut joined = view.path_with_room(
+                        first.origin.0,
+                        path,
+                        run.iter().map(|(_, path)| path.vertices.len()).sum(),
+                    );
+                    for (ink, path) in &run[1..] {
+                        view.extend_path(&mut joined, ink.origin.0, path);
                     }
+                    window.paint_path(joined, first.color);
                 }
             });
         }
+        self.paint_caret(view, overlay, theme, window);
+        Some((ink_took.get(), text_took.get()))
+    }
+
+    /// Each box in view, a newer one over an older one, each with the ink
+    /// on its text over it in the order given, then the ink on the bare
+    /// canvas over every box. A box is opaque: it fills its bounds, and
+    /// `BOX_PAD` around them, with the canvas's colour before its text, so
+    /// it hides the boxes under it and their ink. A box out of view still
+    /// paints the ink on its text that `ink` holds, in its place among the
+    /// boxes. The viewport is the only edge.
+    fn paint_canvas(
+        &self,
+        view: &ViewMap,
+        overlay: &Overlay,
+        ink: &[PlacedInk],
+        theme: &Theme,
+        window: &mut Window,
+    ) -> (Duration, Duration) {
+        window.paint_quad(fill(view.viewport, theme.surface));
+        let text = Text::on_canvas(view);
+        let boxes = self.boxes();
+        let mut shown = vec![false; boxes.len()];
+        for ix in self.boxes_in(view) {
+            shown[ix] = true;
+        }
+        // Each box's ink, and the bare canvas's last, in the order given.
+        let mut layers: Vec<Vec<&PlacedInk>> = vec![vec![]; boxes.len() + 1];
+        for ink in ink {
+            match ink.on {
+                InkOn::Box(ix) => layers[ix].push(ink),
+                _ => layers[boxes.len()].push(ink),
+            }
+        }
+        let mut order: Vec<usize> = (0..boxes.len())
+            .filter(|&ix| shown[ix] || !layers[ix].is_empty())
+            .collect();
+        order.sort_by_key(|&ix| boxes[ix].seq);
+        // A layer of dots is one scene layer, so GPUI orders it once instead
+        // of once per dot. Paths take their own draw orders: GPUI copies the
+        // paths of one draw order rectangle by rectangle, which counts a
+        // pixel twice where their bounds overlap, and one order for
+        // overlapping paths would darken their edges.
+        let ink_took = std::cell::Cell::new(Duration::ZERO);
+        let text_took = std::cell::Cell::new(Duration::ZERO);
+        let paint_ink = |layer: &[&PlacedInk], window: &mut Window| {
+            let started = Instant::now();
+            let _took = TookInto(&ink_took, started);
+            let marks = layer_marks(view, layer);
+            if !marks.iter().all(|(mark, _)| matches!(mark, Mark::Dot(_))) {
+                for (mark, color) in marks {
+                    if let Mark::Path(path) = mark {
+                        window.paint_path(path, color);
+                    }
+                }
+                return;
+            }
+            let Some(bounds) = marks
+                .iter()
+                .map(|(mark, _)| match mark {
+                    Mark::Path(path) => path.bounds,
+                    Mark::Dot(rect) => *rect,
+                })
+                .reduce(|all, b| all.union(&b))
+            else {
+                return;
+            };
+            window.paint_layer(bounds, |window| {
+                for (mark, color) in marks {
+                    match mark {
+                        Mark::Path(path) => window.paint_path(path, color),
+                        Mark::Dot(rect) => {
+                            let radius = rect.size.width / 2.;
+                            window.paint_quad(fill(rect, color).corner_radii(radius));
+                        }
+                    }
+                }
+            });
+        };
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: view.viewport,
+            }),
+            |window| {
+                for ix in order {
+                    if shown[ix] {
+                        let _took = TookInto(&text_took, Instant::now());
+                        let ground = boxes[ix].bounds.dilate(BOX_PAD);
+                        window.paint_quad(fill(view.rect(ground), theme.surface));
+                        let pieces: Vec<&Piece> = self.pieces[boxes[ix].blocks.clone()]
+                            .iter()
+                            .filter(|piece| self.settled_block(piece.block))
+                            .collect();
+                        self.paint_sheet(&pieces, view, overlay, text, theme, window);
+                    }
+                    paint_ink(&layers[ix], window);
+                    let id = boxes[ix].id;
+                    if overlay.marks.picked.contains(&id) {
+                        paint_outline(view.rect(boxes[ix].bounds.dilate(BOX_PAD)), theme, window);
+                    }
+                    if overlay.marks.handles.contains(&id) {
+                        paint_handles(view.rect(boxes[ix].bounds), theme, window);
+                    }
+                }
+                paint_ink(&layers[boxes.len()], window);
+                self.paint_caret(view, overlay, theme, window);
+                self.paint_marks(view, &overlay.marks, theme, window);
+            },
+        );
+        (ink_took.get(), text_took.get())
+    }
+
+    /// The box around a selection, the marquee, and a pending click's
+    /// caret, where the first row of the box it starts will be.
+    fn paint_marks(&self, view: &ViewMap, marks: &CanvasMarks, theme: &Theme, window: &mut Window) {
+        if let Some(group) = marks.group {
+            paint_dashed(view.rect(group.0), theme, window);
+        }
+        if let Some(marquee) = marks.marquee {
+            paint_dashed(view.rect(marquee.0), theme, window);
+        }
+        if let Some(at) = marks.pending {
+            let height = BlockStyle::of(BlockKind::Paragraph).line_height;
+            let mut caret = view.rect(Bounds::new(
+                point(at.0.x, at.0.y - height / 2.),
+                size(CARET_WIDTH, height),
+            ));
+            caret.size.width = CARET_WIDTH;
+            window.paint_quad(fill(caret, theme.accent));
+        }
+    }
+
+    fn paint_caret(&self, view: &ViewMap, overlay: &Overlay, theme: &Theme, window: &mut Window) {
         if let Some((at, affinity)) = overlay.caret
             && self.settled_block(at.block)
             && let Some(caret) = self.caret_bounds(at, affinity)
@@ -1053,6 +1776,7 @@ impl Frame {
         pieces: &[&Piece],
         view: &ViewMap,
         overlay: &Overlay,
+        text: Text,
         theme: &Theme,
         window: &mut Window,
     ) {
@@ -1086,17 +1810,23 @@ impl Frame {
                 continue;
             };
             if piece.rows.start == 0 {
-                self.paint_marker(piece, view, theme, window);
+                self.paint_marker(piece, view, text, theme, window);
             }
             let composition = overlay
                 .composition
                 .as_ref()
                 .filter(|(block, _)| *block == piece.block);
-            let text = if layout.muted() {
+            let color = if layout.muted() {
                 theme.muted
             } else {
                 theme.text
             };
+            if text == Text::Bars {
+                self.paint_rows(piece, view, window, |row, layout, at, window| {
+                    painter::bar(layout.ink(row), layout.style.font_size, at, color, window);
+                });
+                continue;
+            }
             self.paint_rows(piece, view, window, |row, layout, at, window| {
                 let bytes = &layout.rows()[row].bytes;
                 let underline = composition.and_then(|(_, range)| {
@@ -1105,7 +1835,7 @@ impl Frame {
                     (lo < hi).then(|| layout.x_for(row, lo)..layout.x_for(row, hi))
                 });
                 let ink = Ink {
-                    text,
+                    text: color,
                     strike: theme.muted,
                     underline,
                 };
@@ -1137,12 +1867,20 @@ impl Frame {
                 origin: view.point(point(piece.origin.x + layout.style.inset, y)),
                 line_height: height,
                 zoom: view.zoom,
+                text_zoom: view.text_zoom,
             };
             paint(row, layout, at, window);
         }
     }
 
-    fn paint_marker(&self, piece: &Piece, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    fn paint_marker(
+        &self,
+        piece: &Piece,
+        view: &ViewMap,
+        text: Text,
+        theme: &Theme,
+        window: &mut Window,
+    ) {
         let placed = &self.blocks[piece.block];
         let style = placed.style();
         let height = style.line_height;
@@ -1166,8 +1904,15 @@ impl Frame {
                     origin: view.point(point(x, at.y)),
                     line_height: height,
                     zoom: view.zoom,
+                    text_zoom: view.text_zoom,
                 };
-                paint_label(&line, style.font_size, place, theme.muted, window);
+                match text {
+                    Text::Glyphs => paint_label(&line, style.font_size, place, theme.muted, window),
+                    Text::Bars => {
+                        let ink = label_ink(&line, height);
+                        painter::bar(&ink, style.font_size, place, theme.muted, window);
+                    }
+                }
             }
             Marker::Check { done } => {
                 let Some(bounds) = self.checkbox(piece.block) else {
@@ -1177,12 +1922,16 @@ impl Frame {
                 let radius = px(3.) * view.zoom;
                 if done {
                     window.paint_quad(fill(screen, theme.accent).corner_radii(radius));
+                    if text == Text::Bars {
+                        return;
+                    }
                     let tick = label("\u{2713}".into(), px(12.), window);
                     let x = bounds.left() + (bounds.size.width - tick.width) / 2.;
                     let place = Place {
                         origin: view.point(point(x, bounds.top())),
                         line_height: bounds.size.height,
                         zoom: view.zoom,
+                        text_zoom: view.text_zoom,
                     };
                     paint_label(&tick, px(12.), place, theme.surface, window);
                 } else {
@@ -1196,6 +1945,28 @@ impl Frame {
             }
         }
     }
+}
+
+/// The character of `row` nearest `centre` across. A wrapping row's end is
+/// the next row's first character, which would put the origin on the next
+/// row, maybe on the next sheet, so it never counts.
+fn nearest_character((piece, layout, row, line): SheetRow<'_>, centre: Point<Pixels>) -> InkSpot {
+    let bytes = &layout.rows()[row].bytes;
+    let wraps = layout
+        .rows()
+        .get(row + 1)
+        .is_some_and(|next| next.line == layout.rows()[row].line);
+    let x = centre.x - line.left();
+    let offset = layout.rows()[row]
+        .stops
+        .iter()
+        .filter(|(byte, _)| !wraps || *byte < bytes.end)
+        .min_by(|(_, a), (_, b)| f32::from((*a - x).abs()).total_cmp(&f32::from((*b - x).abs())))
+        .map_or(bytes.start, |(byte, _)| *byte);
+    InkSpot::Text(Spot {
+        block: piece.block,
+        offset,
+    })
 }
 
 fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, window: &mut Window) {
@@ -1213,6 +1984,56 @@ fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, win
     );
 }
 
+/// A picked box's outline, in screen pixels.
+fn paint_outline(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    window.paint_quad(quad(
+        rect,
+        px(3.),
+        transparent_black(),
+        px(1.5),
+        theme.accent,
+        BorderStyle::Solid,
+    ));
+}
+
+/// The box around a selection, or a marquee: a light tint under a dashed
+/// edge, as the lasso's selection shows.
+fn paint_dashed(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    window.paint_quad(quad(
+        rect,
+        px(3.),
+        theme.selection.opacity(0.35),
+        px(1.),
+        theme.muted,
+        BorderStyle::Dashed,
+    ));
+}
+
+/// A box's grip, a short bar centred in the band above it, and its handle,
+/// a short bar on its right edge, in screen pixels.
+fn paint_handles(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    let bar = px(5.);
+    let grip_width = px(28.).min(rect.size.width);
+    let grip = Bounds::new(
+        point(
+            rect.left() + (rect.size.width - grip_width) / 2.,
+            rect.top() - GRIP_BAND / 2. - bar / 2.,
+        ),
+        size(grip_width, bar),
+    );
+    let handle_height = px(28.).min(rect.size.height);
+    let handle = Bounds::new(
+        point(
+            rect.right() - bar / 2.,
+            rect.top() + (rect.size.height - handle_height) / 2.,
+        ),
+        size(bar, handle_height),
+    );
+    for bar_rect in [grip, handle] {
+        window.paint_quad(fill(bar_rect, theme.muted).corner_radii(bar / 2.));
+    }
+}
+
 fn label(text: SharedString, font_size: Pixels, window: &Window) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
@@ -1227,15 +2048,34 @@ fn label(text: SharedString, font_size: Pixels, window: &Window) -> ShapedLine {
         .shape_line(text, font_size, &[run], None)
 }
 
-/// The one mapping between page units and window pixels: the zoom, the
-/// sheet centred in the viewport, and the page-unit y at the viewport top.
+/// The one mapping between page units and window pixels: the zoom, where
+/// page x 0 goes across the viewport, and the page-unit y at the viewport
+/// top.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct ViewMap {
     viewport: Bounds<Pixels>,
     zoom: f32,
-    /// The sheet width, in page units.
-    width: Pixels,
+    /// The scale glyphs rasterize at. Pages uses `zoom`. A canvas uses the
+    /// zoom step nearest it, so a pinch between steps makes no new glyph
+    /// sizes.
+    text_zoom: f32,
+    across: Across,
     top: Pixels,
+}
+
+/// Where page x 0 goes across the viewport.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Across {
+    /// A sheet this wide sits centred, as on Pages, whatever the zoom.
+    Centred(Pixels),
+    /// The page-unit x at the viewport's left edge, as a canvas pans.
+    Left(Pixels),
+}
+
+impl Default for Across {
+    fn default() -> Across {
+        Across::Centred(px(0.))
+    }
 }
 
 impl ViewMap {
@@ -1249,6 +2089,12 @@ impl ViewMap {
 
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    /// What the viewport shows, in page units.
+    pub fn page_bounds(&self) -> Bounds<Pixels> {
+        let origin = self.to_page(self.viewport.origin).0;
+        Bounds::new(origin, self.viewport.size / self.zoom)
     }
 
     /// The top that puts `after` where `before` is on screen now.
@@ -1267,8 +2113,12 @@ impl ViewMap {
     }
 
     pub fn to_page(self, at: Point<Pixels>) -> PagePoint {
+        let x = match self.across {
+            Across::Centred(_) => (at.x - self.left()) / self.zoom,
+            Across::Left(left) => (at.x - self.viewport.left()) / self.zoom + left,
+        };
         PagePoint(point(
-            (at.x - self.left()) / self.zoom,
+            x,
             (at.y - self.viewport.top()) / self.zoom + self.top,
         ))
     }
@@ -1307,15 +2157,21 @@ impl ViewMap {
         }
     }
 
+    /// The window x of page x 0 for a centred sheet.
     fn left(&self) -> Pixels {
-        self.viewport.left() + (self.viewport.size.width - self.width * self.zoom) / 2.
+        let width = match self.across {
+            Across::Centred(width) => width,
+            Across::Left(_) => px(0.),
+        };
+        self.viewport.left() + (self.viewport.size.width - width * self.zoom) / 2.
     }
 
     fn point(&self, at: Point<Pixels>) -> Point<Pixels> {
-        point(
-            self.left() + at.x * self.zoom,
-            self.viewport.top() + (at.y - self.top) * self.zoom,
-        )
+        let x = match self.across {
+            Across::Centred(_) => self.left() + at.x * self.zoom,
+            Across::Left(left) => self.viewport.left() + (at.x - left) * self.zoom,
+        };
+        point(x, self.viewport.top() + (at.y - self.top) * self.zoom)
     }
 
     fn rect(&self, rect: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -1328,27 +2184,191 @@ impl ViewMap {
     /// `path`, in page units from `origin`, in window pixels: one multiply
     /// and add per coordinate.
     fn path(&self, origin: Point<Pixels>, path: &Path<Pixels>) -> Path<Pixels> {
+        self.path_with_room(origin, path, path.vertices.len())
+    }
+
+    /// `path` mapped as `path` maps it, with room for `vertices` in all,
+    /// for the paths a run joins to it.
+    fn path_with_room(
+        &self,
+        origin: Point<Pixels>,
+        path: &Path<Pixels>,
+        vertices: usize,
+    ) -> Path<Pixels> {
+        let mut out = Path::new(self.point(origin));
+        out.vertices = Vec::with_capacity(vertices);
+        out.bounds = self.extend_vertices(&mut out.vertices, origin, path);
+        out
+    }
+
+    /// Adds `path`, mapped as `path` maps it, to the triangles of `to`, so
+    /// one path paints both.
+    fn extend_path(&self, to: &mut Path<Pixels>, origin: Point<Pixels>, path: &Path<Pixels>) {
+        let bounds = self.extend_vertices(&mut to.vertices, origin, path);
+        to.bounds = to.bounds.union(&bounds);
+    }
+
+    /// Appends `path`'s vertices in window pixels to `vertices`, and returns
+    /// their bounds.
+    fn extend_vertices(
+        &self,
+        vertices: &mut Vec<PathVertex<Pixels>>,
+        origin: Point<Pixels>,
+        path: &Path<Pixels>,
+    ) -> Bounds<Pixels> {
         let zoom = self.zoom;
         let at = self.point(origin);
         let map = |p: Point<Pixels>| point(at.x + p.x * zoom, at.y + p.y * zoom);
-        let mut out = Path::new(map(path.bounds.origin));
-        out.vertices = path
-            .vertices
-            .iter()
-            .map(|vertex| PathVertex {
-                xy_position: map(vertex.xy_position),
-                st_position: vertex.st_position,
-                content_mask: Default::default(),
-            })
-            .collect();
-        out.bounds = Bounds::new(
+        vertices.extend(path.vertices.iter().map(|vertex| PathVertex {
+            xy_position: map(vertex.xy_position),
+            st_position: vertex.st_position,
+            content_mask: Default::default(),
+        }));
+        Bounds::new(
             map(path.bounds.origin),
             size(
                 path.bounds.size.width * zoom,
                 path.bounds.size.height * zoom,
             ),
+        )
+    }
+}
+
+/// The zoom of canvas step `k`.
+fn step_zoom(k: i32) -> f32 {
+    2f32.powf(k as f32 / 8.)
+}
+
+/// The canvas step nearest `zoom`, inside the range.
+fn nearest_step(zoom: f32) -> i32 {
+    ((zoom.log2() * 8.).round() as i32).clamp(*CANVAS_STEPS.start(), *CANVAS_STEPS.end())
+}
+
+/// Where a canvas is viewed: the canvas point at the viewport's top-left
+/// corner, and the zoom. A wheel notch or a pinch's end leaves the zoom on
+/// a step, and a pinch moves it freely between the first and last steps.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CanvasView {
+    corner: Point<Pixels>,
+    zoom: f32,
+}
+
+impl CanvasView {
+    /// Where it was last viewed, at the step nearest the saved zoom, or at
+    /// 100% with the origin inset by `NEW_CANVAS_INSET`.
+    pub fn open(saved: Option<Viewport>) -> CanvasView {
+        let Some(saved) = saved else {
+            let corner = px(-NEW_CANVAS_INSET);
+            return CanvasView {
+                corner: point(corner, corner),
+                zoom: 1.,
+            };
+        };
+        let edge = |v: f32| px(v.clamp(-CANVAS_EDGE, CANVAS_EDGE));
+        let [x, y] = saved.corner();
+        CanvasView {
+            corner: point(edge(x), edge(y)),
+            zoom: step_zoom(nearest_step(saved.zoom())),
+        }
+    }
+
+    /// What `Library::set_view` keeps.
+    pub fn saved(&self) -> Option<Viewport> {
+        Viewport::new([self.corner.x, self.corner.y].map(f32::from), self.zoom)
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn map(&self, viewport: Bounds<Pixels>) -> ViewMap {
+        ViewMap {
+            viewport,
+            zoom: self.zoom,
+            text_zoom: step_zoom(nearest_step(self.zoom)),
+            across: Across::Left(self.corner.x),
+            top: self.corner.y,
+        }
+    }
+
+    /// Moves what the view shows by `by` window pixels, as a drag that far
+    /// would.
+    pub fn pan(&mut self, by: Point<Pixels>, viewport: Bounds<Pixels>) {
+        self.corner -= by / self.zoom;
+        self.clamp(viewport);
+    }
+
+    /// Zooms `steps` steps in, or out when negative, from the step nearest
+    /// the zoom, keeping the canvas point under `around` where it is.
+    pub fn step(&mut self, steps: i32, around: Point<Pixels>, viewport: Bounds<Pixels>) {
+        let k = nearest_step(self.zoom).saturating_add(steps);
+        let k = k.clamp(*CANVAS_STEPS.start(), *CANVAS_STEPS.end());
+        self.zoom_to(step_zoom(k), around, viewport);
+    }
+
+    /// Scales the zoom by `factor` around `around`, as a pinch does, within
+    /// the first and last steps.
+    pub fn scale(&mut self, factor: f32, around: Point<Pixels>, viewport: Bounds<Pixels>) {
+        let (min, max) = (
+            step_zoom(*CANVAS_STEPS.start()),
+            step_zoom(*CANVAS_STEPS.end()),
         );
-        out
+        self.zoom_to((self.zoom * factor).clamp(min, max), around, viewport);
+    }
+
+    /// Pans as little as it can to show `rect` with `REVEAL_MARGIN` to
+    /// spare on every side, as a caret that moved out of view needs.
+    pub fn reveal(&mut self, rect: PageRect, viewport: Bounds<Pixels>) {
+        let margin = REVEAL_MARGIN / self.zoom;
+        let span = viewport.size / self.zoom;
+        let fit = |corner: Pixels, low: Pixels, high: Pixels, span: Pixels| {
+            if low - margin < corner {
+                low - margin
+            } else if high + margin > corner + span {
+                high + margin - span
+            } else {
+                corner
+            }
+        };
+        let rect = rect.0;
+        self.corner = point(
+            fit(self.corner.x, rect.left(), rect.right(), span.width),
+            fit(self.corner.y, rect.top(), rect.bottom(), span.height),
+        );
+        self.clamp(viewport);
+    }
+
+    /// Moves the zoom to its nearest step around `around`, as a pinch ends.
+    pub fn snap(&mut self, around: Point<Pixels>, viewport: Bounds<Pixels>) {
+        self.step(0, around, viewport);
+    }
+
+    fn zoom_to(&mut self, zoom: f32, around: Point<Pixels>, viewport: Bounds<Pixels>) {
+        if !(zoom.is_finite() && zoom > 0.) {
+            return;
+        }
+        let from_corner = around - viewport.origin;
+        let under = self.corner + from_corner / self.zoom;
+        self.zoom = zoom;
+        self.corner = under - from_corner / zoom;
+        self.clamp(viewport);
+    }
+
+    /// Keeps the whole view inside the canvas edge, as a pan or a zoom
+    /// does, and as each frame does for a view that opened or a viewport
+    /// that grew.
+    pub fn clamp(&mut self, viewport: Bounds<Pixels>) {
+        let span = viewport.size / self.zoom;
+        let fit = |v: Pixels, span: Pixels| {
+            px(f32::from(v).clamp(
+                -CANVAS_EDGE,
+                (CANVAS_EDGE - f32::from(span)).max(-CANVAS_EDGE),
+            ))
+        };
+        self.corner = point(
+            fit(self.corner.x, span.width),
+            fit(self.corner.y, span.height),
+        );
     }
 }
 
@@ -1431,6 +2451,61 @@ mod tests {
 
     fn at(x: f32, y: f32) -> PagePoint {
         PagePoint(point(px(x), px(y)))
+    }
+
+    #[test]
+    fn a_layer_of_paths_and_dots_paints_one_kind_in_stroke_order() {
+        let view = ViewMap {
+            viewport: Bounds::new(point(px(0.), px(0.)), size(px(300.), px(300.))),
+            zoom: 1.,
+            text_zoom: 1.,
+            across: Across::Left(px(0.)),
+            top: px(0.),
+        };
+        let path = || {
+            InkMark::Path(Rc::new(super::super::ink::tessellate(
+                &[[0., 0.], [10., 10.]],
+                focus_model::InkWidth::Medium,
+            )))
+        };
+        let dot = || InkMark::Dot(rect(20., 20., 23., 23.));
+        let (black, red) = (gpui::black(), gpui::red());
+        let ink = |mark, color| PlacedInk {
+            on: InkOn::Canvas,
+            origin: at(0., 0.),
+            mark,
+            color,
+        };
+        let kinds = |layer: Vec<PlacedInk>| -> Vec<(bool, usize, bool)> {
+            let layer: Vec<&PlacedInk> = layer.iter().collect();
+            layer_marks(&view, &layer)
+                .iter()
+                .map(|(mark, color)| match mark {
+                    Mark::Path(path) => (false, path.vertices.len(), *color == red),
+                    Mark::Dot(_) => (true, 0, *color == red),
+                })
+                .collect()
+        };
+        let line = path();
+        let InkMark::Path(made) = &line else {
+            unreachable!()
+        };
+        let n = made.vertices.len();
+        assert_eq!(
+            kinds(vec![
+                ink(path(), black),
+                ink(dot(), black),
+                ink(dot(), red),
+                ink(path(), black)
+            ]),
+            vec![(false, n + 6, false), (false, 6, true), (false, n, false)],
+            "a mixed layer paints only paths: each dot is a square in its colour's run, in order"
+        );
+        assert_eq!(
+            kinds(vec![ink(dot(), black), ink(dot(), red)]),
+            vec![(true, 0, false), (true, 0, true)],
+            "a layer of only dots paints round quads"
+        );
     }
 
     #[test]
@@ -1694,7 +2769,13 @@ mod tests {
     fn a_page_move_lands_on_the_row_nearest_its_target() {
         let frame = place(vec![paragraph(14)]);
         let land = |from, distance| {
-            frame.landing(spot(0, from), Affinity::Downstream, px(10.), px(distance))
+            frame.landing(
+                spot(0, from),
+                Affinity::Downstream,
+                px(10.),
+                px(distance),
+                0..1,
+            )
         };
         assert_eq!(
             land(0, 170.),
@@ -1723,7 +2804,7 @@ mod tests {
             paragraph(1),
         ]);
         let land = |frame: &Frame, from: Spot, distance| {
-            frame.landing(from, Affinity::Downstream, px(10.), px(distance))
+            frame.landing(from, Affinity::Downstream, px(10.), px(distance), 0..3)
         };
         assert_eq!(
             land(&guessed, spot(0, 0), 200.),
@@ -1756,15 +2837,7 @@ mod tests {
     #[test]
     fn the_page_number_follows_the_view_centre() {
         let frame = place(vec![paragraph(14)]);
-        let shown = |top: f32| {
-            let view = ViewMap {
-                viewport: Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.))),
-                zoom: 1.,
-                width: px(300.),
-                top: px(top),
-            };
-            frame.page_number(&view).to_string()
-        };
+        let shown = |top: f32| frame.page_number(&view(top, 100.)).unwrap().to_string();
         assert_eq!(
             shown(0.),
             "Page 1 of 3",
@@ -1783,20 +2856,16 @@ mod tests {
             paragraph(8),
             (guess(BlockKind::Paragraph, 2), Marker::None),
         ]);
-        let view = ViewMap {
-            viewport: Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.))),
-            zoom: 1.,
-            width: px(300.),
-            top: px(200.),
-        };
+        let view = view(200., 100.);
         assert_eq!(
-            guessed.page_number(&view).to_string(),
+            guessed.page_number(&view).unwrap().to_string(),
             "Page 2",
             "no count while a block is a guess"
         );
         assert_eq!(
             place(vec![paragraph(2), stale(1)])
                 .page_number(&view)
+                .unwrap()
                 .to_string(),
             "Page 1",
             "nor while one is stale"
@@ -1836,9 +2905,10 @@ mod tests {
     }
 
     fn origin(frame: &Frame, spot: InkSpot) -> Option<(usize, f32, f32)> {
-        frame
-            .ink_origin(spot)
-            .map(|o| (o.page, o.at.0.x.into(), o.at.0.y.into()))
+        frame.ink_origin(spot).map(|o| match o.on {
+            InkOn::Sheet(page) => (page, o.at.0.x.into(), o.at.0.y.into()),
+            on => panic!("ink on Pages sits on a sheet, not {on:?}"),
+        })
     }
 
     fn bulleted(rows: u32) -> (Metrics, Marker) {
@@ -1917,13 +2987,23 @@ mod tests {
         assert_eq!(frame.pages_in(&view(200., 100.)), 0..2);
         assert_eq!(frame.blocks_on(1..2), 1..2);
         assert_eq!(frame.blocks_on(0..2), 0..2);
+        assert_eq!(
+            [at(100., 300.), at(100., 210.)].map(|p| frame.drawable_at(p)),
+            [Some(Drawable::Sheet(1)), None],
+            "a stroke starts only on a sheet"
+        );
+        assert_eq!(
+            frame.ink_in_view(&view(200., 100.)),
+            InkInView::Sheets(0..2)
+        );
     }
 
     fn view(top: f32, height: f32) -> ViewMap {
         ViewMap {
             viewport: Bounds::new(point(px(0.), px(0.)), size(px(300.), px(height))),
             zoom: 1.,
-            width: px(300.),
+            text_zoom: 1.,
+            across: Across::Centred(px(300.)),
             top: px(top),
         }
     }
@@ -2053,5 +3133,462 @@ mod tests {
             px(2026.) + px(24. / 0.55) - px(540. / 0.55),
             "a caret below the view comes in with 24 screen px to spare"
         );
+    }
+
+    fn textbox(n: u8, origin: [f32; 2], width: f32, seq: u64) -> TextBox {
+        TextBox::from_stored(
+            BoxId::from_bytes(&[n; 16]).unwrap(),
+            focus_model::SpaceId::from_bytes(&[9; 16]).unwrap(),
+            origin,
+            width,
+            seq,
+        )
+        .unwrap()
+    }
+
+    fn placed(blocks: Vec<(Metrics, Marker)>) -> Vec<Placed> {
+        blocks
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (metrics, marker))| Placed {
+                id: id(ix as u8 + 1),
+                metrics,
+                marker,
+            })
+            .collect()
+    }
+
+    /// Box 1, the newer, at (100, -50) and 320 wide holds a two-row
+    /// paragraph and a three-row code block. Box 2 at (-400, 300) and 200
+    /// wide holds a one-row paragraph.
+    fn two_boxes() -> Frame {
+        let (a, b) = (
+            textbox(1, [100., -50.], 320., 2),
+            textbox(2, [-400., 300.], 200., 1),
+        );
+        place_canvas(
+            placed(vec![
+                paragraph(2),
+                (layout(BlockKind::Code, 3), Marker::None),
+                paragraph(1),
+            ]),
+            vec![((&a).into(), 0..2), ((&b).into(), 2..3)],
+        )
+    }
+
+    fn canvas_view(corner: [f32; 2], zoom: f32, width: f32, height: f32) -> ViewMap {
+        CanvasView {
+            corner: point(px(corner[0]), px(corner[1])),
+            zoom,
+        }
+        .map(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(width), px(height)),
+        ))
+    }
+
+    #[test]
+    fn a_box_stacks_its_blocks_at_its_origin_and_its_width() {
+        let frame = two_boxes();
+        let pieces: Vec<(usize, usize, Range<usize>, [f32; 2])> = frame
+            .pieces
+            .iter()
+            .map(|p| {
+                (
+                    p.block,
+                    p.page,
+                    p.rows.clone(),
+                    [p.origin.x, p.origin.y].map(f32::from),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pieces,
+            vec![
+                (0, 0, 0..2, [100., -50.]),
+                (1, 0, 0..3, [100., 18.]),
+                (2, 1, 0..1, [-400., 300.]),
+            ],
+            "the paragraph ends at 2, then 8 before and 8 pad; the second box starts fresh"
+        );
+        let bounds: Vec<[f32; 4]> = frame
+            .boxes()
+            .iter()
+            .map(|b| {
+                let b = b.bounds;
+                [b.left(), b.top(), b.size.width, b.size.height].map(f32::from)
+            })
+            .collect();
+        assert_eq!(
+            bounds,
+            vec![[100., -50., 320., 142.], [-400., 300., 200., 26.]],
+            "three code rows of 22 and 8 pad below end the first box at 92"
+        );
+        let (panel, first, last) = frame.code_panel(&frame.pieces[1]).unwrap();
+        assert_eq!(
+            (
+                [panel.top(), panel.size.width, panel.size.height].map(f32::from),
+                first,
+                last
+            ),
+            ([10., 320., 82.], true, true),
+            "a code panel is as wide as its box"
+        );
+        assert!(frame.measured() && frame.boxes().iter().all(|b| b.measured));
+    }
+
+    #[test]
+    fn a_view_shows_the_boxes_its_bounds_meet_newer_on_top() {
+        let frame = two_boxes();
+        assert_eq!(
+            frame.boxes_in(&canvas_view([0., 0.], 1., 300., 200.)),
+            vec![0]
+        );
+        assert_eq!(
+            frame.boxes_in(&canvas_view([-500., 250.], 1., 300., 200.)),
+            vec![1],
+            "x -500 to -200 and y 250 to 450 hold only the second box"
+        );
+        assert_eq!(
+            frame.boxes_in(&canvas_view([-500., -60.], 0.25, 300., 200.)),
+            vec![1, 0],
+            "at 25% the view spans 1200 by 800 units and holds both, older first"
+        );
+        assert_eq!(
+            frame.boxes_in(&canvas_view([600., 0.], 1., 300., 200.)),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn a_point_hits_only_the_box_under_it() {
+        let (a, b) = (
+            textbox(1, [0., 0.], 200., 1),
+            textbox(2, [150., 10.], 200., 2),
+        );
+        let frame = place_canvas(
+            placed(vec![paragraph(2), paragraph(1)]),
+            vec![((&a).into(), 0..1), ((&b).into(), 1..2)],
+        );
+        assert_eq!(frame.box_at(at(100., 5.)), Some(0));
+        assert_eq!(
+            frame.box_at(at(160., 20.)),
+            Some(1),
+            "the newer box is on top"
+        );
+        assert_eq!(
+            frame.box_at(at(160., 45.)),
+            Some(0),
+            "below the newer box's one row"
+        );
+        assert_eq!(frame.box_at(at(400., 5.)), None);
+        assert_eq!(
+            frame.hit(at(50., 31.)),
+            Some((spot(0, 4), Affinity::Downstream)),
+            "row 1 of the first box, past its last stop"
+        );
+        assert_eq!(
+            frame.hit(at(152., 20.)),
+            Some((spot(1, 0), Affinity::Downstream)),
+            "the newer box's first character, not the older box's row under it"
+        );
+        assert_eq!(frame.hit(at(400., 5.)), None, "empty canvas hits nothing");
+        assert_eq!(
+            frame.hit_in(at(160., 20.), 0..1),
+            Some((spot(0, 2), Affinity::Upstream)),
+            "a drag that started in the older box keeps to its rows, here the end of its first"
+        );
+    }
+
+    #[test]
+    fn a_press_finds_the_top_box_handle_grip_or_text_at_any_zoom() {
+        let (a, b) = (
+            textbox(1, [0., 0.], 200., 1),
+            textbox(2, [150., 10.], 200., 2),
+        );
+        let frame = place_canvas(
+            placed(vec![paragraph(2), paragraph(1)]),
+            vec![((&a).into(), 0..1), ((&b).into(), 1..2)],
+        );
+        let at_100 = canvas_view([0., 0.], 1., 800., 600.);
+        let part = |x, y| frame.part_at(at(x, y), &at_100);
+        assert_eq!(
+            part(199., 40.),
+            Some((0, BoxPart::Handle)),
+            "5 px either side of x 200"
+        );
+        assert_eq!(part(204., 40.), Some((0, BoxPart::Handle)));
+        assert_eq!(part(206., 40.), None);
+        assert_eq!(
+            part(200., 20.),
+            Some((1, BoxPart::Text)),
+            "the newer box's text covers the older box's handle"
+        );
+        assert_eq!(part(250., 5.), Some((1, BoxPart::Grip)), "14 px above y 10");
+        assert_eq!(part(100., -5.), Some((0, BoxPart::Grip)));
+        assert_eq!(part(100., -15.), None);
+        assert_eq!(part(100., 45.), Some((0, BoxPart::Text)));
+        let at_50 = canvas_view([0., 0.], 0.5, 800., 600.);
+        assert_eq!(
+            frame.part_at(at(209., 40.), &at_50),
+            Some((0, BoxPart::Handle)),
+            "at 50% the 5 px reach 10 units"
+        );
+        assert_eq!(frame.box_of(1), Some(1));
+        assert_eq!(
+            frame.group_bounds(|_| true, []),
+            Some(rect(-8., -8., 358., 60.)),
+            "both boxes' bounds and 8 units around"
+        );
+        assert_eq!(
+            frame.group_bounds(|id| id == a.id(), []),
+            Some(rect(-8., -8., 208., 60.))
+        );
+        assert_eq!(
+            frame.group_bounds(|id| id == a.id(), [rect(500., -20., 510., 5.)]),
+            Some(rect(-8., -28., 518., 60.)),
+            "and a stroke's bounds far right of it"
+        );
+        assert_eq!(frame.group_bounds(|_| false, []), None);
+        let marquee = rect(-1., -1., 201., 53.);
+        assert!(marquee.holds(frame.boxes()[0].bounds));
+        assert!(
+            !marquee.holds(frame.boxes()[1].bounds),
+            "the newer box reaches x 350"
+        );
+    }
+
+    #[test]
+    fn a_page_move_on_a_canvas_stays_in_its_box() {
+        let frame = two_boxes();
+        let land = |distance, blocks| {
+            frame.landing(
+                spot(0, 0),
+                Affinity::Downstream,
+                px(10.),
+                px(distance),
+                blocks,
+            )
+        };
+        assert_eq!(
+            land(400., 0..2),
+            Landing::End,
+            "the target 363 is below the box's last row, which ends at 84"
+        );
+        assert_eq!(land(-100., 0..2), Landing::Start);
+        assert_eq!(
+            land(350., 0..3),
+            Landing::At(spot(2, 1), Affinity::Downstream),
+            "with every block in reach the target 313 lands on the other box's row at y 300"
+        );
+    }
+
+    #[test]
+    fn a_canvas_has_no_sheets_and_draws_anywhere() {
+        let frame = two_boxes();
+        let view = canvas_view([0., 0.], 1., 300., 200.);
+        assert_eq!(frame.sheet_at(at(150., 0.)), None);
+        assert_eq!(frame.pages_in(&view), 0..0);
+        assert_eq!(frame.blocks_on(frame.pages_in(&view)), 0..0);
+        assert_eq!(frame.page_number(&view), None);
+        assert_eq!(frame.page_starts(), None);
+        assert_eq!(frame.page_of(spot(0, 0), Affinity::Downstream), None);
+        assert_eq!(frame.sheet_point(0, 1., 1.), None);
+        assert_eq!(frame.ink_origin(InkSpot::Margin(spot(0, 0))), None);
+        assert_eq!(
+            frame.ink_origin(InkSpot::Text(spot(0, 3))),
+            Some(InkOrigin {
+                on: InkOn::Box(0),
+                at: at(110., -24.)
+            }),
+            "text ink resolves in its box"
+        );
+        assert_eq!(
+            frame.ink_origin(InkSpot::Canvas(at(-3000., 7.5))),
+            Some(InkOrigin {
+                on: InkOn::Canvas,
+                at: at(-3000., 7.5)
+            }),
+            "canvas ink stays where it is"
+        );
+        assert_eq!(frame.drawable_at(at(-3000., 7.5)), Some(Drawable::Canvas));
+        assert_eq!(
+            frame.ink_in_view(&view),
+            InkInView::Bounds(rect(0., 0., 300., 200.))
+        );
+    }
+
+    #[test]
+    fn a_stroke_on_a_canvas_follows_the_text_of_the_top_box_it_touches() {
+        let (older, newer) = (
+            textbox(1, [0., 0.], 200., 1),
+            textbox(2, [5., 10.], 200., 2),
+        );
+        let frame = place_canvas(
+            placed(vec![paragraph(2), paragraph(1)]),
+            vec![((&older).into(), 0..1), ((&newer).into(), 1..2)],
+        );
+        assert_eq!(
+            frame.anchor_on_canvas(rect(11., 15., 13., 20.)),
+            Some(InkSpot::Text(spot(1, 1))),
+            "both boxes' first rows meet it, the newer box wins, and x 12 is 7 into its row, \
+             nearest byte 1 at 10"
+        );
+        assert_eq!(
+            frame.anchor_on_canvas(rect(1., 45., 3., 50.)),
+            Some(InkSpot::Text(spot(0, 2))),
+            "below the newer box's only row, which ends at y 36, only the older box's second \
+             row is there, and it starts at byte 2"
+        );
+        assert_eq!(
+            frame.anchor_on_canvas(rect(19., 1., 21., 3.)),
+            Some(InkSpot::Text(spot(0, 1))),
+            "above the newer box, at the end of the older box's first row, which wraps, so \
+             its end at x 20 doesn't count"
+        );
+        assert_eq!(
+            frame.anchor_on_canvas(rect(40., 2., 60., 8.)),
+            None,
+            "right of every row's text is blank canvas, inside a box or not"
+        );
+        assert_eq!(frame.anchor_on_canvas(rect(-90., -90., -80., -80.)), None);
+    }
+
+    #[test]
+    fn a_canvas_opens_where_it_was_left_on_a_zoom_step() {
+        let viewport = Bounds::new(point(px(10.), px(50.)), size(px(800.), px(600.)));
+        let new = CanvasView::open(None).map(viewport);
+        assert_eq!(new.to_page(point(px(10.), px(50.))), at(-40., -40.));
+        assert_eq!(
+            new.to_window(at(0., 0.)),
+            point(px(50.), px(90.)),
+            "the origin 40 px in from the corner"
+        );
+        assert_eq!((new.zoom(), new.text_zoom), (1., 1.));
+        let saved = CanvasView::open(Viewport::new([120.5, -3000.], 1.25));
+        assert_eq!(
+            (saved.corner, saved.zoom),
+            (point(px(120.5), px(-3000.)), 2f32.powf(3. / 8.)),
+            "1.25 is 2.58 eighths of a doubling, so step 3"
+        );
+        let mut far = CanvasView::open(Viewport::new([5e6, -5e6], 0.01));
+        assert_eq!(
+            (far.corner, far.zoom),
+            (point(px(1e6), px(-1e6)), 2f32.powf(-26. / 8.)),
+            "the edge and the first step above 10%"
+        );
+        far.clamp(viewport);
+        assert_eq!(
+            far.corner,
+            point(px(1e6 - 800. / 2f32.powf(-26. / 8.)), px(-1e6)),
+            "placed in a viewport, its right edge at the canvas edge"
+        );
+        let mut wide = CanvasView::open(Viewport::new([1e6 - 2000., 0.], 1.));
+        wide.clamp(viewport);
+        assert_eq!(wide.corner.x, px(1e6 - 2000.), "it fits 800 px");
+        wide.clamp(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(2400.), px(600.)),
+        ));
+        assert_eq!(
+            wide.corner.x,
+            px(1e6 - 2400.),
+            "and moves in as the window widens"
+        );
+        let view = canvas_view([-1000., 250.], 0.5, 400., 300.);
+        assert_eq!(view.to_page(point(px(100.), px(30.))), at(-800., 310.));
+        assert_eq!(view.to_window(at(-800., 310.)), point(px(100.), px(30.)));
+    }
+
+    fn near(a: PagePoint) -> [f32; 2] {
+        [a.0.x, a.0.y].map(|v| (f32::from(v) * 1000.).round() / 1000.)
+    }
+
+    #[test]
+    fn a_canvas_pans_by_window_pixels_and_stops_at_its_edge() {
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let mut view = CanvasView {
+            corner: point(px(0.), px(0.)),
+            zoom: 0.5,
+        };
+        view.pan(point(px(-100.), px(30.)), viewport);
+        assert_eq!(
+            view.corner,
+            point(px(200.), px(-60.)),
+            "a drag 100 px left at 50% shows what was 200 units to the right"
+        );
+        view.pan(point(px(-1e7), px(1e7)), viewport);
+        assert_eq!(
+            view.corner,
+            point(px(1e6 - 1600.), px(-1e6)),
+            "the view, 1600 units wide at 50%, stops at the right and top edges"
+        );
+    }
+
+    #[test]
+    fn a_canvas_pans_just_enough_to_show_a_caret() {
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(300.)));
+        let mut view = CanvasView::open(Viewport::new([0., 0.], 0.5));
+        let caret =
+            |x: f32, y: f32| PageRect(Bounds::new(point(px(x), px(y)), size(px(1.5), px(26.))));
+        view.reveal(caret(100., 100.), viewport);
+        assert_eq!(
+            near(view.map(viewport).to_page(viewport.origin)),
+            [0., 0.],
+            "already in view"
+        );
+        view.reveal(caret(900., 700.), viewport);
+        assert_eq!(
+            near(view.map(viewport).to_page(viewport.origin)),
+            [149.5, 174.],
+            "the view spans 800 by 600 at 50%, so the caret's right edge at 901.5 and bottom at 726 \
+             need 48 units of margin past them"
+        );
+        view.reveal(caret(-300., 300.), viewport);
+        assert_eq!(
+            near(view.map(viewport).to_page(viewport.origin)),
+            [-348., 174.],
+            "a caret to the left moves only x"
+        );
+    }
+
+    #[test]
+    fn a_zoom_step_keeps_the_point_under_the_pointer() {
+        let viewport = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
+        let pointer = point(px(320.), px(240.));
+        let mut view = CanvasView::open(None);
+        assert_eq!(near(view.map(viewport).to_page(pointer)), [260., 160.]);
+        view.step(1, pointer, viewport);
+        assert_eq!(view.zoom, 2f32.powf(1. / 8.));
+        assert_eq!(near(view.map(viewport).to_page(pointer)), [260., 160.]);
+        view.step(-9, pointer, viewport);
+        assert_eq!(view.zoom, 0.5, "eight steps down from 100% halve it");
+        assert_eq!(near(view.map(viewport).to_page(pointer)), [260., 160.]);
+        view.step(100, pointer, viewport);
+        assert_eq!(view.zoom, 4., "the last step is 400%");
+        view.step(-100, pointer, viewport);
+        assert_eq!(view.zoom, 2f32.powf(-26. / 8.), "the first step is 10.5%");
+        assert_eq!(near(view.map(viewport).to_page(pointer)), [260., 160.]);
+    }
+
+    #[test]
+    fn a_pinch_zooms_freely_and_snaps_to_the_nearest_step_when_it_ends() {
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let centre = point(px(400.), px(100.));
+        let mut view = CanvasView::open(None);
+        view.scale(1.1, centre, viewport);
+        view.scale(1.1, centre, viewport);
+        let pinched = view.map(viewport);
+        assert_eq!(
+            ((pinched.zoom * 1e4).round(), pinched.text_zoom),
+            (12100., 2f32.powf(2. / 8.)),
+            "glyphs paint at the step nearest 121%, which is 2.2 eighths of a doubling"
+        );
+        assert_eq!(near(pinched.to_page(centre)), [360., 60.]);
+        view.snap(centre, viewport);
+        assert_eq!(view.zoom, 2f32.powf(2. / 8.));
+        assert_eq!(near(view.map(viewport).to_page(centre)), [360., 60.]);
+        view.scale(100., centre, viewport);
+        assert_eq!(view.zoom, 4.);
     }
 }

@@ -1,0 +1,1315 @@
+//! What the pointer does on a canvas in text mode: one state machine, as
+//! M3's `Gesture` is in draw mode. A click on empty canvas waits for typing
+//! to start a box there, a click in a box's text edits it, a drag on empty
+//! canvas picks the boxes it covers, the grip or a selection drags them,
+//! and the handle on a box's right edge drags its width. Leaving a box
+//! whose text is empty removes it. In draw mode the ink tools take the
+//! left button, and the lasso's pick is held here, as a marquee's is.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use focus_model::{
+    BoxId, Edit, InkAnchor, InsertBy, MarkSet, Point as Caret, Rev, Selected, Selection, Stroke,
+    StrokeId, StrokeOrigin, StrokePlacement, TextBox,
+};
+use gpui::{
+    App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, Window,
+};
+
+use super::ink::{OnScreen, Strokes};
+use super::layout::BlockStyle;
+use super::surface::{
+    BoxPart, CanvasMarks, Drawable, Frame, InkOn, InkOrigin, PagePoint, PageRect, Shown,
+};
+use super::{DocumentEditor, ink};
+
+/// How far a press must move, in window pixels, before it drags.
+const DRAG_THRESHOLD: f32 = 4.;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Pointer {
+    Idle,
+    /// The left button went down on empty canvas and hasn't moved 4 px.
+    /// Released there, it is a click and waits as `Pending`. Moved
+    /// further, it is a `Marquee`.
+    Pressed {
+        at: PagePoint,
+        down: Point<Pixels>,
+    },
+    /// A click on empty canvas, with no caret. Typing, a paste, or a
+    /// composition starts a box at `at`.
+    Pending {
+        at: PagePoint,
+    },
+    /// The caret is in this box.
+    Editing {
+        textbox: BoxId,
+    },
+    /// A rectangle dragged from `from` to `to` picks every box wholly
+    /// inside it when the button goes up.
+    Marquee {
+        from: PagePoint,
+        to: PagePoint,
+    },
+    Selected {
+        picked: Picked,
+    },
+    /// The pick follows the pointer from `from` to `to`, once the pointer
+    /// has moved 4 px from where it went `down`.
+    Moving {
+        picked: Picked,
+        from: PagePoint,
+        to: PagePoint,
+        down: Point<Pixels>,
+        moved: bool,
+    },
+    /// A box's right edge follows the pointer. `width` is what the box
+    /// shows and wraps at, `start` its width when the press at x `from`
+    /// took the handle.
+    Resizing {
+        textbox: BoxId,
+        from: f32,
+        start: f32,
+        width: f32,
+        then: Rest,
+    },
+    /// `Space` is held with no caret, or the middle button is down, so a
+    /// drag pans. `drag` is where the pointer was last while the button
+    /// that pans is down.
+    Panning {
+        by: PanBy,
+        drag: Option<Point<Pixels>>,
+        then: Rest,
+    },
+}
+
+/// What the pointer goes back to when a resize or a pan ends: the caret's
+/// box, or the pick, kept while the gesture ran.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Rest {
+    Idle,
+    Editing(BoxId),
+    Selected(Picked),
+}
+
+impl From<Rest> for Pointer {
+    fn from(rest: Rest) -> Pointer {
+        match rest {
+            Rest::Idle => Pointer::Idle,
+            Rest::Editing(textbox) => Pointer::Editing { textbox },
+            Rest::Selected(picked) => Pointer::Selected { picked },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PanBy {
+    /// The left button drags while `Space` is held.
+    Space,
+    Middle,
+}
+
+impl PanBy {
+    fn button(self) -> MouseButton {
+        match self {
+            PanBy::Space => MouseButton::Left,
+            PanBy::Middle => MouseButton::Middle,
+        }
+    }
+}
+
+/// Boxes and strokes picked together, never none: by a marquee, the lasso,
+/// a grip, or a second `Ctrl+A`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Picked {
+    boxes: BTreeSet<BoxId>,
+    strokes: BTreeSet<StrokeId>,
+}
+
+impl Picked {
+    pub fn new(boxes: BTreeSet<BoxId>, strokes: BTreeSet<StrokeId>) -> Option<Picked> {
+        (!boxes.is_empty() || !strokes.is_empty()).then_some(Picked { boxes, strokes })
+    }
+
+    fn single(textbox: BoxId) -> Picked {
+        Picked {
+            boxes: BTreeSet::from([textbox]),
+            strokes: BTreeSet::new(),
+        }
+    }
+
+    /// The pick an object selection names, as undo and redo return one.
+    pub fn of(selected: &Selected) -> Option<Picked> {
+        match selected {
+            Selected::Objects { boxes, strokes } => Picked::new(boxes.clone(), strokes.clone()),
+            Selected::Nothing | Selected::Text(_) => None,
+        }
+    }
+
+    pub fn selected(&self) -> Selected {
+        Selected::Objects {
+            boxes: self.boxes.clone(),
+            strokes: self.strokes.clone(),
+        }
+    }
+
+    pub fn boxes(&self) -> &BTreeSet<BoxId> {
+        &self.boxes
+    }
+
+    pub fn strokes(&self) -> &BTreeSet<StrokeId> {
+        &self.strokes
+    }
+}
+
+/// What a pick's strokes cover in one frame: the box around those that
+/// ride a picked box, which the frame already shows moved, and the box
+/// around the rest.
+pub struct PickInk {
+    frame: Rc<Frame>,
+    rev: Rev,
+    picked: Picked,
+    riding: Option<PageRect>,
+    loose: Option<PageRect>,
+}
+
+/// What a left press on a canvas lands on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Under {
+    Handle(BoxId),
+    Grip(BoxId),
+    /// Inside the box around the selection.
+    Picked,
+    Text(BoxId),
+    Empty,
+}
+
+impl Under {
+    fn textbox(self) -> Option<BoxId> {
+        match self {
+            Under::Handle(id) | Under::Grip(id) | Under::Text(id) => Some(id),
+            Under::Picked | Under::Empty => None,
+        }
+    }
+}
+
+impl Pointer {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Pointer::Idle => "idle",
+            Pointer::Pressed { .. } => "pressed",
+            Pointer::Pending { .. } => "pending",
+            Pointer::Editing { .. } => "editing",
+            Pointer::Marquee { .. } => "marquee",
+            Pointer::Selected { .. } => "selected",
+            Pointer::Moving { .. } => "moving",
+            Pointer::Resizing { .. } => "resizing",
+            Pointer::Panning { .. } => "panning",
+        }
+    }
+
+    /// Where the pointer goes when what it does now is cancelled: back to
+    /// the caret's box or the pick it kept, else `Idle`.
+    pub fn rest(&self) -> Rest {
+        match self {
+            Pointer::Editing { textbox } => Rest::Editing(*textbox),
+            Pointer::Selected { picked } | Pointer::Moving { picked, .. } => {
+                Rest::Selected(picked.clone())
+            }
+            Pointer::Resizing { then, .. } | Pointer::Panning { then, .. } => then.clone(),
+            Pointer::Idle
+            | Pointer::Pressed { .. }
+            | Pointer::Pending { .. }
+            | Pointer::Marquee { .. } => Rest::Idle,
+        }
+    }
+
+    /// The pick, while there is one.
+    pub fn picked(&self) -> Option<&Picked> {
+        match self {
+            Pointer::Selected { picked } | Pointer::Moving { picked, .. } => Some(picked),
+            _ => None,
+        }
+    }
+
+    /// What a move or a resize in progress changes about where boxes show.
+    pub fn reshape(&self) -> Reshape {
+        match self {
+            Pointer::Moving {
+                picked, from, to, ..
+            } if !picked.boxes.is_empty() => Reshape::Moved {
+                boxes: picked.boxes.clone(),
+                by: to.from(*from),
+            },
+            Pointer::Resizing { textbox, width, .. } => Reshape::Resized {
+                textbox: *textbox,
+                width: *width,
+            },
+            _ => Reshape::Still,
+        }
+    }
+}
+
+/// Where a gesture in progress shows boxes, apart from where they are
+/// stored, which a frame is placed for.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Reshape {
+    Still,
+    /// A move carries these boxes by `by`.
+    Moved {
+        boxes: BTreeSet<BoxId>,
+        by: [f32; 2],
+    },
+    /// A resize has dragged this box to `width`.
+    Resized {
+        textbox: BoxId,
+        width: f32,
+    },
+}
+
+impl Reshape {
+    /// Where a frame shows a box: carried along by a move in progress, or
+    /// at the width a resize in progress has dragged it to.
+    pub fn shown(&self, textbox: &TextBox) -> Shown {
+        let mut shown = Shown::from(textbox);
+        match self {
+            Reshape::Moved {
+                boxes,
+                by: [dx, dy],
+            } if boxes.contains(&shown.id) => {
+                shown.origin = [shown.origin[0] + dx, shown.origin[1] + dy];
+            }
+            Reshape::Resized { textbox, width } if *textbox == shown.id => {
+                shown.width = *width;
+            }
+            _ => {}
+        }
+        shown
+    }
+}
+
+/// Whether the pointer has moved far enough from where it went down to
+/// drag.
+fn far(down: Point<Pixels>, at: Point<Pixels>) -> bool {
+    let d = at - down;
+    f32::from(d.x).hypot(f32::from(d.y)) >= DRAG_THRESHOLD
+}
+
+impl DocumentEditor {
+    fn pointer(&self) -> Option<&Pointer> {
+        self.canvas.as_ref().map(|canvas| &canvas.pointer)
+    }
+
+    fn set_pointer(&mut self, pointer: Pointer) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.pointer = pointer;
+        }
+    }
+
+    /// What edits and history see as selected on a canvas: the pick, else
+    /// the caret, else nothing.
+    pub(super) fn canvas_selected(&self) -> Selected {
+        match self.pointer().map(Pointer::rest) {
+            Some(Rest::Selected(picked)) => picked.selected(),
+            _ => self.selection.map_or(Selected::Nothing, Selected::Text),
+        }
+    }
+
+    /// Sets the caret and the pointer from what an edit, an undo, or a
+    /// redo left selected. A pan in progress keeps panning and goes back
+    /// to it afterwards.
+    pub(super) fn land_canvas(&mut self, selected: Selected, cx: &Context<Self>) {
+        let doc = self.document(cx);
+        let (selection, rest) = match &selected {
+            Selected::Text(selection) => {
+                let textbox = doc.block(selection.head.block).and_then(|b| b.textbox());
+                match textbox {
+                    Some(textbox) => (Some(*selection), Rest::Editing(textbox)),
+                    None => (None, Rest::Idle),
+                }
+            }
+            Selected::Objects { .. } => (
+                None,
+                Picked::of(&selected).map_or(Rest::Idle, Rest::Selected),
+            ),
+            Selected::Nothing => (None, Rest::Idle),
+        };
+        self.selection = selection;
+        match self.canvas.as_mut().map(|canvas| &mut canvas.pointer) {
+            Some(Pointer::Panning { then, .. }) => *then = rest,
+            Some(pointer) => *pointer = rest.into(),
+            None => {}
+        }
+    }
+
+    /// Whether a click waits for typing to start a box.
+    pub(super) fn pending(&self) -> Option<PagePoint> {
+        match self.pointer() {
+            Some(Pointer::Pending { at }) => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// Where a pending click's box will put its first row: centred on the
+    /// click, so the text appears where you clicked.
+    pub(super) fn pending_row(&self) -> Option<PageRect> {
+        let at = self.pending()?;
+        let height = f32::from(BlockStyle::of(focus_model::BlockKind::Paragraph).line_height);
+        PageRect::around([at.offset([0., -height / 2.]), at.offset([1., height / 2.])])
+    }
+
+    /// Starts a box at a pending click with its first text: typed, pasted,
+    /// or the start of a composition. One undo step, which typing that
+    /// follows joins. False when no click is pending or the text is empty
+    /// once cleaned.
+    pub(super) fn start_box(
+        &mut self,
+        text: &str,
+        by: InsertBy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(row) = self.pending_row() else {
+            return false;
+        };
+        let edit = Edit::AddBox {
+            origin: row.origin().coords(),
+            text: text.into(),
+            marks: MarkSet::EMPTY,
+            by,
+        };
+        self.commit(Selected::Nothing, edit, window, cx)
+    }
+
+    /// What a press at `at` lands on: a box's handle or grip, the box
+    /// around the selection, a box's text, or empty canvas.
+    fn under(&self, frame: &Frame, at: PagePoint, cx: &App) -> Under {
+        let part = frame
+            .part_at(at, &self.view)
+            .map(|(ix, part)| (frame.boxes()[ix].id, part));
+        match part {
+            Some((id, BoxPart::Handle)) => return Under::Handle(id),
+            Some((id, BoxPart::Grip)) => return Under::Grip(id),
+            _ => {}
+        }
+        if self.in_pick(frame, at, cx) {
+            return Under::Picked;
+        }
+        match part {
+            Some((id, BoxPart::Text)) => Under::Text(id),
+            _ => Under::Empty,
+        }
+    }
+
+    /// Whether `at` is inside the box around the pick, if there is one.
+    fn in_pick(&self, frame: &Frame, at: PagePoint, cx: &App) -> bool {
+        self.pointer()
+            .and_then(Pointer::picked)
+            .and_then(|picked| self.pick_bounds(frame, picked, [0., 0.], cx))
+            .is_some_and(|group| group.contains(at))
+    }
+
+    /// Each picked stroke where it resolves in `frame`, and whether it
+    /// rides a picked box, which a move carries it with.
+    /// The picked boxes and the boxes whose text holds a picked stroke,
+    /// which a move must have shaped to place that ink.
+    fn ink_boxes(&self, picked: &Picked, cx: &App) -> Vec<BoxId> {
+        let doc = self.document(cx);
+        let on_text = picked.strokes.iter().filter_map(|id| {
+            let at = doc.stroke(*id)?.anchor().point()?;
+            doc.block(at.block)?.textbox()
+        });
+        picked.boxes.iter().copied().chain(on_text).collect()
+    }
+
+    fn picked_ink<'a>(
+        &self,
+        frame: &Frame,
+        picked: &Picked,
+        cx: &'a App,
+    ) -> Vec<(&'a Stroke, InkOrigin, bool)> {
+        let doc = self.document(cx);
+        picked
+            .strokes
+            .iter()
+            .filter_map(|id| {
+                let stroke = doc.stroke(*id)?;
+                let block = match stroke.anchor().point() {
+                    Some(at) => frame.index_of(at.block)?,
+                    None => 0,
+                };
+                let origin = frame.ink_origin(ink::spot(stroke.anchor(), block))?;
+                let rides = matches!(origin.on, InkOn::Box(ix)
+                    if picked.boxes.contains(&frame.boxes()[ix].id));
+                Some((stroke, origin, rides))
+            })
+            .collect()
+    }
+
+    /// The box around a pick, with room to spare: its boxes where `frame`
+    /// shows them, and its strokes where they resolve, moved by `by` unless
+    /// they ride a picked box, as a move in progress shows them. What the
+    /// strokes cover is kept while the frame, the document, and the pick
+    /// stay the same, so moving the pointer over a canvas with a large pick
+    /// doesn't resolve every picked stroke again.
+    pub(super) fn pick_bounds(
+        &self,
+        frame: &Frame,
+        picked: &Picked,
+        by: [f32; 2],
+        cx: &App,
+    ) -> Option<PageRect> {
+        let rev = self.document(cx).rev();
+        let kept = self.canvas.as_ref().map(|canvas| &canvas.pick_ink);
+        let cached = kept.and_then(|kept| {
+            let kept = kept.borrow();
+            let ink = kept.as_ref()?;
+            (std::ptr::eq(frame, &*ink.frame) && ink.rev == rev && ink.picked == *picked)
+                .then_some((ink.riding, ink.loose))
+        });
+        let (riding, loose) = cached.unwrap_or_else(|| {
+            let (mut riding, mut loose): (Option<PageRect>, Option<PageRect>) = (None, None);
+            for (stroke, origin, rides) in self.picked_ink(frame, picked, cx) {
+                let all = if rides { &mut riding } else { &mut loose };
+                let reach = ink::reach(stroke, origin.at);
+                *all = Some(all.map_or(reach, |all| all.union(reach)));
+            }
+            let current = self.frame.as_ref().filter(|f| std::ptr::eq(frame, &***f));
+            if let (Some(kept), Some(current)) = (kept, current) {
+                *kept.borrow_mut() = Some(PickInk {
+                    frame: current.clone(),
+                    rev,
+                    picked: picked.clone(),
+                    riding,
+                    loose,
+                });
+            }
+            (riding, loose)
+        });
+        let ink = riding
+            .into_iter()
+            .chain(loose.map(|loose| loose.offset(by)));
+        frame.group_bounds(|id| picked.boxes.contains(&id), ink)
+    }
+
+    /// Where each picked stroke on the text of a box that isn't picked goes
+    /// when the pick moves by `by`: anchored again by the pen-lift rule
+    /// against the boxes at their new places, which `frame` shows as a move
+    /// in progress does. A stroke on a picked box rides it, and a stroke on
+    /// the bare canvas moves its origin, so neither needs one.
+    fn placements(
+        &self,
+        frame: &Frame,
+        picked: &Picked,
+        by: [f32; 2],
+        cx: &App,
+    ) -> Vec<StrokePlacement> {
+        self.picked_ink(frame, picked, cx)
+            .into_iter()
+            .filter(|(stroke, _, rides)| !rides && stroke.anchor().point().is_some())
+            .filter_map(|(stroke, origin, _)| {
+                let at = origin.at.offset(by);
+                let points: Vec<PagePoint> =
+                    stroke.points().iter().map(|p| at.offset(*p)).collect();
+                let (anchor, points) = ink::anchor(frame, Drawable::Canvas, &points)?;
+                Some(StrokePlacement {
+                    id: stroke.id(),
+                    anchor,
+                    points,
+                })
+            })
+            .collect()
+    }
+
+    /// Every stroke on the text of `boxes` that isn't in `picked`, at the
+    /// canvas origin it resolves to in `frame`, which a removal pins it to.
+    fn kept(
+        &self,
+        frame: &Frame,
+        boxes: &[BoxId],
+        picked: &BTreeSet<StrokeId>,
+        cx: &Context<Self>,
+    ) -> Vec<StrokeOrigin> {
+        let doc = self.document(cx);
+        boxes
+            .iter()
+            .flat_map(|id| doc.strokes_in_box(*id))
+            .filter(|stroke| !picked.contains(&stroke.id()))
+            .filter_map(|stroke| {
+                let anchor = stroke.anchor();
+                let InkAnchor::Text { block, .. } = anchor else {
+                    return None;
+                };
+                let spot = ink::spot(anchor, frame.index_of(block)?);
+                Some(StrokeOrigin {
+                    id: stroke.id(),
+                    origin: frame.ink_origin(spot)?.at.coords(),
+                })
+            })
+            .collect()
+    }
+
+    /// Takes the caret out of its box as the pointer goes on to `to`. A box
+    /// whose text is empty goes with it, its ink pinned where it shows.
+    /// The removal joins the step that emptied the box while that step is
+    /// still the latest, and its "after" is `to`, so redo lands there.
+    fn leave(&mut self, to: &Selected, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&Pointer::Editing { textbox }) = self.pointer() else {
+            return;
+        };
+        let doc = self.document(cx);
+        if let Selected::Text(selection) = to
+            && doc.block(selection.head.block).and_then(|b| b.textbox()) == Some(textbox)
+        {
+            return;
+        }
+        let empty = doc.box_blocks(textbox).is_some_and(|mut blocks| {
+            blocks.all(|ix| doc.get(ix).is_some_and(|block| block.text().is_empty()))
+        });
+        self.selection = None;
+        self.marked = None;
+        self.drag = None;
+        self.set_pointer(Pointer::Idle);
+        window.notify_text_input_changed(&self.focus);
+        if !empty {
+            return;
+        }
+        let frame = self.frame_shaping([textbox], window, cx);
+        let kept = self.kept(&frame, &[textbox], &BTreeSet::new(), cx);
+        self.commit(
+            to.clone(),
+            Edit::RemoveEmptyBox { id: textbox, kept },
+            window,
+            cx,
+        );
+    }
+
+    /// A left press on a canvas. With `Space` held it starts a pan.
+    /// Otherwise it takes a box's handle or grip, starts moving the pick,
+    /// places the caret in a box's text, or starts a click or a marquee on
+    /// empty canvas, leaving the caret's box when it lands elsewhere.
+    pub(super) fn canvas_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pointer) = self.pointer().cloned() else {
+            return;
+        };
+        match pointer {
+            Pointer::Panning {
+                by: PanBy::Space,
+                then,
+                ..
+            } => {
+                self.set_pointer(Pointer::Panning {
+                    by: PanBy::Space,
+                    drag: Some(event.position),
+                    then,
+                });
+                cx.notify();
+                return;
+            }
+            Pointer::Panning { .. } => return,
+            // A press ends any gesture whose release never came.
+            pointer => self.set_pointer(pointer.rest().into()),
+        }
+        self.drag = None;
+        let frame = self.fresh_frame(window, cx);
+        let at = self.view.to_page(event.position);
+        let under = self.under(&frame, at, cx);
+        let pointer = self.pointer().cloned().unwrap_or(Pointer::Idle);
+        let caret = frame.hit(at).map(|(spot, _)| Caret {
+            block: frame.id(spot.block),
+            offset: spot.offset,
+        });
+        match (under, caret) {
+            (Under::Handle(id), _) => {
+                let then = match pointer {
+                    Pointer::Editing { textbox } if textbox == id => Rest::Editing(id),
+                    Pointer::Selected { picked } if picked.boxes.contains(&id) => {
+                        Rest::Selected(picked)
+                    }
+                    _ => {
+                        self.leave(&Selected::Nothing, window, cx);
+                        Rest::Idle
+                    }
+                };
+                let Some(width) = self.document(cx).textbox(id).map(TextBox::width) else {
+                    return;
+                };
+                self.set_pointer(Pointer::Resizing {
+                    textbox: id,
+                    from: at.coords()[0],
+                    start: width,
+                    width,
+                    then,
+                });
+            }
+            (Under::Grip(_) | Under::Picked, _) => {
+                let picked = match (under, pointer) {
+                    (Under::Picked, Pointer::Selected { picked }) => picked,
+                    (Under::Grip(id), Pointer::Selected { picked })
+                        if picked.boxes.contains(&id) =>
+                    {
+                        picked
+                    }
+                    (Under::Grip(id), _) => Picked::single(id),
+                    _ => return,
+                };
+                self.leave(&picked.selected(), window, cx);
+                let doc = self.document(cx);
+                if picked.boxes.iter().all(|id| doc.textbox(*id).is_none())
+                    && picked.strokes.is_empty()
+                {
+                    return;
+                }
+                self.set_pointer(Pointer::Moving {
+                    picked,
+                    from: at,
+                    to: at,
+                    down: event.position,
+                    moved: false,
+                });
+            }
+            (Under::Text(id), Some(caret)) => {
+                self.leave(&Selected::Text(Selection::caret(caret)), window, cx);
+                if self.selection.is_none() {
+                    self.selection = Some(Selection::caret(caret));
+                }
+                self.set_pointer(Pointer::Editing { textbox: id });
+                let frame = self.fresh_frame(window, cx);
+                self.press_text(&frame, at, event, window, cx);
+            }
+            (Under::Text(_) | Under::Empty, _) => {
+                self.leave(&Selected::Nothing, window, cx);
+                self.set_pointer(Pointer::Pressed {
+                    at,
+                    down: event.position,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The pointer moves. A pan pans, a press past 4 px becomes a marquee,
+    /// and a marquee, a move, or a resize follows it. With no button down
+    /// it notes what the pointer is over, for the cursor and the grip.
+    /// Returns whether it took the move, so a text drag goes on to the
+    /// editor's own handling.
+    pub(super) fn canvas_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pointer) = self.pointer().cloned() else {
+            return false;
+        };
+        if let Pointer::Panning {
+            by,
+            drag: Some(last),
+            then,
+        } = pointer
+        {
+            self.on_canvas(cx, |canvas, viewport| {
+                if event.pressed_button != Some(by.button()) {
+                    canvas.pointer = released(by, then);
+                    return;
+                }
+                canvas.view.pan(event.position - last, viewport);
+                canvas.pointer = Pointer::Panning {
+                    by,
+                    drag: Some(event.position),
+                    then,
+                };
+            });
+            return true;
+        }
+        let dragging = matches!(
+            pointer,
+            Pointer::Pressed { .. }
+                | Pointer::Marquee { .. }
+                | Pointer::Moving { .. }
+                | Pointer::Resizing { .. }
+        );
+        if dragging && event.pressed_button != Some(MouseButton::Left) {
+            self.canvas_release(window, cx);
+            return true;
+        }
+        let at = self.view.to_page(event.position);
+        let next = match pointer {
+            Pointer::Pressed { at: from, down } if far(down, event.position) => {
+                Pointer::Marquee { from, to: at }
+            }
+            Pointer::Pressed { .. } => return true,
+            Pointer::Marquee { from, .. } => Pointer::Marquee { from, to: at },
+            Pointer::Moving {
+                picked,
+                from,
+                down,
+                moved,
+                ..
+            } => {
+                let moved = moved || far(down, event.position);
+                Pointer::Moving {
+                    picked,
+                    from,
+                    to: if moved { at } else { from },
+                    down,
+                    moved,
+                }
+            }
+            Pointer::Resizing {
+                textbox,
+                from,
+                start,
+                then,
+                ..
+            } => Pointer::Resizing {
+                textbox,
+                from,
+                start,
+                width: (start + at.coords()[0] - from)
+                    .clamp(TextBox::MIN_WIDTH, TextBox::MAX_WIDTH),
+                then,
+            },
+            _ => {
+                if event.pressed_button.is_none() && self.draw.is_none() {
+                    self.hover(at, cx);
+                }
+                return false;
+            }
+        };
+        self.set_pointer(next);
+        cx.notify();
+        true
+    }
+
+    /// Notes what the pointer is over with no button down, and draws again
+    /// when that changed, for the cursor and the grip and handle shown.
+    fn hover(&mut self, at: PagePoint, cx: &mut Context<Self>) {
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let under = self.under(&frame, at, cx);
+        if let Some(canvas) = &mut self.canvas
+            && canvas.hover != under
+        {
+            canvas.hover = under;
+            cx.notify();
+        }
+    }
+
+    /// The left button goes up. A click becomes `Pending`, a marquee picks
+    /// what it holds, a move or a resize commits as one undo step, and a
+    /// `Space` pan waits for the next drag.
+    pub(super) fn canvas_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pointer) = self.pointer().cloned() else {
+            return;
+        };
+        let next = match pointer {
+            Pointer::Panning {
+                by: PanBy::Space,
+                then,
+                ..
+            } => Pointer::Panning {
+                by: PanBy::Space,
+                drag: None,
+                then,
+            },
+            Pointer::Pressed { at, .. } => Pointer::Pending { at },
+            Pointer::Marquee { from, to } => {
+                match (self.frame.clone(), PageRect::around([from, to])) {
+                    (Some(frame), Some(rect)) => {
+                        let boxes = frame
+                            .boxes()
+                            .iter()
+                            .filter(|column| rect.holds(column.bounds))
+                            .map(|column| column.id)
+                            .collect();
+                        let doc = self
+                            .library
+                            .read(cx)
+                            .document(self.space)
+                            .expect("the editor's document stays loaded");
+                        let strokes = OnScreen::new(doc, &frame, &self.view, &mut self.inks)
+                            .held_by(rect)
+                            .into_iter()
+                            .collect();
+                        Picked::new(boxes, strokes)
+                            .map_or(Pointer::Idle, |picked| Pointer::Selected { picked })
+                    }
+                    _ => Pointer::Idle,
+                }
+            }
+            Pointer::Moving {
+                picked, from, to, ..
+            } => {
+                let by = to.from(from);
+                let placed = if by == [0., 0.] {
+                    vec![]
+                } else {
+                    let frame = self.frame_shaping(self.ink_boxes(&picked, cx), window, cx);
+                    self.placements(&frame, &picked, by, cx)
+                };
+                self.set_pointer(Pointer::Selected {
+                    picked: picked.clone(),
+                });
+                if by != [0., 0.] {
+                    self.begin_input();
+                    let edit = Edit::MoveObjects {
+                        by,
+                        boxes: picked.boxes.iter().copied().collect(),
+                        strokes: picked.strokes.iter().copied().collect(),
+                        placed,
+                    };
+                    self.commit(picked.selected(), edit, window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Pointer::Resizing {
+                textbox,
+                start,
+                width,
+                then,
+                ..
+            } => {
+                self.set_pointer(then.into());
+                if width != start {
+                    self.begin_input();
+                    let at = self.canvas_selected();
+                    self.commit(at, Edit::ResizeBox { id: textbox, width }, window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            pointer => pointer,
+        };
+        self.set_pointer(next);
+        cx.notify();
+    }
+
+    /// `Esc`: drops a pending click, the caret, or the pick, and cancels a
+    /// marquee, a move, or a resize. False when there was nothing to drop.
+    pub(super) fn canvas_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pointer) = self.pointer().cloned() else {
+            return false;
+        };
+        match pointer {
+            Pointer::Idle | Pointer::Panning { .. } => return false,
+            Pointer::Editing { .. } => self.leave(&Selected::Nothing, window, cx),
+            Pointer::Pressed { .. }
+            | Pointer::Pending { .. }
+            | Pointer::Marquee { .. }
+            | Pointer::Selected { .. } => self.set_pointer(Pointer::Idle),
+            pointer @ (Pointer::Moving { .. } | Pointer::Resizing { .. }) => {
+                self.set_pointer(pointer.rest().into())
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// `Ctrl+D` drops a pending click, the caret, and the pick, as it turns
+    /// draw mode on or off, and forgets what the pointer was over, which
+    /// draw mode doesn't show.
+    pub(super) fn canvas_draw_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A resize, pan, or move still under way ends where it began, so
+        // the caret it would hand back is dropped below with the rest.
+        self.cancel_canvas_gesture();
+        match self.pointer() {
+            Some(Pointer::Pending { .. } | Pointer::Selected { .. }) => {
+                self.set_pointer(Pointer::Idle)
+            }
+            Some(Pointer::Editing { .. }) => self.leave(&Selected::Nothing, window, cx),
+            _ => {}
+        }
+        if let Some(canvas) = &mut self.canvas {
+            canvas.hover = Under::Empty;
+        }
+    }
+
+    /// A left press in draw mode on a canvas. Inside the box around the
+    /// pick it moves the pick, as in text mode. Anywhere else the pick goes
+    /// and the tool starts: the pen and the lasso anywhere on the canvas,
+    /// as the eraser does.
+    pub(super) fn canvas_draw_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let frame = self.fresh_frame(window, cx);
+        let at = self.view.to_page(event.position);
+        if let Some(Pointer::Selected { picked }) = self.pointer().cloned() {
+            if self.in_pick(&frame, at, cx) {
+                self.set_pointer(Pointer::Moving {
+                    picked,
+                    from: at,
+                    to: at,
+                    down: event.position,
+                    moved: false,
+                });
+                cx.notify();
+                return;
+            }
+            self.set_pointer(Pointer::Idle);
+        }
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        if let Some(draw) = &mut self.draw {
+            let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
+            draw.gesture.press(at, frame.drawable_at(at), &mut screen);
+        }
+        cx.notify();
+    }
+
+    /// The lasso's loop on a canvas picks what it picks on Pages, the
+    /// strokes with at least half their points inside, and with them every
+    /// box with at least half its area inside, as one pick that the pointer
+    /// holds, as a marquee's is.
+    pub(super) fn pick_in_loop(&mut self, frame: &Frame, ring: &[PagePoint], cx: &mut App) {
+        let Some(&first) = ring.first() else {
+            return;
+        };
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let strokes: BTreeSet<StrokeId> = OnScreen::new(doc, frame, &self.view, &mut self.inks)
+            .in_loop(ring)
+            .into_iter()
+            .collect();
+        let loop_points: Vec<[f32; 2]> = ring.iter().map(|p| p.from(first)).collect();
+        let [x, y] = first.coords();
+        let boxes = frame
+            .boxes()
+            .iter()
+            .filter(|column| {
+                let b = column.bounds;
+                let edges = [b.left(), b.top(), b.right(), b.bottom()].map(f32::from);
+                ink::half_inside(
+                    &loop_points,
+                    [edges[0] - x, edges[1] - y, edges[2] - x, edges[3] - y],
+                )
+            })
+            .map(|column| column.id)
+            .collect();
+        self.set_pointer(
+            Picked::new(boxes, strokes)
+                .map_or(Pointer::Idle, |picked| Pointer::Selected { picked }),
+        );
+    }
+
+    /// The second `Ctrl+A`, or one with no caret: picks every box and
+    /// stroke on the canvas. False when the caret's box isn't wholly
+    /// selected yet, so the first `Ctrl+A` selects it.
+    pub(super) fn pick_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.canvas.is_none() {
+            return false;
+        }
+        if let (Some(selection), Some((start, end))) = (self.selection, self.scope_ends(cx))
+            && selection
+                != (Selection {
+                    anchor: start,
+                    head: end,
+                })
+        {
+            return false;
+        }
+        // Leaving first, since leaving an empty box removes it, and the pick
+        // must hold only what is still there.
+        self.leave(&Selected::Nothing, window, cx);
+        let doc = self.document(cx);
+        let boxes = doc.boxes().map(TextBox::id).collect();
+        let strokes = doc.strokes().map(|stroke| stroke.id()).collect();
+        let Some(picked) = Picked::new(boxes, strokes) else {
+            self.set_pointer(Pointer::Idle);
+            cx.notify();
+            return true;
+        };
+        self.set_pointer(Pointer::Selected { picked });
+        cx.notify();
+        true
+    }
+
+    /// `Delete` and `Backspace` with a pick remove it as one undo step,
+    /// pinning the unpicked ink of removed boxes where it shows.
+    pub(super) fn delete_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
+            return false;
+        };
+        let boxes: Vec<BoxId> = picked.boxes.iter().copied().collect();
+        let frame = self.frame_shaping(boxes.iter().copied(), window, cx);
+        let kept = self.kept(&frame, &boxes, &picked.strokes, cx);
+        let edit = Edit::RemoveObjects {
+            boxes,
+            strokes: picked.strokes.iter().copied().collect(),
+            kept,
+        };
+        self.begin_input();
+        self.commit(picked.selected(), edit, window, cx);
+        true
+    }
+
+    /// Any key but `Delete`, `Backspace`, `Esc`, and the undo and redo keys
+    /// drops the pick, before the key does what it always does. `Esc`
+    /// drops it itself, so in draw mode the first `Esc` keeps draw mode on.
+    pub(super) fn canvas_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if !matches!(self.pointer(), Some(Pointer::Selected { .. })) {
+            return;
+        }
+        let modifiers = keystroke.modifiers;
+        let plain = !(modifiers.control || modifiers.alt || modifiers.platform);
+        let key = keystroke.key.as_str();
+        let acts_on_pick = plain && matches!(key, "delete" | "backspace" | "escape");
+        let history = modifiers.control && !modifiers.alt && matches!(key, "z" | "y");
+        if !(acts_on_pick || history) {
+            self.set_pointer(Pointer::Idle);
+            cx.notify();
+        }
+    }
+
+    /// `Space` with no caret holds the pointer ready to pan, and drops a
+    /// pending click, as any pan does.
+    pub(super) fn canvas_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let plain = !(keystroke.modifiers.control
+            || keystroke.modifiers.alt
+            || keystroke.modifiers.platform);
+        if keystroke.key != "space" || !plain || self.selection.is_some() {
+            return;
+        }
+        if matches!(
+            self.pointer(),
+            Some(Pointer::Idle | Pointer::Pending { .. })
+        ) {
+            self.set_pointer(Pointer::Panning {
+                by: PanBy::Space,
+                drag: None,
+                then: Rest::Idle,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn canvas_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key != "space" {
+            return;
+        }
+        self.end_space_pan(cx);
+    }
+
+    /// Ends a pan that `Space` holds, as `Space` going up does.
+    pub(super) fn end_space_pan(&mut self, cx: &mut Context<Self>) {
+        if let Some(Pointer::Panning {
+            by: PanBy::Space,
+            then,
+            ..
+        }) = self.pointer().cloned()
+        {
+            self.set_pointer(then.into());
+            cx.notify();
+        }
+    }
+
+    /// The middle button pans at any time, and the pointer goes back to the
+    /// caret or the pick when it goes up.
+    pub(super) fn canvas_middle_down(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pointer) = self.pointer() else {
+            return;
+        };
+        let then = pointer.rest();
+        self.set_pointer(Pointer::Panning {
+            by: PanBy::Middle,
+            drag: Some(at),
+            then,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn canvas_middle_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(Pointer::Panning {
+            by: PanBy::Middle,
+            then,
+            ..
+        }) = self.pointer().cloned()
+        {
+            self.set_pointer(then.into());
+            cx.notify();
+        }
+    }
+
+    /// Ends any gesture whose button went up where this editor won't see
+    /// it.
+    pub(super) fn cancel_canvas_gesture(&mut self) {
+        if let Some(pointer) = self.pointer().cloned() {
+            self.set_pointer(pointer.rest().into());
+        }
+    }
+
+    /// The cursor: a hand while panning or moving and over a grip or a
+    /// selection, a sideways arrow over a handle or while resizing, and an
+    /// I-beam over text.
+    pub(super) fn canvas_cursor(&self) -> Option<CursorStyle> {
+        let canvas = self.canvas.as_ref()?;
+        // GPUI's Windows backend shows the open and closed hands as the
+        // arrow, so a hand is the pointing hand, the one Windows has.
+        Some(match &canvas.pointer {
+            Pointer::Panning { .. } | Pointer::Moving { .. } => CursorStyle::PointingHand,
+            Pointer::Resizing { .. } => CursorStyle::ResizeLeftRight,
+            Pointer::Editing { .. } if self.drag.is_some() => CursorStyle::IBeam,
+            Pointer::Pressed { .. } | Pointer::Marquee { .. } => CursorStyle::Arrow,
+            _ => match canvas.hover {
+                Under::Handle(_) => CursorStyle::ResizeLeftRight,
+                Under::Grip(_) | Under::Picked => CursorStyle::PointingHand,
+                Under::Text(_) => CursorStyle::IBeam,
+                Under::Empty => CursorStyle::Arrow,
+            },
+        })
+    }
+
+    /// What the frame paints over the boxes for the pointer: the grip and
+    /// handle of the caret's box, the picked boxes, the box being resized,
+    /// and the box under the pointer; outlines on picked boxes, and the box
+    /// around a pick of more than one thing or of any stroke, which have
+    /// no outline of their own; the marquee; and a pending click's caret.
+    pub(super) fn canvas_marks(&self, frame: &Frame, cx: &App) -> CanvasMarks {
+        let Some(canvas) = &self.canvas else {
+            return CanvasMarks::default();
+        };
+        let mut marks = CanvasMarks::default();
+        let mut hover = false;
+        match &canvas.pointer {
+            Pointer::Idle => hover = true,
+            Pointer::Pending { at } => {
+                marks.pending = Some(*at);
+                hover = true;
+            }
+            Pointer::Editing { textbox } => {
+                marks.handles.push(*textbox);
+                hover = self.drag.is_none();
+            }
+            Pointer::Marquee { from, to } => marks.marquee = PageRect::around([*from, *to]),
+            Pointer::Selected { picked } | Pointer::Moving { picked, .. } => {
+                marks.picked = picked.boxes.iter().copied().collect();
+                marks.handles = marks.picked.clone();
+                let by = match canvas.pointer {
+                    Pointer::Moving { from, to, .. } => to.from(from),
+                    _ => [0., 0.],
+                };
+                if picked.boxes.len() + picked.strokes.len() > 1 || !picked.strokes.is_empty() {
+                    marks.group = self.pick_bounds(frame, picked, by, cx);
+                }
+                hover = matches!(canvas.pointer, Pointer::Selected { .. });
+            }
+            Pointer::Resizing { textbox, .. } => marks.handles.push(*textbox),
+            Pointer::Pressed { .. } | Pointer::Panning { .. } => {}
+        }
+        if hover && let Some(id) = canvas.hover.textbox() {
+            marks.handles.push(id);
+        }
+        marks
+    }
+}
+
+/// The pointer once the button that pans is up: still ready while `Space`
+/// is held, else back to what the pan kept.
+fn released(by: PanBy, then: Rest) -> Pointer {
+    match by {
+        PanBy::Space => Pointer::Panning {
+            by: PanBy::Space,
+            drag: None,
+            then,
+        },
+        PanBy::Middle => then.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px};
+
+    fn bx(n: u8) -> BoxId {
+        BoxId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    #[test]
+    fn a_pick_is_never_empty_and_round_trips_through_selected() {
+        assert_eq!(Picked::new(BTreeSet::new(), BTreeSet::new()), None);
+        let picked = Picked::new(BTreeSet::from([bx(1), bx(2)]), BTreeSet::new()).unwrap();
+        assert_eq!(Picked::of(&picked.selected()), Some(picked.clone()));
+        assert_eq!(Picked::of(&Selected::Nothing), None);
+        assert_eq!(
+            Pointer::Moving {
+                picked: picked.clone(),
+                from: PagePoint::new(0., 0.),
+                to: PagePoint::new(5., 5.),
+                down: point(px(0.), px(0.)),
+                moved: true,
+            }
+            .rest(),
+            Rest::Selected(picked),
+            "a cancelled move goes back to its pick"
+        );
+    }
+
+    #[test]
+    fn a_drag_starts_four_pixels_from_its_press() {
+        let down = point(px(100.), px(100.));
+        assert!(!far(down, point(px(103.), px(102.))), "3.6 px");
+        assert!(far(down, point(px(100.), px(96.))), "4 px");
+    }
+
+    #[test]
+    fn a_move_or_a_resize_in_progress_shows_its_box_moved_or_rewrapped() {
+        let textbox = TextBox::from_stored(
+            bx(1),
+            focus_model::SpaceId::from_bytes(&[9; 16]).unwrap(),
+            [10., 20.],
+            320.,
+            4,
+        )
+        .unwrap();
+        let moving = Pointer::Moving {
+            picked: Picked::single(bx(1)),
+            from: PagePoint::new(0., 0.),
+            to: PagePoint::new(-15., 30.5),
+            down: point(px(0.), px(0.)),
+            moved: true,
+        };
+        assert_eq!(moving.reshape().shown(&textbox).origin, [-5., 50.5]);
+        let other = Pointer::Moving {
+            picked: Picked::single(bx(2)),
+            from: PagePoint::new(0., 0.),
+            to: PagePoint::new(-15., 30.5),
+            down: point(px(0.), px(0.)),
+            moved: true,
+        };
+        assert_eq!(
+            other.reshape().shown(&textbox).origin,
+            [10., 20.],
+            "not picked"
+        );
+        let resizing = Pointer::Resizing {
+            textbox: bx(1),
+            from: 330.,
+            start: 320.,
+            width: 140.,
+            then: Rest::Idle,
+        };
+        assert_eq!(resizing.reshape().shown(&textbox).width, 140.);
+        assert_eq!(Pointer::Idle.reshape(), Reshape::Still);
+        assert_eq!(Reshape::Still.shown(&textbox), Shown::from(&textbox));
+    }
+}

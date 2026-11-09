@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use crate::id::{BlockId, SpaceId, StrokeId};
-use crate::ink::{InkAnchor, Stroke};
+use crate::id::{BlockId, BoxId, SpaceId, StrokeId};
+use crate::ink::{InkAnchor, Stroke, check_origin};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
+use crate::space::Layout;
+use crate::textbox::TextBox;
+use crate::viewport::Viewport;
 
 mod tx;
 
-pub(crate) use tx::{Cut, RecordId, Records, Tx};
+pub(crate) use tx::{Cut, Record, RecordId, Records, Tx};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HeadingLevel {
@@ -32,11 +35,14 @@ pub enum BlockKind {
 
 /// One row of a document. Only a `Code` block's text contains `'\n'`, a
 /// `Code` block has no marks, and `marks` tiles `text` on char boundaries.
-/// `id` and `space` never change, so ink anchored to a block survives edits.
+/// `id`, `space`, and `textbox` never change, so ink anchored to a block
+/// survives edits. On a canvas every block belongs to a text box, and on
+/// Pages none does.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Block {
     id: BlockId,
     space: SpaceId,
+    textbox: Option<BoxId>,
     order: OrderKey,
     kind: BlockKind,
     text: String,
@@ -55,6 +61,7 @@ impl Block {
     pub fn from_stored(
         id: BlockId,
         space: SpaceId,
+        textbox: Option<BoxId>,
         order: OrderKey,
         kind: BlockKind,
         text: String,
@@ -76,6 +83,7 @@ impl Block {
         Ok(Block {
             id,
             space,
+            textbox,
             order,
             kind,
             text,
@@ -89,6 +97,10 @@ impl Block {
 
     pub fn space(&self) -> SpaceId {
         self.space
+    }
+
+    pub fn textbox(&self) -> Option<BoxId> {
+        self.textbox
     }
 
     pub fn order(&self) -> &OrderKey {
@@ -111,10 +123,16 @@ impl Block {
         self.text.len() as u32
     }
 
-    pub(crate) fn new(space: SpaceId, order: OrderKey, kind: BlockKind) -> Block {
+    pub(crate) fn new(
+        space: SpaceId,
+        textbox: Option<BoxId>,
+        order: OrderKey,
+        kind: BlockKind,
+    ) -> Block {
         Block {
             id: BlockId::generate(),
             space,
+            textbox,
             order,
             kind,
             text: String::new(),
@@ -209,6 +227,34 @@ impl Selection {
     }
 }
 
+/// What a view has selected, as edits and history see it. A canvas can have
+/// no caret at all, and a selection of boxes and strokes has none either.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Selected {
+    Nothing,
+    Text(Selection),
+    Objects {
+        boxes: BTreeSet<BoxId>,
+        strokes: BTreeSet<StrokeId>,
+    },
+}
+
+impl Selected {
+    /// The text selection, when there is one.
+    pub fn text(&self) -> Option<Selection> {
+        match self {
+            Selected::Text(selection) => Some(*selection),
+            Selected::Nothing | Selected::Objects { .. } => None,
+        }
+    }
+}
+
+impl From<Selection> for Selected {
+    fn from(selection: Selection) -> Selected {
+        Selected::Text(selection)
+    }
+}
+
 /// A range with `start` before or at `end` in document order. Only
 /// `Document::range` builds one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -245,22 +291,42 @@ pub enum Marker {
     Check { done: bool },
 }
 
-/// The blocks of one Pages Space, sorted by `(order, id)`, and the strokes
-/// anchored in them. Never empty: a document with no stored blocks holds one
-/// unsaved empty paragraph, which the first edit persists, so opening a
-/// Space writes nothing.
+/// The blocks of one Space, sorted by `(order, id)`, its text boxes on a
+/// canvas, and its strokes. A Pages document is never empty: with no stored
+/// blocks it holds one unsaved empty paragraph, which the first edit
+/// persists, so opening a Space writes nothing. A canvas document may hold
+/// nothing at all. On a canvas each box's blocks are one contiguous,
+/// non-empty run.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Document {
     space: SpaceId,
+    layout: Layout,
     slots: Vec<Slot>,
     next_rev: u64,
-    /// The empty paragraph of a document with no stored blocks.
+    /// The empty paragraph of a Pages document with no stored blocks.
     unsaved: Option<BlockId>,
+    boxes: BTreeMap<BoxId, TextBox>,
+    next_box_seq: u64,
+    /// Where a canvas was last viewed. Not content, so no edit changes it.
+    view: Option<Viewport>,
     strokes: BTreeMap<StrokeId, Stroke>,
     /// The strokes anchored in each block, so an edit touches only the
     /// strokes of the blocks it changes.
-    anchored: HashMap<BlockId, BTreeSet<StrokeId>>,
+    anchored: HashMap<BlockId, Anchored>,
     next_seq: u64,
+    /// Changes whenever any stroke is added, removed, or moved.
+    ink_rev: Rev,
+    /// Changes with every transaction that changes a block, a box, or a
+    /// stroke.
+    rev: Rev,
+}
+
+/// The strokes anchored in one block, and a revision that changes whenever
+/// one of them is added, removed, or moved.
+#[derive(Clone, PartialEq, Debug)]
+struct Anchored {
+    ids: BTreeSet<StrokeId>,
+    rev: Rev,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -281,19 +347,59 @@ pub enum DocumentError {
     StrokeOnMissingBlock(StrokeId),
     /// The anchor's offset is past the block's text or inside a character.
     StrokeOffText(StrokeId),
+    /// A `Margin` stroke on a canvas, which has no sheet edge.
+    MarginOnCanvas(StrokeId),
+    /// A `Canvas` stroke in a Pages document.
+    CanvasOnPages(StrokeId),
+    BoxWrongSpace(BoxId),
+    DuplicateBox(BoxId),
+    /// A block of a Pages document names a text box.
+    BlockInBoxOnPages(BlockId),
+    /// A block of a canvas document names no text box.
+    BlockOutsideBox(BlockId),
+    BlockInMissingBox(BlockId),
+    /// The box's blocks are split by another box's blocks.
+    BoxNotContiguous(BoxId),
+    /// The box holds no block.
+    EmptyBox(BoxId),
 }
 
 impl Document {
-    /// Rebuilds a stored document. Every block and stroke must name `space`,
-    /// ids and order keys must be unique, and every anchor must sit on a
-    /// char boundary of a block in it.
-    pub fn from_stored(
+    /// Rebuilds a stored Pages document. Every block and stroke must name
+    /// `space`, no block may name a text box, ids and order keys must be
+    /// unique, and every anchor must sit on a char boundary of a block in it.
+    pub fn pages(
         space: SpaceId,
+        blocks: Vec<Block>,
+        strokes: Vec<Stroke>,
+    ) -> Result<Document, DocumentError> {
+        Document::from_stored(space, Layout::Pages, None, vec![], blocks, strokes)
+    }
+
+    /// Rebuilds a stored canvas document, checked like `pages`. Besides,
+    /// every box must name `space`, every block must name one of `boxes`,
+    /// and each box's blocks must be one contiguous, non-empty run. `view`
+    /// is where it was last viewed, `None` when it never was.
+    pub fn canvas(
+        space: SpaceId,
+        view: Option<Viewport>,
+        boxes: Vec<TextBox>,
+        blocks: Vec<Block>,
+        strokes: Vec<Stroke>,
+    ) -> Result<Document, DocumentError> {
+        Document::from_stored(space, Layout::Canvas, view, boxes, blocks, strokes)
+    }
+
+    fn from_stored(
+        space: SpaceId,
+        layout: Layout,
+        view: Option<Viewport>,
+        boxes: Vec<TextBox>,
         mut blocks: Vec<Block>,
         strokes: Vec<Stroke>,
     ) -> Result<Document, DocumentError> {
         let mut doc = if blocks.is_empty() {
-            Document::empty(space)
+            Document::new(space, layout)
         } else {
             let mut ids = HashSet::new();
             for block in &blocks {
@@ -318,14 +424,33 @@ impl Document {
                 .collect();
             Document {
                 space,
+                layout,
                 next_rev: slots.len() as u64,
                 slots,
                 unsaved: None,
+                boxes: BTreeMap::new(),
+                next_box_seq: 0,
+                view: None,
                 strokes: BTreeMap::new(),
                 anchored: HashMap::new(),
                 next_seq: 0,
+                ink_rev: Rev(0),
+                rev: Rev(0),
             }
         };
+        for textbox in boxes {
+            let id = textbox.id();
+            if textbox.space() != space {
+                return Err(DocumentError::BoxWrongSpace(id));
+            }
+            if doc.boxes.contains_key(&id) {
+                return Err(DocumentError::DuplicateBox(id));
+            }
+            doc.next_box_seq = doc.next_box_seq.max(textbox.seq() + 1);
+            doc.boxes.insert(id, textbox);
+        }
+        doc.check_boxes()?;
+        doc.view = view;
         for stroke in strokes {
             let id = stroke.id();
             if stroke.space() != space {
@@ -334,13 +459,23 @@ impl Document {
             if doc.strokes.contains_key(&id) {
                 return Err(DocumentError::DuplicateStroke(id));
             }
-            let at = stroke.anchor().point();
-            let text = &doc
-                .block(at.block)
-                .ok_or(DocumentError::StrokeOnMissingBlock(id))?
-                .text;
-            if !text.is_char_boundary(at.offset as usize) {
-                return Err(DocumentError::StrokeOffText(id));
+            match (layout, stroke.anchor()) {
+                (Layout::Canvas, InkAnchor::Margin { .. }) => {
+                    return Err(DocumentError::MarginOnCanvas(id));
+                }
+                (Layout::Pages, InkAnchor::Canvas { .. }) => {
+                    return Err(DocumentError::CanvasOnPages(id));
+                }
+                _ => {}
+            }
+            if let Some(at) = stroke.anchor().point() {
+                let text = &doc
+                    .block(at.block)
+                    .ok_or(DocumentError::StrokeOnMissingBlock(id))?
+                    .text;
+                if !text.is_char_boundary(at.offset as usize) {
+                    return Err(DocumentError::StrokeOffText(id));
+                }
             }
             doc.next_seq = doc.next_seq.max(stroke.seq() + 1);
             doc.put_stroke(stroke);
@@ -348,21 +483,114 @@ impl Document {
         Ok(doc)
     }
 
-    pub(crate) fn empty(space: SpaceId) -> Document {
-        let block = Block::new(space, OrderKey::first(), BlockKind::Paragraph);
+    /// A new Space's document: one unsaved empty paragraph on Pages, nothing
+    /// on a canvas.
+    pub(crate) fn new(space: SpaceId, layout: Layout) -> Document {
+        let (unsaved, slots) = match layout {
+            Layout::Pages => {
+                let block = Block::new(space, None, OrderKey::first(), BlockKind::Paragraph);
+                (Some(block.id), vec![Slot { block, rev: Rev(0) }])
+            }
+            Layout::Canvas => (None, vec![]),
+        };
         Document {
             space,
-            unsaved: Some(block.id),
-            slots: vec![Slot { block, rev: Rev(0) }],
-            next_rev: 1,
+            layout,
+            unsaved,
+            next_rev: slots.len() as u64,
+            slots,
+            boxes: BTreeMap::new(),
+            next_box_seq: 0,
+            view: None,
             strokes: BTreeMap::new(),
             anchored: HashMap::new(),
             next_seq: 0,
+            ink_rev: Rev(0),
+            rev: Rev(0),
         }
     }
 
     pub fn space(&self) -> SpaceId {
         self.space
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Where a canvas was last viewed. `None` on Pages and for a canvas
+    /// never viewed.
+    pub fn view(&self) -> Option<Viewport> {
+        self.view
+    }
+
+    /// Only a canvas keeps a view. True when it changed.
+    pub(crate) fn set_view(&mut self, view: Viewport) -> bool {
+        let changed = self.layout == Layout::Canvas && self.view != Some(view);
+        if changed {
+            self.view = Some(view);
+        }
+        changed
+    }
+
+    /// Every text box, in id order. None on Pages.
+    pub fn boxes(&self) -> impl ExactSizeIterator<Item = &TextBox> + '_ {
+        self.boxes.values()
+    }
+
+    pub fn textbox(&self, id: BoxId) -> Option<&TextBox> {
+        self.boxes.get(&id)
+    }
+
+    /// The indexes of the box's blocks, which are contiguous. `None` when
+    /// the box is gone.
+    pub fn box_blocks(&self, id: BoxId) -> Option<Range<usize>> {
+        let first = self
+            .slots
+            .iter()
+            .position(|slot| slot.block.textbox == Some(id))?;
+        let len = self.slots[first..]
+            .iter()
+            .take_while(|slot| slot.block.textbox == Some(id))
+            .count();
+        Some(first..first + len)
+    }
+
+    /// The strokes anchored in the box's text.
+    pub fn strokes_in_box(&self, id: BoxId) -> impl Iterator<Item = &Stroke> + '_ {
+        self.box_blocks(id)
+            .into_iter()
+            .flatten()
+            .flat_map(|ix| self.strokes_in(self.slots[ix].block.id))
+    }
+
+    /// Ownership and runs: no block on Pages names a box, every block on a
+    /// canvas names a box the document holds, and each box's blocks are one
+    /// contiguous, non-empty run.
+    pub(crate) fn check_boxes(&self) -> Result<(), DocumentError> {
+        let mut seen = HashSet::new();
+        let mut current = None;
+        for slot in &self.slots {
+            let block = &slot.block;
+            match (self.layout, block.textbox) {
+                (Layout::Pages, None) => {}
+                (Layout::Pages, Some(_)) => return Err(DocumentError::BlockInBoxOnPages(block.id)),
+                (Layout::Canvas, None) => return Err(DocumentError::BlockOutsideBox(block.id)),
+                (Layout::Canvas, Some(id)) => {
+                    if !self.boxes.contains_key(&id) {
+                        return Err(DocumentError::BlockInMissingBox(block.id));
+                    }
+                    if current != Some(id) && !seen.insert(id) {
+                        return Err(DocumentError::BoxNotContiguous(id));
+                    }
+                    current = Some(id);
+                }
+            }
+        }
+        match self.boxes.keys().find(|id| !seen.contains(*id)) {
+            Some(id) => Err(DocumentError::EmptyBox(*id)),
+            None => Ok(()),
+        }
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Block, Rev)> + '_ {
@@ -386,33 +614,56 @@ impl Document {
         self.strokes.values()
     }
 
+    /// Changes whenever any stroke is added, removed, or moved, by an edit,
+    /// a text edit that carries its anchor, undo, or redo, so a view can
+    /// keep what it derives from the ink until then.
+    pub fn ink_rev(&self) -> Rev {
+        self.ink_rev
+    }
+
+    /// Changes whenever a stroke anchored in `block` is added, removed, or
+    /// moved, so a view can keep what it derives from one block's ink
+    /// while other strokes change. `None` while the block holds no stroke.
+    pub fn ink_rev_in(&self, block: BlockId) -> Option<Rev> {
+        self.anchored.get(&block).map(|anchored| anchored.rev)
+    }
+
+    /// Changes with every edit, undo, or redo that changes a block, a box,
+    /// or a stroke, so a view can keep what it places until then.
+    pub fn rev(&self) -> Rev {
+        self.rev
+    }
+
     pub fn stroke(&self, id: StrokeId) -> Option<&Stroke> {
         self.strokes.get(&id)
     }
 
     /// The strokes anchored in `block`, so a view resolves only the ink of
-    /// the blocks it shows.
+    /// the blocks it shows. A `Canvas` stroke is in no block.
     pub fn strokes_in(&self, block: BlockId) -> impl Iterator<Item = &Stroke> + '_ {
         self.anchored
             .get(&block)
             .into_iter()
-            .flatten()
+            .flat_map(|anchored| &anchored.ids)
             .map(|id| &self.strokes[id])
     }
 
-    pub fn start(&self) -> Point {
-        Point {
-            block: self.slots[0].block.id,
+    /// `None` only for an empty canvas.
+    pub fn start(&self) -> Option<Point> {
+        let first = &self.slots.first()?.block;
+        Some(Point {
+            block: first.id,
             offset: 0,
-        }
+        })
     }
 
-    pub fn end(&self) -> Point {
-        let last = &self.slots[self.slots.len() - 1].block;
-        Point {
+    /// `None` only for an empty canvas.
+    pub fn end(&self) -> Option<Point> {
+        let last = &self.slots.last()?.block;
+        Some(Point {
             block: last.id,
             offset: last.len(),
-        }
+        })
     }
 
     /// `None` when the block is gone. Otherwise the offset is clamped to the
@@ -429,10 +680,18 @@ impl Document {
         })
     }
 
-    /// `None` when the anchor's block is gone. Otherwise its offset is
-    /// clamped like a point's.
+    /// `None` when the anchor's block is gone, the anchor doesn't fit the
+    /// layout (`Margin` on a canvas, `Canvas` on Pages), or a canvas origin
+    /// isn't finite. Otherwise its offset is clamped like a point's.
     pub fn clamp_anchor(&self, anchor: InkAnchor) -> Option<InkAnchor> {
-        self.clamp(anchor.point()).map(|at| anchor.moved_to(at))
+        match (self.layout, anchor) {
+            (Layout::Canvas, InkAnchor::Margin { .. })
+            | (Layout::Pages, InkAnchor::Canvas { .. }) => None,
+            (_, InkAnchor::Canvas { .. }) => check_origin(anchor).ok().map(|()| anchor),
+            (_, InkAnchor::Text { block, at } | InkAnchor::Margin { block, at }) => self
+                .clamp(Point { block, offset: at })
+                .map(|at| anchor.moved_to(at)),
+        }
     }
 
     pub fn range(&self, a: Point, b: Point) -> Option<TextRange> {
@@ -482,12 +741,18 @@ impl Document {
     }
 
     /// One marker per block, in order. Each run of consecutive `Numbered`
-    /// blocks counts from 1, and any other block restarts the count.
+    /// blocks counts from 1, and any other block or a new text box restarts
+    /// the count.
     pub fn markers(&self) -> Vec<Marker> {
         let mut number = 0;
+        let mut textbox = None;
         self.slots
             .iter()
             .map(|slot| {
+                if slot.block.textbox != textbox {
+                    textbox = slot.block.textbox;
+                    number = 0;
+                }
                 if slot.block.kind == BlockKind::Numbered {
                     number += 1;
                     return Marker::Number(number);
@@ -509,7 +774,7 @@ impl Document {
             .iter()
             .map(|slot| utf16_len(&slot.block.text) + 1)
             .sum::<usize>()
-            - 1
+            .saturating_sub(1)
     }
 
     /// The UTF-16 offset of `point`, clamped first. A point in a missing
@@ -530,17 +795,18 @@ impl Document {
     }
 
     /// The point at a UTF-16 offset. An offset inside a surrogate pair rounds
-    /// down, and one past the end is the end.
-    pub fn from_utf16(&self, offset: usize) -> Point {
+    /// down, and one past the end is the end. `None` only for an empty
+    /// canvas.
+    pub fn from_utf16(&self, offset: usize) -> Option<Point> {
         let mut rest = offset;
         for slot in &self.slots {
             let text = &slot.block.text;
             let len = utf16_len(text);
             if rest <= len {
-                return Point {
+                return Some(Point {
                     block: slot.block.id,
                     offset: byte_offset(text, rest) as u32,
-                };
+                });
             }
             rest -= len + 1;
         }
@@ -553,6 +819,30 @@ impl Document {
         Some(Selection {
             anchor: self.clamp(at.anchor)?,
             head: self.clamp(at.head)?,
+        })
+    }
+
+    /// `None` when a text selection's block is gone. Picked objects that
+    /// are gone leave the pick, and a pick with nothing left is `Nothing`.
+    pub(crate) fn clamp_selected(&self, at: Selected) -> Option<Selected> {
+        Some(match at {
+            Selected::Nothing => Selected::Nothing,
+            Selected::Text(selection) => Selected::Text(self.clamp_selection(selection)?),
+            Selected::Objects { boxes, strokes } => {
+                let boxes: BTreeSet<BoxId> = boxes
+                    .into_iter()
+                    .filter(|id| self.boxes.contains_key(id))
+                    .collect();
+                let strokes: BTreeSet<StrokeId> = strokes
+                    .into_iter()
+                    .filter(|id| self.strokes.contains_key(id))
+                    .collect();
+                if boxes.is_empty() && strokes.is_empty() {
+                    Selected::Nothing
+                } else {
+                    Selected::Objects { boxes, strokes }
+                }
+            }
         })
     }
 
@@ -583,9 +873,22 @@ impl Document {
     }
 
     fn put_stroke(&mut self, stroke: Stroke) {
-        let block = stroke.anchor().point().block;
-        self.anchored.entry(block).or_default().insert(stroke.id());
+        self.ink_rev = self.fresh_rev();
+        if let Some(at) = stroke.anchor().point() {
+            self.index(at.block, stroke.id());
+        }
         self.strokes.insert(stroke.id(), stroke);
+    }
+
+    /// Adds a stroke to a block's index.
+    fn index(&mut self, block: BlockId, id: StrokeId) {
+        let rev = self.fresh_rev();
+        let anchored = self.anchored.entry(block).or_insert_with(|| Anchored {
+            ids: BTreeSet::new(),
+            rev,
+        });
+        anchored.ids.insert(id);
+        anchored.rev = rev;
     }
 
     fn take_seq(&mut self) -> u64 {
@@ -593,39 +896,66 @@ impl Document {
         self.next_seq - 1
     }
 
+    fn take_box_seq(&mut self) -> u64 {
+        self.next_box_seq += 1;
+        self.next_box_seq - 1
+    }
+
+    fn box_mut(&mut self, id: BoxId) -> Option<&mut TextBox> {
+        self.boxes.get_mut(&id)
+    }
+
+    fn put_box(&mut self, textbox: TextBox) {
+        self.boxes.insert(textbox.id(), textbox);
+    }
+
+    fn take_box(&mut self, id: BoxId) -> Option<TextBox> {
+        self.boxes.remove(&id)
+    }
+
     fn take_stroke(&mut self, id: StrokeId) -> Option<Stroke> {
+        self.ink_rev = self.fresh_rev();
         self.unindex(id);
         self.strokes.remove(&id)
     }
 
     /// Drops a stroke from the block index until `set_anchor` places it.
     fn unindex(&mut self, id: StrokeId) {
-        let Some(stroke) = self.strokes.get(&id) else {
+        let Some(at) = self.strokes.get(&id).and_then(|s| s.anchor().point()) else {
             return;
         };
-        let block = stroke.anchor().point().block;
-        if let Some(ids) = self.anchored.get_mut(&block) {
-            ids.remove(&id);
-            if ids.is_empty() {
-                self.anchored.remove(&block);
+        let rev = self.fresh_rev();
+        if let Some(anchored) = self.anchored.get_mut(&at.block) {
+            anchored.ids.remove(&id);
+            anchored.rev = rev;
+            if anchored.ids.is_empty() {
+                self.anchored.remove(&at.block);
             }
         }
     }
 
     fn set_anchor(&mut self, id: StrokeId, to: Point) {
+        self.ink_rev = self.fresh_rev();
         self.unindex(id);
         let stroke = self.strokes.get_mut(&id).expect("an anchored stroke");
         stroke.set_anchor(stroke.anchor().moved_to(to));
-        self.anchored.entry(to.block).or_default().insert(id);
+        self.index(to.block, id);
     }
 
     /// The strokes anchored in `block` and their offsets.
     fn anchored_in(&self, block: BlockId) -> Vec<(StrokeId, u32)> {
-        self.anchored.get(&block).map_or(vec![], |ids| {
-            ids.iter()
-                .map(|id| (*id, self.strokes[id].anchor().point().offset))
+        self.anchored.get(&block).map_or(vec![], |anchored| {
+            anchored
+                .ids
+                .iter()
+                .filter_map(|id| Some((*id, self.strokes[id].anchor().point()?.offset)))
                 .collect()
         })
+    }
+
+    /// A transaction changed something.
+    fn touched(&mut self) {
+        self.rev = self.fresh_rev();
     }
 
     fn fresh_rev(&mut self) -> Rev {
@@ -672,6 +1002,7 @@ mod tests {
         Block::from_stored(
             id(n),
             space(),
+            None,
             OrderKey::from_bytes(order.to_vec()).unwrap(),
             kind,
             text.into(),
@@ -694,8 +1025,16 @@ mod tests {
     #[test]
     fn from_stored_checks_block_invariants() {
         let make = |kind, text: &str, marks| {
-            Block::from_stored(id(1), space(), OrderKey::first(), kind, text.into(), marks)
-                .map(|b| b.text().to_owned())
+            Block::from_stored(
+                id(1),
+                space(),
+                None,
+                OrderKey::first(),
+                kind,
+                text.into(),
+                marks,
+            )
+            .map(|b| b.text().to_owned())
         };
         let bold = |len| {
             let mut marks = Marks::plain(len);
@@ -733,7 +1072,7 @@ mod tests {
 
     #[test]
     fn from_stored_sorts_and_rejects_foreign_or_repeated_blocks() {
-        let doc = Document::from_stored(
+        let doc = Document::pages(
             space(),
             vec![
                 block(3, &[0x90], BlockKind::Paragraph, "c"),
@@ -745,7 +1084,7 @@ mod tests {
         .unwrap();
         assert_eq!(texts(&doc), ["a", "b", "c"], "sorted by order");
         assert_eq!(
-            Document::from_stored(
+            Document::pages(
                 space(),
                 vec![
                     block(2, &[0x80], BlockKind::Paragraph, "b"),
@@ -760,6 +1099,7 @@ mod tests {
         let other = Block::from_stored(
             id(4),
             SpaceId::from_bytes(&[2; 16]).unwrap(),
+            None,
             OrderKey::first(),
             BlockKind::Paragraph,
             String::new(),
@@ -767,12 +1107,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            Document::from_stored(space(), vec![other], vec![]),
+            Document::pages(space(), vec![other], vec![]),
             Err(DocumentError::WrongSpace(id(4))),
             "a block of another Space"
         );
         assert_eq!(
-            Document::from_stored(
+            Document::pages(
                 space(),
                 vec![
                     block(1, &[0x80], BlockKind::Paragraph, "a"),
@@ -804,7 +1144,7 @@ mod tests {
         let text = |n: u8, at: u32| InkAnchor::Text { block: id(n), at };
         let margin = |n: u8, at: u32| InkAnchor::Margin { block: id(n), at };
         let load = |strokes: Vec<Stroke>| {
-            Document::from_stored(
+            Document::pages(
                 space(),
                 vec![block(1, &[0x80], BlockKind::Paragraph, "aé")],
                 strokes,
@@ -855,16 +1195,208 @@ mod tests {
             assert_eq!(load(strokes).map(|_| ()), Err(error.clone()), "{error:?}");
         }
         assert_eq!(
-            Document::from_stored(space(), vec![], vec![stroke(7, space(), text(1, 0), 0)])
-                .map(|_| ()),
+            Document::pages(space(), vec![], vec![stroke(7, space(), text(1, 0), 0)]).map(|_| ()),
             Err(DocumentError::StrokeOnMissingBlock(sid(7))),
             "a document with no stored blocks holds no ink"
         );
     }
 
+    fn bx(n: u8) -> BoxId {
+        BoxId::from_bytes(&[0x30 + n; 16]).unwrap()
+    }
+
+    fn textbox(n: u8, space: SpaceId) -> TextBox {
+        TextBox::from_stored(
+            bx(n),
+            space,
+            [f32::from(n) * 100.0, 0.0],
+            320.0,
+            u64::from(n),
+        )
+        .unwrap()
+    }
+
+    /// Block `n` in box `in_box`, keyed `[n * 0x10]`.
+    fn boxed(n: u8, in_box: Option<u8>) -> Block {
+        Block::from_stored(
+            id(n),
+            space(),
+            in_box.map(bx),
+            OrderKey::from_bytes(vec![n * 0x10]).unwrap(),
+            BlockKind::Paragraph,
+            format!("b{n}"),
+            Marks::plain(2),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_canvas_loads_each_boxs_blocks_as_one_run() {
+        let doc = Document::canvas(
+            space(),
+            None,
+            vec![textbox(2, space()), textbox(1, space())],
+            vec![boxed(3, Some(2)), boxed(1, Some(1)), boxed(2, Some(1))],
+            vec![],
+        )
+        .unwrap();
+        let blocks: Vec<_> = doc
+            .iter()
+            .map(|(b, _)| (b.text().to_owned(), b.textbox()))
+            .collect();
+        assert_eq!(
+            blocks,
+            vec![
+                ("b1".to_owned(), Some(bx(1))),
+                ("b2".to_owned(), Some(bx(1))),
+                ("b3".to_owned(), Some(bx(2))),
+            ],
+            "blocks sort by order and keep their boxes"
+        );
+        assert_eq!(
+            (
+                doc.box_blocks(bx(1)),
+                doc.box_blocks(bx(2)),
+                doc.box_blocks(bx(9))
+            ),
+            (Some(0..2), Some(2..3), None),
+            "each box's run of blocks"
+        );
+        assert_eq!(doc.next_box_seq, 3, "new boxes paint above stored ones");
+    }
+
+    #[test]
+    fn a_canvas_with_nothing_stored_is_empty() {
+        let doc = Document::canvas(space(), None, vec![], vec![], vec![]).unwrap();
+        assert_eq!(
+            (doc.layout(), doc.iter().len(), doc.boxes().len()),
+            (Layout::Canvas, 0, 0),
+            "no unsaved paragraph"
+        );
+        assert_eq!(
+            (doc.start(), doc.end(), doc.utf16_len(), doc.from_utf16(0)),
+            (None, None, 0, None),
+            "no position at all"
+        );
+    }
+
+    #[test]
+    fn loading_rejects_blocks_outside_their_boxes_or_in_broken_runs() {
+        let other = SpaceId::from_bytes(&[2; 16]).unwrap();
+        let canvas = |boxes: Vec<TextBox>, blocks: Vec<Block>| {
+            Document::canvas(space(), None, boxes, blocks, vec![]).map(|_| ())
+        };
+        let cases = [
+            (
+                canvas(vec![textbox(1, other)], vec![]),
+                DocumentError::BoxWrongSpace(bx(1)),
+            ),
+            (
+                canvas(
+                    vec![textbox(1, space()), textbox(1, space())],
+                    vec![boxed(1, Some(1))],
+                ),
+                DocumentError::DuplicateBox(bx(1)),
+            ),
+            (
+                canvas(vec![], vec![boxed(1, None)]),
+                DocumentError::BlockOutsideBox(id(1)),
+            ),
+            (
+                canvas(
+                    vec![textbox(1, space())],
+                    vec![boxed(1, Some(1)), boxed(2, Some(9))],
+                ),
+                DocumentError::BlockInMissingBox(id(2)),
+            ),
+            (
+                canvas(
+                    vec![textbox(1, space()), textbox(2, space())],
+                    vec![boxed(1, Some(1)), boxed(2, Some(2)), boxed(3, Some(1))],
+                ),
+                DocumentError::BoxNotContiguous(bx(1)),
+            ),
+            (
+                canvas(
+                    vec![textbox(1, space()), textbox(2, space())],
+                    vec![boxed(1, Some(1))],
+                ),
+                DocumentError::EmptyBox(bx(2)),
+            ),
+            (
+                canvas(vec![textbox(1, space())], vec![]),
+                DocumentError::EmptyBox(bx(1)),
+            ),
+            (
+                Document::pages(space(), vec![boxed(1, None), boxed(2, Some(1))], vec![])
+                    .map(|_| ()),
+                DocumentError::BlockInBoxOnPages(id(2)),
+            ),
+        ];
+        for (loaded, error) in cases {
+            assert_eq!(loaded, Err(error.clone()), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn each_layout_rejects_the_other_layouts_ink() {
+        use crate::ink::{InkColor, InkWidth};
+
+        let stroke = |anchor| {
+            Stroke::from_stored(
+                StrokeId::from_bytes(&[7; 16]).unwrap(),
+                space(),
+                anchor,
+                InkWidth::Fine,
+                InkColor::Ink,
+                3,
+                vec![[0.0, 0.0]],
+            )
+            .unwrap()
+        };
+        let sid = StrokeId::from_bytes(&[7; 16]).unwrap();
+        let canvas_ink = InkAnchor::Canvas {
+            origin: [1.5, -2.0],
+        };
+        let load_canvas = |anchor| {
+            Document::canvas(
+                space(),
+                None,
+                vec![textbox(1, space())],
+                vec![boxed(1, Some(1))],
+                vec![stroke(anchor)],
+            )
+        };
+
+        let doc = load_canvas(canvas_ink).unwrap();
+        assert_eq!(
+            (
+                doc.strokes().map(Stroke::anchor).collect::<Vec<_>>(),
+                doc.next_seq
+            ),
+            (vec![canvas_ink], 4),
+            "a canvas stroke loads on a canvas"
+        );
+        assert_eq!(doc.strokes_in(id(1)).count(), 0, "and is in no block");
+        assert_eq!(
+            load_canvas(InkAnchor::Margin {
+                block: id(1),
+                at: 0
+            })
+            .map(|_| ()),
+            Err(DocumentError::MarginOnCanvas(sid)),
+            "a canvas has no margin"
+        );
+        assert_eq!(
+            Document::pages(space(), vec![boxed(1, None)], vec![stroke(canvas_ink)]).map(|_| ()),
+            Err(DocumentError::CanvasOnPages(sid)),
+            "Pages has no canvas"
+        );
+    }
+
     #[test]
     fn no_stored_blocks_is_one_empty_paragraph() {
-        let doc = Document::from_stored(space(), vec![], vec![]).unwrap();
+        let doc = Document::pages(space(), vec![], vec![]).unwrap();
         let blocks: Vec<_> = doc
             .iter()
             .map(|(b, _)| (b.kind(), b.text().to_owned(), b.order().as_bytes().to_vec()))
@@ -879,7 +1411,7 @@ mod tests {
 
     #[test]
     fn clamp_and_range_validate_points() {
-        let doc = Document::from_stored(
+        let doc = Document::pages(
             space(),
             vec![
                 block(1, &[0x80], BlockKind::Paragraph, "aé"),
@@ -924,7 +1456,7 @@ mod tests {
             .zip(1..)
             .map(|((kind, text), n)| block(n, &[n], *kind, text))
             .collect();
-        let doc = Document::from_stored(space(), blocks, vec![]).unwrap();
+        let doc = Document::pages(space(), blocks, vec![]).unwrap();
         assert_eq!(
             doc.markers(),
             vec![
@@ -944,7 +1476,7 @@ mod tests {
 
     #[test]
     fn utf16_offsets_round_trip() {
-        let doc = Document::from_stored(
+        let doc = Document::pages(
             space(),
             vec![
                 block(1, &[0x10], BlockKind::Paragraph, "ab"),
@@ -971,10 +1503,10 @@ mod tests {
         ];
         for (point, utf16) in expected {
             assert_eq!(doc.to_utf16(point), utf16, "{point:?} to UTF-16");
-            assert_eq!(doc.from_utf16(utf16), point, "{utf16} from UTF-16");
+            assert_eq!(doc.from_utf16(utf16), Some(point), "{utf16} from UTF-16");
         }
-        assert_eq!(doc.from_utf16(7), at(3, 0), "inside a surrogate pair");
-        assert_eq!(doc.from_utf16(99), at(4, 3), "past the end");
+        assert_eq!(doc.from_utf16(7), Some(at(3, 0)), "inside a surrogate pair");
+        assert_eq!(doc.from_utf16(99), Some(at(4, 3)), "past the end");
         assert_eq!(
             doc.to_utf16(at(9, 1)),
             13,

@@ -1,15 +1,19 @@
 //! Draw mode: what the pointer does while it draws, how a drawn stroke
 //! becomes stored points, and the tessellated paths painting reuses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use focus_model::{Document, InkAnchor, InkColor, InkWidth, Stroke, StrokeId};
-use gpui::{Path, PathBuilder, Pixels, Point, point, px};
+use focus_model::{BoxId, Document, InkAnchor, InkColor, InkWidth, Rev, Stroke, StrokeId};
+use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
-use super::surface::{Frame, InkOrigin, InkSpot, PagePoint, PageRect, Spot, ViewMap};
+use super::layout::BlockLayout;
+use super::surface::{
+    Drawable, Frame, InkInView, InkMark, InkOn, InkOrigin, InkSpot, PagePoint, PageRect, Spot,
+    ViewMap,
+};
 
 /// How far a simplified stroke may stray from the drawn one, in page
 /// units.
@@ -20,13 +24,36 @@ const DOT_SIDES: usize = 12;
 /// The rest wait for the next frame, so opening a sheet with thousands of
 /// strokes fills it in over a few frames instead of stalling one.
 pub const TESSELLATE_BUDGET: Duration = Duration::from_millis(1);
+/// The most vertices a canvas frame paints the full paths of. Past it, the
+/// strokes in view paint as coarse paths and dots.
+pub const VERTEX_BUDGET: usize = 60_000;
+/// A stroke that covers less than this many screen pixels across paints as
+/// a dot when the full paths are over budget.
+const DOT_BELOW: f32 = 2.;
+/// While the strokes that paint as paths still take more than
+/// `VERTEX_BUDGET` vertices, the smallest of them up to this size paint as
+/// dots too.
+const DOT_AT_MOST: f32 = 4.;
+/// Below this zoom a canvas is far out: its text paints as bars, and a
+/// stroke up to `DOT_FAR_MOST` across may paint as a dot.
+pub const FAR_BELOW: f32 = 0.4;
+/// Far out, the smallest strokes up to this size paint as dots while the
+/// paths are still over budget, so the budget holds however much ink is in
+/// view.
+const DOT_FAR_MOST: f32 = 32.;
+/// A dot's vertices when it paints as a square among paths.
+const DOT_VERTICES: usize = 6;
 
 /// Each stroke's path at zoom 1 in page units from its anchor's origin,
 /// with the width and points it was made from. A path is made again only
-/// when those change, as a lasso move or an undo of one does.
+/// when those change, as a lasso move or an undo of one does. On a canvas
+/// it also keeps each stroke's coarse path, at the coarseness it was last
+/// painted at, and what the ink resolves to.
 #[derive(Default)]
 pub struct InkCache {
     paths: HashMap<StrokeId, Tessellated>,
+    coarse: HashMap<StrokeId, (i32, Tessellated)>,
+    canvas: CanvasInks,
 }
 
 struct Tessellated {
@@ -54,17 +81,293 @@ impl InkCache {
     fn cached(&self, stroke: &Stroke) -> Option<Rc<Path<Pixels>>> {
         self.paths
             .get(&stroke.id())
-            .filter(|cached| cached.width == stroke.width() && cached.points == stroke.points())
+            .filter(|cached| cached.made_from(stroke))
             .map(|cached| cached.path.clone())
     }
 
+    /// The stroke's coarse path for zoom step `step`, made now if `make`,
+    /// else only when it is made already.
+    fn coarse(&mut self, stroke: &Stroke, step: i32, make: bool) -> Option<Rc<Path<Pixels>>> {
+        let kept = self.coarse_at(stroke).filter(|(at, _)| *at == step);
+        if let Some((_, path)) = kept {
+            return Some(path);
+        }
+        if !make {
+            return None;
+        }
+        let points = simplify(stroke.points(), coarse_tolerance(step));
+        let path = Rc::new(tessellate(&points, stroke.width()));
+        let made = Tessellated {
+            width: stroke.width(),
+            points: stroke.points().to_vec(),
+            path: path.clone(),
+        };
+        self.coarse.insert(stroke.id(), (step, made));
+        Some(path)
+    }
+
+    /// The stroke's coarse path for whatever step it was made for, while
+    /// it is still current.
+    fn coarse_at(&self, stroke: &Stroke) -> Option<(i32, Rc<Path<Pixels>>)> {
+        self.coarse
+            .get(&stroke.id())
+            .filter(|(_, made)| made.made_from(stroke))
+            .map(|(step, made)| (*step, made.path.clone()))
+    }
+
     pub fn len(&self) -> usize {
-        self.paths.len()
+        self.paths.len().max(self.coarse.len())
     }
 
     pub fn retain(&mut self, keep: impl Fn(StrokeId) -> bool) {
         self.paths.retain(|id, _| keep(*id));
+        self.coarse.retain(|id, _| keep(*id));
     }
+}
+
+impl Tessellated {
+    fn made_from(&self, stroke: &Stroke) -> bool {
+        self.width == stroke.width() && self.points == stroke.points()
+    }
+}
+
+/// How a frame paints the ink in view: every stroke's full path, or on a
+/// canvas over `VERTEX_BUDGET`, coarse paths and dots.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drawing {
+    Full,
+    /// Each path simplified for the canvas zoom step nearest the zoom, at
+    /// `coarse_tolerance(step)`, and each stroke under `DOT_BELOW` screen
+    /// pixels a dot.
+    Coarse {
+        step: i32,
+    },
+}
+
+impl Drawing {
+    fn coarse(zoom: f32) -> Drawing {
+        Drawing::Coarse {
+            step: (zoom.log2() * 8.).round() as i32,
+        }
+    }
+}
+
+/// How far a coarse path for zoom step `step`, at 2^(step/8), may stray
+/// from its stroke, in page units: 0.4 units divided by the zoom, so 0.4
+/// screen pixels.
+pub fn coarse_tolerance(step: i32) -> f32 {
+    SIMPLIFY_TOLERANCE / 2f32.powf(step as f32 / 8.)
+}
+
+/// How many screen pixels across what a stroke covers is at `zoom`.
+fn across(stroke: &Stroke, zoom: f32) -> f32 {
+    let [l, t, r, b] = stroke.bounds();
+    ((r - l).max(b - t) + stroke.width().page_units()) * zoom
+}
+
+/// The size in screen pixels under which a stroke in view paints as a dot,
+/// when the full paths in view are over budget: `DOT_BELOW`, or larger, a
+/// quarter pixel at a time up to `DOT_AT_MOST`, or far out `DOT_FAR_MOST`,
+/// while the full paths of the strokes still painting as paths and
+/// `DOT_VERTICES` for each dot take more than `VERTEX_BUDGET`.
+fn dot_below<'a>(strokes: impl Iterator<Item = &'a Stroke>, zoom: f32) -> f32 {
+    let most = match zoom < FAR_BELOW {
+        true => DOT_FAR_MOST,
+        false => DOT_AT_MOST,
+    };
+    let mut saved = vec![0usize; ((most - DOT_BELOW) * 4.) as usize];
+    let mut painted = 0;
+    for stroke in strokes {
+        let across = across(stroke, zoom);
+        if across < DOT_BELOW {
+            painted += DOT_VERTICES;
+            continue;
+        }
+        let full = full_vertices(stroke);
+        painted += full;
+        if let Some(n) = saved.get_mut(((across - DOT_BELOW) * 4.) as usize) {
+            *n += full.saturating_sub(DOT_VERTICES);
+        }
+    }
+    let mut below = DOT_BELOW;
+    for n in saved {
+        if painted <= VERTEX_BUDGET {
+            break;
+        }
+        painted -= n;
+        below += 0.25;
+    }
+    below
+}
+
+/// The vertices of a stroke's full path, as `tessellate` makes it: six a
+/// segment, or ten triangles for a dot.
+fn full_vertices(stroke: &Stroke) -> usize {
+    match stroke.points().len() {
+        0 | 1 => 3 * (DOT_SIDES - 2),
+        n => 6 * (n - 1),
+    }
+}
+
+/// A stroke where one frame resolves it, and what its path covers there.
+#[derive(Clone, Copy)]
+struct Resolved {
+    id: StrokeId,
+    origin: InkOrigin,
+    reach: PageRect,
+}
+
+/// What a canvas's ink resolves to, kept between frames: each text box's
+/// strokes and ink bounds, and the strokes on the bare canvas.
+#[derive(Default)]
+struct CanvasInks {
+    boxes: HashMap<BoxId, BoxInk>,
+    /// Every stroke on the bare canvas in seq order, for the document's ink
+    /// revision. Their places come from their anchors alone.
+    loose: Option<(Rev, Vec<Resolved>)>,
+}
+
+/// One box's ink: every stroke on its text where it resolves, in seq
+/// order, and the box's ink bounds, its text joined with what those
+/// strokes cover. Kept while the box's placed bounds, the shaped layout of
+/// each of its blocks, and the ink revision of each of its blocks are the
+/// same, so a stroke changes only its own box's ink.
+struct BoxInk {
+    index: usize,
+    text: Bounds<Pixels>,
+    layouts: Vec<Option<Rc<BlockLayout>>>,
+    inks: Vec<Option<Rev>>,
+    bounds: PageRect,
+    strokes: Vec<Resolved>,
+}
+
+impl CanvasInks {
+    /// Box `ix` of `frame`'s ink, made again when what it came from changed.
+    fn of_box(&mut self, doc: &Document, frame: &Frame, ix: usize) -> &BoxInk {
+        let column = &frame.boxes()[ix];
+        let ids = column.blocks.clone().map(|block| frame.id(block));
+        let layouts = column.blocks.clone().map(|block| frame.layout(block));
+        let fresh = self.boxes.get(&column.id).is_some_and(|kept| {
+            kept.index == ix
+                && kept.text == column.bounds
+                && kept.layouts.len() == column.blocks.len()
+                && kept.layouts.iter().zip(layouts).all(|(a, b)| match (a, b) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                })
+                && kept
+                    .inks
+                    .iter()
+                    .zip(ids)
+                    .all(|(a, id)| *a == doc.ink_rev_in(id))
+        });
+        if !fresh {
+            if self.boxes.len() > frame.boxes().len() {
+                let live: HashSet<BoxId> = frame.boxes().iter().map(|column| column.id).collect();
+                self.boxes.retain(|id, _| live.contains(id));
+            }
+            let mut strokes: Vec<(u64, Resolved)> = vec![];
+            for block in column.blocks.clone() {
+                for stroke in doc.strokes_in(frame.id(block)) {
+                    if let Some(origin) = frame.ink_origin(spot(stroke.anchor(), block)) {
+                        let resolved = Resolved {
+                            id: stroke.id(),
+                            origin,
+                            reach: reach(stroke, origin.at),
+                        };
+                        strokes.push((stroke.seq(), resolved));
+                    }
+                }
+            }
+            strokes.sort_by_key(|(seq, _)| *seq);
+            let bounds = strokes
+                .iter()
+                .fold(PageRect::of(column.bounds), |all, (_, s)| {
+                    all.union(s.reach)
+                });
+            let kept = BoxInk {
+                index: ix,
+                text: column.bounds,
+                layouts: column
+                    .blocks
+                    .clone()
+                    .map(|block| frame.layout(block).cloned())
+                    .collect(),
+                inks: column
+                    .blocks
+                    .clone()
+                    .map(|block| doc.ink_rev_in(frame.id(block)))
+                    .collect(),
+                bounds,
+                strokes: strokes.into_iter().map(|(_, s)| s).collect(),
+            };
+            self.boxes.insert(column.id, kept);
+        }
+        &self.boxes[&column.id]
+    }
+
+    /// Every stroke on the bare canvas, made again when any stroke changed.
+    fn loose(&mut self, doc: &Document, frame: &Frame) -> &[Resolved] {
+        if self
+            .loose
+            .as_ref()
+            .is_none_or(|(rev, _)| *rev != doc.ink_rev())
+        {
+            let mut strokes: Vec<(u64, Resolved)> = doc
+                .strokes()
+                .filter(|stroke| matches!(stroke.anchor(), InkAnchor::Canvas { .. }))
+                .filter_map(|stroke| {
+                    let origin = frame.ink_origin(spot(stroke.anchor(), 0))?;
+                    let resolved = Resolved {
+                        id: stroke.id(),
+                        origin,
+                        reach: reach(stroke, origin.at),
+                    };
+                    Some((stroke.seq(), resolved))
+                })
+                .collect();
+            strokes.sort_by_key(|(seq, _)| *seq);
+            let strokes = strokes.into_iter().map(|(_, s)| s).collect();
+            self.loose = Some((doc.ink_rev(), strokes));
+        }
+        self.loose.as_ref().map_or(&[], |(_, strokes)| strokes)
+    }
+}
+
+/// What a stroke's path covers at `origin`: its points' box grown by half
+/// its width.
+pub fn reach(stroke: &Stroke, origin: PagePoint) -> PageRect {
+    PageRect::from_edges(origin, stroke.bounds()).grow(stroke.width().page_units() / 2.)
+}
+
+/// The strokes whose paths meet `rect` on a canvas, with where each
+/// resolves: those on the text of each box whose ink bounds meet it, so a
+/// stroke reaching in from a box out of view still shows, then those on
+/// the bare canvas, each tested by its own bounds. Each group is in seq
+/// order.
+fn canvas_ink<'a>(
+    doc: &'a Document,
+    frame: &Frame,
+    inks: &mut CanvasInks,
+    rect: PageRect,
+) -> Vec<(&'a Stroke, InkOrigin)> {
+    let mut found = vec![];
+    let mut take = |resolved: &[Resolved]| {
+        for s in resolved.iter().filter(|s| s.reach.meets(rect)) {
+            if let Some(stroke) = doc.stroke(s.id) {
+                found.push((stroke, s.origin));
+            }
+        }
+    };
+    for ix in 0..frame.boxes().len() {
+        let ink = inks.of_box(doc, frame, ix);
+        if ink.bounds.meets(rect) {
+            take(&ink.strokes);
+        }
+    }
+    take(inks.loose(doc, frame));
+    found
 }
 
 /// A stroke as `PathBuilder::stroke` draws it. One point is a dot: a
@@ -127,16 +430,16 @@ impl Default for PenStyle {
 /// pen. The keyboard still edits text at the caret.
 pub struct Draw {
     pub gesture: Gesture,
-    /// Whether the pointer was over a sheet at its last move, so the
-    /// cursor changes when that changes.
-    pub over_sheet: bool,
+    /// Whether the pointer was where a stroke may start at its last move,
+    /// so the cursor changes when that changes.
+    pub over_drawable: bool,
 }
 
 impl Draw {
     pub fn new() -> Draw {
         Draw {
             gesture: Gesture::Idle(Tool::Pen),
-            over_sheet: false,
+            over_drawable: false,
         }
     }
 }
@@ -236,10 +539,11 @@ impl Gesture {
         };
     }
 
-    /// The button goes down at `at`, over sheet `page` if any. Inside the
-    /// selection's box it starts a move; anywhere else the selection goes.
-    /// The pen and the lasso start only on a sheet, the eraser anywhere.
-    pub fn press(&mut self, at: PagePoint, page: Option<usize>, strokes: &mut impl Strokes) {
+    /// The button goes down at `at`, where a stroke may start `on`, if
+    /// anywhere. Inside the selection's box it starts a move; anywhere else
+    /// the selection goes. The pen and the lasso start only where a stroke
+    /// may, the eraser anywhere.
+    pub fn press(&mut self, at: PagePoint, on: Option<Drawable>, strokes: &mut impl Strokes) {
         self.cancel();
         if let Gesture::Selected(picked) = self
             && strokes.in_box(picked, at)
@@ -252,9 +556,9 @@ impl Gesture {
             };
             return;
         }
-        *self = match (self.tool(), page) {
-            (Tool::Pen, Some(page)) => Gesture::Drawing(Live::new(page, at)),
-            (Tool::Lasso, Some(page)) => Gesture::Looping(Live::new(page, at)),
+        *self = match (self.tool(), on) {
+            (Tool::Pen, Some(on)) => Gesture::Drawing(Live::new(on, at)),
+            (Tool::Lasso, Some(on)) => Gesture::Looping(Live::new(on, at)),
             (Tool::Eraser, _) => {
                 let mut erase = Erase {
                     last: at,
@@ -368,18 +672,18 @@ impl Erase {
     }
 }
 
-/// A stroke being drawn, or the lasso's loop, in page units on the sheet
-/// where it started.
+/// A stroke being drawn, or the lasso's loop, in page units, on the sheet
+/// where it started or on a canvas.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Live {
-    pub page: usize,
+    pub on: Drawable,
     pub points: Vec<PagePoint>,
 }
 
 impl Live {
-    fn new(page: usize, at: PagePoint) -> Live {
+    fn new(on: Drawable, at: PagePoint) -> Live {
         Live {
-            page,
+            on,
             points: vec![at],
         }
     }
@@ -398,24 +702,39 @@ pub const ERASER_RADIUS: f32 = 6.;
 /// units.
 const SELECTION_PAD: f32 = 6.;
 
-/// The strokes on the sheets a view shows, found the first time someone
-/// asks, so a pen stroke never looks for them.
+/// The strokes a view shows, found the first time someone asks, so a pen
+/// stroke never looks for them.
 pub struct OnScreen<'a> {
     doc: &'a Document,
     frame: &'a Frame,
     view: &'a ViewMap,
     inks: &'a mut InkCache,
     keep: &'a [StrokeId],
-    until: Option<Instant>,
+    budget: Option<Duration>,
     deferred: bool,
+    drawing: Drawing,
+    painted: Painted,
     shown: Option<Vec<Shown<'a>>>,
 }
 
-/// A stroke on screen, with where its anchor resolves and its cached path.
+/// A stroke on screen, with where its anchor resolves and what paints it.
 pub struct Shown<'a> {
     pub stroke: &'a Stroke,
     pub origin: InkOrigin,
-    pub path: Rc<Path<Pixels>>,
+    pub mark: InkMark,
+}
+
+/// What a painting `OnScreen` drew, for `--report-ink`.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Painted {
+    /// The strokes in view, and of those the ones painted at all.
+    pub in_view: usize,
+    pub painted: usize,
+    pub dots: usize,
+    /// The vertices the full paths in view would take, and those the paths
+    /// painted take.
+    pub full_vertices: usize,
+    pub vertices: usize,
 }
 
 impl<'a> OnScreen<'a> {
@@ -431,24 +750,43 @@ impl<'a> OnScreen<'a> {
             view,
             inks,
             keep: &[],
-            until: None,
+            budget: None,
             deferred: false,
+            drawing: Drawing::Full,
+            painted: Painted::default(),
             shown: None,
         }
     }
 
-    /// Makes new paths only until `until`, for painting, but always at least
-    /// one, so a slow scan can't starve the strokes after it. A stroke
-    /// without one is left out, and `deferred` says so. Hit tests never set
-    /// this, so the eraser and the lasso always see every stroke.
-    pub fn until(mut self, until: Instant) -> OnScreen<'a> {
-        self.until = Some(until);
+    /// Makes new paths for at most `budget` from the first one, for
+    /// painting, and always at least one. Finding the strokes in view comes
+    /// before it and doesn't count, or a slow find would leave room for one
+    /// path a frame. A stroke whose path waits paints with another path it
+    /// has, made for another drawing, or else is left out, and `deferred`
+    /// says so. On a canvas whose full paths in view are over
+    /// `VERTEX_BUDGET`, painting uses coarse paths and dots. Hit tests
+    /// never set this, so the eraser and the lasso always see every stroke
+    /// at its full path.
+    pub fn budget(mut self, budget: Duration) -> OnScreen<'a> {
+        self.budget = Some(budget);
         self
     }
 
-    /// True when `shown` left out strokes whose paths ran past the budget.
+    /// True when `shown` painted strokes with other paths than its drawing
+    /// asks for, or left them out, because making theirs ran past the
+    /// budget.
     pub fn deferred(&self) -> bool {
         self.deferred
+    }
+
+    /// The drawing `shown` used.
+    pub fn drawing(&self) -> Drawing {
+        self.drawing
+    }
+
+    /// What `shown` painted.
+    pub fn painted(&self) -> Painted {
+        self.painted
     }
 
     /// Always resolves `ids` with their paths, outside the budget, and when
@@ -459,9 +797,11 @@ impl<'a> OnScreen<'a> {
         self
     }
 
-    /// The strokes in paint order. Only the blocks on the sheets in view
-    /// are asked for strokes, and a stroke whose block isn't measured or
-    /// settled waits, as its text does.
+    /// The strokes in paint order. On Pages only the blocks on the sheets
+    /// in view are asked for strokes. On a canvas only the boxes whose ink
+    /// bounds meet the view are, and every stroke on the bare canvas is
+    /// tested by its bounds. A stroke whose block isn't measured or settled
+    /// waits, as its text does.
     pub fn shown(&mut self) -> &[Shown<'a>] {
         let OnScreen {
             doc,
@@ -469,62 +809,116 @@ impl<'a> OnScreen<'a> {
             view,
             inks,
             keep,
-            until,
+            budget,
             deferred,
+            drawing,
+            painted,
             shown,
         } = self;
         shown.get_or_insert_with(|| {
-            let pages = frame.pages_in(view);
-            let mut strokes = vec![];
-            let mut built = false;
-            for ix in frame.blocks_on(pages.clone()) {
-                for stroke in doc.strokes_in(frame.id(ix)) {
-                    let Some(origin) = frame.ink_origin(spot(stroke.anchor(), ix)) else {
-                        continue;
-                    };
-                    if pages.contains(&origin.page) {
-                        let late = until.is_some_and(|until| Instant::now() >= until);
-                        let path = match inks.cached(stroke) {
-                            Some(path) => path,
-                            None if built && late => {
-                                *deferred = true;
-                                continue;
+            let in_view = frame.ink_in_view(view);
+            let on_canvas = matches!(in_view, InkInView::Bounds(_));
+            let found: Vec<(&'a Stroke, InkOrigin)> = match in_view {
+                InkInView::Sheets(pages) => {
+                    let mut found = vec![];
+                    for ix in frame.blocks_on(pages.clone()) {
+                        for stroke in doc.strokes_in(frame.id(ix)) {
+                            if let Some(origin) = frame.ink_origin(spot(stroke.anchor(), ix))
+                                && matches!(origin.on, InkOn::Sheet(page) if pages.contains(&page))
+                            {
+                                found.push((stroke, origin));
                             }
-                            None => {
-                                built = true;
-                                inks.path(stroke)
-                            }
-                        };
-                        strokes.push(Shown {
-                            stroke,
-                            origin,
-                            path,
-                        });
+                        }
                     }
+                    found
                 }
+                InkInView::Bounds(rect) => canvas_ink(doc, frame, &mut inks.canvas, rect),
+            };
+            painted.in_view = found.len();
+            painted.full_vertices = found.iter().map(|(stroke, _)| full_vertices(stroke)).sum();
+            let mut dots_below = 0.;
+            if budget.is_some() && on_canvas && painted.full_vertices > VERTEX_BUDGET {
+                *drawing = Drawing::coarse(view.zoom());
+                dots_below = dot_below(found.iter().map(|(stroke, _)| *stroke), view.zoom());
             }
+            let mut strokes = vec![];
+            let mut until: Option<Instant> = None;
+            let mut may_make = || match (*budget, until) {
+                (None, _) => true,
+                (Some(budget), None) => {
+                    until = Some(Instant::now() + budget);
+                    true
+                }
+                (Some(_), Some(until)) => Instant::now() < until,
+            };
+            for (stroke, origin) in found {
+                let dot = || across(stroke, view.zoom()) < dots_below;
+                let wanted = match *drawing {
+                    Drawing::Coarse { .. } if dot() => Some(InkMark::Dot(reach(stroke, origin.at))),
+                    Drawing::Coarse { step } => inks
+                        .coarse(stroke, step, false)
+                        .or_else(|| inks.coarse(stroke, step, may_make()))
+                        .map(InkMark::Path),
+                    Drawing::Full => inks
+                        .cached(stroke)
+                        .or_else(|| may_make().then(|| inks.path(stroke)))
+                        .map(InkMark::Path),
+                };
+                let mark = match wanted {
+                    Some(mark) => mark,
+                    None => {
+                        *deferred = true;
+                        let other = inks.coarse_at(stroke).map(|(_, path)| path);
+                        match other.or_else(|| inks.cached(stroke)) {
+                            Some(path) => InkMark::Path(path),
+                            None => continue,
+                        }
+                    }
+                };
+                painted.painted += 1;
+                match &mark {
+                    InkMark::Dot(_) => painted.dots += 1,
+                    InkMark::Path(path) => painted.vertices += path.vertices.len(),
+                }
+                strokes.push(Shown {
+                    stroke,
+                    origin,
+                    mark,
+                });
+            }
+            let found: HashSet<StrokeId> = match keep.is_empty() {
+                true => HashSet::new(),
+                false => strokes.iter().map(|shown| shown.stroke.id()).collect(),
+            };
             for id in keep.iter() {
-                if strokes.iter().any(|shown| shown.stroke.id() == *id) {
+                if found.contains(id) {
                     continue;
                 }
                 let Some(stroke) = doc.stroke(*id) else {
                     continue;
                 };
-                let Some(ix) = frame.index_of(stroke.anchor().point().block) else {
-                    continue;
-                };
-                if let Some(origin) = frame.ink_origin(spot(stroke.anchor(), ix)) {
-                    let path = inks.path(stroke);
+                if let Some(origin) = origin_of(frame, stroke.anchor()) {
+                    let mark = InkMark::Path(inks.path(stroke));
                     strokes.push(Shown {
                         stroke,
                         origin,
-                        path,
+                        mark,
                     });
                 }
             }
             strokes.sort_by_key(|shown| shown.stroke.seq());
             strokes
         })
+    }
+
+    /// The strokes whose paths lie wholly inside `rect` on a canvas, as a
+    /// marquee picks them. None on Pages.
+    pub fn held_by(&mut self, rect: PageRect) -> Vec<StrokeId> {
+        canvas_ink(self.doc, self.frame, &mut self.inks.canvas, rect)
+            .into_iter()
+            .filter(|(stroke, origin)| rect.encloses(reach(stroke, origin.at)))
+            .map(|(stroke, _)| stroke.id())
+            .collect()
     }
 
     /// The box around the selection's points, moved by `by`, or `None`
@@ -545,9 +939,11 @@ impl<'a> OnScreen<'a> {
 /// A rectangle as `[left, top, right, bottom]`.
 type Edges = [f32; 4];
 
-fn edges(path: &Path<Pixels>) -> Edges {
-    let b = path.bounds;
-    [b.left(), b.top(), b.right(), b.bottom()].map(f32::from)
+/// What a stroke's path covers, from its anchor's origin.
+fn edges(stroke: &Stroke) -> Edges {
+    let [l, t, r, b] = stroke.bounds();
+    let w = stroke.width().page_units() / 2.;
+    [l - w, t - w, r + w, b + w]
 }
 
 fn overlap(a: Edges, b: Edges) -> bool {
@@ -567,7 +963,12 @@ impl Strokes for OnScreen<'_> {
                     a[0].max(b[0]) + r,
                     a[1].max(b[1]) + r,
                 ];
-                overlap(edges(&shown.path), reach) && touches(shown.stroke.points(), a, b, r)
+                // A dot is erased where it shows, over all its stroke covers.
+                if let InkMark::Dot(dot) = shown.mark {
+                    return PageRect::around([from, to])
+                        .is_some_and(|swept| swept.grow(r).meets(dot));
+                }
+                overlap(edges(shown.stroke), reach) && touches(shown.stroke.points(), a, b, r)
             })
             .map(|shown| shown.stroke.id())
             .collect()
@@ -600,23 +1001,42 @@ impl Strokes for OnScreen<'_> {
     }
 }
 
-/// A stored anchor as the frame knows it, with its block by index.
+/// A stored anchor as the frame knows it, with its block by index, which a
+/// `Canvas` anchor doesn't use.
 pub fn spot(anchor: InkAnchor, block: usize) -> InkSpot {
     match anchor {
         InkAnchor::Text { at, .. } => InkSpot::Text(Spot { block, offset: at }),
         InkAnchor::Margin { at, .. } => InkSpot::Margin(Spot { block, offset: at }),
+        InkAnchor::Canvas { origin: [x, y] } => InkSpot::Canvas(PagePoint::new(x, y)),
     }
 }
 
-/// Anchors points drawn on sheet `page` by the rule a new stroke follows,
-/// and gives them relative to the anchor's origin.
+/// Where a stored anchor resolves in `frame`, finding its block by id.
+/// `None` while its text isn't placed.
+pub fn origin_of(frame: &Frame, anchor: InkAnchor) -> Option<InkOrigin> {
+    let block = match anchor.point() {
+        Some(at) => frame.index_of(at.block)?,
+        None => 0,
+    };
+    frame.ink_origin(spot(anchor, block))
+}
+
+/// Anchors points drawn `on` a sheet or a canvas by the rule a new stroke
+/// follows, and gives them relative to the anchor's origin. On a canvas a
+/// stroke whose bounds touch no row of a box stays where it is, from its
+/// first point.
 pub fn anchor(
     frame: &Frame,
-    page: usize,
+    on: Drawable,
     points: &[PagePoint],
 ) -> Option<(InkAnchor, Vec<[f32; 2]>)> {
     let bounds = PageRect::around(points.iter().copied())?;
-    let spot = frame.anchor_ink(page, bounds)?;
+    let spot = match on {
+        Drawable::Sheet(page) => frame.anchor_ink(page, bounds)?,
+        Drawable::Canvas => frame
+            .anchor_on_canvas(bounds)
+            .unwrap_or(InkSpot::Canvas(points[0])),
+    };
     let origin = frame.ink_origin(spot)?;
     let anchor = match spot {
         InkSpot::Text(at) => InkAnchor::Text {
@@ -626,6 +1046,9 @@ pub fn anchor(
         InkSpot::Margin(at) => InkAnchor::Margin {
             block: frame.id(at.block),
             at: at.offset,
+        },
+        InkSpot::Canvas(at) => InkAnchor::Canvas {
+            origin: at.coords(),
         },
     };
     Some((anchor, points.iter().map(|p| p.from(origin.at)).collect()))
@@ -682,6 +1105,24 @@ pub fn mostly_inside(ring: &[[f32; 2]], points: &[[f32; 2]]) -> bool {
     !points.is_empty() && 2 * n >= points.len()
 }
 
+/// The cells across and down a box that `half_inside` samples.
+const AREA_GRID: usize = 16;
+
+/// Whether at least half the area of the box `[left, top, right, bottom]`
+/// is inside `ring`, by the even-odd rule `inside` uses, measured at the
+/// centres of a 16 by 16 grid of cells.
+pub fn half_inside(ring: &[[f32; 2]], [l, t, r, b]: [f32; 4]) -> bool {
+    let n = AREA_GRID as f32;
+    let held = (0..AREA_GRID * AREA_GRID)
+        .filter(|k| {
+            let (i, j) = ((k % AREA_GRID) as f32, (k / AREA_GRID) as f32);
+            let p = [l + (r - l) * (i + 0.5) / n, t + (b - t) * (j + 0.5) / n];
+            inside(ring, p)
+        })
+        .count();
+    2 * held >= AREA_GRID * AREA_GRID
+}
+
 /// Ramer-Douglas-Peucker: the fewest of `points`, ends kept, that stay
 /// within `tolerance` of the polyline they replace.
 pub fn simplify(points: &[[f32; 2]], tolerance: f32) -> Vec<[f32; 2]> {
@@ -728,7 +1169,12 @@ fn distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use focus_model::{BlockId, SpaceId};
+    use crate::editor::layout::{BlockStyle, Row};
+    use crate::editor::surface::{CanvasView, Metrics, Placed, place_canvas};
+    use focus_model::{
+        BlockId, BlockKind, Change, Edit, InsertBy, Layout, Library, MarkSet, Marker, Page,
+        Selected, Snapshot, SpaceId, Timestamp, UiState, Viewport,
+    };
 
     fn bounds(path: &Path<Pixels>) -> [f32; 4] {
         let b = path.bounds;
@@ -762,6 +1208,37 @@ mod tests {
             points,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn far_out_dots_grow_until_the_paths_fit_the_budget() {
+        // 2,000 twelve-point rings 26 units across: 132,000 vertices of
+        // full paths, more than twice the budget.
+        let ring: Vec<[f32; 2]> = (0..12)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 11.;
+                [13. + 13. * a.cos(), 13. + 13. * a.sin()]
+            })
+            .collect();
+        let rings = vec![stroke(ring, InkWidth::Medium); 2000];
+        assert_eq!(rings.iter().map(full_vertices).sum::<usize>(), 132_000);
+        let near = dot_below(rings.iter(), 0.5);
+        assert!(
+            near <= DOT_AT_MOST,
+            "at 50% a ring of 14 pixels keeps its shape: {near}"
+        );
+        let below = dot_below(rings.iter(), 0.25);
+        assert!(
+            below > 27.5 * 0.25,
+            "at 25% every ring, 6.9 pixels across, paints as a dot: {below}"
+        );
+        let mut many = rings.clone();
+        let line = stroke(vec![[0., 0.], [400., 0.]], InkWidth::Medium);
+        many.extend(std::iter::repeat_n(line, 10));
+        assert!(
+            dot_below(many.iter(), 0.25) < 101.5 * 0.25,
+            "a line 100 pixels long keeps its shape far out"
+        );
     }
 
     #[test]
@@ -911,11 +1388,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_loop_holds_a_box_when_half_its_area_is_inside() {
+        let square = [[0., 0.], [60., 0.], [60., 100.], [0., 100.]];
+        let box_at = |left: f32| [left, 10., left + 100., 50.];
+        assert_eq!(
+            [box_at(-40.), box_at(10.), box_at(14.), box_at(200.)].map(|b| half_inside(&square, b)),
+            [true, true, false, false],
+            "a loop from x 0 to 60 holds 60% of a box 100 wide from -40, half of one from 10, \
+             46% of one from 14, and none of one from 200"
+        );
+        let ring = [
+            [0., 0.],
+            [100., 0.],
+            [100., 100.],
+            [0., 100.],
+            [0., 0.],
+            [50., 50.],
+        ];
+        assert!(
+            half_inside(&ring, [0., 0., 100., 100.]),
+            "a loop drawn round and closed back to its start holds the box under it"
+        );
+    }
+
     fn lasso(ids: &[u8]) -> Gesture {
         let mut gesture = Gesture::Idle(Tool::Lasso);
         let lo = 10. * ids[0] as f32 - 5.;
         let hi = 10. * ids[ids.len() - 1] as f32 + 5.;
-        gesture.press(at(lo, -5.), Some(0), &mut Columns);
+        gesture.press(at(lo, -5.), Some(Drawable::Sheet(0)), &mut Columns);
         for p in [at(hi, -5.), at(hi, 5.), at(lo, 5.)] {
             gesture.drag(p, &mut Columns);
         }
@@ -932,7 +1433,7 @@ mod tests {
         let mut gesture = lasso(&[1, 2]);
         assert_eq!(gesture, selected(&[1, 2]), "a loop around x 5 to 25");
 
-        gesture.press(at(15., 0.), Some(0), &mut Columns);
+        gesture.press(at(15., 0.), Some(Drawable::Sheet(0)), &mut Columns);
         gesture.drag(at(18., 40.), &mut Columns);
         assert_eq!(gesture.shift(), [3., 40.], "moving, live");
         assert_eq!(gesture.picked(), Some(&Picked(vec![id(1), id(2)])));
@@ -945,7 +1446,7 @@ mod tests {
         );
         assert_eq!(gesture, selected(&[1, 2]), "still selected after the move");
 
-        gesture.press(at(24., 1.), Some(0), &mut Columns);
+        gesture.press(at(24., 1.), Some(Drawable::Sheet(0)), &mut Columns);
         assert_eq!(
             gesture.release(&mut Columns),
             None,
@@ -953,7 +1454,7 @@ mod tests {
         );
         assert_eq!(gesture, selected(&[1, 2]));
 
-        gesture.press(at(24., 1.), Some(0), &mut Columns);
+        gesture.press(at(24., 1.), Some(Drawable::Sheet(0)), &mut Columns);
         gesture.drag(at(30., 30.), &mut Columns);
         assert!(gesture.escape(), "Esc cancels the move");
         assert_eq!(gesture, selected(&[1, 2]));
@@ -965,7 +1466,7 @@ mod tests {
     #[test]
     fn a_click_outside_a_tool_change_or_delete_drops_the_selection() {
         let mut gesture = lasso(&[2, 3]);
-        gesture.press(at(50., 0.), Some(0), &mut Columns);
+        gesture.press(at(50., 0.), Some(Drawable::Sheet(0)), &mut Columns);
         assert!(
             matches!(gesture, Gesture::Looping(_)),
             "a press outside starts a new loop"
@@ -1002,7 +1503,7 @@ mod tests {
             Some(Done::Erase(vec![id(1), id(2)]))
         );
         assert_eq!(gesture, Gesture::Idle(Tool::Eraser));
-        gesture.press(at(32., 0.), Some(0), &mut Columns);
+        gesture.press(at(32., 0.), Some(Drawable::Sheet(0)), &mut Columns);
         assert_eq!(
             gesture.release(&mut Columns),
             None,
@@ -1013,7 +1514,7 @@ mod tests {
     #[test]
     fn esc_cancels_a_gesture_and_then_leaves() {
         let mut gesture = Gesture::Idle(Tool::Eraser);
-        gesture.press(at(10., 0.), Some(0), &mut Columns);
+        gesture.press(at(10., 0.), Some(Drawable::Sheet(0)), &mut Columns);
         assert!(gesture.escape(), "the drag is cancelled");
         assert_eq!(gesture, Gesture::Idle(Tool::Eraser));
         assert_eq!(gesture.release(&mut Columns), None, "and its strokes stay");
@@ -1025,12 +1526,12 @@ mod tests {
             Gesture::Idle(Tool::Pen),
             "the pen starts only on a sheet"
         );
-        pen.press(at(1., 1.), Some(2), &mut Columns);
+        pen.press(at(1., 1.), Some(Drawable::Sheet(2)), &mut Columns);
         pen.drag(at(4., 5.), &mut Columns);
         assert_eq!(
             pen.release(&mut Columns),
             Some(Done::Stroke(Live {
-                page: 2,
+                on: Drawable::Sheet(2),
                 points: vec![at(1., 1.), at(4., 5.)]
             }))
         );
@@ -1042,6 +1543,214 @@ mod tests {
         assert_eq!(
             simplify(&[[3., 4.], [3.1, 4.]], 0.4),
             vec![[3., 4.], [3.1, 4.]]
+        );
+    }
+
+    /// Places every box of a canvas with one row per block, ten units a
+    /// byte, at the box's origin.
+    fn canvas_frame(doc: &Document) -> Frame {
+        let mut runs: Vec<(super::super::surface::Shown, std::ops::Range<usize>)> = vec![];
+        let mut placed = vec![];
+        for (ix, (block, _)) in doc.iter().enumerate() {
+            let len = block.text().len() as u32;
+            let row = Row {
+                line: 0,
+                bytes: 0..len,
+                stops: (0..=len).map(|b| (b, px(10. * b as f32))).collect(),
+            };
+            let style = BlockStyle::of(BlockKind::Paragraph);
+            placed.push(Placed {
+                id: block.id(),
+                metrics: Metrics::Measured(Rc::new(BlockLayout::from_rows(vec![row], style))),
+                marker: Marker::None,
+            });
+            let textbox = doc.textbox(block.textbox().unwrap()).unwrap();
+            match runs.last_mut() {
+                Some((shown, run)) if shown.id == textbox.id() => run.end = ix + 1,
+                _ => runs.push((textbox.into(), ix..ix + 1)),
+            }
+        }
+        place_canvas(placed, runs)
+    }
+
+    fn seqs(screen: &mut OnScreen) -> Vec<u64> {
+        screen
+            .shown()
+            .iter()
+            .map(|shown| shown.stroke.seq())
+            .collect()
+    }
+
+    #[test]
+    fn a_pen_lift_on_a_canvas_anchors_to_box_text_or_where_the_stroke_starts() {
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+            },
+            Vec::<Vec<Change>>::new(),
+        );
+        let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
+        let edit = Edit::AddBox {
+            origin: [100., 50.],
+            text: "abcd".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        };
+        library
+            .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
+            .unwrap();
+        let doc = library.document(space).unwrap();
+        let frame = canvas_frame(doc);
+        let block = doc.get(0).unwrap().id();
+        assert_eq!(
+            anchor(
+                &frame,
+                Drawable::Canvas,
+                &[at(115., 60.), at(125., 62.), at(119., 70.)]
+            ),
+            Some((
+                InkAnchor::Text { block, at: 2 },
+                vec![[-5., 10.], [5., 12.], [-1., 20.]]
+            )),
+            "over the row, centred at x 120, the third character's edge, 20 into the box"
+        );
+        assert_eq!(
+            anchor(&frame, Drawable::Canvas, &[at(150., 60.), at(170., 90.)]),
+            Some((
+                InkAnchor::Canvas {
+                    origin: [150., 60.]
+                },
+                vec![[0., 0.], [20., 30.]]
+            )),
+            "right of the row's end at x 140 is blank canvas, though inside the box"
+        );
+    }
+
+    #[test]
+    fn a_canvas_shows_the_ink_whose_bounds_meet_the_view_wherever_it_is_anchored() {
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+            },
+            Vec::<Vec<Change>>::new(),
+        );
+        let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
+        let edit = |library: &mut Library<_>, edit: Edit| {
+            library
+                .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
+                .unwrap();
+        };
+        for y in [0., 100.] {
+            let text = "abcd".into();
+            let (marks, by) = (MarkSet::EMPTY, InsertBy::Paste);
+            let origin = [0., y];
+            edit(
+                &mut library,
+                Edit::AddBox {
+                    origin,
+                    text,
+                    marks,
+                    by,
+                },
+            );
+        }
+        let stroke = |anchor, points| Edit::AddStroke {
+            anchor,
+            width: InkWidth::Medium,
+            color: InkColor::Ink,
+            points,
+        };
+        let canvas = |x, y| InkAnchor::Canvas { origin: [x, y] };
+        edit(
+            &mut library,
+            stroke(canvas(600., 0.), vec![[0., 0.], [10., 10.]]),
+        );
+        edit(&mut library, stroke(canvas(5000., 5000.), vec![[0., 0.]]));
+        let doc = library.document(space).unwrap().clone();
+        let frame = canvas_frame(&doc);
+        let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
+        let view = CanvasView::open(Viewport::new([400., -50.], 1.)).map(viewport);
+        let mut inks = InkCache::default();
+        assert_eq!(
+            seqs(&mut OnScreen::new(&doc, &frame, &view, &mut inks)),
+            [0],
+            "the view from x 400 to 800 shows the stroke at 600 and not the one at 5000"
+        );
+
+        let first = doc.get(0).unwrap().id();
+        let text = InkAnchor::Text {
+            block: first,
+            at: 1,
+        };
+        edit(&mut library, stroke(text, vec![[0., 5.], [480., 5.]]));
+        let doc = library.document(space).unwrap().clone();
+        assert_eq!(
+            seqs(&mut OnScreen::new(&doc, &frame, &view, &mut inks)),
+            [0, 2],
+            "a stroke on the first box's text reaches into view past the box's edge at x 320, \
+             though the box's ink bounds were kept from before it"
+        );
+        assert_eq!(
+            OnScreen::new(&doc, &frame, &view, &mut inks).shown()[1].origin,
+            InkOrigin {
+                on: InkOn::Box(0),
+                at: at(10., 0.)
+            },
+            "it resolves on its text, 10 units in"
+        );
+    }
+
+    #[test]
+    fn far_out_the_eraser_takes_a_dot_where_it_shows() {
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+            },
+            Vec::<Vec<Change>>::new(),
+        );
+        let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
+        // 1,000 twelve-point rings 26 units across, centred on (13, 13):
+        // 66,000 vertices of full paths, over the budget.
+        let ring: Vec<[f32; 2]> = (0..12)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 11.;
+                [13. + 13. * a.cos(), 13. + 13. * a.sin()]
+            })
+            .collect();
+        for _ in 0..1000 {
+            let edit = Edit::AddStroke {
+                anchor: InkAnchor::Canvas { origin: [0., 0.] },
+                width: InkWidth::Medium,
+                color: InkColor::Ink,
+                points: ring.clone(),
+            };
+            library
+                .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
+                .unwrap();
+        }
+        let doc = library.document(space).unwrap().clone();
+        let frame = canvas_frame(&doc);
+        let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
+        let view = CanvasView::open(Viewport::new([-100., -100.], 0.25)).map(viewport);
+        let mut inks = InkCache::default();
+        let mut screen = OnScreen::new(&doc, &frame, &view, &mut inks).budget(TESSELLATE_BUDGET);
+        assert!(
+            screen
+                .shown()
+                .iter()
+                .all(|shown| matches!(shown.mark, InkMark::Dot(_))),
+            "at 25% every ring, 6.9 pixels across, paints as a dot"
+        );
+        assert_eq!(
+            screen.under(at(13., 13.), at(13., 13.)).len(),
+            1000,
+            "a touch at the centre of the dots erases them, 13 units from every ring's line"
         );
     }
 }

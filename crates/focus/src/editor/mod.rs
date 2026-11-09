@@ -1,42 +1,51 @@
-//! The editor for one Pages Space. One entity edits the whole document. It
-//! reads the blocks from `Library` every frame and keeps no copy.
+//! The editor for one Space, on Pages or on a canvas. One entity edits the
+//! whole document. It reads the blocks from `Library` every frame and keeps
+//! no copy.
 
+mod canvas;
 mod element;
 mod ink;
 mod input;
 mod layout;
 mod motion;
 mod painter;
+mod pointer;
 mod replay;
 mod surface;
 mod toolbar;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockId, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Mark,
-    MarkSet, Point as Caret, Rev, Selection, SpaceId, Stroke, StrokeId, StrokePlacement, Timestamp,
+    Block, BlockId, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
+    Mark, MarkSet, Point as Caret, Rev, Selected, Selection, SpaceId, Stroke, StrokeId,
+    StrokePlacement, Timestamp,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyBinding,
-    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
-    Subscription, Window, actions, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, ScrollEvent, Subscription, Window, actions, div, point, prelude::*, px,
 };
 
-use crate::report::{InkLine, InkReport, Measured, PageReport, PageSnapshot, Report};
+use crate::report::{CanvasPaint, InkLine, InkReport, Measured, PageReport, PageSnapshot, Report};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
+use canvas::Canvas;
 use element::DocumentElement;
-use ink::{Done, Draw, Gesture, InkCache, Live, OnScreen, PenStyle, SIMPLIFY_TOLERANCE, Tool};
+use ink::{
+    Done, Draw, Drawing, Gesture, InkCache, Live, OnScreen, PenStyle, SIMPLIFY_TOLERANCE, Tool,
+};
 use layout::{Affinity, BlockLayout, BlockStyle, Cache};
 use motion::{Dir, Unit};
+use pointer::Pointer;
 pub use replay::{Replay, Step, parse as parse_replay};
 use surface::{
-    Frame, Landing, Metrics, Overlay, PageRect, Placed, PlacedInk, ScrollAnchor, Spot, Surface,
-    ViewMap,
+    Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
+    Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
 };
 
 const CONTEXT: &str = "Editor";
@@ -47,6 +56,9 @@ const MEASURE_BUDGET: Duration = Duration::from_millis(3);
 /// after a jump such as a cold `Ctrl+End`.
 const CHASE_BUDGET: Duration = Duration::from_millis(8);
 const WHEEL_LINE: Pixels = px(26.);
+/// Windows scrolls this many lines per wheel notch unless the person
+/// changed it.
+const LINES_PER_NOTCH: f32 = 3.;
 /// How much of the mouse's distance past the viewport edge a drag scrolls
 /// per frame.
 const DRAG_SCROLL: f32 = 0.25;
@@ -169,6 +181,14 @@ enum PrepareMode {
     Query,
 }
 
+/// What a wheel turn or a pinch did, for `--report-latency`: scroll Pages
+/// or pan a canvas, or zoom one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Wheeled {
+    Scroll,
+    Zoom,
+}
+
 /// The first pass over a document that shapes every block.
 struct Measuring {
     started: Instant,
@@ -196,7 +216,9 @@ pub struct DocumentEditor {
     library: Entity<AppLibrary>,
     space: SpaceId,
     focus: FocusHandle,
-    selection: Selection,
+    /// The caret and what it selects. `None` while a canvas has no caret.
+    /// Pages always has one.
+    selection: Option<Selection>,
     affinity: Affinity,
     /// The x Up and Down aim for, kept across vertical moves.
     goal_x: Option<Pixels>,
@@ -204,7 +226,7 @@ pub struct DocumentEditor {
     marked: Option<(Caret, Caret)>,
     /// The view, composition, and selection the IME windows were last
     /// placed for.
-    ime_placed: Option<(ViewMap, (Caret, Caret), Selection)>,
+    ime_placed: Option<(ViewMap, (Caret, Caret), Option<Selection>)>,
     /// Set by a mark shortcut with a collapsed caret: the marks the next
     /// typed text takes. Any caret move or edit clears them.
     typing_marks: Option<MarkSet>,
@@ -214,10 +236,15 @@ pub struct DocumentEditor {
     pen: PenStyle,
     layouts: Cache,
     inks: InkCache,
+    /// The sheets of a Pages Space.
     surface: Surface,
+    /// Where a canvas is viewed and what the pointer does on it. `Some`
+    /// exactly when the Space is a canvas, which a Space stays for its life.
+    canvas: Option<Canvas>,
     /// The last placement, for hit-testing and IME bounds.
     frame: Option<Rc<Frame>>,
     view: ViewMap,
+    /// Where Pages is scrolled.
     scroll: ScrollAnchor,
     /// Set by edits and caret moves: the next frame scrolls the caret into
     /// view.
@@ -233,28 +260,50 @@ pub struct DocumentEditor {
     asked_at: Option<Instant>,
     /// Set by a wheel turn until the next frame starts, and when the last
     /// frame that followed a wheel turn started, for `--report-latency`.
-    wheeled: bool,
-    wheel_frame: Option<Instant>,
+    wheeled: Option<Wheeled>,
+    wheel_frame: Option<(Instant, Wheeled)>,
     wants_next_frame: bool,
     /// Sees every keystroke before its binding runs, so a key that moves
     /// the caret or undoes also drops the lasso's selection.
     _keys: Subscription,
+    /// Sees the window go inactive, which keeps the editor's focus but
+    /// sends the key-up that ends a `Space` pan to another window.
+    _activation: Subscription,
 }
 
 impl DocumentEditor {
     /// The document must be in memory. `Library` never evicts one, so it
-    /// stays there for the editor's life.
-    pub fn new(library: Entity<AppLibrary>, space: SpaceId, cx: &mut Context<Self>) -> Self {
-        let start = library
+    /// stays there for the editor's life. Pages opens with the caret at the
+    /// start, and a canvas with no caret where it was last viewed.
+    pub fn new(
+        library: Entity<AppLibrary>,
+        space: SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let document = library
             .read(cx)
             .document(space)
-            .expect("the editor opens a loaded document")
-            .start();
+            .expect("the editor opens a loaded document");
+        let (selection, canvas) = match document.layout() {
+            Layout::Pages => {
+                let start = document
+                    .start()
+                    .expect("a Pages document always holds a block");
+                (Some(Selection::caret(start)), None)
+            }
+            Layout::Canvas => (None, Some(Canvas::open(document.view()))),
+        };
+        let _activation = cx.observe_window_activation(window, |editor, window, cx| {
+            if !window.is_window_active() {
+                editor.end_space_pan(cx);
+            }
+        });
         DocumentEditor {
             library,
             space,
             focus: cx.focus_handle(),
-            selection: Selection::caret(start),
+            selection,
             affinity: Affinity::Downstream,
             goal_x: None,
             marked: None,
@@ -263,9 +312,10 @@ impl DocumentEditor {
             drag: None,
             draw: None,
             pen: PenStyle::default(),
-            layouts: Cache::new(Surface::a4().text_width()),
+            layouts: Cache::default(),
             inks: InkCache::default(),
             surface: Surface::a4(),
+            canvas,
             frame: None,
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
@@ -278,10 +328,11 @@ impl DocumentEditor {
             input_at: None,
             undrawn: vec![],
             asked_at: None,
-            wheeled: false,
+            wheeled: None,
             wheel_frame: None,
             wants_next_frame: false,
             _keys: Self::watch_keys(cx),
+            _activation,
         }
     }
 
@@ -332,19 +383,35 @@ impl DocumentEditor {
     }
 
     /// Records the gaps that end at this frame's start, and returns
-    /// whether a wheel turn led to this frame.
-    fn time_frame(&mut self, started: Instant, cx: &mut App) -> bool {
+    /// what kind of wheel turn led to this frame, if one did.
+    fn time_frame(&mut self, started: Instant, cx: &mut App) -> Option<Wheeled> {
         if let Some(asked) = self.asked_at.take() {
             Report::record(cx, |report| report.gaps.push(started - asked));
         }
         if self.wants_next_frame {
             self.asked_at = Some(started);
         }
-        let wheeled = std::mem::take(&mut self.wheeled);
-        if wheeled && let Some(last) = self.wheel_frame {
-            Report::record(cx, |report| report.scroll_gaps.push(started - last));
+        let wheeled = self.wheeled.take();
+        if let (Some(now), Some((last, before))) = (wheeled, self.wheel_frame)
+            && now == before
+        {
+            let zoom = self.canvas.as_ref().map_or(1., |canvas| canvas.view.zoom());
+            Report::record(cx, |report| {
+                let frames = report.frames.len();
+                match now {
+                    Wheeled::Scroll => {
+                        report.scroll_gaps.push(started - last);
+                        report.scroll_gap_frames.push(frames);
+                    }
+                    Wheeled::Zoom => {
+                        report.zoom_gaps.push(started - last);
+                        report.zoom_gap_zooms.push(zoom);
+                        report.zoom_gap_frames.push(frames);
+                    }
+                }
+            });
         }
-        self.wheel_frame = wheeled.then_some(started);
+        self.wheel_frame = wheeled.map(|kind| (started, kind));
         wheeled
     }
 
@@ -359,16 +426,45 @@ impl DocumentEditor {
             .expect("the editor's document stays loaded")
     }
 
-    fn metrics(&self, block: &Block, rev: Rev) -> Metrics {
+    /// The blocks the caret moves and selects in: every block on Pages,
+    /// and the caret's text box on a canvas. `None` without a caret.
+    fn scope(&self, cx: &App) -> Option<Range<usize>> {
+        let doc = self.document(cx);
+        let head = self.selection?.head;
+        match doc.block(head.block)?.textbox() {
+            Some(id) => doc.box_blocks(id),
+            None => Some(0..doc.iter().len()),
+        }
+    }
+
+    /// The first and last caret positions of the caret's scope.
+    fn scope_ends(&self, cx: &App) -> Option<(Caret, Caret)> {
+        let doc = self.document(cx);
+        let blocks = self.scope(cx)?;
+        let first = doc.get(blocks.start)?;
+        let last = doc.get(blocks.end.checked_sub(1)?)?;
+        let start = Caret {
+            block: first.id(),
+            offset: 0,
+        };
+        let end = Caret {
+            block: last.id(),
+            offset: last.text().len() as u32,
+        };
+        Some((start, end))
+    }
+
+    /// What the cache knows about a block wrapped at `width`.
+    fn metrics(&self, block: &Block, rev: Rev, width: Pixels) -> Metrics {
         let style = BlockStyle::of(block.kind());
-        if let Some(layout) = self.layouts.fresh(block.id(), rev) {
+        if let Some(layout) = self.layouts.fresh(block.id(), rev, width) {
             return Metrics::Measured(layout);
         }
         match self.layouts.stale_rows(block.id()) {
             Some(rows) => Metrics::Stale { style, rows },
             None => Metrics::Estimated {
                 style,
-                rows: self.layouts.estimate(block),
+                rows: layout::estimate(block, width),
             },
         }
     }
@@ -386,6 +482,9 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Rc<Frame> {
+        if self.canvas.is_some() {
+            return self.prepare_canvas(viewport, mode, window, cx);
+        }
         let fit = self.surface.view(viewport);
         let library = self.library.clone();
         let document = library
@@ -393,9 +492,10 @@ impl DocumentEditor {
             .document(self.space)
             .expect("the editor's document stays loaded");
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
+        let width = self.surface.text_width();
         let mut metrics: Vec<Metrics> = blocks
             .iter()
-            .map(|(block, rev)| self.metrics(block, *rev))
+            .map(|(block, rev)| self.metrics(block, *rev, width))
             .collect();
         let markers = document.markers();
         let surface = &self.surface;
@@ -413,23 +513,25 @@ impl DocumentEditor {
                     .collect(),
             )
         };
-        let caret = document.index_of(self.selection.head.block);
+        let caret = self
+            .selection
+            .and_then(|selection| document.index_of(selection.head.block));
         let drag_scroll = match mode {
             PrepareMode::Paint => self.drag_scroll(viewport),
             PrepareMode::Query => px(0.),
         };
         let (scroll, fallback) = (
             self.scroll,
-            ScrollAnchor::Row {
-                block: self.selection.head.block,
+            self.selection.map(|selection| ScrollAnchor::Row {
+                block: selection.head.block,
                 row: 0,
                 dy: px(0.),
-            },
+            }),
         );
-        let head = caret.map(|block| {
+        let head = caret.zip(self.selection).map(|(block, selection)| {
             let at = Spot {
                 block,
-                offset: self.selection.head.offset,
+                offset: selection.head.offset,
             };
             (at, self.affinity)
         });
@@ -438,7 +540,7 @@ impl DocumentEditor {
         let view_of = |frame: &Frame| {
             let mut desired = frame
                 .resolve(scroll)
-                .or_else(|| frame.resolve(fallback))
+                .or_else(|| fallback.and_then(|fallback| frame.resolve(fallback)))
                 .unwrap_or_default()
                 + drag;
             if reveal
@@ -454,7 +556,7 @@ impl DocumentEditor {
         let layouts = &mut self.layouts;
         let mut shape = |ix: usize, metrics: &mut [Metrics], window: &mut Window| {
             let (block, rev) = blocks[ix];
-            metrics[ix] = Metrics::Measured(layouts.shape(block, rev, window));
+            metrics[ix] = Metrics::Measured(layouts.shape(block, rev, width, window));
         };
         let mut shaped = 0;
         if let Some(ix) = caret
@@ -597,11 +699,16 @@ impl DocumentEditor {
                 offset: point.offset,
             })
         };
-        let (Some(anchor), Some(head)) = (spot(self.selection.anchor), spot(self.selection.head))
-        else {
+        let Some(selection) = self.selection else {
             return;
         };
-        let Some(caret_page) = frame.page_of(head, self.affinity) else {
+        let (Some(anchor), Some(head)) = (spot(selection.anchor), spot(selection.head)) else {
+            return;
+        };
+        let (Some(caret_page), Some(view_page)) = (
+            frame.page_of(head, self.affinity),
+            frame.page_number(&self.view),
+        ) else {
             return;
         };
         let snapshot = PageSnapshot {
@@ -611,7 +718,7 @@ impl DocumentEditor {
                 .collect(),
             zoom: self.view.zoom(),
             caret_page,
-            view_page: frame.page_number(&self.view).page,
+            view_page: view_page.page,
             anchor: (anchor.block, anchor.offset),
             head: (head.block, head.offset),
         };
@@ -630,11 +737,18 @@ impl DocumentEditor {
         let mut lines = Vec::with_capacity(strokes.len());
         for stroke in strokes {
             let anchor = stroke.anchor();
-            let block = blocks[&anchor.point().block];
-            let Some(origin) = frame.ink_origin(ink::spot(anchor, block)) else {
+            let Some(at) = anchor.point() else {
                 return;
             };
-            let [x, y] = frame.on_sheet(origin.page, origin.at);
+            let block = blocks[&at.block];
+            let Some(InkOrigin {
+                on: InkOn::Sheet(sheet),
+                at: origin,
+            }) = frame.ink_origin(ink::spot(anchor, block))
+            else {
+                return;
+            };
+            let [x, y] = frame.on_sheet(sheet, origin);
             let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
             for [px, py] in stroke.points() {
                 min = [min[0].min(*px), min[1].min(*py)];
@@ -644,8 +758,8 @@ impl DocumentEditor {
                 seq: stroke.seq(),
                 margin: matches!(anchor, InkAnchor::Margin { .. }),
                 block,
-                at: anchor.point().offset,
-                sheet: origin.page,
+                at: at.offset,
+                sheet,
                 origin: [x, y],
                 bounds: [x + min[0], y + min[1], x + max[0], y + max[1]],
             });
@@ -670,18 +784,24 @@ impl DocumentEditor {
         if let Some(layout) = frame.layout(ix) {
             return layout.clone();
         }
-        let (block, rev) = self
-            .document(cx)
+        let doc = self.document(cx);
+        let (block, rev) = doc
             .iter()
             .nth(ix)
             .expect("a fresh frame has the document's blocks");
-        self.layouts.shape(block, rev, window)
+        let width = match block.textbox().and_then(|id| doc.textbox(id)) {
+            Some(textbox) => px(textbox.width()),
+            None => self.surface.text_width(),
+        };
+        self.layouts.shape(block, rev, width, window)
     }
 
-    /// The ink on the sheets in view in paint order, then the stroke or
-    /// loop being drawn, and the selection's box. Strokes the eraser has
-    /// touched are hidden, and a selection being moved shows where it goes,
-    /// on the sheet its first point is over.
+    /// The ink in view in paint order, then the stroke or loop being
+    /// drawn, and the lasso's selection's box on Pages. Strokes the eraser
+    /// has touched are hidden. A selection being moved shows where it goes:
+    /// on Pages on the sheet its first point is over, and on a canvas over
+    /// every box, but for the strokes that ride a picked box, which go with
+    /// it. A canvas's pick is the pointer's, and paints its own box.
     fn placed_ink(
         &mut self,
         frame: &Frame,
@@ -699,33 +819,68 @@ impl DocumentEditor {
         let erasing = gesture.map_or(&[][..], Gesture::erasing);
         let picked = gesture.and_then(Gesture::picked);
         let shift = gesture.map_or([0., 0.], Gesture::shift);
-        let selected = picked.map_or(&[][..], |picked| picked.ids());
+        let pointer = self.canvas.as_ref().map(|canvas| &canvas.pointer);
+        let pick = pointer.and_then(Pointer::picked);
+        let pick_shift = match pointer {
+            Some(Pointer::Moving { from, to, .. }) => to.from(*from),
+            _ => [0., 0.],
+        };
+        let pick_strokes: Vec<StrokeId> =
+            pick.map_or(vec![], |pick| pick.strokes().iter().copied().collect());
+        let selected = picked.map_or(&pick_strokes[..], |picked| picked.ids());
         let mut screen = OnScreen::new(doc, frame, &self.view, &mut self.inks)
             .keeping(selected)
-            .until(Instant::now() + ink::TESSELLATE_BUDGET);
+            .budget(ink::TESSELLATE_BUDGET);
         let mut ink: Vec<PlacedInk> = screen
             .shown()
             .iter()
             .filter(|shown| !erasing.contains(&shown.stroke.id()))
             .map(|shown| {
-                let moved = picked.is_some_and(|p| p.ids().contains(&shown.stroke.id()));
-                let (page, origin) = if moved && shift != [0., 0.] {
+                let id = shown.stroke.id();
+                let moved = picked.is_some_and(|p| p.ids().contains(&id));
+                let carried = pick.is_some_and(|pick| {
+                    let rides = matches!(shown.origin.on, InkOn::Box(ix)
+                        if pick.boxes().contains(&frame.boxes()[ix].id));
+                    pick.strokes().contains(&id) && !rides
+                });
+                let (on, origin) = if moved && shift != [0., 0.] {
                     let origin = shown.origin.at.offset(shift);
                     let first = origin.offset(shown.stroke.points()[0]);
-                    (frame.sheet_near(first), origin)
+                    (InkOn::Sheet(frame.sheet_near(first)), origin)
+                } else if carried && pick_shift != [0., 0.] {
+                    (InkOn::Canvas, shown.origin.at.offset(pick_shift))
                 } else {
-                    (shown.origin.page, shown.origin.at)
+                    (shown.origin.on, shown.origin.at)
                 };
                 PlacedInk {
-                    page,
+                    on,
                     origin,
-                    path: shown.path.clone(),
+                    mark: shown.mark.offset(origin.from(shown.origin.at)),
                     color: theme.ink(shown.stroke.color()),
                 }
             })
             .collect();
         let selection = picked.and_then(|picked| screen.selection_box(picked, shift));
         let deferred = screen.deferred();
+        let (drawing, painted) = (screen.drawing(), screen.painted());
+        let canvas_paint = self.canvas.is_some().then(|| CanvasPaint {
+            zoom: self.view.zoom(),
+            view: {
+                let b = self.view.page_bounds();
+                [b.left(), b.top(), b.right(), b.bottom()].map(f32::from)
+            },
+            in_view: painted.in_view,
+            painted: painted.painted,
+            dots: painted.dots,
+            full_vertices: painted.full_vertices,
+            vertices: painted.vertices,
+            coarse: match drawing {
+                Drawing::Coarse { step } => Some(ink::coarse_tolerance(step)),
+                Drawing::Full => None,
+            },
+            bars: Text::on_canvas(&self.view) == Text::Bars,
+            deferred,
+        });
         if deferred {
             window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
         }
@@ -733,6 +888,13 @@ impl DocumentEditor {
             self.inks.retain(|id| doc.stroke(id).is_some());
         }
         InkReport::painted(cx, ink.len(), deferred);
+        if let Some(paint) = canvas_paint {
+            InkReport::canvas_painted(cx, paint);
+            let filled = !deferred && painted.painted == painted.in_view;
+            Report::record(cx, |report| {
+                report.canvas_frames.push((Instant::now(), filled))
+            });
+        }
         let live = match gesture {
             Some(Gesture::Drawing(live)) => Some((live, false, self.pen.width, self.pen.color)),
             Some(Gesture::Looping(live)) => Some((live, true, InkWidth::Fine, InkColor::Ink)),
@@ -745,9 +907,9 @@ impl DocumentEditor {
                 points.push([0., 0.]);
             }
             ink.push(PlacedInk {
-                page: live.page,
+                on: live.on.into(),
                 origin: first,
-                path: Rc::new(ink::tessellate(&points, width)),
+                mark: InkMark::Path(Rc::new(ink::tessellate(&points, width))),
                 color: if closed {
                     theme.muted
                 } else {
@@ -767,17 +929,16 @@ impl DocumentEditor {
                 offset: point.offset,
             })
         };
-        let caret = (focused && self.selection.is_caret())
-            .then(|| spot(self.selection.head))
-            .flatten()
+        let caret = self
+            .selection
+            .filter(|selection| focused && selection.is_caret())
+            .and_then(|selection| spot(selection.head))
             .map(|at| (at, self.affinity));
-        let selection = if self.selection.is_caret() {
-            None
-        } else {
-            self.document(cx)
-                .range(self.selection.anchor, self.selection.head)
-                .and_then(|range| Some((spot(range.start())?, spot(range.end())?)))
-        };
+        let selection = self
+            .selection
+            .filter(|selection| !selection.is_caret())
+            .and_then(|selection| self.document(cx).range(selection.anchor, selection.head))
+            .and_then(|range| Some((spot(range.start())?, spot(range.end())?)));
         let composition = self.marked.and_then(|(start, end)| {
             Some((frame.index_of(start.block)?, start.offset..end.offset))
         });
@@ -785,20 +946,20 @@ impl DocumentEditor {
             caret,
             selection,
             composition,
+            marks: self.canvas_marks(frame, cx),
         }
     }
 
     /// Moves the head, and the anchor too unless `select`. Every caret move
     /// ends here.
     fn move_head(&mut self, head: Caret, select: bool, affinity: Affinity, cx: &mut Context<Self>) {
-        self.selection = if select {
-            Selection {
-                anchor: self.selection.anchor,
+        self.selection = Some(match self.selection.filter(|_| select) {
+            Some(selection) => Selection {
+                anchor: selection.anchor,
                 head,
-            }
-        } else {
-            Selection::caret(head)
-        };
+            },
+            None => Selection::caret(head),
+        });
         self.affinity = affinity;
         self.goal_x = None;
         self.marked = None;
@@ -807,33 +968,62 @@ impl DocumentEditor {
         cx.notify();
     }
 
-    /// The one path from a user intent to `Library`. Every key, mouse, and
-    /// IME edit ends here. Only the editor is notified: the shell and the
-    /// Spaces list don't show document content, so a keystroke doesn't
-    /// render them again.
+    /// The one path from a user intent at the caret to `Library`. Every
+    /// key, mouse, and IME edit ends here or in `commit`. Only the editor
+    /// is notified: the shell and the Spaces list don't show document
+    /// content, so a keystroke doesn't render them again.
     fn apply(
         &mut self,
         edit: impl FnOnce(&Document, Selection) -> Option<Edit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (space, at) = (self.space, self.selection);
-        let selection = self.library.update(cx, |library, _| {
-            let edit = edit(library.document(space)?, at)?;
-            library.edit(space, at, edit, Timestamp::now())
-        });
-        let Some(selection) = selection else {
+        let (space, Some(at)) = (self.space, self.selection) else {
             self.input_at = None;
             return false;
         };
-        self.landed(selection, window, cx);
-        true
+        let selected = self.library.update(cx, |library, _| {
+            let edit = edit(library.document(space)?, at)?;
+            library.edit(space, at.into(), edit, Timestamp::now())
+        });
+        self.land(selected, window, cx)
     }
 
-    /// The caret after an edit, an undo, or a redo.
-    fn landed(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+    /// Applies an edit that needs no caret, such as adding, moving,
+    /// resizing, or removing boxes, at what is selected.
+    fn commit(
+        &mut self,
+        at: Selected,
+        edit: Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let space = self.space;
+        let selected = self.library.update(cx, |library, _| {
+            library.edit(space, at, edit, Timestamp::now())
+        });
+        self.land(selected, window, cx)
+    }
+
+    /// The caret, or a canvas's pick, after an edit, an undo, or a redo.
+    /// `None` when the model refused the edit or had no step. Pages always
+    /// keeps a caret.
+    fn land(
+        &mut self,
+        selected: Option<Selected>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selected) = selected.filter(|s| self.canvas.is_some() || s.text().is_some())
+        else {
+            self.input_at = None;
+            return false;
+        };
         self.undrawn.extend(self.input_at.take());
-        self.selection = selection;
+        match self.canvas {
+            Some(_) => self.land_canvas(selected, cx),
+            None => self.selection = selected.text(),
+        }
         self.affinity = Affinity::Downstream;
         self.goal_x = None;
         self.marked = None;
@@ -841,41 +1031,51 @@ impl DocumentEditor {
         self.reveal = true;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
+        true
     }
 
+    /// Undo and redo land on what the step had selected: on Pages a caret
+    /// that falls back to the start, on a canvas also a pick or nothing.
     fn history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_input();
-        let space = self.space;
+        let (space, canvas) = (self.space, self.canvas.is_some());
         let restored = self.library.update(cx, |library, _| {
             let now = Timestamp::now();
-            let selection = if redo {
+            let selected = if redo {
                 library.redo(space, now)
             } else {
                 library.undo(space, now)
             }?;
+            let Selected::Text(selection) = selected else {
+                return Some(selected);
+            };
             let doc = library.document(space)?;
-            let clamp = |point| doc.clamp(point).unwrap_or(doc.start());
-            Some(Selection {
-                anchor: clamp(selection.anchor),
-                head: clamp(selection.head),
-            })
-        });
-        match restored {
-            Some(selection) => {
-                self.marked = None;
-                self.landed(selection, window, cx);
+            let (anchor, head) = (doc.clamp(selection.anchor), doc.clamp(selection.head));
+            if canvas {
+                return Some(match anchor.zip(head) {
+                    Some((anchor, head)) => Selected::Text(Selection { anchor, head }),
+                    None => Selected::Nothing,
+                });
             }
-            None => self.input_at = None,
-        }
+            let start = doc.start()?;
+            Some(Selected::Text(Selection {
+                anchor: anchor.unwrap_or(start),
+                head: head.unwrap_or(start),
+            }))
+        });
+        self.land(restored, window, cx);
     }
 
     /// With a selection, toggles `mark` over it. With a caret, toggles it in
     /// the marks the next typed text takes.
     fn toggle_mark(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_caret() {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        if selection.is_caret() {
             let marks = self
                 .typing_marks
-                .unwrap_or_else(|| self.document(cx).inherited_marks(self.selection.head));
+                .unwrap_or_else(|| self.document(cx).inherited_marks(selection.head));
             self.typing_marks = Some(marks.with(mark, !marks.contains(mark)));
             return;
         }
@@ -898,8 +1098,11 @@ impl DocumentEditor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection else {
+            return;
+        };
         let doc = self.document(cx);
-        if let Some(range) = doc.range(self.selection.anchor, self.selection.head)
+        if let Some(range) = doc.range(selection.anchor, selection.head)
             && !range.is_empty()
         {
             let text = doc.text_in(range);
@@ -908,18 +1111,24 @@ impl DocumentEditor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_caret() {
+        if self.selection.is_none_or(|selection| selection.is_caret()) {
             return;
         }
         self.copy(&Copy, window, cx);
         self.delete(Dir::Back, Unit::Grapheme, window, cx);
     }
 
+    /// Pastes over the selection, or starts a box at a pending click.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_input();
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let target = (self.selection.anchor, self.selection.head);
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if let Some(selection) = self.selection {
+            let target = (selection.anchor, selection.head);
             self.insert(target, &text, InsertBy::Paste, window, cx);
+        } else {
+            self.start_box(&text, InsertBy::Paste, window, cx);
         }
     }
 
@@ -995,30 +1204,39 @@ impl DocumentEditor {
     }
 
     fn horizontal(&mut self, dir: Dir, unit: Unit, select: bool, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection else {
+            return;
+        };
         let doc = self.document(cx);
-        let head = match doc.range(self.selection.anchor, self.selection.head) {
+        let head = match doc.range(selection.anchor, selection.head) {
             Some(range) if !select && !range.is_empty() && unit == Unit::Grapheme => match dir {
                 Dir::Back => range.start(),
                 Dir::Forward => range.end(),
             },
-            _ => motion::horizontal(doc, self.selection.head, dir, unit),
+            _ => motion::horizontal(doc, selection.head, dir, unit),
         };
         self.move_head(head, select, Affinity::Downstream, cx);
     }
 
     fn vertical(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(head) = self.selection.map(|selection| selection.head) else {
+            return;
+        };
         let frame = self.fresh_frame(window, cx);
-        let Some(block) = frame.index_of(self.selection.head.block) else {
+        let Some(block) = frame.index_of(head.block) else {
             return;
         };
         let at = Spot {
             block,
-            offset: self.selection.head.offset,
+            offset: head.offset,
+        };
+        let Some(blocks) = self.scope(cx) else {
+            return;
         };
         let goal = self.goal(&frame, at, window, cx);
         let affinity = self.affinity;
         let mut layout = |ix: usize| self.layout_of(&frame, ix, window, cx);
-        let (spot, affinity) = motion::vertical(at, affinity, goal, dir, frame.len(), &mut layout);
+        let (spot, affinity) = motion::vertical(at, affinity, goal, dir, blocks, &mut layout);
         let head = Caret {
             block: frame.id(spot.block),
             offset: spot.offset,
@@ -1041,15 +1259,30 @@ impl DocumentEditor {
     /// PageUp and PageDown move the caret about one viewport and the view
     /// by as much, so the caret keeps its place on screen. A target row that
     /// isn't measured is shaped first, so the caret lands where it will
-    /// stay.
+    /// stay. On a canvas the caret stays in its box, and with no caret the
+    /// view moves a viewport.
     fn page(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(head) = self.selection.map(|selection| selection.head) else {
+            self.on_canvas(cx, |canvas, viewport| {
+                let height = match dir {
+                    Dir::Back => viewport.size.height,
+                    Dir::Forward => -viewport.size.height,
+                };
+                canvas.view.pan(point(px(0.), height), viewport);
+            });
+            return;
+        };
         let mut frame = self.fresh_frame(window, cx);
-        let Some(block) = frame.index_of(self.selection.head.block) else {
+        let (Some(block), Some(blocks), Some((start, end))) = (
+            frame.index_of(head.block),
+            self.scope(cx),
+            self.scope_ends(cx),
+        ) else {
             return;
         };
         let at = Spot {
             block,
-            offset: self.selection.head.offset,
+            offset: head.offset,
         };
         let goal = self.goal(&frame, at, window, cx);
         let distance = match dir {
@@ -1058,7 +1291,7 @@ impl DocumentEditor {
         };
         let affinity = self.affinity;
         let (head, landed) = loop {
-            match frame.landing(at, affinity, goal, distance) {
+            match frame.landing(at, affinity, goal, distance, blocks.clone()) {
                 Landing::At(spot, affinity) => {
                     let head = Caret {
                         block: frame.id(spot.block),
@@ -1066,8 +1299,8 @@ impl DocumentEditor {
                     };
                     break (head, affinity);
                 }
-                Landing::Start => break (self.document(cx).start(), Affinity::Downstream),
-                Landing::End => break (self.document(cx).end(), Affinity::Downstream),
+                Landing::Start => break (start, Affinity::Downstream),
+                Landing::End => break (end, Affinity::Downstream),
                 Landing::Measure(ix) => {
                     self.layout_of(&frame, ix, window, cx);
                     frame = self.fresh_frame(window, cx);
@@ -1082,50 +1315,83 @@ impl DocumentEditor {
             frame.caret_rect(spot, landed)
         });
         if let (Some(before), Some(after)) = (frame.caret_rect(at, affinity), after) {
-            self.scroll = frame.capture(self.view.follow(before, after));
+            if self.canvas.is_some() {
+                let screen = self.view.to_screen(after).top() - self.view.to_screen(before).top();
+                self.on_canvas(cx, |canvas, viewport| {
+                    canvas.view.pan(point(px(0.), -screen), viewport);
+                });
+            } else {
+                self.scroll = frame.capture(self.view.follow(before, after));
+            }
         }
         self.move_head(head, select, landed, cx);
         self.goal_x = Some(goal);
     }
 
     fn row_edge(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(head) = self.selection.map(|selection| selection.head) else {
+            return;
+        };
         let frame = self.fresh_frame(window, cx);
-        let Some(block) = frame.index_of(self.selection.head.block) else {
+        let Some(block) = frame.index_of(head.block) else {
             return;
         };
         let layout = self.layout_of(&frame, block, window, cx);
-        let (offset, affinity) =
-            motion::row_edge(&layout, self.selection.head.offset, self.affinity, dir);
+        let (offset, affinity) = motion::row_edge(&layout, head.offset, self.affinity, dir);
         let head = Caret {
-            block: self.selection.head.block,
+            block: head.block,
             offset,
         };
         self.move_head(head, select, affinity, cx);
     }
 
-    /// `Ctrl+Home` also scrolls to the frame's top, so the document's start
-    /// looks the same as when it opens.
+    /// `Ctrl+Home` and `Ctrl+End` go to the document's start and end, or a
+    /// text box's on a canvas. On Pages `Ctrl+Home` also scrolls to the
+    /// frame's top, so the document's start looks the same as when it
+    /// opens.
     fn document_edge(&mut self, dir: Dir, select: bool, cx: &mut Context<Self>) {
-        let doc = self.document(cx);
+        let Some((start, end)) = self.scope_ends(cx) else {
+            return;
+        };
         let head = match dir {
-            Dir::Back => doc.start(),
-            Dir::Forward => doc.end(),
+            Dir::Back => start,
+            Dir::Forward => end,
         };
         self.move_head(head, select, Affinity::Downstream, cx);
-        if dir == Dir::Back {
+        if dir == Dir::Back && self.canvas.is_none() {
             self.scroll = ScrollAnchor::Start;
         }
     }
 
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        let doc = self.document(cx);
-        let (start, end) = (doc.start(), doc.end());
+    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pick_everything(window, cx) {
+            return;
+        }
+        let Some((start, end)) = self.scope_ends(cx) else {
+            return;
+        };
         self.move_head(end, false, Affinity::Downstream, cx);
-        self.selection.anchor = start;
+        self.set_anchor(start);
+    }
+
+    /// Moves the anchor of the selection a caret move just made.
+    fn set_anchor(&mut self, anchor: Caret) {
+        if let Some(selection) = &mut self.selection {
+            selection.anchor = anchor;
+        }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if let Some(canvas) = &self.canvas {
+            let panning = matches!(canvas.pointer, Pointer::Panning { .. });
+            if self.draw.is_some() && !panning {
+                self.canvas_draw_press(event, window, cx);
+            } else {
+                self.canvas_press(event, window, cx);
+            }
+            return;
+        }
         let Some(frame) = self.frame.clone() else {
             return;
         };
@@ -1137,10 +1403,24 @@ impl DocumentEditor {
                 .document(self.space)
                 .expect("the editor's document stays loaded");
             let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
-            draw.gesture.press(at, frame.sheet_at(at), &mut screen);
+            draw.gesture.press(at, frame.drawable_at(at), &mut screen);
             cx.notify();
             return;
         }
+        self.press_text(&frame, at, event, window, cx);
+    }
+
+    /// A press on text: on a checkbox it toggles it, and anywhere else it
+    /// places the caret and starts a drag that selects by the unit the
+    /// click count chose.
+    fn press_text(
+        &mut self,
+        frame: &Frame,
+        at: PagePoint,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = frame.checkbox_at(at) {
             if event.click_count <= 1 {
                 self.toggle_done(frame.id(ix), window, cx);
@@ -1161,16 +1441,17 @@ impl DocumentEditor {
         };
         if unit == DragUnit::Char && event.modifiers.shift {
             self.move_head(at, true, affinity, cx);
+            let anchor = self.selection.map_or(at, |selection| selection.anchor);
             self.drag = Some(Drag {
                 unit,
-                first: (self.selection.anchor, self.selection.anchor),
+                first: (anchor, anchor),
                 position: event.position,
             });
             return;
         }
         let first = self.unit_at(at, unit, cx);
         self.move_head(first.1, false, affinity, cx);
-        self.selection.anchor = first.0;
+        self.set_anchor(first.0);
         self.drag = Some(Drag {
             unit,
             first,
@@ -1194,6 +1475,9 @@ impl DocumentEditor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas_move(event, window, cx) {
+            return;
+        }
         if self.draw.is_some() {
             self.draw_move(event, window, cx);
             return;
@@ -1216,9 +1500,20 @@ impl DocumentEditor {
         if let Some(draw) = &mut self.draw {
             draw.gesture.cancel();
         }
+        self.cancel_canvas_gesture();
     }
 
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_some() {
+            self.canvas_release(window, cx);
+            if self.draw.is_some() {
+                self.draw_up(window, cx);
+            }
+            if self.drag.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if self.draw.is_some() {
             self.draw_up(window, cx);
             return;
@@ -1228,7 +1523,10 @@ impl DocumentEditor {
         }
     }
 
-    fn toggle_draw(&mut self, _: &ToggleDraw, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_draw(&mut self, _: &ToggleDraw, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_some() {
+            self.canvas_draw_key(window, cx);
+        }
         self.draw = match self.draw {
             Some(_) => None,
             None => Some(Draw::new()),
@@ -1249,7 +1547,10 @@ impl DocumentEditor {
 
     /// `Esc` cancels what the pointer is doing, and otherwise leaves draw
     /// mode.
-    fn leave_draw(&mut self, _: &LeaveDraw, _: &mut Window, cx: &mut Context<Self>) {
+    fn leave_draw(&mut self, _: &LeaveDraw, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas_escape(window, cx) {
+            return;
+        }
         match &mut self.draw {
             None => cx.propagate(),
             Some(draw) => {
@@ -1268,16 +1569,16 @@ impl DocumentEditor {
         }
     }
 
-    /// Follows the pointer with the button down, and notices it moving on
-    /// or off a sheet, which changes the cursor.
+    /// Follows the pointer with the button down, and notices it moving to
+    /// or from where a stroke may start, which changes the cursor.
     fn draw_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(draw), Some(frame)) = (&mut self.draw, self.frame.clone()) else {
             return;
         };
         let at = self.view.to_page(event.position);
-        let over_sheet = frame.sheet_at(at).is_some();
-        if over_sheet != draw.over_sheet || draw.gesture.tool() == Tool::Eraser {
-            draw.over_sheet = over_sheet;
+        let over_drawable = frame.drawable_at(at).is_some();
+        if over_drawable != draw.over_drawable || draw.gesture.tool() == Tool::Eraser {
+            draw.over_drawable = over_drawable;
             cx.notify();
         }
         if let Gesture::Idle(_) = draw.gesture {
@@ -1298,7 +1599,8 @@ impl DocumentEditor {
     }
 
     /// The button goes up: a stroke is added, or the erased strokes are
-    /// removed, each as one undo step.
+    /// removed, each as one undo step. On a canvas the lasso's loop becomes
+    /// the pointer's pick.
     fn draw_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draw) = &mut self.draw else {
             return;
@@ -1306,6 +1608,15 @@ impl DocumentEditor {
         let Some(frame) = self.frame.clone() else {
             return;
         };
+        if self.canvas.is_some()
+            && let Gesture::Looping(live) = &draw.gesture
+        {
+            let ring = live.points.clone();
+            draw.gesture = Gesture::Idle(Tool::Lasso);
+            self.pick_in_loop(&frame, &ring, cx);
+            cx.notify();
+            return;
+        }
         let doc = self
             .library
             .read(cx)
@@ -1339,11 +1650,12 @@ impl DocumentEditor {
             .iter()
             .filter_map(|id| {
                 let stroke = doc.stroke(*id)?;
-                let block = frame.index_of(stroke.anchor().point().block)?;
+                let block = frame.index_of(stroke.anchor().point()?.block)?;
                 let origin = frame.ink_origin(ink::spot(stroke.anchor(), block))?;
                 let at = origin.at.offset(by);
                 let points: Vec<_> = stroke.points().iter().map(|p| at.offset(*p)).collect();
-                let (anchor, points) = ink::anchor(&frame, frame.sheet_near(points[0]), &points)?;
+                let sheet = Drawable::Sheet(frame.sheet_near(points[0]));
+                let (anchor, points) = ink::anchor(&frame, sheet, &points)?;
                 Some(StrokePlacement {
                     id: *id,
                     anchor,
@@ -1382,8 +1694,11 @@ impl DocumentEditor {
     }
 
     /// Any key but `Delete`, `Backspace`, and `Esc` drops the lasso's
-    /// selection, then does what it always does.
+    /// selection, and on a canvas any key but `Delete`, `Backspace`, and
+    /// the undo and redo keys drops the pick, then does what it always
+    /// does.
     fn key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        self.canvas_keystroke(keystroke, cx);
         let modified =
             keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform;
         let ink_key = matches!(keystroke.key.as_str(), "delete" | "backspace" | "escape");
@@ -1406,7 +1721,7 @@ impl DocumentEditor {
             .into_iter()
             .map(|d| first.offset(d))
             .collect();
-        let Some((anchor, points)) = ink::anchor(&frame, live.page, &kept) else {
+        let Some((anchor, points)) = ink::anchor(&frame, live.on, &kept) else {
             return;
         };
         let edit = Edit::AddStroke {
@@ -1418,17 +1733,23 @@ impl DocumentEditor {
         self.edit_ink(edit, window, cx);
     }
 
-    /// Applies a stroke edit as one undo step. The view stays where it is,
-    /// since drawing doesn't move the caret.
+    /// Applies a stroke edit as one undo step, at the caret on Pages and at
+    /// whatever is selected on a canvas, where there may be no caret. The
+    /// view stays where it is, since drawing doesn't move the caret.
     fn edit_ink(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_input();
-        if self.apply(|_, _| Some(edit), window, cx) {
+        let done = match self.canvas {
+            Some(_) => self.commit(self.canvas_selected(), edit, window, cx),
+            None => self.apply(|_, _| Some(edit), window, cx),
+        };
+        if done {
             self.reveal = false;
         }
     }
 
-    /// The cursor in draw mode: a closed hand while a selection moves, an
-    /// open hand over the selection's box, and a crosshair over a sheet.
+    /// The cursor in draw mode: a closed hand while a selection moves or a
+    /// canvas pans, an open hand over the selection's box, and a crosshair
+    /// where a stroke may start.
     fn draw_cursor(
         &self,
         frame: &Frame,
@@ -1438,32 +1759,46 @@ impl DocumentEditor {
     ) -> Option<CursorStyle> {
         let draw = self.draw.as_ref()?;
         let at = view.to_page(window.mouse_position());
+        let pointer = self.canvas.as_ref().map(|canvas| &canvas.pointer);
         // GPUI's Windows backend shows the open and closed hands as the
         // arrow, so a selection to grab or being moved shows the one hand
         // Windows has.
-        let grabbing = matches!(draw.gesture, Gesture::Moving { .. });
+        let grabbing = matches!(draw.gesture, Gesture::Moving { .. })
+            || matches!(
+                pointer,
+                Some(Pointer::Moving { .. } | Pointer::Panning { .. })
+            );
         if grabbing || selection.is_some_and(|rect| rect.contains(at)) {
             return Some(CursorStyle::PointingHand);
         }
-        frame.sheet_at(at)?;
+        frame.drawable_at(at)?;
         Some(CursorStyle::Crosshair)
     }
 
     /// Where the eraser's ring goes: around the pointer while the eraser
-    /// is the tool and the pointer is over a sheet.
+    /// is the tool and the pointer is where a stroke may start.
     fn eraser_ring(&self) -> bool {
         self.draw
             .as_ref()
-            .is_some_and(|draw| draw.over_sheet && draw.gesture.tool() == Tool::Eraser)
+            .is_some_and(|draw| draw.over_drawable && draw.gesture.tool() == Tool::Eraser)
     }
 
     /// Extends the selection to the unit under the mouse, keeping the unit
-    /// the drag started on.
+    /// the drag started on. On a canvas it keeps to the box the drag
+    /// started in.
     fn extend_drag(&mut self, cx: &mut Context<Self>) {
         let (Some(drag), Some(frame)) = (&self.drag, &self.frame) else {
             return;
         };
-        let Some((spot, affinity)) = frame.hit(self.view.to_page(drag.position)) else {
+        let at = self.view.to_page(drag.position);
+        let textbox = frame
+            .index_of(drag.first.0.block)
+            .and_then(|block| frame.box_of(block));
+        let hit = match textbox {
+            Some(ix) => frame.hit_in(at, frame.boxes()[ix].blocks.clone()),
+            None => frame.hit(at),
+        };
+        let Some((spot, affinity)) = hit else {
             return;
         };
         let at = Caret {
@@ -1482,7 +1817,7 @@ impl DocumentEditor {
             (first.0, end)
         };
         self.move_head(head, true, affinity, cx);
-        self.selection.anchor = anchor;
+        self.set_anchor(anchor);
     }
 
     /// How far to scroll this frame while a drag holds the mouse past the
@@ -1502,13 +1837,21 @@ impl DocumentEditor {
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.canvas.is_some() {
+            self.canvas_wheel(event, cx);
+            self.wheeled = Some(match event.modifiers.control {
+                true => Wheeled::Zoom,
+                false => Wheeled::Scroll,
+            });
+            return;
+        }
         let Some(frame) = &self.frame else {
             return;
         };
         let top = frame.resolve(self.scroll).unwrap_or_default();
         let delta = self.view.page_length(event.delta.pixel_delta(WHEEL_LINE).y);
         self.scroll = frame.capture(top - delta);
-        self.wheeled = true;
+        self.wheeled = Some(Wheeled::Scroll);
         cx.notify();
     }
 }
@@ -1527,8 +1870,8 @@ impl Render for DocumentEditor {
             .size_full()
             .overflow_hidden()
             // In draw mode the desk does nothing, and the sheets set their
-            // own cursor while they paint.
-            .cursor(if self.draw.is_some() {
+            // own cursor while they paint. A canvas has no caret to place.
+            .cursor(if self.draw.is_some() || self.canvas.is_some() {
                 CursorStyle::Arrow
             } else {
                 CursorStyle::IBeam
@@ -1593,12 +1936,12 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|e, _: &Backspace, w, cx| {
-                if !e.delete_selected(w, cx) {
+                if !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
                     e.delete(Dir::Back, Unit::Grapheme, w, cx)
                 }
             }))
             .on_action(cx.listener(|e, _: &Delete, w, cx| {
-                if !e.delete_selected(w, cx) {
+                if !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
                     e.delete(Dir::Forward, Unit::Grapheme, w, cx)
                 }
             }))
@@ -1610,8 +1953,9 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(|e, _: &ToggleDone, w, cx| {
-                let block = e.selection.head.block;
-                e.toggle_done(block, w, cx)
+                if let Some(selection) = e.selection {
+                    e.toggle_done(selection.head.block, w, cx)
+                }
             }))
             .on_action(cx.listener(|e, _: &Bold, w, cx| e.toggle_mark(Mark::Bold, w, cx)))
             .on_action(cx.listener(|e, _: &Italic, w, cx| e.toggle_mark(Mark::Italic, w, cx)))
@@ -1633,6 +1977,8 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &SelectPen, _, cx| e.choose(Tool::Pen, cx)))
             .on_action(cx.listener(|e, _: &SelectEraser, _, cx| e.choose(Tool::Eraser, cx)))
             .on_action(cx.listener(|e, _: &SelectLasso, _, cx| e.choose(Tool::Lasso, cx)))
+            .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
+            .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
             .child(DocumentElement {
                 editor: cx.entity(),
             })

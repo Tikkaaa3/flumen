@@ -6,14 +6,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Selection, SpaceId,
-    Timestamp,
+    Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Selected, Selection,
+    SpaceId, Timestamp,
 };
 use focus_store::{AUTOSAVE_WINDOW, start};
 use rusqlite::Connection;
 
 const CHILD_DB: &str = "FOCUS_CRASH_CHILD_DB";
 const TYPING_CHILD_DB: &str = "FOCUS_TYPING_CHILD_DB";
+const CANVAS_CHILD_DB: &str = "FOCUS_CANVAS_CHILD_DB";
 const KILLS: usize = 100;
 
 /// The child half. Without the variable it returns at once, so a normal test
@@ -162,14 +163,18 @@ fn typing_child() {
     };
     let document = library.document(space).unwrap();
     let mut count = document
-        .text_in(document.range(document.start(), document.end()).unwrap())
+        .text_in(
+            document
+                .range(document.start().unwrap(), document.end().unwrap())
+                .unwrap(),
+        )
         .chars()
         .count();
     let mut strokes = document.strokes().len();
     let mut out = std::io::stdout().lock();
     loop {
         let document = library.document(space).unwrap();
-        let end = document.end();
+        let end = document.end().unwrap();
         let range = document.range(end, end).unwrap();
         let edit = match typed(count) {
             '\n' => Edit::Break { range },
@@ -181,7 +186,8 @@ fn typing_child() {
             },
         };
         let caret = library
-            .edit(space, Selection::caret(end), edit, Timestamp::now())
+            .edit(space, Selection::caret(end).into(), edit, Timestamp::now())
+            .and_then(|after| after.text())
             .unwrap()
             .head;
         count += 1;
@@ -196,7 +202,12 @@ fn typing_child() {
                 points: vec![[strokes as f32, (count - 1) as f32]],
             };
             library
-                .edit(space, Selection::caret(caret), edit, Timestamp::now())
+                .edit(
+                    space,
+                    Selection::caret(caret).into(),
+                    edit,
+                    Timestamp::now(),
+                )
                 .unwrap();
             strokes += 1;
         }
@@ -388,5 +399,249 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
         snapshot.open_document.map(|d| d.strokes().len()),
         Some(strokes_before),
         "the open document loads every stored stroke"
+    );
+}
+
+/// A block's box, as stored bytes, and its text.
+type BoxedText = (Option<Vec<u8>>, String);
+
+/// Every block's text in document order. Blocks of one box are joined by
+/// `'\n'`, as the Enter that split them typed it, and boxes follow each
+/// other with nothing between, since a new box starts on a new character.
+fn canvas_text(blocks: impl Iterator<Item = BoxedText>) -> String {
+    let mut text = String::new();
+    let mut last_box = None;
+    for (textbox, block) in blocks {
+        if last_box.is_some() && last_box == Some(textbox.clone()) {
+            text.push('\n');
+        }
+        text.push_str(&block);
+        last_box = Some(textbox);
+    }
+    text
+}
+
+/// Types into the open Canvas Space every 5 ms: every 20th character
+/// starts a new box at a click, the rest go to the end of the newest box,
+/// and every tenth also gets a stroke on the canvas whose one point holds
+/// the stroke's number and the character's. Reports the counts after each.
+/// Returns at once without the variable.
+#[test]
+fn canvas_child() {
+    let Some(path) = std::env::var_os(CANVAS_CHILD_DB) else {
+        return;
+    };
+    let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
+    let mut library = Library::open(snapshot, writer);
+    let space = match library.ui().open_space() {
+        Some(space) => space,
+        None => library.create_space(Layout::Canvas, Timestamp::now()),
+    };
+    let document = library.document(space).unwrap();
+    let blocks = document.iter().map(|(b, _)| {
+        (
+            b.textbox().map(|id| id.to_bytes().to_vec()),
+            b.text().to_owned(),
+        )
+    });
+    let mut count = canvas_text(blocks).chars().count();
+    let mut strokes = document.strokes().len();
+    let mut out = std::io::stdout().lock();
+    loop {
+        let document = library.document(space).unwrap();
+        let c = typed(count);
+        let edit = match document.end() {
+            Some(end) if count % 20 != 0 => {
+                let range = document.range(end, end).unwrap();
+                let edit = match c {
+                    '\n' => Edit::Break { range },
+                    c => Edit::Insert {
+                        range,
+                        text: c.to_string(),
+                        marks: MarkSet::EMPTY,
+                        by: InsertBy::Typing,
+                    },
+                };
+                (Selection::caret(end).into(), edit)
+            }
+            _ => (
+                Selected::Nothing,
+                Edit::AddBox {
+                    origin: [count as f32 * 10.0, -(count as f32)],
+                    text: c.to_string(),
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Typing,
+                },
+            ),
+        };
+        library
+            .edit(space, edit.0, edit.1, Timestamp::now())
+            .unwrap();
+        count += 1;
+        if count % 10 == 0 {
+            let edit = Edit::AddStroke {
+                anchor: InkAnchor::Canvas {
+                    origin: [count as f32, 0.5],
+                },
+                width: InkWidth::Fine,
+                color: InkColor::Green,
+                points: vec![[strokes as f32, (count - 1) as f32]],
+            };
+            library
+                .edit(space, Selected::Nothing, edit, Timestamp::now())
+                .unwrap();
+            strokes += 1;
+        }
+        writeln!(out, "typed {count} {strokes}").unwrap();
+        out.flush().unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let exe = std::env::current_exe().unwrap();
+    let mut rng = fastrand::Rng::with_seed(31);
+    let mut stored_before = 0;
+    let mut strokes_before = 0;
+
+    for run in 0..KILLS {
+        let mut child = Command::new(&exe)
+            .args(["canvas_child", "--exact", "--nocapture", "--test-threads=1"])
+            .env(CANVAS_CHILD_DB, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| {
+                    let (_, counts) = line.split_once("typed ")?;
+                    let (count, strokes) = counts.split_once(' ')?;
+                    Some((
+                        Instant::now(),
+                        count.parse::<usize>().ok()?,
+                        strokes.parse::<usize>().ok()?,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        });
+        thread::sleep(Duration::from_millis(rng.u64(20..400)));
+        let killed_at = Instant::now();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let reported = reader.join().unwrap();
+
+        let conn = Connection::open(&path).unwrap();
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        let migrated: bool = conn
+            .query_row(
+                "SELECT count(*) = 1 FROM sqlite_schema WHERE name = 'canvas_view'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let (blocks, mut strokes): (Vec<BoxedText>, Vec<usize>) = if migrated {
+            let blocks = conn
+                .prepare("SELECT textbox, text FROM block ORDER BY ord, id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let strokes = conn
+                .prepare("SELECT points FROM stroke WHERE anchor = 'canvas'")
+                .unwrap()
+                .query_map([], |row| {
+                    let points: Vec<u8> = row.get(0)?;
+                    Ok(f32::from_le_bytes(points[..4].try_into().unwrap()) as usize)
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            (blocks, strokes)
+        } else {
+            (vec![], vec![])
+        };
+        strokes.sort();
+        let dangling: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        drop(conn);
+        assert_eq!(dangling, 0, "run {run}: no block names a missing box");
+        assert!(
+            blocks.iter().all(|(textbox, _)| textbox.is_some()),
+            "run {run}: every block is in a box"
+        );
+        let stored = canvas_text(blocks.into_iter());
+        let stored_count = stored.chars().count();
+        let expected: String = (0..stored_count).map(typed).collect();
+        assert_eq!(
+            stored, expected,
+            "run {run}: the boxes hold a prefix of what was typed"
+        );
+        assert!(
+            stored_count >= stored_before,
+            "run {run}: earlier commits are still there"
+        );
+        let old_enough = |at: &Instant| {
+            killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
+        };
+        let must_survive = reported
+            .iter()
+            .filter(|(at, _, _)| old_enough(at))
+            .map(|(_, n, _)| *n)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            stored_count >= must_survive,
+            "run {run}: kept {stored_count} of the {must_survive} characters typed more than the window before the kill"
+        );
+        assert_eq!(
+            strokes,
+            (0..strokes.len()).collect::<Vec<_>>(),
+            "run {run}: the stored strokes are the first ones drawn"
+        );
+        let strokes_must_survive = reported
+            .iter()
+            .filter(|(at, _, _)| old_enough(at))
+            .map(|(_, _, strokes)| *strokes)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            strokes.len() >= strokes_must_survive.max(strokes_before),
+            "run {run}: kept {} strokes, {strokes_before} before and {strokes_must_survive} drawn more than the window before the kill",
+            strokes.len()
+        );
+        stored_before = stored_count;
+        strokes_before = strokes.len();
+    }
+    eprintln!(
+        "canvas crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored"
+    );
+    assert!(
+        stored_before > KILLS * 10,
+        "the children did real typing, stored {stored_before} characters"
+    );
+    let (_, snapshot) = start(path).wait().expect("the killed file opens");
+    let document = snapshot.open_document.expect("the canvas is prefetched");
+    assert_eq!(
+        (
+            document.layout(),
+            document.strokes().len(),
+            document.boxes().len()
+        ),
+        (Layout::Canvas, strokes_before, stored_before.div_ceil(20)),
+        "the canvas loads every stored stroke and one box per 20 characters"
     );
 }

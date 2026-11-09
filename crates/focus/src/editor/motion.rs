@@ -1,6 +1,8 @@
 //! Caret motion. Horizontal moves read only the document. Vertical moves
-//! read rows in flow order, so they cross M2b page breaks unchanged.
+//! read rows in flow order, so they cross M2b page breaks unchanged. Neither
+//! leaves the text box it starts in.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use focus_model::{Document, Point, TextRange};
@@ -23,12 +25,14 @@ pub enum Unit {
 }
 
 /// One step left or right. At a block edge the step crosses into the
-/// neighbouring block, and at the document's edge it stays.
+/// neighbouring block of the same text box, and at the document's or the
+/// box's edge it stays. On Pages no block is in a box, so only the
+/// document's edge stops it.
 pub fn horizontal(doc: &Document, at: Point, dir: Dir, unit: Unit) -> Point {
-    let Some(ix) = doc.index_of(at.block) else {
+    let Some((ix, block)) = doc.index_of(at.block).zip(doc.block(at.block)) else {
         return at;
     };
-    let text = doc.get(ix).map_or("", |block| block.text());
+    let text = block.text();
     let offset = at.offset as usize;
     let within = match (dir, unit) {
         (Dir::Back, Unit::Grapheme) => text[..offset]
@@ -51,7 +55,8 @@ pub fn horizontal(doc: &Document, at: Point, dir: Dir, unit: Unit) -> Point {
     let neighbour = match dir {
         Dir::Back => ix.checked_sub(1).and_then(|prev| doc.get(prev)),
         Dir::Forward => doc.get(ix + 1),
-    };
+    }
+    .filter(|next| next.textbox() == block.textbox());
     match (dir, neighbour) {
         (Dir::Back, Some(block)) => Point {
             block: block.id(),
@@ -122,7 +127,8 @@ pub fn word_at(text: &str, offset: u32) -> (u32, u32) {
         })
 }
 
-/// One visual row up or down, aiming for `goal_x` on the target row.
+/// One visual row up or down, aiming for `goal_x` on the target row, among
+/// `blocks`: every block on Pages, the caret's box on a canvas.
 /// `layout` gives a block's layout by index and may shape it on demand, so
 /// a move into a block that was only estimated still lands on a real row.
 pub fn vertical(
@@ -130,7 +136,7 @@ pub fn vertical(
     affinity: Affinity,
     goal_x: Pixels,
     dir: Dir,
-    blocks: usize,
+    blocks: Range<usize>,
     layout: &mut dyn FnMut(usize) -> Rc<BlockLayout>,
 ) -> (Spot, Affinity) {
     let current = layout(at.block);
@@ -140,12 +146,12 @@ pub fn vertical(
         Dir::Forward if row + 1 < current.rows().len() => {
             Some((at.block, current.clone(), row + 1))
         }
-        Dir::Back if at.block > 0 => {
+        Dir::Back if at.block > blocks.start => {
             let above = layout(at.block - 1);
             let last = above.rows().len() - 1;
             Some((at.block - 1, above, last))
         }
-        Dir::Forward if at.block + 1 < blocks => Some((at.block + 1, layout(at.block + 1), 0)),
+        Dir::Forward if at.block + 1 < blocks.end => Some((at.block + 1, layout(at.block + 1), 0)),
         _ => None,
     };
     match target {
@@ -201,8 +207,8 @@ mod tests {
     use super::*;
     use crate::editor::layout::{BlockStyle, Row};
     use focus_model::{
-        BlockKind, Edit, InsertBy, Layout, Library, MarkSet, Page, Selection, Snapshot, Timestamp,
-        UiState,
+        BlockKind, Edit, InsertBy, Layout, Library, MarkSet, Page, Selected, Selection, Snapshot,
+        Timestamp, UiState,
     };
     use gpui::px;
 
@@ -220,7 +226,7 @@ mod tests {
         let space = library.create_space(Layout::Pages, Timestamp::from_millis(1));
         for (n, text) in texts.iter().enumerate() {
             let doc = library.document(space).unwrap();
-            let end = doc.end();
+            let end = doc.end().unwrap();
             let range = doc.range(end, end).unwrap();
             let edit = if n == 0 {
                 Edit::Insert {
@@ -239,10 +245,36 @@ mod tests {
             };
             library.edit(
                 space,
-                Selection::caret(end),
+                Selection::caret(end).into(),
                 edit,
                 Timestamp::from_millis(2),
             );
+        }
+        library.document(space).unwrap().clone()
+    }
+
+    /// A canvas with one box per text, each pasted so a line break makes a
+    /// second block in the same box.
+    fn canvas(boxes: &[&str]) -> Document {
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+            },
+            Vec::<Vec<focus_model::Change>>::new(),
+        );
+        let space = library.create_space(Layout::Canvas, Timestamp::from_millis(1));
+        for (n, text) in boxes.iter().enumerate() {
+            let edit = Edit::AddBox {
+                origin: [0., 100. * n as f32],
+                text: (*text).into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            };
+            library
+                .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
+                .unwrap();
         }
         library.document(space).unwrap().clone()
     }
@@ -295,6 +327,39 @@ mod tests {
         assert_eq!(step(0, 10, Dir::Back), (0, 6));
         assert_eq!(step(0, 15, Dir::Forward), (1, 0));
         assert_eq!(step(1, 0, Dir::Back), (0, 15));
+    }
+
+    #[test]
+    fn steps_cross_blocks_inside_a_text_box_and_stop_at_its_edge() {
+        let doc = canvas(&[
+            "ab
+cd", "ef",
+        ]);
+        let step = |block, offset, dir, unit| {
+            where_is(&doc, horizontal(&doc, at(&doc, block, offset), dir, unit))
+        };
+        assert_eq!(
+            step(0, 2, Dir::Forward, Unit::Grapheme),
+            (1, 0),
+            "into the box's next block"
+        );
+        assert_eq!(
+            step(1, 2, Dir::Forward, Unit::Grapheme),
+            (1, 2),
+            "the box's end"
+        );
+        assert_eq!(step(1, 2, Dir::Forward, Unit::Word), (1, 2));
+        assert_eq!(
+            step(2, 0, Dir::Back, Unit::Grapheme),
+            (2, 0),
+            "the next box's start"
+        );
+        assert_eq!(step(2, 0, Dir::Back, Unit::Word), (2, 0));
+        assert_eq!(
+            delete_range(&doc, at(&doc, 1, 2), Dir::Forward, Unit::Grapheme),
+            None,
+            "Delete at a box's end"
+        );
     }
 
     #[test]
@@ -368,7 +433,7 @@ mod tests {
             Affinity::Downstream,
             px(50.),
             Dir::Forward,
-            2,
+            0..2,
             &mut layout,
         );
         let expected = ((px(50.) - inset) / px(10.)).round() as u32;
@@ -397,7 +462,7 @@ mod tests {
                 Affinity::Downstream,
                 px(30.),
                 Dir::Forward,
-                2,
+                0..2,
                 &mut layout
             ),
             (spot(0, 6), Affinity::Downstream),
@@ -409,7 +474,7 @@ mod tests {
                 Affinity::Downstream,
                 px(30.),
                 Dir::Forward,
-                2,
+                0..2,
                 &mut layout
             ),
             (spot(1, 3), Affinity::Downstream),
@@ -421,7 +486,7 @@ mod tests {
                 Affinity::Downstream,
                 px(30.),
                 Dir::Back,
-                2,
+                0..2,
                 &mut layout
             ),
             (spot(0, 6), Affinity::Downstream),
@@ -433,7 +498,7 @@ mod tests {
                 Affinity::Upstream,
                 px(40.),
                 Dir::Back,
-                2,
+                0..2,
                 &mut layout
             ),
             (spot(0, 0), Affinity::Downstream),
@@ -445,7 +510,7 @@ mod tests {
                 Affinity::Downstream,
                 px(30.),
                 Dir::Forward,
-                2,
+                0..2,
                 &mut layout
             ),
             (spot(1, 9), Affinity::Downstream),
@@ -455,6 +520,41 @@ mod tests {
             shaped,
             vec![0, 0, 1, 1, 0, 0, 1],
             "each move asks for the blocks it reads"
+        );
+    }
+
+    #[test]
+    fn up_and_down_stop_at_the_first_and_last_rows_of_their_blocks() {
+        let blocks = [
+            rows(&[(0, 0, 9)]),
+            rows(&[(0, 0, 4), (0, 4, 9)]),
+            rows(&[(0, 0, 9)]),
+        ];
+        let mut layout = |ix: usize| blocks[ix].clone();
+        let spot = |block, offset| Spot { block, offset };
+        assert_eq!(
+            vertical(
+                spot(1, 2),
+                Affinity::Downstream,
+                px(20.),
+                Dir::Back,
+                1..2,
+                &mut layout
+            ),
+            (spot(1, 0), Affinity::Downstream),
+            "the box's first row goes to its start, not into the block above"
+        );
+        assert_eq!(
+            vertical(
+                spot(1, 6),
+                Affinity::Downstream,
+                px(20.),
+                Dir::Forward,
+                1..2,
+                &mut layout
+            ),
+            (spot(1, 9), Affinity::Downstream),
+            "the box's last row goes to its end"
         );
     }
 

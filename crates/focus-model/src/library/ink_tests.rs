@@ -364,7 +364,7 @@ fn a_new_stroke_paints_above_the_others_and_undo_keeps_the_caret() {
 fn the_first_stroke_in_a_new_space_writes_its_empty_paragraph() {
     let mut lib = lib_with(&[]);
     let space = lib.create_space(Layout::Pages, Timestamp::from_millis(1000));
-    let start = lib.document(space).unwrap().start();
+    let start = lib.document(space).unwrap().start().unwrap();
     recorded(&mut lib);
 
     let edit = Edit::AddStroke {
@@ -563,4 +563,44 @@ fn strokes_and_text_share_one_history() {
         (Some(caret(at(1, 0))), String::new(), 0),
         "then the typing"
     );
+}
+
+#[test]
+fn the_ink_revision_changes_with_every_stroke_and_only_then() {
+    let mut lib = lib_with_ink(&[(P, "ab"), (P, "cd")], &[text_ink(id(1), 1)]);
+    let mut revs = vec![doc(&lib).ink_rev()];
+    let mut step = |lib: &mut Lib, what: &str, changes: bool| {
+        let rev = doc(lib).ink_rev();
+        assert_eq!(
+            rev != *revs.last().unwrap(),
+            changes,
+            "{what} {} the ink revision",
+            if changes { "changes" } else { "keeps" }
+        );
+        revs.push(rev);
+    };
+
+    type_text(&mut lib, at(2, 0), "x", InsertBy::Typing);
+    step(&mut lib, "typing in a block without ink", false);
+    type_text(&mut lib, at(1, 0), "y", InsertBy::Typing);
+    step(&mut lib, "typing before an anchor", true);
+    let edit = Edit::AddStroke {
+        anchor: text_ink(id(2), 0),
+        width: InkWidth::Fine,
+        color: InkColor::Ink,
+        points: vec![[0.0, 0.0]],
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    step(&mut lib, "a new stroke", true);
+    let edit = Edit::RemoveStrokes { ids: vec![sid(1)] };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    step(&mut lib, "erasing", true);
+    lib.undo(space_id(), Timestamp::from_millis(9000));
+    step(&mut lib, "undoing the erase", true);
+    let edit = Edit::ToggleMark {
+        range: range(&lib, at(2, 0), at(2, 1)),
+        mark: Mark::Bold,
+    };
+    apply_at(&mut lib, caret(at(2, 0)), edit);
+    step(&mut lib, "a mark", false);
 }

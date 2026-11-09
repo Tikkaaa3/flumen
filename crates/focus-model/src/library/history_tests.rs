@@ -1,10 +1,11 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 use super::fixture::*;
 use super::*;
 use crate::{
     BlockKind, DeleteBy, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet,
-    Point, StrokePlacement,
+    Point, Selection, StrokeOrigin, StrokePlacement,
 };
 
 fn t(millis: i64) -> Timestamp {
@@ -24,7 +25,8 @@ fn type_chars(lib: &mut Lib, from: Point, text: &str, start: i64, gap: i64) -> P
         };
         let now = t(start + i as i64 * gap);
         caret = lib
-            .edit(space_id(), Selection::caret(caret), edit, now)
+            .edit(space_id(), Selection::caret(caret).into(), edit, now)
+            .and_then(|after| after.text())
             .unwrap()
             .head;
     }
@@ -153,7 +155,10 @@ fn composition_merges_and_a_cancelled_one_leaves_no_step() {
             marks: MarkSet::EMPTY,
             by: InsertBy::Composition,
         };
-        lib.edit(space_id(), caret(to), edit, t(now)).unwrap().head
+        lib.edit(space_id(), caret(to), edit, t(now))
+            .and_then(|after| after.text())
+            .unwrap()
+            .head
     };
 
     let k = compose(&mut lib, end, end, "k", 1100);
@@ -190,7 +195,10 @@ fn a_slow_conversion_and_its_commit_stay_in_the_composition_step() {
             marks: MarkSet::EMPTY,
             by,
         };
-        lib.edit(space_id(), at, edit, t(now)).unwrap().head
+        lib.edit(space_id(), at.into(), edit, t(now))
+            .and_then(|after| after.text())
+            .unwrap()
+            .head
     };
     let start = at(1, 0);
 
@@ -288,6 +296,7 @@ fn history_keeps_500_steps() {
         };
         caret_at = lib
             .edit(space_id(), caret(caret_at), edit, t(i * 2000))
+            .and_then(|after| after.text())
             .unwrap()
             .head;
     }
@@ -353,7 +362,7 @@ fn random_strokes(rng: &mut fastrand::Rng, doc: &Document) -> Vec<StrokeId> {
     rng.choose_multiple(ids, count)
 }
 
-fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
+fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edit) {
     let a = random_point(rng, doc);
     let b = if rng.bool() {
         a
@@ -361,7 +370,7 @@ fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
         random_point(rng, doc)
     };
     let range = doc.range(a, b).unwrap();
-    let at = Selection { anchor: a, head: b };
+    let at = Selected::Text(Selection { anchor: a, head: b });
     let kinds = [
         BlockKind::Paragraph,
         BlockKind::Heading(HeadingLevel::Two),
@@ -448,11 +457,12 @@ fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selection, Edit) {
     (at, edit)
 }
 
-/// Blocks in document order and strokes in id order.
-type State = (Vec<Block>, Vec<Stroke>);
+/// Boxes in id order, blocks in document order, and strokes in id order.
+type State = (Vec<TextBox>, Vec<Block>, Vec<Stroke>);
 
 fn snapshot(lib: &Lib) -> State {
     (
+        doc(lib).boxes().cloned().collect(),
         doc(lib).iter().map(|(block, _)| block.clone()).collect(),
         doc(lib).strokes().cloned().collect(),
     )
@@ -462,14 +472,16 @@ fn snapshot(lib: &Lib) -> State {
 /// wins.
 #[derive(Default)]
 struct Rows {
+    boxes: HashMap<BoxId, TextBox>,
     blocks: HashMap<BlockId, Block>,
     strokes: HashMap<StrokeId, Stroke>,
 }
 
 impl Rows {
     fn of(lib: &Lib) -> Rows {
-        let (blocks, strokes) = snapshot(lib);
+        let (boxes, blocks, strokes) = snapshot(lib);
         Rows {
+            boxes: boxes.into_iter().map(|b| (b.id(), b)).collect(),
             blocks: blocks.into_iter().map(|b| (b.id(), b)).collect(),
             strokes: strokes.into_iter().map(|s| (s.id(), s)).collect(),
         }
@@ -490,21 +502,44 @@ impl Rows {
                 Change::StrokeRemoved { id, .. } => {
                     self.strokes.remove(&id);
                 }
-                Change::Space(_) | Change::Ui(_) => {}
+                Change::TextBox(textbox) => {
+                    self.boxes.insert(textbox.id(), textbox);
+                }
+                Change::TextBoxRemoved { id, .. } => {
+                    self.boxes.remove(&id);
+                }
+                Change::Space(_) | Change::Ui(_) | Change::View { .. } => {}
             }
         }
+        let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();
+        boxes.sort_by_key(TextBox::id);
         let mut blocks: Vec<Block> = self.blocks.values().cloned().collect();
         blocks.sort_by(|a, b| (a.order(), a.id()).cmp(&(b.order(), b.id())));
         let mut strokes: Vec<Stroke> = self.strokes.values().cloned().collect();
         strokes.sort_by_key(Stroke::id);
-        (blocks, strokes)
+        (boxes, blocks, strokes)
     }
 }
 
-/// Every anchor sits on a char boundary of a block in the document.
+/// Every anchor in text sits on a char boundary of a block in the
+/// document, and no anchor is of the other layout's kind.
 fn anchors_are_valid(doc: &Document) -> Result<(), String> {
     for stroke in doc.strokes() {
-        let at = stroke.anchor().point();
+        let fits = match stroke.anchor() {
+            InkAnchor::Text { .. } => true,
+            InkAnchor::Margin { .. } => doc.layout() == Layout::Pages,
+            InkAnchor::Canvas { .. } => doc.layout() == Layout::Canvas,
+        };
+        if !fits {
+            return Err(format!(
+                "{:?} doesn't fit {:?}",
+                stroke.anchor(),
+                doc.layout()
+            ));
+        }
+        let Some(at) = stroke.anchor().point() else {
+            continue;
+        };
         let text = doc
             .block(at.block)
             .ok_or_else(|| format!("{:?} names a missing block", stroke.id()))?
@@ -559,7 +594,7 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
         );
         let strokes_before = stroke_ids(doc(&lib));
         now += 2000;
-        let Some(after) = lib.edit(space_id(), at, edit, t(now)) else {
+        let Some(after) = lib.edit(space_id(), at.clone(), edit, t(now)) else {
             continue;
         };
         let batches = recorded(&mut lib);
@@ -604,7 +639,7 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
         now += 2000;
         assert_eq!(
             lib.undo(space_id(), t(now)),
-            Some(befores[step]),
+            Some(befores[step].clone()),
             "undo {step}: the selection before the edit"
         );
         assert_eq!(
@@ -624,7 +659,7 @@ fn hundred_random_edits_undo_redo_and_replay_exactly() {
         now += 2000;
         assert_eq!(
             lib.redo(space_id(), t(now)),
-            Some(afters[step]),
+            Some(afters[step].clone()),
             "redo {step}: the selection after the edit"
         );
         assert_eq!(
@@ -710,4 +745,398 @@ fn ink_on_a_character_follows_it_through_random_edits() {
         (23, 14),
         "the 'M' sat at 23 places in 14 different blocks"
     );
+}
+
+/// A point on a char boundary in one of the blocks at `ixs`.
+fn random_point_in(rng: &mut fastrand::Rng, doc: &Document, ixs: Range<usize>) -> Point {
+    let block = doc.get(rng.usize(ixs)).unwrap();
+    let boundaries: Vec<u32> = block
+        .text()
+        .char_indices()
+        .map(|(i, _)| i as u32)
+        .chain([block.text().len() as u32])
+        .collect();
+    Point {
+        block: block.id(),
+        offset: boundaries[rng.usize(0..boundaries.len())],
+    }
+}
+
+fn random_place(rng: &mut fastrand::Rng) -> [f32; 2] {
+    [rng.f32() * 4000.0 - 2000.0, rng.f32() * 4000.0 - 2000.0]
+}
+
+/// A `Text` anchor in any block, or a `Canvas` anchor, half the time each.
+fn random_canvas_anchor(rng: &mut fastrand::Rng, doc: &Document) -> InkAnchor {
+    if doc.iter().len() > 0 && rng.bool() {
+        let point = random_point_in(rng, doc, 0..doc.iter().len());
+        InkAnchor::Text {
+            block: point.block,
+            at: point.offset,
+        }
+    } else {
+        InkAnchor::Canvas {
+            origin: random_place(rng),
+        }
+    }
+}
+
+fn random_pick<T: Copy>(rng: &mut fastrand::Rng, items: Vec<T>, most: usize) -> Vec<T> {
+    let count = rng.usize(0..=items.len().min(most));
+    rng.choose_multiple(items, count)
+}
+
+fn objects(boxes: &[BoxId], strokes: &[StrokeId]) -> Selected {
+    if boxes.is_empty() && strokes.is_empty() {
+        return Selected::Nothing;
+    }
+    Selected::Objects {
+        boxes: boxes.iter().copied().collect(),
+        strokes: strokes.iter().copied().collect(),
+    }
+}
+
+/// An edit a canvas view could send, with what it has selected. The parts
+/// only layout knows, the origins and anchors, are random literals. One
+/// text range in six may cross a box's edge, which the model must reject.
+fn random_canvas_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edit) {
+    let boxes: Vec<BoxId> = doc.boxes().map(TextBox::id).collect();
+    let strokes: Vec<StrokeId> = doc.strokes().map(Stroke::id).collect();
+    let add_box = |rng: &mut fastrand::Rng| {
+        let by = [InsertBy::Typing, InsertBy::Paste, InsertBy::Composition][rng.usize(0..3)];
+        let lines = if by == InsertBy::Paste {
+            rng.usize(1..4)
+        } else {
+            1
+        };
+        let mut text = random_text(rng, lines);
+        text.push('a');
+        let edit = Edit::AddBox {
+            origin: random_place(rng),
+            text,
+            marks: MarkSet::EMPTY,
+            by,
+        };
+        (Selected::Nothing, edit)
+    };
+    if boxes.is_empty() {
+        return add_box(rng);
+    }
+    let in_box = boxes[rng.usize(0..boxes.len())];
+    let run = doc.box_blocks(in_box).unwrap();
+    let a = random_point_in(rng, doc, run.clone());
+    let b = match rng.usize(0..6) {
+        0 => random_point_in(rng, doc, 0..doc.iter().len()),
+        1 | 2 => a,
+        _ => random_point_in(rng, doc, run.clone()),
+    };
+    let range = doc.range(a, b).unwrap();
+    let text_at = Selected::Text(Selection { anchor: a, head: b });
+    let kinds = [
+        BlockKind::Paragraph,
+        BlockKind::Bulleted,
+        BlockKind::Check { done: true },
+        BlockKind::Code,
+    ];
+    let inked = |id: BoxId| -> Vec<StrokeId> { doc.strokes_in_box(id).map(Stroke::id).collect() };
+    let edit = match rng.u8(0..16) {
+        0 => Edit::Insert {
+            range,
+            text: CHARS[rng.usize(0..CHARS.len())].to_string(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Typing,
+        },
+        1 => Edit::Insert {
+            range,
+            text: {
+                let lines = rng.usize(1..4);
+                random_text(rng, lines)
+            },
+            marks: MarkSet::EMPTY.with(Mark::Bold, rng.bool()),
+            by: InsertBy::Paste,
+        },
+        2 => Edit::Delete {
+            range,
+            by: DeleteBy::Selection,
+        },
+        3 => {
+            let first = doc.get(run.start).unwrap().id();
+            let last = doc.get(run.end - 1).unwrap();
+            let start = Point {
+                block: first,
+                offset: 0,
+            };
+            let end = Point {
+                block: last.id(),
+                offset: last.text().len() as u32,
+            };
+            Edit::Delete {
+                range: doc.range(start, end).unwrap(),
+                by: DeleteBy::Selection,
+            }
+        }
+        4 => Edit::Break { range },
+        5 => Edit::BackspaceAtStart { block: a.block },
+        6 => Edit::SetKind {
+            range,
+            kind: kinds[rng.usize(0..kinds.len())],
+        },
+        7 => return add_box(rng),
+        8 => Edit::ResizeBox {
+            id: in_box,
+            width: rng.f32() * 3000.0 - 100.0,
+        },
+        9 => Edit::AddStroke {
+            anchor: random_canvas_anchor(rng, doc),
+            width: InkWidth::ALL[rng.usize(0..3)],
+            color: InkColor::ALL[rng.usize(0..4)],
+            points: random_points(rng),
+        },
+        10 if !strokes.is_empty() => Edit::ReplaceStrokes {
+            strokes: random_pick(rng, strokes.clone(), 3)
+                .into_iter()
+                .map(|id| StrokePlacement {
+                    id,
+                    anchor: random_canvas_anchor(rng, doc),
+                    points: random_points(rng),
+                })
+                .collect(),
+        },
+        11 | 12 => {
+            let picked_boxes = random_pick(rng, boxes.clone(), 2);
+            let picked_strokes = random_pick(rng, strokes.clone(), 3);
+            let kept = picked_boxes
+                .iter()
+                .flat_map(|id| inked(*id))
+                .filter(|id| !picked_strokes.contains(id))
+                .map(|id| StrokeOrigin {
+                    id,
+                    origin: random_place(rng),
+                })
+                .collect();
+            let at = objects(&picked_boxes, &picked_strokes);
+            let edit = Edit::RemoveObjects {
+                boxes: picked_boxes,
+                strokes: picked_strokes,
+                kept,
+            };
+            return (at, edit);
+        }
+        13 | 14 => {
+            let picked_boxes = random_pick(rng, boxes.clone(), 2);
+            let picked_strokes = random_pick(rng, strokes.clone(), 3);
+            let stays = |id: &StrokeId| {
+                let anchor = doc.stroke(*id).unwrap().anchor();
+                anchor.point().is_some_and(|at| {
+                    let textbox = doc.block(at.block).unwrap().textbox().unwrap();
+                    !picked_boxes.contains(&textbox)
+                })
+            };
+            let placed = picked_strokes
+                .iter()
+                .filter(|id| stays(id))
+                .map(|id| StrokePlacement {
+                    id: *id,
+                    anchor: random_canvas_anchor(rng, doc),
+                    points: random_points(rng),
+                })
+                .collect();
+            let at = objects(&picked_boxes, &picked_strokes);
+            let edit = Edit::MoveObjects {
+                by: [rng.f32() * 200.0 - 100.0, rng.f32() * 200.0 - 100.0],
+                boxes: picked_boxes,
+                strokes: picked_strokes,
+                placed,
+            };
+            return (at, edit);
+        }
+        _ => {
+            let is_empty = |id: &BoxId| {
+                doc.box_blocks(*id)
+                    .unwrap()
+                    .all(|ix| doc.get(ix).unwrap().text().is_empty())
+            };
+            let id = boxes.iter().copied().find(is_empty).unwrap_or(in_box);
+            let kept = inked(id)
+                .into_iter()
+                .map(|id| StrokeOrigin {
+                    id,
+                    origin: random_place(rng),
+                })
+                .collect();
+            return (Selected::Nothing, Edit::RemoveEmptyBox { id, kept });
+        }
+    };
+    (text_at, edit)
+}
+
+const CANVAS: &[&[(BlockKind, &str)]] = &[
+    &[(P, "Start here"), (BULLET, "item")],
+    &[(BlockKind::Check { done: false }, "todo")],
+    &[(CODE, "fn x\ny"), (P, "after")],
+];
+
+/// The stored rows read back as a canvas document, so a replay that broke
+/// a box's run or left a block outside its box fails to load.
+fn reload(state: State) -> State {
+    let (boxes, blocks, strokes) = state;
+    let doc = Document::canvas(space_id(), None, boxes, blocks, strokes)
+        .expect("the stored rows load as a canvas");
+    (
+        doc.boxes().cloned().collect(),
+        doc.iter().map(|(block, _)| block.clone()).collect(),
+        doc.strokes().cloned().collect(),
+    )
+}
+
+#[test]
+fn hundred_random_canvas_edits_undo_redo_replay_and_reload_exactly() {
+    let mut rng = fastrand::Rng::with_seed(4);
+    let anchors = [
+        text_ink(id(1), 6),
+        text_ink(id(2), 2),
+        text_ink(id(3), 0),
+        text_ink(id(4), 5),
+        text_ink(id(5), 5),
+        InkAnchor::Canvas {
+            origin: [-300.0, 40.0],
+        },
+        InkAnchor::Canvas {
+            origin: [900.5, -12.0],
+        },
+    ];
+    let mut lib = canvas_with_ink(CANVAS, &anchors);
+    let mut rows = Rows::of(&lib);
+    let mut states = vec![snapshot(&lib)];
+    let mut befores = vec![];
+    let mut afters = vec![];
+    let mut now = 0;
+    let mut kinds_seen = BTreeSet::new();
+    let (mut rejected, mut joined, mut left_alone, mut pinned) = (0, 0, 0, 0);
+
+    while states.len() <= 100 {
+        let (at, edit) = random_canvas_edit(&mut rng, doc(&lib));
+        let kind = format!("{:?}", std::mem::discriminant(&edit));
+        let removable: BTreeSet<StrokeId> = match &edit {
+            Edit::RemoveStrokes { ids } => ids.iter().copied().collect(),
+            Edit::RemoveObjects { strokes, .. } => strokes.iter().copied().collect(),
+            _ => BTreeSet::new(),
+        };
+        let leaving = matches!(edit, Edit::RemoveEmptyBox { .. });
+        let pins = match &edit {
+            Edit::RemoveObjects { kept, .. } | Edit::RemoveEmptyBox { kept, .. } => {
+                !kept.is_empty()
+            }
+            _ => false,
+        };
+        let strokes_before = stroke_ids(doc(&lib));
+        now += 2000;
+        let Some(after) = lib.edit(space_id(), at.clone(), edit, t(now)) else {
+            rejected += 1;
+            continue;
+        };
+        let batches = recorded(&mut lib);
+        if batches.is_empty() {
+            continue;
+        }
+        let n = states.len();
+        kinds_seen.insert(kind);
+        assert_eq!(batches.len(), 1, "edit {n}: one batch");
+        let stored = rows.replay(batches);
+        assert_eq!(
+            stored,
+            snapshot(&lib),
+            "edit {n}: the stored rows match the document"
+        );
+        assert_eq!(
+            reload(stored),
+            snapshot(&lib),
+            "edit {n}: the stored rows reload as the document"
+        );
+        assert_eq!(anchors_are_valid(doc(&lib)), Ok(()), "edit {n}");
+        let lost: BTreeSet<StrokeId> = strokes_before
+            .difference(&stroke_ids(doc(&lib)))
+            .copied()
+            .collect();
+        assert!(
+            lost.is_subset(&removable),
+            "edit {n}: only picked strokes are removed, lost {lost:?}"
+        );
+        pinned += usize::from(pins);
+
+        // An empty box's removal may join the step before it. Undo tells.
+        if leaving {
+            now += 2000;
+            lib.undo(space_id(), t(now));
+            let back = snapshot(&lib);
+            rows.replay(recorded(&mut lib));
+            lib.redo(space_id(), t(now));
+            rows.replay(recorded(&mut lib));
+            if n >= 2 && back == states[n - 2] {
+                joined += 1;
+                states.pop();
+                afters.pop();
+                states.push(snapshot(&lib));
+                afters.push(after);
+                continue;
+            }
+            assert_eq!(back, states[n - 1], "edit {n}: its own step undoes alone");
+            left_alone += 1;
+        }
+        states.push(snapshot(&lib));
+        befores.push(at);
+        afters.push(after);
+    }
+    let steps = befores.len();
+    assert_eq!(
+        (
+            kinds_seen.len(),
+            rejected,
+            joined,
+            left_alone,
+            pinned,
+            steps
+        ),
+        (12, 16, 1, 2, 2, 100),
+        "every kind of edit ran, some were rejected, empty boxes went both ways, and removals pinned ink: {kinds_seen:?}"
+    );
+
+    for step in (0..steps).rev() {
+        now += 2000;
+        assert_eq!(
+            lib.undo(space_id(), t(now)),
+            Some(befores[step].clone()),
+            "undo {step}: what was selected before the edit"
+        );
+        assert_eq!(
+            snapshot(&lib),
+            states[step],
+            "undo {step}: the state before it"
+        );
+        assert_eq!(
+            rows.replay(recorded(&mut lib)),
+            states[step],
+            "undo {step}: the stored rows"
+        );
+    }
+    assert_eq!(lib.undo(space_id(), t(now)), None, "every step undone");
+    for step in 0..steps {
+        now += 2000;
+        assert_eq!(
+            lib.redo(space_id(), t(now)),
+            Some(afters[step].clone()),
+            "redo {step}: what was selected after the edit"
+        );
+        assert_eq!(
+            snapshot(&lib),
+            states[step + 1],
+            "redo {step}: the state after it"
+        );
+        assert_eq!(
+            rows.replay(recorded(&mut lib)),
+            states[step + 1],
+            "redo {step}: the stored rows"
+        );
+    }
+    assert_eq!(lib.redo(space_id(), t(now)), None, "every step redone");
 }

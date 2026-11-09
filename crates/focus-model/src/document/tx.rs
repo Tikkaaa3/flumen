@@ -6,15 +6,17 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::{Block, BlockKind, Document, Point};
-use crate::id::{BlockId, StrokeId};
+use crate::id::{BlockId, BoxId, StrokeId};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
+use crate::textbox::TextBox;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum RecordId {
     Block(BlockId),
     Stroke(StrokeId),
+    TextBox(BoxId),
 }
 
 /// The state of a record before a change touched it, `None` for one that
@@ -23,6 +25,7 @@ pub(crate) enum RecordId {
 pub(crate) enum Record {
     Block(BlockId, Option<Block>),
     Stroke(StrokeId, Option<Stroke>),
+    TextBox(BoxId, Option<TextBox>),
 }
 
 impl Record {
@@ -30,6 +33,7 @@ impl Record {
         match self {
             Record::Block(id, _) => RecordId::Block(*id),
             Record::Stroke(id, _) => RecordId::Stroke(*id),
+            Record::TextBox(id, _) => RecordId::TextBox(*id),
         }
     }
 }
@@ -42,6 +46,7 @@ impl Document {
         match record {
             Record::Block(id, state) => self.block(*id) == state.as_ref(),
             Record::Stroke(id, state) => self.stroke(*id) == state.as_ref(),
+            Record::TextBox(id, state) => self.textbox(*id) == state.as_ref(),
         }
     }
 }
@@ -96,8 +101,8 @@ impl Cut {
     }
 }
 
-/// Records each record's state on first touch, so no block or stroke can
-/// change without being persisted and undoable.
+/// Records each record's state on first touch, so no block, stroke, or box
+/// can change without being persisted and undoable.
 pub(crate) struct Tx<'d> {
     doc: &'d mut Document,
     before: Records,
@@ -123,6 +128,10 @@ impl<'d> Tx<'d> {
         self.doc.get(ix).expect("a block index from this Tx")
     }
 
+    pub(crate) fn document(&self) -> &Document {
+        self.doc
+    }
+
     fn touch_block(&mut self, id: BlockId) {
         if self.seen.insert(RecordId::Block(id)) {
             let state = self.doc.block(id).cloned();
@@ -134,6 +143,13 @@ impl<'d> Tx<'d> {
         if self.seen.insert(RecordId::Stroke(id)) {
             let state = self.doc.stroke(id).cloned();
             self.before.push(Record::Stroke(id, state));
+        }
+    }
+
+    fn touch_box(&mut self, id: BoxId) {
+        if self.seen.insert(RecordId::TextBox(id)) {
+            let state = self.doc.textbox(id).cloned();
+            self.before.push(Record::TextBox(id, state));
         }
     }
 
@@ -171,22 +187,75 @@ impl<'d> Tx<'d> {
             .collect()
     }
 
-    /// A new empty block right after `ix`, keyed between it and the next.
+    /// A new empty block right after `ix`, keyed between it and the next,
+    /// in the text box of `ix`.
     pub(crate) fn insert_after(&mut self, ix: usize, kind: BlockKind) -> usize {
         let order = OrderKey::between(
             Some(self.block(ix).order()),
             self.doc.get(ix + 1).map(Block::order),
         );
-        self.insert(Block::new(self.doc.space(), order, kind))
+        let textbox = self.block(ix).textbox();
+        self.insert(Block::new(self.doc.space(), textbox, order, kind))
     }
 
-    /// A new empty block right before `ix`, keyed between it and the previous.
+    /// A new empty block right before `ix`, keyed between it and the
+    /// previous, in the text box of `ix`.
     pub(crate) fn insert_before(&mut self, ix: usize, kind: BlockKind) -> usize {
         let order = OrderKey::between(
             ix.checked_sub(1).map(|prev| self.block(prev).order()),
             Some(self.block(ix).order()),
         );
-        self.insert(Block::new(self.doc.space(), order, kind))
+        let textbox = self.block(ix).textbox();
+        self.insert(Block::new(self.doc.space(), textbox, order, kind))
+    }
+
+    /// A new box at `origin`, above every other box, holding one empty
+    /// paragraph keyed after every block. Returns the paragraph's index.
+    pub(crate) fn add_box(&mut self, origin: [f32; 2]) -> usize {
+        let seq = self.doc.take_box_seq();
+        let textbox = TextBox::new(self.doc.space(), origin, seq);
+        let id = textbox.id();
+        self.touch_box(id);
+        self.doc.put_box(textbox);
+        let last = self.doc.slots.last().map(|slot| slot.block.order());
+        let order = OrderKey::between(last, None);
+        self.insert(Block::new(
+            self.doc.space(),
+            Some(id),
+            order,
+            BlockKind::Paragraph,
+        ))
+    }
+
+    /// Removes a box and every block in it. The caller has already removed
+    /// or moved out every stroke anchored in them.
+    pub(crate) fn remove_box(&mut self, id: BoxId) {
+        if let Some(run) = self.doc.box_blocks(id) {
+            for ix in run.rev() {
+                let cut = self.remove(ix);
+                assert!(
+                    cut.anchors.is_empty(),
+                    "a removed box's ink is converted or removed first"
+                );
+            }
+        }
+        self.touch_box(id);
+        self.doc.take_box(id);
+    }
+
+    pub(crate) fn move_box(&mut self, id: BoxId, origin: [f32; 2]) {
+        self.touch_box(id);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            textbox.move_to(origin);
+        }
+    }
+
+    /// Clamps `width` to the range a box may have.
+    pub(crate) fn resize_box(&mut self, id: BoxId, width: f32) {
+        self.touch_box(id);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            textbox.resize(width);
+        }
     }
 
     fn insert(&mut self, block: Block) -> usize {
@@ -294,6 +363,18 @@ impl<'d> Tx<'d> {
         self.doc.take_stroke(id);
     }
 
+    /// Anchors an existing stroke on the canvas at `origin`, keeping its
+    /// points, so it shows where it did when its origin is where it
+    /// resolved.
+    pub(crate) fn pin_to_canvas(&mut self, id: StrokeId, origin: [f32; 2]) {
+        self.touch_stroke(id);
+        if let Some(stroke) = self.doc.take_stroke(id) {
+            let points = stroke.points().to_vec();
+            self.doc
+                .put_stroke(stroke.placed(InkAnchor::Canvas { origin }, points));
+        }
+    }
+
     /// Gives an existing stroke a new anchor and new points.
     pub(crate) fn place_stroke(&mut self, id: StrokeId, anchor: InkAnchor, points: Vec<[f32; 2]>) {
         self.touch_stroke(id);
@@ -322,13 +403,24 @@ impl<'d> Tx<'d> {
                     self.doc.put_stroke(stroke);
                 }
             }
+            Record::TextBox(id, state) => {
+                self.touch_box(id);
+                self.doc.take_box(id);
+                if let Some(textbox) = state {
+                    self.doc.put_box(textbox);
+                }
+            }
         }
     }
 
     /// The before-states of the records that really changed, in first-touch
-    /// order. Gives each changed block a fresh `Rev`.
+    /// order. Gives each changed block a fresh `Rev`. Panics when the
+    /// transaction broke a box's run of blocks, which is a bug.
     pub(crate) fn finish(self) -> Records {
         let Tx { doc, before, .. } = self;
+        if let Err(error) = doc.check_boxes() {
+            panic!("a transaction left the text boxes inconsistent: {error:?}");
+        }
         let mut changed: Records = before
             .into_iter()
             .filter(|record| !doc.holds(record))
@@ -341,6 +433,9 @@ impl<'d> Tx<'d> {
             && let Some(block) = doc.block(id)
         {
             changed.push(Record::Block(id, Some(block.clone())));
+        }
+        if !changed.is_empty() {
+            doc.touched();
         }
         for record in &changed {
             if let Record::Block(id, _) = record

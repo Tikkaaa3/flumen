@@ -9,6 +9,7 @@ use crate::document::Block;
 use crate::ink::Stroke;
 use crate::later::{FocusSession, Link, Tag, Task};
 use crate::space::Space;
+use crate::textbox::TextBox;
 
 /// A UUIDv7 typed by the kind of thing it names.
 ///
@@ -34,6 +35,7 @@ pub struct Id<K> {
 pub type SpaceId = Id<Space>;
 pub type BlockId = Id<Block>;
 pub type StrokeId = Id<Stroke>;
+pub type BoxId = Id<TextBox>;
 pub type TagId = Id<Tag>;
 pub type TaskId = Id<Task>;
 pub type SessionId = Id<FocusSession>;

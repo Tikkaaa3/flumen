@@ -132,6 +132,15 @@ function Copy-Selection($h) {
     (Get-Clipboard -Raw) -replace "`r`n", "`n"
 }
 
+# Where a copy differs from the dump's text, for a failed check.
+function Show-Difference([string]$got, [string]$want) {
+    if ($got -ceq $want) { return '' }
+    $i = 0; while ($i -lt $got.Length -and $i -lt $want.Length -and $got[$i] -ceq $want[$i]) { $i++ }
+    $show = { param($s) ($s.Substring($i, [Math]::Min(40, $s.Length - $i)) -replace "`n", '
+') }
+    "; copied $($got.Length) characters, first difference at $i`: got '$(& $show $got)', want '$(& $show $want)'"
+}
+
 function Read-Pixel($bmp, [int]$x, [int]$y) { $bmp.GetPixel($x, $y).ToArgb() -band 0xffffff }
 
 # The left edge of the sheet in a capture, from the middle row.
@@ -292,7 +301,7 @@ try {
     $sel = $byDown.Placements[-1]
     Check ($sel.Anchor[0] -eq $learn.Placements[$cross - 1].Head[0] -and $sel.Anchor[1] -eq $learn.Placements[$cross - 1].Head[1] -and $sel.CaretPage -eq 2) "Shift+Down selects from page 1's last row onto page 2 ($($sel.Anchor -join ':') to $($sel.Head -join ':'))"
     $want = Get-Between $texts $sel.Anchor $sel.Head
-    Check ($script:copied.down -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters)"
+    Check ($script:copied.down -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters$(Show-Difference $script:copied.down $want))"
 
     $byPage = Invoke-Focus @('--theme', 'dark') {
         param($h)
@@ -303,7 +312,7 @@ try {
     $sel = $byPage.Placements[-1]
     Check ($sel.CaretPage -eq 2 -and (Test-Before $sel.Anchor $start2) -and -not (Test-Before $sel.Head $start2)) "Shift+PageDown selects across the break ($($sel.Anchor -join ':') to $($sel.Head -join ':'))"
     $want = Get-Between $texts $sel.Anchor $sel.Head
-    Check ($script:copied.page -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters)"
+    Check ($script:copied.page -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters$(Show-Difference $script:copied.page $want))"
 
     $byDrag = Invoke-Focus @('--theme', 'dark') {
         param($h)
@@ -322,7 +331,7 @@ try {
     $startHere = $first.Starts[$page - 1]
     Check ($page -ge 2 -and (Test-Before $sel.Anchor $startHere) -and -not (Test-Before $sel.Head $startHere)) "a drag across the gap at y $($script:gap[0]) to $($script:gap[1]) selects across the break ($($sel.Anchor -join ':') to $($sel.Head -join ':'), page $page starts at $($startHere -join ':'))"
     $want = Get-Between $texts $sel.Anchor $sel.Head
-    Check ($script:copied.drag -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters)"
+    Check ($script:copied.drag -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters$(Show-Difference $script:copied.drag $want))"
 
     $script:scrolled = $null
     $wheel = Invoke-Focus @('--theme', 'dark') {

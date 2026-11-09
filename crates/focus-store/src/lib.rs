@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use std::future::Future;
 
-use focus_model::{Change, Document, Persist, Snapshot, SpaceId};
+use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId};
 
 use writer::Msg;
 
@@ -140,14 +140,22 @@ impl Writer {
         }
     }
 
-    /// Reads one Space's document on the storage thread, after every batch
-    /// sent before this call. Never blocks the caller.
+    /// Reads one Space's document, built for its `layout`, on the storage
+    /// thread, after every batch sent before this call. Never blocks the
+    /// caller.
     pub fn load_document(
         &self,
         space: SpaceId,
+        layout: Layout,
     ) -> impl Future<Output = Result<Document, LoadError>> + 'static {
         let (reply, result) = async_channel::bounded(1);
-        let sent = self.send(Msg::Load { space, reply }).is_ok();
+        let sent = self
+            .send(Msg::Load {
+                space,
+                layout,
+                reply,
+            })
+            .is_ok();
         async move {
             if !sent {
                 return Err(LoadError::Stopped);

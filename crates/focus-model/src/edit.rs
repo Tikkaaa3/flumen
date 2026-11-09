@@ -1,9 +1,14 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::document::{BlockKind, Cut, Document, HeadingLevel, Point, Selection, TextRange, Tx};
-use crate::id::{BlockId, StrokeId};
-use crate::ink::{InkAnchor, InkColor, InkWidth, check_points};
+use crate::document::{
+    BlockKind, Cut, Document, HeadingLevel, Point, Selected, Selection, TextRange, Tx,
+};
+use crate::id::{BlockId, BoxId, StrokeId};
+use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, check_points};
 use crate::marks::{Mark, MarkSet};
+use crate::space::Layout;
+use crate::textbox::TextBox;
 
 /// One user intent. The view turns geometry, graphemes, and words into
 /// explicit ranges. What an intent does to blocks is decided here.
@@ -25,7 +30,9 @@ pub enum Edit {
     Break {
         range: TextRange,
     },
-    /// Backspace with the caret at offset 0 of `block`.
+    /// Backspace with the caret at offset 0 of `block`. At the start of the
+    /// document or of a text box, it only turns a list item or heading into
+    /// a paragraph.
     BackspaceAtStart {
         block: BlockId,
     },
@@ -50,6 +57,22 @@ pub enum Edit {
         color: InkColor,
         points: Vec<[f32; 2]>,
     },
+    /// A new text box on a canvas, whose first text is the first character
+    /// typed at a pending click, a paste there, or the start of a
+    /// composition. `text` must not be empty once cleaned. Later typing
+    /// joins its undo step as typing joins typing.
+    AddBox {
+        origin: [f32; 2],
+        text: String,
+        marks: MarkSet,
+        by: InsertBy,
+    },
+    /// The width a box's right-edge handle was dragged to, clamped to
+    /// `TextBox::MIN_WIDTH..=TextBox::MAX_WIDTH`.
+    ResizeBox {
+        id: BoxId,
+        width: f32,
+    },
     /// The eraser or a lasso's `Delete`.
     RemoveStrokes {
         ids: Vec<StrokeId>,
@@ -58,6 +81,44 @@ pub enum Edit {
     ReplaceStrokes {
         strokes: Vec<StrokePlacement>,
     },
+    /// `Delete` on picked boxes and strokes: removes them all in one step.
+    /// Deleting text never deletes ink, so every stroke anchored in a
+    /// removed box that isn't picked itself becomes a `Canvas` stroke.
+    /// `kept` gives each such stroke, and no other, the origin it resolves
+    /// to now, which only the view knows.
+    RemoveObjects {
+        boxes: Vec<BoxId>,
+        strokes: Vec<StrokeId>,
+        kept: Vec<StrokeOrigin>,
+    },
+    /// A drag of picked boxes and strokes, as one transform: everything
+    /// picked moves by `by` exactly once. A picked box moves its origin,
+    /// and a picked stroke on its text rides along unchanged. A picked
+    /// `Canvas` stroke moves its origin. Any other picked stroke is on text
+    /// that stays, so the view anchors it again by the pen-lift rule against
+    /// the boxes at their new places, and `placed` gives exactly those
+    /// strokes their new anchors and points.
+    MoveObjects {
+        by: [f32; 2],
+        boxes: Vec<BoxId>,
+        strokes: Vec<StrokeId>,
+        placed: Vec<StrokePlacement>,
+    },
+    /// The caret left a box whose text is empty, so the box goes. Its ink
+    /// is pinned as `RemoveObjects` pins it, and `kept` must name every
+    /// stroke in it. The removal joins the undo step that emptied the box
+    /// while that step is the latest, and is a step of its own otherwise.
+    RemoveEmptyBox {
+        id: BoxId,
+        kept: Vec<StrokeOrigin>,
+    },
+}
+
+/// Where a stroke's anchor resolves on the canvas, in canvas units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct StrokeOrigin {
+    pub id: StrokeId,
+    pub origin: [f32; 2],
 }
 
 /// Where a moved stroke now sits, in the form `Edit::AddStroke` takes.
@@ -89,13 +150,20 @@ pub enum DeleteBy {
 
 impl Edit {
     /// Re-checks every position against `doc`, and every stroke's points.
-    /// `None` when a position or stroke is gone or the points are empty or
-    /// not finite.
+    /// `None` when a position or stroke is gone, a range crosses a text
+    /// box's edge, the points are empty or not finite, or an anchor doesn't
+    /// fit the layout.
     pub(crate) fn validated(self, doc: &Document) -> Option<Edit> {
-        let range = |r: TextRange| doc.range(r.start(), r.end());
+        let range = |r: TextRange| {
+            let r = doc.range(r.start(), r.end())?;
+            let textbox = |p: Point| doc.block(p.block).map(|b| b.textbox());
+            (textbox(r.start()) == textbox(r.end())).then_some(r)
+        };
         let block = |id: BlockId| doc.block(id).map(|_| id);
         let stroke = |id: StrokeId| doc.stroke(id).map(|_| id);
+        let textbox = |id: BoxId| doc.textbox(id).map(|_| id);
         let points = |points: Vec<[f32; 2]>| check_points(&points).ok().map(|()| points);
+        let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
         Some(match self {
             Edit::Insert {
                 range: r,
@@ -134,6 +202,119 @@ impl Edit {
                 color,
                 points: points(p)?,
             },
+            Edit::AddBox {
+                origin,
+                text,
+                marks,
+                by,
+            } => {
+                let fits = doc.layout() == Layout::Canvas
+                    && finite(&origin)
+                    && by != InsertBy::CompositionUpdate
+                    && !clean(&text).is_empty();
+                fits.then_some(Edit::AddBox {
+                    origin,
+                    text,
+                    marks,
+                    by,
+                })?
+            }
+            Edit::ResizeBox { id, width } => Edit::ResizeBox {
+                id: textbox(id)?,
+                width: finite(&[width]).then_some(width)?,
+            },
+            Edit::RemoveObjects {
+                boxes,
+                strokes,
+                kept,
+            } => {
+                let boxes: Vec<BoxId> = boxes.into_iter().map(textbox).collect::<Option<_>>()?;
+                let strokes: Vec<StrokeId> =
+                    strokes.into_iter().map(stroke).collect::<Option<_>>()?;
+                let picked: BTreeSet<StrokeId> = strokes.iter().copied().collect();
+                let survivors = boxes
+                    .iter()
+                    .flat_map(|id| doc.strokes_in_box(*id))
+                    .map(Stroke::id)
+                    .filter(|id| !picked.contains(id))
+                    .collect();
+                let named: BTreeSet<StrokeId> = kept.iter().map(|k| k.id).collect();
+                let exact = named.len() == kept.len()
+                    && named == survivors
+                    && kept.iter().all(|k| finite(&k.origin));
+                exact.then_some(Edit::RemoveObjects {
+                    boxes,
+                    strokes,
+                    kept,
+                })?
+            }
+            Edit::RemoveEmptyBox { id, kept } => {
+                let empty = doc
+                    .box_blocks(id)?
+                    .all(|ix| doc.get(ix).is_some_and(|b| b.text().is_empty()));
+                let inked: BTreeSet<StrokeId> = doc.strokes_in_box(id).map(Stroke::id).collect();
+                let named: BTreeSet<StrokeId> = kept.iter().map(|k| k.id).collect();
+                let exact = named.len() == kept.len()
+                    && named == inked
+                    && kept.iter().all(|k| finite(&k.origin));
+                (empty && exact).then_some(Edit::RemoveEmptyBox { id, kept })?
+            }
+            Edit::MoveObjects {
+                by,
+                boxes,
+                strokes,
+                placed,
+            } => {
+                // Each picked thing moves once, however often it is named.
+                let boxes: BTreeSet<BoxId> = boxes.into_iter().collect();
+                let strokes: BTreeSet<StrokeId> = strokes.into_iter().collect();
+                let boxes: Vec<BoxId> = boxes.into_iter().map(textbox).collect::<Option<_>>()?;
+                let strokes: Vec<StrokeId> =
+                    strokes.into_iter().map(stroke).collect::<Option<_>>()?;
+                let moved: BTreeSet<BoxId> = boxes.iter().copied().collect();
+                let mut origins: Vec<[f32; 2]> = boxes
+                    .iter()
+                    .filter_map(|id| doc.textbox(*id))
+                    .map(TextBox::origin)
+                    .collect();
+                let mut reanchored = BTreeSet::new();
+                for id in &strokes {
+                    match doc.stroke(*id)?.anchor() {
+                        InkAnchor::Canvas { origin } => origins.push(origin),
+                        anchor => {
+                            let block = anchor.point()?.block;
+                            let rides = doc
+                                .block(block)?
+                                .textbox()
+                                .is_some_and(|b| moved.contains(&b));
+                            if !rides {
+                                reanchored.insert(*id);
+                            }
+                        }
+                    }
+                }
+                let placed: Vec<StrokePlacement> = placed
+                    .into_iter()
+                    .map(|p| {
+                        Some(StrokePlacement {
+                            id: stroke(p.id)?,
+                            anchor: doc.clamp_anchor(p.anchor)?,
+                            points: points(p.points)?,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                let named: BTreeSet<StrokeId> = placed.iter().map(|p| p.id).collect();
+                let exact = named.len() == placed.len()
+                    && named == reanchored
+                    && finite(&by)
+                    && origins.iter().all(|o| finite(&offset(*o, by)));
+                exact.then_some(Edit::MoveObjects {
+                    by,
+                    boxes,
+                    strokes,
+                    placed,
+                })?
+            }
             Edit::RemoveStrokes { ids } => Edit::RemoveStrokes {
                 ids: ids.into_iter().map(stroke).collect::<Option<_>>()?,
             },
@@ -155,7 +336,7 @@ impl Edit {
 
 /// What an applied edit tells history and the caller.
 pub(crate) struct Applied {
-    pub(crate) selection: Selection,
+    pub(crate) selected: Selected,
     pub(crate) class: Class,
 }
 
@@ -169,45 +350,64 @@ pub(crate) enum Class {
     Composition,
     CompositionUpdate,
     DeleteChar,
+    /// Joins the latest step when that step emptied the box.
+    EmptyBoxRemoval(BoxId),
     Standalone,
 }
 
 /// Applies one validated edit. The caller learns from `Tx::finish` whether
-/// anything changed.
-pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
-    let standalone = |selection| Applied {
-        selection,
+/// anything changed. A text edit needs a text selection and is `None`
+/// without one, before it changes anything. Other edits work with any.
+pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> {
+    let standalone = |selected: Selected| Applied {
+        selected,
         class: Class::Standalone,
     };
-    match edit {
+    let caret = |point| Selected::Text(Selection::caret(point));
+    Some(match edit {
         Edit::Insert {
             range,
             text,
             marks,
             by,
         } => {
+            at.text()?;
             let text = clean(text);
-            let caret = delete(tx, *range);
-            let end = place_text(tx, caret, &text, *marks);
-            let class = match by {
-                InsertBy::Typing => Class::Typing {
-                    starts_blank: text.starts_with(char::is_whitespace),
-                    ends_blank: text.ends_with(char::is_whitespace),
-                },
-                InsertBy::Composition => Class::Composition,
-                InsertBy::CompositionUpdate => Class::CompositionUpdate,
-                InsertBy::Paste => Class::Standalone,
-            };
+            let start = delete(tx, *range);
+            let end = place_text(tx, start, &text, *marks);
             Applied {
-                selection: Selection::caret(end),
-                class,
+                selected: caret(end),
+                class: inserted(*by, &text),
             }
         }
+        Edit::AddBox {
+            origin,
+            text,
+            marks,
+            by,
+        } => {
+            let text = clean(text);
+            let ix = tx.add_box(*origin);
+            let start = Point {
+                block: tx.block(ix).id(),
+                offset: 0,
+            };
+            let end = place_text(tx, start, &text, *marks);
+            Applied {
+                selected: caret(end),
+                class: inserted(*by, &text),
+            }
+        }
+        Edit::ResizeBox { id, width } => {
+            tx.resize_box(*id, *width);
+            standalone(at.clone())
+        }
         Edit::Delete { range, by } => {
-            let caret = Selection::caret(delete(tx, *range));
+            at.text()?;
+            let selected = caret(delete(tx, *range));
             let one_block = range.start().block == range.end().block;
             Applied {
-                selection: caret,
+                selected,
                 class: if *by == DeleteBy::Char && one_block {
                     Class::DeleteChar
                 } else {
@@ -215,15 +415,20 @@ pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
                 },
             }
         }
-        Edit::Break { range } => standalone(Selection::caret(enter(tx, *range))),
+        Edit::Break { range } => {
+            at.text()?;
+            standalone(caret(enter(tx, *range)))
+        }
         Edit::BackspaceAtStart { block } => {
+            at.text()?;
             let ix = tx.ix(*block);
+            let first_in_box = ix == 0 || tx.block(ix - 1).textbox() != tx.block(ix).textbox();
             standalone(match tx.block(ix).kind() {
-                BlockKind::Paragraph if ix == 0 => at,
-                BlockKind::Paragraph => Selection::caret(merge(tx, ix - 1)),
+                BlockKind::Paragraph if first_in_box => at.clone(),
+                BlockKind::Paragraph => caret(merge(tx, ix - 1)),
                 _ => {
                     set_kind(tx, ix, BlockKind::Paragraph, &mut []);
-                    Selection::caret(Point {
+                    caret(Point {
                         block: *block,
                         offset: 0,
                     })
@@ -231,6 +436,7 @@ pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
             })
         }
         Edit::SetKind { range, kind } => {
+            let at = at.text()?;
             let first = tx.ix(range.start().block);
             let last = tx.ix(range.end().block);
             let ids: Vec<BlockId> = (first..=last).map(|ix| tx.block(ix).id()).collect();
@@ -239,21 +445,23 @@ pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
                 let ix = tx.ix(id);
                 set_kind(tx, ix, *kind, &mut points);
             }
-            standalone(Selection {
+            standalone(Selected::Text(Selection {
                 anchor: points[0],
                 head: points[1],
-            })
+            }))
         }
         Edit::ToggleMark { range, mark } => {
+            at.text()?;
             toggle_mark(tx, *range, *mark);
-            standalone(at)
+            standalone(at.clone())
         }
         Edit::ToggleDone { block } => {
+            at.text()?;
             let ix = tx.ix(*block);
             if let BlockKind::Check { done } = tx.block(ix).kind() {
                 tx.set_kind(ix, BlockKind::Check { done: !done });
             }
-            standalone(at)
+            standalone(at.clone())
         }
         Edit::AddStroke {
             anchor,
@@ -262,20 +470,89 @@ pub(crate) fn apply(tx: &mut Tx, at: Selection, edit: &Edit) -> Applied {
             points,
         } => {
             tx.add_stroke(*anchor, *width, *color, points.clone());
-            standalone(at)
+            standalone(at.clone())
         }
         Edit::RemoveStrokes { ids } => {
             for id in ids {
                 tx.remove_stroke(*id);
             }
-            standalone(at)
+            standalone(at.clone())
         }
         Edit::ReplaceStrokes { strokes } => {
             for placed in strokes {
                 tx.place_stroke(placed.id, placed.anchor, placed.points.clone());
             }
-            standalone(at)
+            standalone(at.clone())
         }
+        Edit::RemoveObjects {
+            boxes,
+            strokes,
+            kept,
+        } => {
+            for id in strokes {
+                tx.remove_stroke(*id);
+            }
+            for StrokeOrigin { id, origin } in kept {
+                tx.pin_to_canvas(*id, *origin);
+            }
+            for id in boxes {
+                tx.remove_box(*id);
+            }
+            standalone(Selected::Nothing)
+        }
+        Edit::RemoveEmptyBox { id, kept } => {
+            for StrokeOrigin { id, origin } in kept {
+                tx.pin_to_canvas(*id, *origin);
+            }
+            tx.remove_box(*id);
+            Applied {
+                selected: at.clone(),
+                class: Class::EmptyBoxRemoval(*id),
+            }
+        }
+        Edit::MoveObjects {
+            by,
+            boxes,
+            strokes,
+            placed,
+        } => {
+            for id in boxes {
+                if let Some(origin) = tx.document().textbox(*id).map(TextBox::origin) {
+                    tx.move_box(*id, offset(origin, *by));
+                }
+            }
+            for id in strokes {
+                if let Some(InkAnchor::Canvas { origin }) =
+                    tx.document().stroke(*id).map(Stroke::anchor)
+                {
+                    tx.pin_to_canvas(*id, offset(origin, *by));
+                }
+            }
+            for p in placed {
+                tx.place_stroke(p.id, p.anchor, p.points.clone());
+            }
+            standalone(Selected::Objects {
+                boxes: boxes.iter().copied().collect(),
+                strokes: strokes.iter().copied().collect(),
+            })
+        }
+    })
+}
+
+fn offset(origin: [f32; 2], by: [f32; 2]) -> [f32; 2] {
+    [origin[0] + by[0], origin[1] + by[1]]
+}
+
+/// How inserted text groups into undo steps.
+fn inserted(by: InsertBy, text: &str) -> Class {
+    match by {
+        InsertBy::Typing => Class::Typing {
+            starts_blank: text.starts_with(char::is_whitespace),
+            ends_blank: text.ends_with(char::is_whitespace),
+        },
+        InsertBy::Composition => Class::Composition,
+        InsertBy::CompositionUpdate => Class::CompositionUpdate,
+        InsertBy::Paste => Class::Standalone,
     }
 }
 
@@ -515,10 +792,10 @@ pub(crate) fn apply_shortcut(tx: &mut Tx, caret: Point, kind: BlockKind) -> Appl
     tx.remove_text(ix, 0..caret.offset);
     set_kind(tx, ix, kind, &mut []);
     Applied {
-        selection: Selection::caret(Point {
+        selected: Selected::Text(Selection::caret(Point {
             block: caret.block,
             offset: 0,
-        }),
+        })),
         class: Class::Standalone,
     }
 }

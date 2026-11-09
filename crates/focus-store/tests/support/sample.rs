@@ -73,7 +73,7 @@ const CODE: &[&str] = &[
 ];
 
 /// Text of about `chars` characters, ending at a word.
-fn sentence(rng: &mut fastrand::Rng, chars: usize) -> String {
+pub fn sentence(rng: &mut fastrand::Rng, chars: usize) -> String {
     let mut words = vec![];
     let mut count = 0;
     while count < chars {
@@ -92,7 +92,11 @@ struct Writer<'a, P: Persist> {
 
 impl<P: Persist> Writer<'_, P> {
     fn end(&self) -> Point {
-        self.library.document(self.space).unwrap().end()
+        self.library
+            .document(self.space)
+            .unwrap()
+            .end()
+            .expect("a Pages document holds a block")
     }
 
     fn apply(&mut self, from: Point, to: Point, edit: impl FnOnce(focus_model::TextRange) -> Edit) {
@@ -110,7 +114,7 @@ impl<P: Persist> Writer<'_, P> {
         self.library
             .edit(
                 self.space,
-                at,
+                at.into(),
                 edit(range),
                 Timestamp::from_millis(self.clock),
             )

@@ -1,8 +1,8 @@
 use focus_model::{Layout, Page, Space, SpaceId, Timestamp};
 use focus_store::{LoadError, Writer};
 use gpui::{
-    Action, AnyElement, Context, Entity, FocusHandle, Focusable, SharedString, Stateful, Window,
-    div, prelude::*, px, uniform_list,
+    Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, SharedString, Stateful,
+    Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::editor::DocumentEditor;
@@ -36,8 +36,8 @@ pub struct SpacesPage {
     showing_trash: bool,
     list_focus: FocusHandle,
     store: Writer,
-    /// The editor of the open Pages Space, or of the last one while the list
-    /// shows, so its caret and scroll survive going back to the list.
+    /// The editor of the open Space, or of the last one while the list
+    /// shows, so its caret and view survive going back to the list.
     editor: Option<Entity<DocumentEditor>>,
     document: DocumentState,
 }
@@ -95,12 +95,22 @@ impl SpacesPage {
         page
     }
 
+    /// Keeps where the editor's canvas is viewed, as its Space, the window,
+    /// or the app closes.
+    pub fn save_view(&self, cx: &mut App) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.save_view(cx));
+        }
+    }
+
     /// Follows the open Space. Closing it hands focus to the list, so keys
-    /// don't stay with an editor that has left the screen.
+    /// don't stay with an editor that has left the screen, and saves where
+    /// a canvas was viewed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.library.read(cx).ui().open_space();
         let changed = open != self.title_shows;
         if changed {
+            self.save_view(cx);
             self.sync_title(open, cx);
             if open.is_none() {
                 window.focus(&self.list_focus, cx);
@@ -113,22 +123,19 @@ impl SpacesPage {
         cx.notify();
     }
 
-    /// Keeps `editor` on the open Pages Space, loading its document first
-    /// when it isn't in memory. An editor that appears, new or reopened,
-    /// takes focus unless the title field has it, as it does right after
-    /// creating a Space.
+    /// Keeps `editor` on the open Space, loading its document first when it
+    /// isn't in memory. An editor that appears, new or reopened, takes
+    /// focus unless the title field has it, as it does right after creating
+    /// a Space.
     fn sync_editor(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let Some(id) = library.ui().open_space() else {
             return;
         };
-        if library
-            .space(id)
-            .is_none_or(|space| space.layout() != Layout::Pages)
-        {
+        let Some(layout) = library.space(id).map(Space::layout) else {
             self.editor = None;
             return;
-        }
+        };
         let title_focused = self.title.focus_handle(cx).is_focused(window);
         if let Some(editor) = &self.editor
             && editor.read(cx).space() == id
@@ -139,7 +146,7 @@ impl SpacesPage {
             return;
         }
         if library.document(id).is_some() {
-            let editor = cx.new(|cx| DocumentEditor::new(self.library.clone(), id, cx));
+            let editor = cx.new(|cx| DocumentEditor::new(self.library.clone(), id, window, cx));
             if !title_focused {
                 window.focus(&editor.focus_handle(cx), cx);
             }
@@ -152,7 +159,7 @@ impl SpacesPage {
             return;
         }
         self.document = DocumentState::Loading(id);
-        let load = self.store.load_document(id);
+        let load = self.store.load_document(id, layout);
         cx.spawn_in(window, async move |page, cx| {
             let result = load.await;
             let _ = page.update(cx, |page, cx| match result {
@@ -350,12 +357,9 @@ impl SpacesPage {
                 reason.clone().into(),
                 theme,
             ),
-            (None, _) if space.layout() == Layout::Pages => {
-                card("Pages", "Opening the document.".into(), theme)
-            }
             (None, _) => card(
-                "Canvas",
-                "The infinite canvas arrives in a later version.".into(),
+                layout_label(space.layout()),
+                "Opening the document.".into(),
                 theme,
             ),
         };

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, Change, Document, SpaceId, StrokeId};
+use focus_model::{BlockId, BoxId, Change, Document, Layout, SpaceId, StrokeId};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::rows::{apply, load_document};
@@ -21,6 +21,7 @@ pub(crate) enum Msg {
     /// batch sent before it.
     Load {
         space: SpaceId,
+        layout: Layout,
         reply: async_channel::Sender<Result<Document, LoadError>>,
     },
     #[cfg(test)]
@@ -42,13 +43,17 @@ pub(crate) struct Committed {
     pub(crate) blocks: Vec<BlockId>,
 }
 
-/// Pending changes coalesce by record. The last write wins.
+/// Pending changes coalesce by record. The last write wins. A commit writes
+/// in key order, so a box is stored before the blocks that name it, which
+/// the database's same-Space trigger needs.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Ui,
     Space(SpaceId),
+    TextBox(BoxId),
     Block(BlockId),
     Stroke(StrokeId),
+    View(SpaceId),
 }
 
 fn key(change: &Change) -> Key {
@@ -59,6 +64,9 @@ fn key(change: &Change) -> Key {
         Change::BlockRemoved { id, .. } => Key::Block(*id),
         Change::Stroke(stroke) => Key::Stroke(stroke.id()),
         Change::StrokeRemoved { id, .. } => Key::Stroke(*id),
+        Change::TextBox(textbox) => Key::TextBox(textbox.id()),
+        Change::TextBoxRemoved { id, .. } => Key::TextBox(*id),
+        Change::View { space, .. } => Key::View(*space),
     }
 }
 
@@ -68,6 +76,9 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::BlockRemoved { space: of, .. } => *of == space,
         Change::Stroke(stroke) => stroke.space() == space,
         Change::StrokeRemoved { space: of, .. } => *of == space,
+        Change::TextBox(textbox) => textbox.space() == space,
+        Change::TextBoxRemoved { space: of, .. } => *of == space,
+        Change::View { space: of, .. } => *of == space,
         Change::Space(_) | Change::Ui(_) => false,
     }
 }
@@ -158,7 +169,11 @@ impl Storage {
                 }
             }
             Msg::Flush(reply) => replies.push(reply),
-            Msg::Load { space, reply } => {
+            Msg::Load {
+                space,
+                layout,
+                reply,
+            } => {
                 if self.deadline.is_some_and(|at| at <= Instant::now()) {
                     let _ = self.commit();
                 }
@@ -169,7 +184,7 @@ impl Storage {
                         .any(|change| names_space(change, space)),
                     "documents load once per session, so none has pending rows"
                 );
-                let document = load_document(&self.conn, space)
+                let document = load_document(&self.conn, space, layout)
                     .map_err(|reason| LoadError::Corrupt { reason });
                 let _ = reply.try_send(document);
             }
@@ -200,7 +215,11 @@ impl Storage {
                             .keys()
                             .filter_map(|key| match key {
                                 Key::Block(id) => Some(*id),
-                                Key::Ui | Key::Space(_) | Key::Stroke(_) => None,
+                                Key::Ui
+                                | Key::Space(_)
+                                | Key::TextBox(_)
+                                | Key::Stroke(_)
+                                | Key::View(_) => None,
                             })
                             .collect(),
                     });
@@ -266,8 +285,8 @@ mod tests {
     use std::thread;
 
     use focus_model::{
-        Block, BlockKind, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Library, Mark,
-        MarkSpan, Marks, OrderKey, Persist, Stroke, Timestamp,
+        Block, BlockKind, BoxId, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Library,
+        Mark, MarkSpan, Marks, OrderKey, Persist, Stroke, TextBox, Timestamp,
     };
 
     use super::*;
@@ -371,6 +390,7 @@ mod tests {
         Block::from_stored(
             BlockId::from_bytes(&id).unwrap(),
             space,
+            None,
             OrderKey::from_bytes(vec![last]).unwrap(),
             kind,
             text.into(),
@@ -575,13 +595,162 @@ b"
         );
         drop((library, sink, writer));
 
-        let document = load_document(&Connection::open(&path).unwrap(), space).unwrap();
+        let document =
+            load_document(&Connection::open(&path).unwrap(), space, Layout::Pages).unwrap();
         let texts: Vec<&str> = document.iter().map(|(b, _)| b.text()).collect();
         assert_eq!(texts, ["abcd"], "the merged block is stored");
         assert_eq!(
             document.strokes().cloned().collect::<Vec<_>>(),
             vec![stroke(space, 1, merged, 0), stroke(space, 2, arrow, 1)],
             "the moved stroke and the restored one come back field by field"
+        );
+    }
+
+    fn textbox(space: SpaceId, last: u8, origin: [f32; 2], width: f32, seq: u64) -> TextBox {
+        let mut id = [0u8; 16];
+        id[0] = 0xb0;
+        id[15] = last;
+        TextBox::from_stored(BoxId::from_bytes(&id).unwrap(), space, origin, width, seq).unwrap()
+    }
+
+    fn boxed(space: SpaceId, last: u8, textbox: &TextBox, text: &str) -> Block {
+        let mut id = [0u8; 16];
+        id[15] = last;
+        Block::from_stored(
+            BlockId::from_bytes(&id).unwrap(),
+            space,
+            Some(textbox.id()),
+            OrderKey::from_bytes(vec![last]).unwrap(),
+            BlockKind::Paragraph,
+            text.into(),
+            Marks::from_spans(text, &[]).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn boxes_commit_before_the_blocks_that_name_them_and_load_as_a_canvas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone());
+        let space = library.create_space(Layout::Canvas, Timestamp::now());
+        let mut sink = writer.clone();
+        let (first, second) = (
+            textbox(space, 1, [-12.5, 40.0], 320.0, 0),
+            textbox(space, 2, [600.0, 0.25], 80.0, 1),
+        );
+        let gone = textbox(space, 3, [0.0, 0.0], 320.0, 2);
+
+        sink.persist(vec![
+            Change::Block(boxed(space, 1, &first, "one")),
+            Change::Block(boxed(space, 2, &first, "two")),
+            Change::Block(boxed(space, 3, &second, "three")),
+            Change::Block(boxed(space, 4, &gone, "gone")),
+            Change::TextBox(first.clone()),
+            Change::TextBox(second.clone()),
+            Change::TextBox(gone.clone()),
+        ]);
+        assert_eq!(
+            writer.flush(Duration::from_secs(2)),
+            Ok(()),
+            "blocks sent before their boxes still commit"
+        );
+        let moved = textbox(space, 1, [5.0, -7.75], 400.0, 0);
+        sink.persist(vec![
+            Change::TextBox(moved.clone()),
+            Change::BlockRemoved {
+                space,
+                id: boxed(space, 4, &gone, "").id(),
+            },
+            Change::TextBoxRemoved {
+                space,
+                id: gone.id(),
+            },
+        ]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+        drop((library, sink, writer));
+
+        let conn = Connection::open(&path).unwrap();
+        let document = load_document(&conn, space, Layout::Canvas).unwrap();
+        assert_eq!(
+            document.boxes().cloned().collect::<Vec<_>>(),
+            vec![moved.clone(), second.clone()],
+            "the moved box and the untouched one come back field by field"
+        );
+        let blocks: Vec<(Option<BoxId>, &str)> = document
+            .iter()
+            .map(|(b, _)| (b.textbox(), b.text()))
+            .collect();
+        assert_eq!(
+            blocks,
+            vec![
+                (Some(moved.id()), "one"),
+                (Some(moved.id()), "two"),
+                (Some(second.id()), "three"),
+            ],
+            "each block keeps its box"
+        );
+        assert_eq!(
+            load_document(&conn, space, Layout::Pages).map(|_| ()),
+            Err(format!(
+                "document {space}: BlockInBoxOnPages({})",
+                boxed(space, 1, &first, "").id()
+            )),
+            "the same rows aren't a Pages document"
+        );
+    }
+
+    #[test]
+    fn a_stroke_moves_between_text_and_canvas_anchors_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone());
+        let space = library.create_space(Layout::Canvas, Timestamp::now());
+        let mut sink = writer.clone();
+        let note = textbox(space, 1, [0.0, 0.0], 320.0, 0);
+        let block = boxed(space, 1, &note, "circled");
+        let on_text = InkAnchor::Text {
+            block: block.id(),
+            at: 2,
+        };
+        let on_canvas = InkAnchor::Canvas {
+            origin: [-1250.75, 3.5],
+        };
+        sink.persist(vec![
+            Change::TextBox(note),
+            Change::Block(block.clone()),
+            Change::Stroke(stroke(space, 1, on_text, 0)),
+            Change::Stroke(stroke(space, 2, on_canvas, 1)),
+        ]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+        drop((library, sink, writer));
+        let load = || {
+            load_document(&Connection::open(&path).unwrap(), space, Layout::Canvas)
+                .unwrap()
+                .strokes()
+                .map(Stroke::anchor)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(load(), vec![on_text, on_canvas], "both kinds are stored");
+
+        let (writer, _) = crate::start(path.clone()).wait().unwrap();
+        let mut sink = writer.clone();
+        sink.persist(vec![
+            Change::Stroke(stroke(space, 1, on_canvas, 0)),
+            Change::Stroke(stroke(space, 2, on_text, 1)),
+        ]);
+        assert_eq!(
+            writer.flush(Duration::from_secs(2)),
+            Ok(()),
+            "an update swaps the block for an origin and back"
+        );
+        drop((sink, writer));
+        assert_eq!(
+            load(),
+            vec![on_canvas, on_text],
+            "each takes the other's anchor"
         );
     }
 
@@ -709,10 +878,11 @@ b"
             caret = library
                 .edit(
                     space,
-                    focus_model::Selection::caret(caret),
+                    focus_model::Selection::caret(caret).into(),
                     edit,
                     Timestamp::now(),
                 )
+                .and_then(|after| after.text())
                 .unwrap()
                 .head;
             writer.flush(Duration::from_secs(2)).unwrap();

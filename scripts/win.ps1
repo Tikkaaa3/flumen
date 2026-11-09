@@ -3,7 +3,7 @@
 #   $h = Wait-Window -ProcessId $p.Id
 #   Save-WindowShot $h out\shot.png
 #   Send-Text $h "hello"; Send-Key $h 'Ctrl+A'; Click-Client $h 100 200
-#   Send-Wheel $h 400 300 3; Send-WheelRun $h 400 300 200 4
+#   Send-Wheel $h 400 300 3; Send-WheelRun $h 400 300 200 4; Send-WheelRun $h 400 300 -8 300 -Ctrl
 #   Resize-Window $h $p.Id 800 600
 #
 # Someone may be using this desktop. Every input function brings $h forward
@@ -215,15 +215,17 @@ public static class FocusWin {
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
 
     // Turns the wheel one notch at a time, gapMs apart, over a client
-    // point. Positive notches scroll down. The foreground and the window
-    // under the point are checked before every notch, and the system timer
-    // runs at 1 ms meanwhile, so the gaps hold.
-    public static void WheelRun(IntPtr h, int x, int y, int notches, int gapMs) {
+    // point, with Ctrl held throughout when ctrl. Positive notches scroll
+    // down. The foreground and the window under the point are checked
+    // before every notch, and the system timer runs at 1 ms meanwhile, so
+    // the gaps hold. Ctrl goes up again even when a check throws.
+    public static void WheelRun(IntPtr h, int x, int y, int notches, int gapMs, bool ctrl) {
         Own(h);
         var c = ClientRect(h);
         SetCursorPos(c[0] + x, c[1] + y);
         System.Threading.Thread.Sleep(30);
         timeBeginPeriod(1);
+        if (ctrl) Send(new INPUT[] { Key(0x11, 0, 0) });
         try {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             for (int k = 0; k < Math.Abs(notches); k++) {
@@ -234,6 +236,36 @@ public static class FocusWin {
                 while (sw.ElapsedMilliseconds < (long)(k + 1) * gapMs) System.Threading.Thread.Sleep(1);
             }
         } finally {
+            if (ctrl) Send(new INPUT[] { Key(0x11, 0, 2) });
+            timeEndPeriod(1);
+        }
+    }
+
+    // Turns the wheel through runs of notches, one notch every gapMs with
+    // no pause between runs, so a frame interval measured over the sweep
+    // never spans a pause. Each run's sign is its direction, positive down.
+    public static void WheelSweep(IntPtr h, int x, int y, int[] runs, int gapMs, bool ctrl) {
+        Own(h);
+        var c = ClientRect(h);
+        SetCursorPos(c[0] + x, c[1] + y);
+        System.Threading.Thread.Sleep(30);
+        timeBeginPeriod(1);
+        if (ctrl) Send(new INPUT[] { Key(0x11, 0, 0) });
+        try {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            long k = 0;
+            foreach (int run in runs) {
+                for (int n = 0; n < Math.Abs(run); n++) {
+                    CheckPoint(h, c[0] + x, c[1] + y);
+                    var i = new INPUT(); i.type = 0; i.u.mi.flags = 0x0800;
+                    i.u.mi.data = unchecked((uint)(run > 0 ? -120 : 120));
+                    Send(new INPUT[] { i });
+                    k++;
+                    while (sw.ElapsedMilliseconds < k * gapMs) System.Threading.Thread.Sleep(1);
+                }
+            }
+        } finally {
+            if (ctrl) Send(new INPUT[] { Key(0x11, 0, 2) });
             timeEndPeriod(1);
         }
     }
@@ -318,6 +350,8 @@ function Drag-Client { param($Hwnd, [int[]]$Points, [int]$StepMs = 8) [FocusWin]
 
 function Send-Wheel { param($Hwnd, [int]$X, [int]$Y, [int]$Notches) [FocusWin]::Wheel($Hwnd, $X, $Y, $Notches) }
 
-function Send-WheelRun { param($Hwnd, [int]$X, [int]$Y, [int]$Notches, [int]$GapMs = 4) [FocusWin]::WheelRun($Hwnd, $X, $Y, $Notches, $GapMs) }
+function Send-WheelRun { param($Hwnd, [int]$X, [int]$Y, [int]$Notches, [int]$GapMs = 4, [switch]$Ctrl) [FocusWin]::WheelRun($Hwnd, $X, $Y, $Notches, $GapMs, [bool]$Ctrl) }
+
+function Send-WheelSweep { param($Hwnd, [int]$X, [int]$Y, [int[]]$Runs, [int]$GapMs = 4, [switch]$Ctrl) [FocusWin]::WheelSweep($Hwnd, $X, $Y, $Runs, $GapMs, [bool]$Ctrl) }
 
 function Resize-Window { param($Hwnd, [int]$ProcessId, [int]$Width, [int]$Height) [FocusWin]::Resize($Hwnd, [uint32]$ProcessId, $Width, $Height) }

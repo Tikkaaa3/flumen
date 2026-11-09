@@ -1,0 +1,565 @@
+//! The editor on a canvas: which blocks each box holds, shaping what the
+//! view shows, and moving the view. What the pointer does is in
+//! `pointer.rs`.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use focus_model::{Block, BlockId, BoxId, Document, Marker, Rev, Viewport};
+use gpui::{
+    App, Bounds, Context, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, TouchPhase, Window,
+    point, px,
+};
+
+use super::layout::Cache;
+use super::pointer::{PickInk, Pointer, Reshape, Under};
+use super::surface::{self, CanvasView, Frame, Metrics, Placed, Shown, Spot};
+use super::{
+    DocumentEditor, FIRST_FRAME_SHAPING, LINES_PER_NOTCH, MEASURE_BUDGET, PrepareMode, WHEEL_LINE,
+    Wheeled, ink, replay,
+};
+use crate::report::{BoxLine, CanvasReport, CanvasSnapshot, Report, StrokeLine};
+
+/// How long the view must stay still before it is saved.
+const VIEW_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// A canvas's view and what the pointer is doing on it.
+pub struct Canvas {
+    pub view: CanvasView,
+    pub pointer: Pointer,
+    /// What the pointer is over with no button down, which picks the
+    /// cursor and shows that box's grip and handle.
+    pub hover: Under,
+    /// Saves the view once it has stayed still for `VIEW_SAVE_DELAY`. A new
+    /// move replaces it, which cancels the old wait.
+    save: Option<Task<()>>,
+    /// Ctrl+wheel notches that don't make a whole zoom step yet, as a
+    /// high-resolution wheel or a touchpad sends them.
+    notches: f32,
+    /// The view when a pinch started, which a cancelled pinch goes back to.
+    pinch_from: Option<CanvasView>,
+    /// What the editor's last frame was placed from.
+    placed: Option<Placement>,
+    /// What the pick's strokes cover, for `pick_bounds`.
+    pub pick_ink: RefCell<Option<PickInk>>,
+}
+
+impl Canvas {
+    pub fn open(saved: Option<Viewport>) -> Canvas {
+        Canvas {
+            view: CanvasView::open(saved),
+            pointer: Pointer::Idle,
+            hover: Under::Empty,
+            save: None,
+            notches: 0.,
+            pinch_from: None,
+            placed: None,
+            pick_ink: RefCell::new(None),
+        }
+    }
+}
+
+/// What a placed frame was placed from. While it holds, the frame is still
+/// right, so a frame that only pans or zooms places nothing again.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Placement {
+    /// The document's content, boxes included.
+    rev: Rev,
+    /// How many layouts the cache had shaped, so a block shaped since
+    /// places it again at its real height.
+    shapes: u64,
+    /// Where a move or a resize in progress shows boxes.
+    reshape: Reshape,
+}
+
+/// What placing a canvas reads from its document: each block with the
+/// width its box wraps it at, what the cache knows of its rows, and its
+/// marker, and each box with its run of blocks.
+struct Placing<'a> {
+    blocks: Vec<(&'a Block, Rev)>,
+    runs: Vec<(Shown, Range<usize>)>,
+    widths: Vec<Pixels>,
+    metrics: Vec<Metrics>,
+    markers: Vec<Marker>,
+}
+
+impl Placing<'_> {
+    /// Places every box from what is known now.
+    fn place(&self) -> Frame {
+        let placed = self
+            .blocks
+            .iter()
+            .zip(&self.metrics)
+            .zip(&self.markers)
+            .map(|(((block, _), metrics), marker)| Placed {
+                id: block.id(),
+                metrics: metrics.clone(),
+                marker: *marker,
+            })
+            .collect();
+        surface::place_canvas(placed, self.runs.clone())
+    }
+
+    /// Shapes each of `blocks` that isn't measured, until `until` if given,
+    /// and returns how many it shaped.
+    fn shape(
+        &mut self,
+        layouts: &mut Cache,
+        blocks: impl IntoIterator<Item = usize>,
+        until: Option<Instant>,
+        window: &mut Window,
+    ) -> usize {
+        let mut shaped = 0;
+        for ix in blocks {
+            if matches!(self.metrics[ix], Metrics::Measured(_)) {
+                continue;
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                break;
+            }
+            let (block, rev) = self.blocks[ix];
+            self.metrics[ix] =
+                Metrics::Measured(layouts.shape(block, rev, self.widths[ix], window));
+            shaped += 1;
+        }
+        shaped
+    }
+}
+
+impl DocumentEditor {
+    /// Each box with its run of blocks, in block order, where `reshape`
+    /// shows it, and each block as the layout cache knows it. Every block of
+    /// a canvas is in one box, and each box's blocks are contiguous, which
+    /// the model checks.
+    fn placing<'a>(&self, document: &'a Document, reshape: &Reshape) -> Placing<'a> {
+        let blocks: Vec<(&Block, Rev)> = document.iter().collect();
+        let mut runs: Vec<(Shown, Range<usize>)> = vec![];
+        for (ix, (block, _)) in blocks.iter().enumerate() {
+            let textbox = block
+                .textbox()
+                .and_then(|id| document.textbox(id))
+                .expect("every block of a canvas is in a box it holds");
+            match runs.last_mut() {
+                Some((last, run)) if last.id == textbox.id() => run.end = ix + 1,
+                _ => runs.push((reshape.shown(textbox), ix..ix + 1)),
+            }
+        }
+        let mut widths = vec![px(0.); blocks.len()];
+        for (shown, run) in &runs {
+            widths[run.clone()].fill(px(shown.width));
+        }
+        let metrics = blocks
+            .iter()
+            .zip(&widths)
+            .map(|((block, rev), width)| self.metrics(block, *rev, *width))
+            .collect();
+        Placing {
+            blocks,
+            runs,
+            widths,
+            metrics,
+            markers: document.markers(),
+        }
+    }
+
+    /// Places every box for a viewport. Every block of a box the view shows
+    /// is shaped first, whatever it costs, so a box never paints at a
+    /// guessed height, and so is the caret's box. When an edit or a caret
+    /// move asked, `Paint` pans the view as little as it can to show the
+    /// caret. Then it measures ahead in block order within
+    /// `MEASURE_BUDGET`, so offscreen boxes get their real heights too.
+    /// The last frame is kept while nothing it was placed from changed and
+    /// nothing in view needs shaping, so a pan or a zoom only maps the view.
+    /// A frame that matches the document now, with every block of `boxes`
+    /// shaped, so ink on boxes out of view, or not measured yet, resolves.
+    pub(super) fn frame_shaping(
+        &mut self,
+        boxes: impl IntoIterator<Item = BoxId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Rc<Frame> {
+        let frame = self.fresh_frame(window, cx);
+        let boxes: HashSet<BoxId> = boxes.into_iter().collect();
+        let unshaped: Vec<usize> = frame
+            .boxes()
+            .iter()
+            .filter(|column| boxes.contains(&column.id))
+            .flat_map(|column| column.blocks.clone())
+            .filter(|ix| frame.layout(*ix).is_none())
+            .collect();
+        if unshaped.is_empty() {
+            return frame;
+        }
+        let reshape = self
+            .canvas
+            .as_ref()
+            .expect("a canvas editor has a canvas view")
+            .pointer
+            .reshape();
+        let library = self.library.clone();
+        let document = library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let mut placing = self.placing(document, &reshape);
+        placing.shape(&mut self.layouts, unshaped, None, window);
+        let frame = Rc::new(placing.place());
+        self.frame = Some(frame.clone());
+        frame
+    }
+
+    pub(super) fn prepare_canvas(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        mode: PrepareMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Rc<Frame> {
+        let canvas = self
+            .canvas
+            .as_mut()
+            .expect("a canvas editor has a canvas view");
+        let before = canvas.view;
+        canvas.view.clamp(viewport);
+        let clamped = canvas.view != before;
+        let canvas = &*canvas;
+        let mut view = canvas.view.map(viewport);
+        let reshape = canvas.pointer.reshape();
+        let library = self.library.clone();
+        let document = library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let placement = |shapes| Placement {
+            rev: document.rev(),
+            shapes,
+            reshape: reshape.clone(),
+        };
+        let kept = (canvas.placed.as_ref() == Some(&placement(self.layouts.shapes())))
+            .then(|| self.frame.clone())
+            .flatten();
+
+        let started = Instant::now();
+        let mut placing: Option<Placing> = None;
+        let mut frame = match kept {
+            Some(frame) => frame,
+            None => Rc::new(
+                placing
+                    .get_or_insert_with(|| self.placing(document, &reshape))
+                    .place(),
+            ),
+        };
+        let mut shaped = 0;
+        let caret = self.selection.and_then(|selection| {
+            let at = selection.head;
+            Some(Spot {
+                block: frame.index_of(at.block)?,
+                offset: at.offset,
+            })
+        });
+        let caret_box = caret
+            .and_then(|at| frame.box_of(at.block))
+            .map(|ix| frame.boxes()[ix].blocks.clone())
+            .filter(|blocks| blocks.clone().any(|ix| frame.layout(ix).is_none()));
+        if let Some(blocks) = caret_box {
+            let placing = placing.get_or_insert_with(|| self.placing(document, &reshape));
+            shaped += placing.shape(&mut self.layouts, blocks, None, window);
+            frame = Rc::new(placing.place());
+        }
+        let mut revealed = false;
+        if mode == PrepareMode::Paint {
+            if self.reveal
+                && let Some(rect) = caret.and_then(|at| frame.caret_rect(at, self.affinity))
+                && let Some(canvas) = &mut self.canvas
+            {
+                let before = canvas.view;
+                canvas.view.reveal(rect, viewport);
+                revealed = canvas.view != before;
+                view = canvas.view.map(viewport);
+            }
+            self.reveal = false;
+        }
+        loop {
+            let unshaped = frame.unshaped_in(&view);
+            if unshaped.is_empty() {
+                break;
+            }
+            let placing = placing.get_or_insert_with(|| self.placing(document, &reshape));
+            shaped += placing.shape(&mut self.layouts, unshaped, None, window);
+            frame = Rc::new(placing.place());
+        }
+        if mode == PrepareMode::Paint && !frame.measured() {
+            let placing = placing.get_or_insert_with(|| self.placing(document, &reshape));
+            let ahead = placing.shape(
+                &mut self.layouts,
+                0..frame.len(),
+                Some(Instant::now() + MEASURE_BUDGET),
+                window,
+            );
+            if ahead > 0 {
+                shaped += ahead;
+                frame = Rc::new(placing.place());
+            }
+        }
+        let pending = !frame.measured();
+
+        self.view = view;
+        if placing.is_some() && self.layouts.len() > frame.len() {
+            let live: HashSet<BlockId> = (0..frame.len()).map(|ix| frame.id(ix)).collect();
+            self.layouts.retain(|id| live.contains(&id));
+        }
+        let placed = placement(self.layouts.shapes());
+        if let Some(canvas) = &mut self.canvas {
+            canvas.placed = Some(placed);
+        }
+        self.frame = Some(frame.clone());
+        if clamped {
+            self.view_moved(cx);
+        }
+        if mode == PrepareMode::Paint {
+            let took: Duration = started.elapsed();
+            let _ = FIRST_FRAME_SHAPING.set((shaped, took));
+            self.track_measuring(shaped, took, pending, &frame, cx);
+            if self.measuring.is_none() {
+                replay::start(window, cx);
+            }
+            self.observe_canvas(&frame, cx);
+            if revealed {
+                self.view_moved(cx);
+            }
+            self.wants_next_frame = pending;
+            if pending {
+                let editor = cx.entity();
+                window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
+            }
+        }
+        frame
+    }
+
+    /// Every box, the view, the pointer, the caret, the pick, and what the
+    /// IME sees, for `--report-canvas`, once every block is measured.
+    fn observe_canvas(&self, frame: &Frame, cx: &mut Context<Self>) {
+        let Some(canvas) = &self.canvas else {
+            return;
+        };
+        if !cx.has_global::<CanvasReport>() || !frame.measured() {
+            return;
+        }
+        let document = self.document(cx);
+        let boxes = frame
+            .boxes()
+            .iter()
+            .map(|column| {
+                let rows = column
+                    .blocks
+                    .clone()
+                    .filter_map(|ix| {
+                        let layout = frame.layout(ix)?;
+                        let widest = layout
+                            .rows()
+                            .iter()
+                            .map(|row| row.stops.last().map_or(0., |(_, x)| f32::from(*x)))
+                            .fold(0., f32::max);
+                        let kind = document.get(ix)?.kind();
+                        Some((
+                            kind,
+                            layout.rows().len(),
+                            f32::from(layout.style.inset) + widest,
+                        ))
+                    })
+                    .collect();
+                let bounds = column.bounds;
+                BoxLine {
+                    seq: column.seq,
+                    id: column.id,
+                    origin: [bounds.left(), bounds.top()].map(f32::from),
+                    width: bounds.size.width.into(),
+                    height: bounds.size.height.into(),
+                    blocks: column.blocks.clone(),
+                    rows,
+                }
+            })
+            .collect();
+        let corner = self.view.to_page(self.view.viewport().origin);
+        let size = self.view.viewport().size;
+        let spot = |point: focus_model::Point| {
+            let block = document.index_of(point.block)?;
+            Some((block, point.offset))
+        };
+        let caret = self
+            .selection
+            .and_then(|selection| Some((spot(selection.anchor)?, spot(selection.head)?)));
+        let picked = canvas.pointer.picked();
+        let mut picked_boxes: Vec<u64> = frame
+            .boxes()
+            .iter()
+            .filter(|column| picked.is_some_and(|p| p.boxes().contains(&column.id)))
+            .map(|column| column.seq)
+            .collect();
+        picked_boxes.sort_unstable();
+        let mut picked_strokes: Vec<u64> = picked.map_or(vec![], |p| {
+            p.strokes()
+                .iter()
+                .filter_map(|id| Some(document.stroke(*id)?.seq()))
+                .collect()
+        });
+        picked_strokes.sort_unstable();
+        let mut strokes: Vec<StrokeLine> = document
+            .strokes()
+            .filter_map(|stroke| {
+                let anchor = stroke.anchor();
+                let text = match anchor.point() {
+                    Some(at) => Some((frame.index_of(at.block)?, at.offset)),
+                    None => None,
+                };
+                let block = text.map_or(0, |(block, _)| block);
+                let origin = frame.ink_origin(ink::spot(anchor, block))?.at;
+                let [x, y] = origin.coords();
+                let [l, t, r, b] = stroke.bounds();
+                Some(StrokeLine {
+                    seq: stroke.seq(),
+                    text,
+                    origin: [x, y],
+                    bounds: [x + l, y + t, x + r, y + b],
+                })
+            })
+            .collect();
+        strokes.sort_by_key(|line| line.seq);
+        let snapshot = CanvasSnapshot {
+            corner: corner.coords(),
+            zoom: canvas.view.zoom(),
+            size: [size.width, size.height].map(f32::from),
+            pointer: canvas.pointer.name(),
+            caret,
+            picked: picked_boxes,
+            picked_strokes,
+            ime: self.ime_state(cx),
+            boxes,
+            strokes,
+        };
+        CanvasReport::observe(cx, snapshot);
+    }
+
+    /// Changes the canvas's view or pointer, if this is a canvas, and draws
+    /// the result. A view that moved is saved once it stays still, and
+    /// drops a pending click, as any pan or zoom does.
+    pub(super) fn on_canvas(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Canvas, Bounds<Pixels>),
+    ) {
+        let viewport = self.view.viewport();
+        let Some(canvas) = &mut self.canvas else {
+            return;
+        };
+        let before = canvas.view;
+        change(canvas, viewport);
+        if canvas.view != before {
+            self.view_moved(cx);
+        }
+        cx.notify();
+    }
+
+    /// The view moved: it is saved once it stays still for
+    /// `VIEW_SAVE_DELAY`, and a pending click is dropped, as any pan or
+    /// zoom drops it.
+    fn view_moved(&mut self, cx: &mut Context<Self>) {
+        let Some(canvas) = &mut self.canvas else {
+            return;
+        };
+        let zoom = canvas.view.zoom();
+        Report::record(cx, |report| {
+            report.view_changes.push(Instant::now());
+            report.view_zooms.push(zoom);
+        });
+        if let Pointer::Pending { .. } = canvas.pointer {
+            canvas.pointer = Pointer::Idle;
+        }
+        canvas.save = Some(cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(VIEW_SAVE_DELAY).await;
+            let _ = editor.update(cx, |editor, cx| editor.save_view(cx));
+        }));
+    }
+
+    /// Keeps where a canvas is viewed, through `Library::set_view`, which
+    /// stores it only when it changed. Called once the view stays still,
+    /// and when the Space, the window, or the app closes. Pages has no view
+    /// to keep.
+    pub fn save_view(&mut self, cx: &mut App) {
+        let Some(canvas) = &mut self.canvas else {
+            return;
+        };
+        canvas.save = None;
+        let (space, Some(view)) = (self.space, canvas.view.saved()) else {
+            return;
+        };
+        self.library
+            .update(cx, |library, _| library.set_view(space, view));
+    }
+
+    /// The wheel scrolls, `Shift`+wheel scrolls sideways, a touchpad pans
+    /// by its exact pixels in both directions, and `Ctrl`+wheel zooms a
+    /// step a notch around the pointer.
+    pub(super) fn canvas_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.on_canvas(cx, |canvas, viewport| {
+            if event.modifiers.control {
+                canvas.notches += match event.delta {
+                    ScrollDelta::Lines(lines) => lines.y / LINES_PER_NOTCH,
+                    ScrollDelta::Pixels(pixels) => pixels.y / (WHEEL_LINE * LINES_PER_NOTCH),
+                };
+                let steps = canvas.notches.trunc();
+                canvas.notches -= steps;
+                canvas.view.step(steps as i32, event.position, viewport);
+                return;
+            }
+            let mut by = event.delta.pixel_delta(WHEEL_LINE);
+            if event.modifiers.shift && by.x == px(0.) {
+                by = point(by.y, px(0.));
+            }
+            canvas.view.pan(by, viewport);
+        });
+        if event.modifiers.control
+            && let Some(canvas) = &self.canvas
+        {
+            let zoom = canvas.view.zoom();
+            Report::record(cx, |report| report.zoom_steps.push(zoom));
+        }
+    }
+
+    /// Whether a pinch has started and not ended, so its later events
+    /// reach the canvas wherever the pointer has gone.
+    pub(super) fn pinching(&self) -> bool {
+        self.canvas
+            .as_ref()
+            .is_some_and(|canvas| canvas.pinch_from.is_some())
+    }
+
+    /// A pinch zooms freely around its centre and snaps to the nearest
+    /// step when it ends. A cancelled one puts the view back.
+    pub(super) fn pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+        if self.canvas.is_some() {
+            self.wheeled = Some(Wheeled::Zoom);
+        }
+        self.on_canvas(cx, |canvas, viewport| match event.phase {
+            TouchPhase::Started => canvas.pinch_from = Some(canvas.view),
+            TouchPhase::Moved => {
+                canvas.pinch_from.get_or_insert(canvas.view);
+                canvas
+                    .view
+                    .scale(1. + event.delta, event.position, viewport);
+            }
+            TouchPhase::Ended => {
+                canvas.pinch_from = None;
+                canvas.view.snap(event.position, viewport);
+            }
+            TouchPhase::Cancelled => {
+                if let Some(from) = canvas.pinch_from.take() {
+                    canvas.view = from;
+                }
+            }
+        });
+    }
+}
