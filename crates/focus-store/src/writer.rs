@@ -7,11 +7,15 @@ use focus_model::{
 };
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
 use crate::{AUTOSAVE_WINDOW, LoadError, StoreEvent};
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// How long after its last commit the writer counts as idle and
+/// checkpoints the WAL.
+const IDLE: Duration = Duration::from_secs(1);
 
 pub(crate) enum Msg {
     /// One verb's records. They enter `pending` together, so no commit holds
@@ -19,6 +23,9 @@ pub(crate) enum Msg {
     Changes(Vec<Change>),
     /// Commit everything sent before this message, then reply.
     Flush(SyncSender<Result<(), String>>),
+    /// Commit everything sent before this message without waiting for the
+    /// window's deadline. Nobody waits for the result.
+    CommitNow,
     /// Read one Space's blocks. Served in channel order, so it sees every
     /// batch sent before it.
     Load {
@@ -34,6 +41,11 @@ pub(crate) enum Msg {
 pub(crate) enum Hook {
     FailCommits(u32),
     ObserveCommits(std::sync::mpsc::Sender<Committed>),
+    /// Replaces `AUTOSAVE_WINDOW`, so a test can tell a commit the window
+    /// made from one that didn't wait for it.
+    Window(Duration),
+    /// Replaces `IDLE`.
+    Idle(Duration),
 }
 
 /// What a test commit observer sees of one commit.
@@ -61,6 +73,7 @@ enum Key {
     Link(LinkId),
     Timer,
     Prefs,
+    CaptureDraft,
 }
 
 fn key(change: &Change) -> Key {
@@ -81,6 +94,7 @@ fn key(change: &Change) -> Key {
         Change::LinkRemoved { id } => Key::Link(*id),
         Change::Timer(_) => Key::Timer,
         Change::Prefs(_) => Key::Prefs,
+        Change::CaptureDraft(_) => Key::CaptureDraft,
     }
 }
 
@@ -117,7 +131,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::Link(_)
         | Change::LinkRemoved { .. }
         | Change::Timer(_)
-        | Change::Prefs(_) => false,
+        | Change::Prefs(_)
+        | Change::CaptureDraft(_) => false,
     }
 }
 
@@ -133,6 +148,11 @@ struct Storage {
     /// further changes, so steady typing can't postpone a save. `None` while
     /// nothing is pending.
     deadline: Option<Instant>,
+    window: Duration,
+    /// When to checkpoint if no commit comes first. `None` while the WAL
+    /// holds nothing new.
+    checkpoint_at: Option<Instant>,
+    idle: Duration,
     health: Health,
     events: async_channel::Sender<StoreEvent>,
     #[cfg(test)]
@@ -152,6 +172,9 @@ pub(crate) fn run(
         conn,
         pending: BTreeMap::new(),
         deadline: None,
+        window: AUTOSAVE_WINDOW,
+        checkpoint_at: None,
+        idle: IDLE,
         health: Health::Saving,
         events,
         #[cfg(test)]
@@ -160,15 +183,16 @@ pub(crate) fn run(
         commit_log: None,
     };
     loop {
-        // While clean, block with no timer, so an idle app has no wakeups.
-        // Past the deadline, commit before reading more, so a busy inbox
-        // can't starve the save.
-        let msg = match storage.deadline {
-            None => match inbox.recv() {
+        // While clean and checkpointed, block with no timer, so an idle
+        // app has no wakeups. Past the deadline, commit before reading
+        // more, so a busy inbox can't starve the save. A checkpoint waits
+        // for a moment with nothing to read.
+        let msg = match (storage.deadline, storage.checkpoint_at) {
+            (None, None) => match inbox.recv() {
                 Ok(msg) => Some(msg),
                 Err(_) => break,
             },
-            Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+            (Some(deadline), _) => match deadline.checked_duration_since(Instant::now()) {
                 None => None,
                 Some(wait) => match inbox.recv_timeout(wait) {
                     Ok(msg) => Some(msg),
@@ -176,6 +200,16 @@ pub(crate) fn run(
                     Err(RecvTimeoutError::Disconnected) => break,
                 },
             },
+            (None, Some(idle_at)) => {
+                match inbox.recv_timeout(idle_at.saturating_duration_since(Instant::now())) {
+                    Ok(msg) => Some(msg),
+                    Err(RecvTimeoutError::Timeout) => {
+                        storage.checkpoint();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
         };
         let mut replies = vec![];
         if let Some(msg) = msg {
@@ -192,6 +226,7 @@ pub(crate) fn run(
             let _ = reply.send(result.clone());
         }
     }
+    // Closing the connection checkpoints the WAL and removes its file.
     let _ = storage.commit();
 }
 
@@ -200,13 +235,19 @@ impl Storage {
         match msg {
             Msg::Changes(changes) => {
                 if self.pending.is_empty() {
-                    self.deadline = Some(Instant::now() + AUTOSAVE_WINDOW);
+                    self.deadline = Some(Instant::now() + self.window);
                 }
                 for change in changes {
                     self.pending.insert(key(&change), change);
                 }
             }
             Msg::Flush(reply) => replies.push(reply),
+            // While a commit is failing, the retry keeps its backoff.
+            Msg::CommitNow => {
+                if matches!(self.health, Health::Saving) {
+                    let _ = self.commit();
+                }
+            }
             Msg::Load {
                 space,
                 layout,
@@ -230,6 +271,10 @@ impl Storage {
             Msg::Test(Hook::FailCommits(count)) => self.fail_commits = count,
             #[cfg(test)]
             Msg::Test(Hook::ObserveCommits(log)) => self.commit_log = Some(log),
+            #[cfg(test)]
+            Msg::Test(Hook::Window(window)) => self.window = window,
+            #[cfg(test)]
+            Msg::Test(Hook::Idle(idle)) => self.idle = idle,
         }
     }
 
@@ -262,13 +307,15 @@ impl Storage {
                                 | Key::Session(_)
                                 | Key::Link(_)
                                 | Key::Timer
-                                | Key::Prefs => None,
+                                | Key::Prefs
+                                | Key::CaptureDraft => None,
                             })
                             .collect(),
                     });
                 }
                 self.pending.clear();
                 self.deadline = None;
+                self.checkpoint_at = Some(Instant::now() + self.idle);
                 if let Health::Failing { .. } = self.health {
                     self.health = Health::Saving;
                     let _ = self.events.try_send(StoreEvent::SaveRecovered);
@@ -293,6 +340,16 @@ impl Storage {
                 Err(reason)
             }
         }
+    }
+
+    /// The file is checkpointed as it opens, and by the writer when it has
+    /// been idle, where no save waits behind it. SQLite's own checkpoint, after the commit
+    /// that takes the WAL past 1,000 pages, bounds the WAL when the writer
+    /// never idles. A checkpoint that fails is tried again after the next
+    /// commit.
+    fn checkpoint(&mut self) {
+        self.checkpoint_at = None;
+        let _ = checkpoint(&self.conn);
     }
 
     fn write(&mut self) -> rusqlite::Result<()> {
@@ -389,6 +446,7 @@ mod tests {
         let titles: Vec<_> = snapshot
             .spaces
             .iter()
+            .filter(|s| !s.is_inbox())
             .map(|s| s.title().map(|t| t.as_str().to_owned()))
             .collect();
         assert_eq!(
@@ -444,6 +502,7 @@ mod tests {
             kind,
             text.into(),
             Marks::from_spans(text, spans).unwrap(),
+            None,
         )
         .unwrap()
     }
@@ -673,6 +732,7 @@ b"
             BlockKind::Paragraph,
             text.into(),
             Marks::from_spans(text, &[]).unwrap(),
+            None,
         )
         .unwrap()
     }
@@ -831,6 +891,7 @@ b"
         let stored: Vec<_> = snapshot
             .spaces
             .iter()
+            .filter(|s| !s.is_inbox())
             .map(|s| (s.id(), s.layout(), s.title().map(|t| t.as_str().to_owned())))
             .collect();
         assert_eq!(
@@ -838,6 +899,315 @@ b"
             vec![(id, Layout::Canvas, Some("Kept".to_owned()))],
             "the kept batch reached the disk"
         );
+    }
+
+    #[test]
+    fn commit_now_commits_what_is_pending_without_waiting_for_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        // With an hour's window, no commit below can be the window's.
+        writer.set_window(Duration::from_secs(3600));
+        let commits = writer.observe_commits();
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        let mut sink = writer.clone();
+        let quiet = Duration::from_millis(300);
+
+        sink.persist(vec![Change::Block(block(
+            space,
+            1,
+            BlockKind::Paragraph,
+            "first",
+            &[],
+        ))]);
+        assert_eq!(
+            commits.recv_timeout(quiet).map(|c| c.blocks.len()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "a change alone waits for the window"
+        );
+
+        sink.commit_now();
+        let first = block(space, 1, BlockKind::Paragraph, "", &[]).id();
+        assert_eq!(
+            commits
+                .recv_timeout(Duration::from_secs(5))
+                .map(|c| c.blocks),
+            Ok(vec![first]),
+            "commit now writes the pending change, an hour before the deadline"
+        );
+
+        sink.commit_now();
+        assert_eq!(
+            commits.recv_timeout(quiet).map(|c| c.blocks.len()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "with nothing pending it commits nothing, by the one check every commit makes"
+        );
+
+        writer.fail_next_commits(1);
+        sink.persist(vec![Change::Block(block(
+            space,
+            2,
+            BlockKind::Paragraph,
+            "second",
+            &[],
+        ))]);
+        sink.commit_now();
+        assert_eq!(
+            next_event(&writer, Duration::from_secs(5)),
+            Some(StoreEvent::SaveFailing {
+                reason: "injected test fault".into()
+            }),
+            "a failed commit now is reported like any other"
+        );
+        sink.commit_now();
+        assert_eq!(
+            commits.recv_timeout(quiet).map(|c| c.blocks.len()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "while it is failing, another commit now doesn't cut the backoff short"
+        );
+        let second = block(space, 2, BlockKind::Paragraph, "", &[]).id();
+        assert_eq!(
+            commits
+                .recv_timeout(Duration::from_secs(5))
+                .map(|c| c.blocks),
+            Ok(vec![second]),
+            "the retry after the backoff writes it"
+        );
+        drop((library, sink, writer));
+
+        assert_eq!(
+            block_rows(&path)
+                .into_iter()
+                .map(|row| row.4)
+                .collect::<Vec<_>>(),
+            vec!["first".to_owned(), "second".to_owned()],
+            "both blocks are in the file"
+        );
+    }
+
+    #[test]
+    fn a_capture_is_in_the_file_long_before_the_window_would_have_saved_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        writer.flush(Duration::from_secs(2)).unwrap();
+        let commits = writer.observe_commits();
+
+        let mut waited = vec![];
+        let mut took = vec![];
+        for n in 0..200 {
+            let sent = Instant::now();
+            library.capture(
+                &format!("capture {n}"),
+                Timestamp::from_millis(1_000 * (n + 1)),
+            );
+            let commit = commits
+                .recv_timeout(Duration::from_secs(2))
+                .expect("each capture commits by itself");
+            assert_eq!(commit.blocks.len(), 1, "capture {n} is the commit");
+            waited.push(commit.at.duration_since(sent));
+            took.push(commit.took);
+        }
+        drop((library, writer));
+
+        waited.sort();
+        took.sort();
+        eprintln!(
+            "capture to committed n=200 p50={:?} p99={:?} max={:?}, of which the commit p50={:?} p99={:?} max={:?}",
+            waited[99], waited[197], waited[199], took[99], took[197], took[199]
+        );
+        assert!(
+            waited[99] < AUTOSAVE_WINDOW / 10,
+            "the median capture is committed in a tenth of the window, took {:?}",
+            waited[99]
+        );
+        assert_eq!(
+            block_rows(&path).len(),
+            200,
+            "every capture is a row in the file"
+        );
+    }
+
+    /// The round trip of each capture, from the call to the end of its
+    /// commit: 20,000 in one unbroken run, 20,000 in bursts of 500 with a
+    /// pause after each, which write more between two pauses than SQLite
+    /// lets the WAL hold, and 2,000 in bursts of 50, which don't. Run it
+    /// alone:
+    /// `cargo test -p focus-store --release probe_ -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn probe_the_tail_of_a_capture_commit() {
+        let pause = Duration::from_millis(1_300);
+        for (name, count, burst, pause) in [
+            ("unbroken", 20_000, 20_000, Duration::ZERO),
+            ("bursts of 500", 20_000, 500, pause),
+            ("bursts of 50", 2_000, 50, pause),
+        ] {
+            for round in 0..3 {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("focus.db");
+                let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+                let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+                writer.flush(Duration::from_secs(2)).unwrap();
+                let mut trips = vec![];
+                let mut after_pause = vec![];
+                let mut wal = 0;
+                for n in 0..count as i64 {
+                    let sent = Instant::now();
+                    library.capture(&format!("capture {n}"), Timestamp::from_millis(1_000 + n));
+                    writer.flush(Duration::from_secs(10)).unwrap();
+                    trips.push(sent.elapsed());
+                    if n > 0 && n % burst == 0 && !pause.is_zero() {
+                        after_pause.push(sent.elapsed());
+                    }
+                    if (n + 1) % burst == 0 {
+                        wal = wal.max(wal_len(&path));
+                        thread::sleep(pause);
+                    }
+                }
+                drop((library, writer));
+                assert_eq!(block_rows(&path).len(), count, "every capture is stored");
+                trips.sort();
+                after_pause.sort();
+                let at = |per_mille: usize| trips[(count * per_mille / 1000).min(count - 1)];
+                let over = trips
+                    .iter()
+                    .filter(|trip| **trip > Duration::from_millis(5))
+                    .count();
+                eprintln!(
+                    "{name} round {round}: n={count} p50={:?} p99={:?} p99.9={:?} max={:?} over-5ms={over} largest-wal={wal} first-after-pause n={} p50={:?} max={:?}",
+                    at(500),
+                    at(990),
+                    at(999),
+                    at(1000),
+                    after_pause.len(),
+                    after_pause.get(after_pause.len() / 2),
+                    after_pause.last(),
+                );
+            }
+        }
+    }
+
+    fn wal_len(path: &std::path::Path) -> u64 {
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        std::fs::metadata(wal).map_or(0, |file| file.len())
+    }
+
+    #[test]
+    fn the_wal_is_checkpointed_when_the_writer_is_idle_and_by_its_size_when_it_never_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        writer.set_idle(Duration::from_millis(30));
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        let mut sink = writer.clone();
+        let page = "x".repeat(4_000);
+        let mut write = |n: u32| {
+            sink.persist(vec![Change::Block(block(
+                space,
+                (n % 200) as u8 + 1,
+                BlockKind::Paragraph,
+                &page,
+                &[],
+            ))]);
+            writer.flush(Duration::from_secs(5)).unwrap();
+        };
+
+        // The file's length is the most the WAL ever held, so a length
+        // that stays short proves the WAL did.
+        let mut after_each_round = vec![];
+        for round in 0..12 {
+            for n in 0..40 {
+                write(round * 40 + n);
+            }
+            thread::sleep(Duration::from_millis(150));
+            after_each_round.push(wal_len(&path));
+        }
+        let first = after_each_round[0];
+        assert!(
+            first > 40 * 4_000,
+            "a round writes more than its 40 texts into the WAL, wrote {first}"
+        );
+        assert!(
+            after_each_round.iter().all(|len| *len < 2 * first),
+            "twelve rounds with an idle gap after each leave the WAL the length of one, \
+             not of twelve: {after_each_round:?}"
+        );
+
+        for n in 0..3_000 {
+            write(n);
+        }
+        let longest = wal_len(&path);
+        assert!(
+            (4_000_000..6_000_000).contains(&longest),
+            "of 3,000 commits of 4,000 bytes with no idle gap, 12 MB or more, the WAL never \
+             held much over the 1,000 pages of 4,096 bytes that SQLite checkpoints at: {longest}"
+        );
+        drop((library, sink, writer));
+
+        let mut wal = path.clone().into_os_string();
+        wal.push("-wal");
+        assert!(
+            !std::path::Path::new(&wal).exists(),
+            "closing the file checkpoints the rest and removes the WAL"
+        );
+        assert_eq!(
+            block_rows(&path).len(),
+            200,
+            "and every block is in the file"
+        );
+    }
+
+    /// How many Spaces the database file at `path` holds by itself, with
+    /// whatever WAL lies beside it left out.
+    fn spaces_without_the_wal(path: &std::path::Path) -> i64 {
+        let alone = tempfile::tempdir().unwrap();
+        let copy = alone.path().join("focus.db");
+        std::fs::copy(path, &copy).unwrap();
+        let conn = rusqlite::Connection::open(&copy).unwrap();
+        conn.query_row("SELECT count(*) FROM space", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_wal_left_by_a_kill_is_copied_in_at_the_next_launch() {
+        let first = tempfile::tempdir().unwrap();
+        let path = first.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        writer.set_idle(Duration::from_secs(3_600));
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        library.create_space(Layout::Pages, Timestamp::now());
+        writer.flush(Duration::from_secs(5)).unwrap();
+
+        // What a kill would leave: the file and its WAL as they are now.
+        let killed = tempfile::tempdir().unwrap();
+        let left = killed.path().join("focus.db");
+        std::fs::copy(&path, &left).unwrap();
+        std::fs::copy(
+            first.path().join("focus.db-wal"),
+            killed.path().join("focus.db-wal"),
+        )
+        .unwrap();
+        assert_eq!(
+            spaces_without_the_wal(&left),
+            1,
+            "the new Space is only in the WAL, and the file holds the Inbox alone"
+        );
+
+        let (again, snapshot) = crate::start(left.clone()).wait().unwrap();
+        again.set_idle(Duration::from_secs(3_600));
+        assert_eq!(snapshot.spaces.len(), 2, "the launch reads the WAL");
+        again.flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            spaces_without_the_wal(&left),
+            2,
+            "with no commit and no idle second, the launch has copied the WAL into the file"
+        );
+        drop((library, writer, again));
     }
 
     fn removal(space: SpaceId, batch: u16, item: u8) -> Change {

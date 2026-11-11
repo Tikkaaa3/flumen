@@ -94,7 +94,7 @@ fn enter_in_the_middle_keeps_the_id_on_the_first_part() {
         recorded(&mut lib),
         vec![vec![
             changed(id(1), &[0x10], P, "Hello"),
-            changed(new, &[0x11], P, " world"),
+            made(new, &[0x11], P, " world"),
             touched()
         ]],
         "the first part keeps id 1, the tail gets a key between its neighbours"
@@ -115,7 +115,7 @@ fn enter_at_the_start_inserts_the_empty_block_before() {
     );
     assert_eq!(
         recorded(&mut lib),
-        vec![vec![changed(new, &[0x08], P, ""), touched()]],
+        vec![vec![made(new, &[0x08], P, ""), touched()]],
         "only the new block is written, and the text keeps id 1"
     );
 }
@@ -132,13 +132,8 @@ fn enter_continues_lists_and_checklists() {
     assert_eq!(
         recorded(&mut lib),
         vec![
-            vec![changed(bullet, &[0x11], BULLET, ""), touched()],
-            vec![changed(
-                check,
-                &[0x21],
-                BlockKind::Check { done: false },
-                ""
-            )],
+            vec![made(bullet, &[0x11], BULLET, ""), touched()],
+            vec![made(check, &[0x21], BlockKind::Check { done: false }, "")],
         ],
         "a bullet continues, and a new checklist item is not done"
     );
@@ -155,7 +150,7 @@ fn enter_in_a_heading_makes_a_paragraph() {
         recorded(&mut lib),
         vec![vec![
             changed(id(1), &[0x10], H1, "Ti"),
-            changed(new, &[0x11], P, "tle"),
+            made(new, &[0x11], P, "tle"),
             touched()
         ]],
         "the tail is a paragraph"
@@ -218,7 +213,7 @@ fn enter_in_code_adds_a_line_and_twice_at_the_end_leaves_it() {
             vec![changed(id(1), &[0x10], CODE, "a\nb\n")],
             vec![
                 changed(id(1), &[0x10], CODE, "a\nb"),
-                changed(new, &[0x11], P, "")
+                made(new, &[0x11], P, "")
             ],
         ],
         "Enter on the empty last line removes it and starts a paragraph"
@@ -283,7 +278,7 @@ fn backspace_at_the_start_of_code_splits_its_lines_into_paragraphs() {
         recorded(&mut lib),
         vec![vec![
             changed(id(1), &[0x10], P, "x"),
-            changed(new, &[0x11], P, "y"),
+            made(new, &[0x11], P, "y"),
             touched()
         ]],
         "each line is its own paragraph"
@@ -343,7 +338,7 @@ fn set_kind_converts_every_touched_block_and_splits_code_lines() {
         vec![vec![
             changed(id(1), &[0x10], BULLET, "a"),
             changed(id(2), &[0x20], BULLET, "x"),
-            changed(line, &[0x21], BULLET, "yz"),
+            made(line, &[0x21], BULLET, "yz"),
             changed(id(3), &[0x30], BULLET, "b"),
             touched()
         ]],
@@ -466,7 +461,7 @@ fn deleting_into_a_code_block_places_its_lines() {
         vec![vec![
             removed(id(2)),
             changed(id(1), &[0x10], P, "abx"),
-            changed(new, &[0x11], P, "y"),
+            made(new, &[0x11], P, "y"),
             touched()
         ]],
         "the merged code text is split at its line breaks"
@@ -492,8 +487,8 @@ fn paste_keeps_the_block_it_lands_in_and_continues_its_kind() {
         recorded(&mut lib),
         vec![vec![
             changed(id(1), &[0x10], BULLET, "ax"),
-            changed(second, &[0x11], BULLET, "y"),
-            changed(third, &[0x12], BULLET, "zc"),
+            made(second, &[0x11], BULLET, "y"),
+            made(third, &[0x12], BULLET, "zc"),
             touched()
         ]],
         "line breaks are normalized, NUL is dropped, and each line is a bullet"
@@ -514,7 +509,7 @@ fn paste_into_code_keeps_line_breaks_and_drops_marks() {
 
     assert_eq!(
         recorded(&mut lib),
-        vec![vec![changed(id(1), &[0x10], CODE, "a\nb"), touched()]],
+        vec![vec![made(id(1), &[0x10], CODE, "a\nb"), touched()]],
         "one code block with two lines"
     );
 }
@@ -632,6 +627,150 @@ fn a_new_pages_space_writes_its_empty_paragraph_on_the_first_edit() {
             Change::Space(space_record)
         ]],
         "Enter leaves the placeholder unchanged and still writes it"
+    );
+}
+
+fn insert_at(lib: &mut Lib, from: Point, to: Point, text: &str, by: InsertBy, now: i64) {
+    let edit = Edit::Insert {
+        range: range(lib, from, to),
+        text: text.into(),
+        marks: MarkSet::EMPTY,
+        by,
+    };
+    lib.edit(space_id(), caret(to), edit, Timestamp::from_millis(now))
+        .unwrap();
+}
+
+#[test]
+fn a_block_takes_the_time_its_text_began_and_keeps_it() {
+    let mut lib = lib_with(&[(P, "")]);
+    assert_eq!(times(&lib), [None], "a stored block has no time");
+
+    insert_at(&mut lib, at(1, 0), at(1, 0), " ", InsertBy::Typing, 1000);
+    assert_eq!(times(&lib), [None], "a space is no text");
+
+    insert_at(&mut lib, at(1, 1), at(1, 1), "a", InsertBy::Typing, 2000);
+    assert_eq!(times(&lib), [Some(2000)], "its first character");
+
+    insert_at(&mut lib, at(1, 2), at(1, 2), "b", InsertBy::Typing, 3000);
+    let whole = range(&lib, at(1, 0), at(1, 3));
+    lib.edit(
+        space_id(),
+        caret(at(1, 3)),
+        Edit::SetKind {
+            range: whole,
+            kind: BULLET,
+        },
+        Timestamp::from_millis(4000),
+    )
+    .unwrap();
+    insert_at(&mut lib, at(1, 0), at(1, 3), "new", InsertBy::Paste, 5000);
+    assert_eq!(
+        (blocks(&lib), times(&lib)),
+        (vec![(BULLET, "new".to_owned())], vec![Some(2000)]),
+        "more text, another kind, and text typed over all of it keep the time"
+    );
+
+    insert_at(&mut lib, at(1, 0), at(1, 3), "", InsertBy::Paste, 6000);
+    assert_eq!(times(&lib), [Some(2000)], "emptying it keeps the time");
+    insert_at(
+        &mut lib,
+        at(1, 0),
+        at(1, 0),
+        "again",
+        InsertBy::Typing,
+        7000,
+    );
+    assert_eq!(times(&lib), [Some(7000)], "text after empty is a new start");
+}
+
+#[test]
+fn a_line_opened_with_enter_carries_the_time_it_was_typed_into() {
+    let mut lib = lib_with(&[(P, "first")]);
+    let edit = Edit::Break {
+        range: range(&lib, at(1, 5), at(1, 5)),
+    };
+    let after = lib
+        .edit(
+            space_id(),
+            caret(at(1, 5)),
+            edit,
+            Timestamp::from_millis(1000),
+        )
+        .and_then(|after| after.text())
+        .unwrap()
+        .head;
+    assert_eq!(
+        times(&lib),
+        [None, Some(1000)],
+        "the new line is made by the Enter"
+    );
+
+    insert_at(&mut lib, after, after, "second", InsertBy::Typing, 61_000);
+
+    assert_eq!(
+        times(&lib),
+        [None, Some(61_000)],
+        "and takes the minute its text began"
+    );
+}
+
+#[test]
+fn a_paste_gives_every_block_it_makes_and_fills_one_time() {
+    let mut lib = lib_with(&[(P, "kept"), (P, "")]);
+
+    insert_at(
+        &mut lib,
+        at(2, 0),
+        at(2, 0),
+        "x\ny\nz",
+        InsertBy::Paste,
+        3000,
+    );
+
+    assert_eq!(
+        (blocks(&lib), times(&lib)),
+        (
+            vec![
+                (P, "kept".to_owned()),
+                (P, "x".to_owned()),
+                (P, "y".to_owned()),
+                (P, "z".to_owned())
+            ],
+            vec![None, Some(3000), Some(3000), Some(3000)]
+        ),
+        "onto an empty line, all three lines share the paste's time"
+    );
+
+    insert_at(&mut lib, at(1, 4), at(1, 4), " a\nb", InsertBy::Paste, 4000);
+
+    assert_eq!(
+        (blocks(&lib)[..2].to_vec(), times(&lib)[..2].to_vec()),
+        (
+            vec![(P, "kept a".to_owned()), (P, "b".to_owned())],
+            vec![None, Some(4000)]
+        ),
+        "into a line with text, the first line joins it and keeps its time"
+    );
+}
+
+#[test]
+fn undo_and_redo_restore_a_block_with_the_time_it_had() {
+    let mut lib = lib_with(&[(P, "")]);
+    insert_at(&mut lib, at(1, 0), at(1, 0), "a", InsertBy::Paste, 1000);
+
+    lib.undo(space_id(), Timestamp::from_millis(2000));
+    assert_eq!(
+        (blocks(&lib), times(&lib)),
+        (vec![(P, String::new())], vec![None]),
+        "undo brings back the empty block with no time"
+    );
+
+    lib.redo(space_id(), Timestamp::from_millis(3000));
+    assert_eq!(
+        (blocks(&lib), times(&lib)),
+        (vec![(P, "a".to_owned())], vec![Some(1000)]),
+        "redo brings back the text with the time of the paste, not of the redo"
     );
 }
 

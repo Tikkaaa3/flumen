@@ -44,7 +44,7 @@ impl Tasks {
         self.all.values()
     }
 
-    fn insert(&mut self, task: Task) {
+    pub(super) fn insert(&mut self, task: Task) {
         if let Some(line) = task.owned_line() {
             self.lines.insert(line.block(), task.id());
         }

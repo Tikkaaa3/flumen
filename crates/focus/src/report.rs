@@ -681,8 +681,11 @@ fn kind_name(kind: BlockKind) -> &'static str {
 /// a check can time a linger against the replay's steps.
 #[derive(Default)]
 pub struct FocusReport {
+    pub home: Vec<(u128, HomeSnapshot)>,
     pub tasks: Vec<(u128, TasksSnapshot)>,
     pub lines: Vec<(u128, LinesSnapshot)>,
+    pub spaces: Vec<(u128, SpacesSnapshot)>,
+    pub inbox: Vec<(u128, InboxSnapshot)>,
     pub linked: Vec<(u128, LinkedSnapshot)>,
     pub timer: Vec<(u128, TimerSnapshot)>,
     pub faces: Vec<(u128, FaceSnapshot)>,
@@ -764,6 +767,45 @@ pub struct MarkLine {
     pub done: bool,
 }
 
+/// The Spaces list or the Trash as one frame drew it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SpacesSnapshot {
+    pub trash: bool,
+    /// The Inbox's pinned row: `None` in the Trash, which has none, and
+    /// else the capture count it shows, if it shows one.
+    pub inbox: Option<Option<usize>>,
+    /// How many Spaces are listed.
+    pub rows: usize,
+}
+
+/// The open Inbox as one frame drew it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct InboxSnapshot {
+    /// Every capture the Inbox holds, in order.
+    pub captures: Vec<CaptureLine>,
+    /// The captures showing their button, each by the block it sits on,
+    /// which is the capture's last.
+    pub buttons: Vec<usize>,
+    /// The open menu: the block it is pinned to, the time its first line
+    /// says, and whether it shows the Space picker in place of its items.
+    pub menu: Option<(usize, String, bool)>,
+    /// The rows the Space picker lists, each with its title and what tells
+    /// it apart, and how many more match.
+    pub picks: Vec<(String, String)>,
+    pub more: usize,
+    /// What the foot says the last action did, empty when it says nothing.
+    pub status: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct CaptureLine {
+    pub blocks: std::ops::Range<usize>,
+    /// When it was made, in ms. `None` for a block stored without a time.
+    pub at: Option<i64>,
+    /// Its first line.
+    pub text: String,
+}
+
 /// The open Space's Linked button and panel.
 #[derive(Clone, PartialEq, Debug)]
 pub struct LinkedSnapshot {
@@ -784,6 +826,27 @@ pub struct LinkedSessionLine {
     pub focused: String,
     pub mode: &'static str,
     pub task: Option<String>,
+}
+
+/// The Home page as one frame drew it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct HomeSnapshot {
+    /// Whether the capture box has the focus.
+    pub focused: bool,
+    /// How many characters the capture box holds.
+    pub draft: usize,
+    /// How many rows tall the capture box is.
+    pub rows: usize,
+    /// What the line under the box says, empty when it says nothing.
+    pub status: String,
+    /// How many captures the Inbox holds, `None` while its document isn't
+    /// in memory.
+    pub inbox: Option<usize>,
+    /// Each recent Space's title, layout, and last-use day.
+    pub recent: Vec<(String, &'static str, String)>,
+    /// Each listed task's title and whether it is done.
+    pub today: Vec<(String, bool)>,
+    pub focus_button: &'static str,
 }
 
 /// The Tasks page as one frame drew it.
@@ -826,6 +889,12 @@ pub fn unix_ms() -> u128 {
 }
 
 impl FocusReport {
+    pub fn observe_home(cx: &mut App, snapshot: HomeSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().home, snapshot);
+        }
+    }
+
     pub fn observe_tasks(cx: &mut App, snapshot: TasksSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().tasks, snapshot);
@@ -835,6 +904,18 @@ impl FocusReport {
     pub fn observe_lines(cx: &mut App, snapshot: LinesSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().lines, snapshot);
+        }
+    }
+
+    pub fn observe_spaces(cx: &mut App, snapshot: SpacesSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().spaces, snapshot);
+        }
+    }
+
+    pub fn observe_inbox(cx: &mut App, snapshot: InboxSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().inbox, snapshot);
         }
     }
 
@@ -883,6 +964,29 @@ impl FocusReport {
     /// a day prints as `YYYY-MM-DD`. `-` is none.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![];
+        for (n, (at, s)) in self.home.iter().enumerate() {
+            lines.push(format!(
+                "home snapshot={} focused={} draft={} rows={} status={:?} inbox={} recent={} \
+                 today={} focus-button={:?} unix-ms={at}",
+                n + 1,
+                s.focused,
+                s.draft,
+                s.rows,
+                s.status,
+                s.inbox.map_or("-".to_owned(), |count| count.to_string()),
+                s.recent.len(),
+                s.today.len(),
+                s.focus_button,
+            ));
+            for (ix, (title, layout, used)) in s.recent.iter().enumerate() {
+                lines.push(format!(
+                    "home-recent ix={ix} title={title:?} layout={layout} used={used:?}"
+                ));
+            }
+            for (ix, (title, done)) in s.today.iter().enumerate() {
+                lines.push(format!("home-task ix={ix} title={title:?} done={done}"));
+            }
+        }
         for (n, (at, s)) in self.tasks.iter().enumerate() {
             let group = match s.done_group {
                 None => "-".to_owned(),
@@ -948,6 +1052,55 @@ impl FocusReport {
                 lines.push(format!(
                     "line-mark block={} task={:?} done={}",
                     mark.block, mark.task, mark.done
+                ));
+            }
+        }
+        for (n, (at, s)) in self.spaces.iter().enumerate() {
+            let inbox = match s.inbox {
+                None => "none".to_owned(),
+                Some(None) => "-".to_owned(),
+                Some(Some(count)) => count.to_string(),
+            };
+            lines.push(format!(
+                "spaces-list snapshot={} view={} inbox={inbox} rows={} unix-ms={at}",
+                n + 1,
+                if s.trash { "trash" } else { "spaces" },
+                s.rows
+            ));
+        }
+        for (n, (at, s)) in self.inbox.iter().enumerate() {
+            let buttons = match &s.buttons[..] {
+                [] => "-".to_owned(),
+                blocks => blocks
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            };
+            let (menu, time, picker) = match &s.menu {
+                None => ("-".to_owned(), "", false),
+                Some((block, time, picker)) => (block.to_string(), time.as_str(), *picker),
+            };
+            lines.push(format!(
+                "inbox snapshot={} captures={} button={buttons} menu={menu} time={time:?} \
+                 picker={picker} status={:?} unix-ms={at}",
+                n + 1,
+                s.captures.len(),
+                s.status
+            ));
+            for (ix, (title, detail)) in s.picks.iter().enumerate() {
+                lines.push(format!("pick ix={ix} title={title:?} detail={detail:?}"));
+            }
+            if s.more > 0 {
+                lines.push(format!("pick-more count={}", s.more));
+            }
+            for (ix, capture) in s.captures.iter().enumerate() {
+                lines.push(format!(
+                    "capture ix={ix} blocks={}..{} at={} text={:?}",
+                    capture.blocks.start,
+                    capture.blocks.end,
+                    capture.at.map_or("-".to_owned(), |at| at.to_string()),
+                    capture.text
                 ));
             }
         }
@@ -1336,6 +1489,119 @@ mod tests {
                 "zoom-gap-ms n=1 p50=8.33 p95=8.33 max=8.33",
             ],
             "the wheel's lines follow the frame lines, a zoom's after a pan's"
+        );
+    }
+
+    #[test]
+    fn home_lines_print_each_snapshot_with_its_spaces_and_tasks() {
+        let mut report = FocusReport::default();
+        report.home.push((
+            500,
+            HomeSnapshot {
+                focused: true,
+                draft: 0,
+                rows: 1,
+                status: String::new(),
+                inbox: None,
+                recent: vec![],
+                today: vec![],
+                focus_button: "Start Focus",
+            },
+        ));
+        report.home.push((
+            900,
+            HomeSnapshot {
+                focused: false,
+                draft: 12,
+                rows: 2,
+                status: "Saved to Inbox".into(),
+                inbox: Some(3),
+                recent: vec![
+                    ("Plan \"B\"".into(), "Pages", "Today".into()),
+                    ("Board".into(), "Canvas", "Monday 9 November".into()),
+                ],
+                today: vec![("Buy milk".into(), true)],
+                focus_button: "Go to Focus",
+            },
+        ));
+        assert_eq!(
+            report.lines(),
+            vec![
+                "home snapshot=1 focused=true draft=0 rows=1 status=\"\" inbox=- recent=0 \
+                 today=0 focus-button=\"Start Focus\" unix-ms=500",
+                "home snapshot=2 focused=false draft=12 rows=2 status=\"Saved to Inbox\" \
+                 inbox=3 recent=2 today=1 focus-button=\"Go to Focus\" unix-ms=900",
+                "home-recent ix=0 title=\"Plan \\\"B\\\"\" layout=Pages used=\"Today\"",
+                "home-recent ix=1 title=\"Board\" layout=Canvas used=\"Monday 9 November\"",
+                "home-task ix=0 title=\"Buy milk\" done=true",
+            ]
+        );
+    }
+
+    #[test]
+    fn inbox_lines_print_each_snapshot_with_its_captures() {
+        let mut report = FocusReport::default();
+        for (at, trash, inbox, rows) in [
+            (600, false, Some(Some(3)), 2),
+            (610, false, Some(None), 0),
+            (620, true, None, 1),
+        ] {
+            report
+                .spaces
+                .push((at, SpacesSnapshot { trash, inbox, rows }));
+        }
+        report.inbox.push((
+            700,
+            InboxSnapshot {
+                captures: vec![],
+                buttons: vec![],
+                menu: None,
+                picks: vec![],
+                more: 0,
+                status: String::new(),
+            },
+        ));
+        report.inbox.push((
+            800,
+            InboxSnapshot {
+                captures: vec![
+                    CaptureLine {
+                        blocks: 0..1,
+                        at: None,
+                        text: "an \"old\" line".into(),
+                    },
+                    CaptureLine {
+                        blocks: 2..5,
+                        at: Some(1_762_000_000_000),
+                        text: "talk ideas".into(),
+                    },
+                ],
+                buttons: vec![0, 4],
+                menu: Some((4, "Today 14:05".into(), true)),
+                picks: vec![
+                    ("Plan".into(), "Pages".into()),
+                    ("Untitled".into(), "Canvas \u{b7} 3 Nov".into()),
+                ],
+                more: 2,
+                status: "Moved to Plan".into(),
+            },
+        ));
+        assert_eq!(
+            report.lines(),
+            vec![
+                "spaces-list snapshot=1 view=spaces inbox=3 rows=2 unix-ms=600",
+                "spaces-list snapshot=2 view=spaces inbox=- rows=0 unix-ms=610",
+                "spaces-list snapshot=3 view=trash inbox=none rows=1 unix-ms=620",
+                "inbox snapshot=1 captures=0 button=- menu=- time=\"\" picker=false status=\"\" \
+                 unix-ms=700",
+                "inbox snapshot=2 captures=2 button=0,4 menu=4 time=\"Today 14:05\" picker=true \
+                 status=\"Moved to Plan\" unix-ms=800",
+                "pick ix=0 title=\"Plan\" detail=\"Pages\"",
+                "pick ix=1 title=\"Untitled\" detail=\"Canvas \u{b7} 3 Nov\"",
+                "pick-more count=2",
+                "capture ix=0 blocks=0..1 at=- text=\"an \\\"old\\\" line\"",
+                "capture ix=1 blocks=2..5 at=1762000000000 text=\"talk ideas\"",
+            ]
         );
     }
 

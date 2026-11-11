@@ -63,6 +63,9 @@ pub enum Change {
     /// The whole timer, picks included. One per database.
     Timer(Timer),
     Prefs(Prefs),
+    /// The capture box's unsent text. One per database, apart from `Ui`,
+    /// which every navigation rewrites.
+    CaptureDraft(String),
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -70,12 +73,43 @@ pub trait Persist {
     /// Called once per verb with every record the verb changed, never with
     /// an empty batch. The store commits a batch whole or not at all.
     fn persist(&mut self, changes: Vec<Change>);
+
+    /// Asks for what was persisted so far to be committed without waiting
+    /// out an autosave window. The caller doesn't wait for the commit. A
+    /// sink with no window has nothing to do.
+    fn commit_now(&mut self) {}
 }
 
 impl Persist for Vec<Vec<Change>> {
     fn persist(&mut self, changes: Vec<Change>) {
         self.push(changes);
     }
+}
+
+/// The `limit` greatest of `items` by `key`, greatest first. It compares
+/// each item with the least one kept, and only the few that pass with the
+/// rest, so its cost grows with the items and not with sorting them.
+fn greatest<T, K: Ord>(
+    items: impl Iterator<Item = T>,
+    limit: usize,
+    key: impl Fn(&T) -> K,
+) -> Vec<T> {
+    let mut kept: Vec<T> = Vec::with_capacity(limit);
+    if limit == 0 {
+        return kept;
+    }
+    for item in items {
+        let k = key(&item);
+        if kept.len() == limit {
+            if kept.last().is_some_and(|least| key(least) >= k) {
+                continue;
+            }
+            kept.pop();
+        }
+        let at = kept.partition_point(|other| key(other) > k);
+        kept.insert(at, item);
+    }
+    kept
 }
 
 /// What the store loads at startup. Tasks, sessions, links, the timer, and
@@ -87,12 +121,18 @@ pub struct Snapshot {
     /// The open Space's document when it is active, loaded while GPUI
     /// starts so the first frame shows the text.
     pub open_document: Option<Document>,
+    /// The Inbox's document, so a capture never waits for a load. `None`
+    /// when the Inbox is the open Space, whose document is the one above,
+    /// and when its rows don't parse.
+    pub inbox_document: Option<Document>,
     pub tasks: Vec<Task>,
     pub sessions: Vec<FocusSession>,
     pub links: Vec<Link>,
     /// As stored. `Library::open` repairs it and catches it up.
     pub timer: Timer,
     pub prefs: Prefs,
+    /// The capture box's unsent text.
+    pub capture_draft: String,
 }
 
 /// The single owner of the state the UI renders.
@@ -113,6 +153,9 @@ pub struct Library<P: Persist> {
     sessions: BTreeMap<SessionId, FocusSession>,
     timer: Timer,
     prefs: Prefs,
+    /// Beside `ui`, not in it: `UiState` is `Copy` and is rewritten on
+    /// every navigation.
+    capture_draft: String,
     sink: P,
 }
 
@@ -139,8 +182,9 @@ impl Loaded {
 
 impl<P: Persist> Library<P> {
     /// Clears an `open_space` that names a missing or trashed Space, checks
-    /// the tracked lines of the open document, repairs the timer and its
-    /// sessions, and catches the timer up to `now`, persisting each repair.
+    /// the tracked lines of the open document and of the Inbox's, repairs
+    /// the timer and its sessions, and catches the timer up to `now`,
+    /// persisting each repair.
     pub fn open(snapshot: Snapshot, sink: P, now: Timestamp) -> Self {
         let mut library = Library {
             spaces: snapshot
@@ -159,9 +203,13 @@ impl<P: Persist> Library<P> {
                 .collect(),
             timer: snapshot.timer,
             prefs: snapshot.prefs,
+            capture_draft: snapshot.capture_draft,
             sink,
         };
-        if let Some(document) = snapshot.open_document {
+        for document in [snapshot.open_document, snapshot.inbox_document]
+            .into_iter()
+            .flatten()
+        {
             library.attach_document(document, now);
         }
         if let Some(id) = library.ui.open_space()
@@ -188,12 +236,13 @@ impl<P: Persist> Library<P> {
         id
     }
 
-    /// Blank text makes the Space untitled. A trashed Space can't be renamed.
+    /// Blank text makes the Space untitled. A trashed Space can't be renamed,
+    /// and neither can the Inbox.
     pub fn rename_space(&mut self, id: SpaceId, text: &str, now: Timestamp) {
         let title = Title::parse(text);
         let mut batch = vec![];
         self.change(id, &mut batch, |space| {
-            if !space.is_active() || space.title() == title.as_ref() {
+            if space.is_inbox() || !space.is_active() || space.title() == title.as_ref() {
                 return false;
             }
             space.set_title(title, now);
@@ -202,8 +251,12 @@ impl<P: Persist> Library<P> {
         self.commit(batch);
     }
 
-    /// Moves the Space to the Trash and closes it if it was open.
+    /// Moves the Space to the Trash and closes it if it was open. The Inbox
+    /// can't be trashed.
     pub fn trash_space(&mut self, id: SpaceId, now: Timestamp) {
+        if id == SpaceId::INBOX {
+            return;
+        }
         let mut batch = vec![];
         self.change(id, &mut batch, |space| {
             if !space.is_active() {
@@ -231,10 +284,16 @@ impl<P: Persist> Library<P> {
         self.commit(batch);
     }
 
-    /// Opens an active Space, which also navigates to the Spaces page.
-    pub fn open_space(&mut self, id: SpaceId) {
+    /// Opens an active Space, which also navigates to the Spaces page, and
+    /// notes when, for `recent`.
+    pub fn open_space(&mut self, id: SpaceId, now: Timestamp) {
         if self.is_active(id) {
             let mut batch = vec![];
+            self.change(id, &mut batch, |space| {
+                let before = space.opened_at();
+                space.open(now);
+                space.opened_at() != before
+            });
             self.set_ui(self.ui.showing(Page::Spaces, Some(id)), &mut batch);
             self.commit(batch);
         }
@@ -257,11 +316,33 @@ impl<P: Persist> Library<P> {
         self.spaces.get(&id)
     }
 
-    /// Active Spaces, newest first.
+    /// Active Spaces, newest first, without the Inbox, which every list
+    /// draws on its own or leaves out.
     pub fn active(&self) -> impl Iterator<Item = &Space> {
-        let mut spaces: Vec<&Space> = self.spaces.values().filter(|s| s.is_active()).collect();
+        let mut spaces: Vec<&Space> = self
+            .spaces
+            .values()
+            .filter(|s| s.is_active() && !s.is_inbox())
+            .collect();
         spaces.sort_by_key(|s| Reverse((s.created_at(), s.id())));
         spaces.into_iter()
+    }
+
+    /// Up to `limit` active Spaces, the one used last first, without the
+    /// Inbox.
+    pub fn recent(&self, limit: usize) -> Vec<&Space> {
+        self.recent_where(limit, |_| true)
+    }
+
+    /// Up to `limit` of the active Spaces `keep` allows, the one used last
+    /// first, without the Inbox. A page calls this on every frame, so it
+    /// never sorts the Spaces it leaves out.
+    pub fn recent_where(&self, limit: usize, keep: impl Fn(&Space) -> bool) -> Vec<&Space> {
+        let spaces = self
+            .spaces
+            .values()
+            .filter(|s| s.is_active() && !s.is_inbox() && keep(s));
+        greatest(spaces, limit, |s| (s.last_used(), s.id()))
     }
 
     /// Trashed Spaces, most recently trashed first.
@@ -343,7 +424,7 @@ impl<P: Persist> Library<P> {
         let at = document.clamp_selected(at)?;
         let edit = edit.validated(document)?;
 
-        let mut tx = Tx::new(document);
+        let mut tx = Tx::new(document, now);
         let applied = apply(&mut tx, &at, &edit)?;
         let records = tx.finish();
         let selected = document
@@ -360,7 +441,7 @@ impl<P: Persist> Library<P> {
         if let Some(head) = selected.text().map(|s| s.head)
             && let Some(kind) = shortcut(document, &edit, head)
         {
-            let mut tx = Tx::new(document);
+            let mut tx = Tx::new(document, now);
             let shortcut = apply_shortcut(&mut tx, head, kind);
             let records = tx.finish();
             let mut batch = changes(document, &records, tasks, now);
@@ -424,7 +505,7 @@ impl<P: Persist> Library<P> {
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
         let step = take(history)?;
-        let mut tx = Tx::new(document);
+        let mut tx = Tx::new(document, now);
         for record in step.records {
             tx.restore(record);
         }
@@ -528,16 +609,20 @@ fn touch(
     }
 }
 
+mod capture;
 mod focus;
 mod links;
 mod tasks;
 
+pub use capture::{Captured, MoveError, ToTask};
 pub use focus::Chime;
 use links::Links;
 use tasks::Tasks;
 
 #[cfg(test)]
 mod canvas_tests;
+#[cfg(test)]
+mod capture_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -568,7 +653,20 @@ mod tests {
         updated: i64,
     ) -> Space {
         let title = title.map(|text| Title::parse(text).unwrap());
-        Space::from_stored(id, layout, title, lifecycle, t(created), t(updated)).unwrap()
+        Space::from_stored(id, layout, title, lifecycle, t(created), t(updated), None).unwrap()
+    }
+
+    fn opened(space: Space, at: i64) -> Space {
+        Space::from_stored(
+            space.id(),
+            space.layout(),
+            space.title().cloned(),
+            space.lifecycle(),
+            space.created_at(),
+            space.updated_at(),
+            Some(t(at)),
+        )
+        .unwrap()
     }
 
     fn empty() -> Library<Vec<Vec<Change>>> {
@@ -905,7 +1003,7 @@ mod tests {
         lib.navigate(Page::Home);
         recorded(&mut lib);
 
-        lib.open_space(second);
+        lib.open_space(second, t(4));
         lib.navigate(Page::Home);
 
         assert_eq!(
@@ -914,12 +1012,27 @@ mod tests {
             "a trashed Space and the current page record nothing"
         );
 
-        lib.open_space(first);
+        lib.open_space(first, t(5));
+
+        let first_opened = opened(
+            stored(first, Layout::Pages, None, Lifecycle::Active, 1, 1),
+            5,
+        );
+        assert_eq!(
+            recorded(&mut lib),
+            vec![vec![
+                Change::Space(first_opened),
+                Change::Ui(UiState::new(Page::Spaces, Some(first)))
+            ]],
+            "opening notes the time and navigates to Spaces"
+        );
+
+        lib.open_space(first, t(5));
 
         assert_eq!(
             recorded(&mut lib),
-            vec![vec![Change::Ui(UiState::new(Page::Spaces, Some(first)))]],
-            "opening navigates to Spaces"
+            Vec::<Vec<Change>>::new(),
+            "opening the open Space in the same millisecond records nothing"
         );
 
         lib.navigate(Page::Focus);
@@ -961,6 +1074,143 @@ mod tests {
             Vec::<Vec<Change>>::new(),
             "the list again records nothing"
         );
+    }
+
+    fn inbox() -> Space {
+        stored(SpaceId::INBOX, Layout::Pages, None, Lifecycle::Active, 0, 0)
+    }
+
+    #[test]
+    fn the_inbox_is_never_trashed_renamed_or_listed() {
+        let mut lib = Library::open(
+            Snapshot {
+                spaces: vec![inbox()],
+                ui: UiState::new(Page::Spaces, Some(SpaceId::INBOX)),
+                ..Snapshot::default()
+            },
+            vec![],
+            t(0),
+        );
+        let other = lib.create_space(Layout::Pages, t(1));
+        lib.open_space(SpaceId::INBOX, t(2));
+        recorded(&mut lib);
+
+        lib.trash_space(SpaceId::INBOX, t(10));
+        lib.rename_space(SpaceId::INBOX, "Mine", t(20));
+
+        assert_eq!(
+            recorded(&mut lib),
+            Vec::<Vec<Change>>::new(),
+            "neither verb records anything"
+        );
+        assert_eq!(
+            lib.space(SpaceId::INBOX),
+            Some(&opened(inbox(), 2)),
+            "it is as it was"
+        );
+        assert_eq!(
+            lib.ui().open_space(),
+            Some(SpaceId::INBOX),
+            "and still open"
+        );
+        assert_eq!(ids(lib.active()), vec![other], "the list leaves it out");
+        assert_eq!(lib.trashed().count(), 0, "and so does the Trash");
+
+        lib.trash_space(other, t(30));
+
+        assert_eq!(
+            ids(lib.trashed()),
+            vec![other],
+            "any other Space still goes to the Trash"
+        );
+    }
+
+    #[test]
+    fn recent_lists_spaces_by_last_use_without_the_inbox_or_the_trash() {
+        let space = |n: u8, updated, opened_at: Option<i64>| {
+            let space = stored(
+                SpaceId::from_bytes(&[n; 16]).unwrap(),
+                Layout::Pages,
+                None,
+                Lifecycle::Active,
+                1,
+                updated,
+            );
+            opened_at.map_or(space.clone(), |at| opened(space, at))
+        };
+        let id = |n: u8| SpaceId::from_bytes(&[n; 16]).unwrap();
+        let mut lib = Library::open(
+            Snapshot {
+                spaces: vec![
+                    space(1, 100, None),
+                    space(2, 50, Some(300)),
+                    space(3, 200, Some(150)),
+                    space(4, 400, None),
+                    space(5, 200, None),
+                    opened(inbox(), 900),
+                ],
+                ui: UiState::new(Page::Tasks, Some(id(1))),
+                ..Snapshot::default()
+            },
+            vec![],
+            t(1000),
+        );
+        lib.trash_space(id(4), t(1100));
+
+        assert_eq!(
+            ids(lib.recent(10).into_iter()),
+            vec![id(2), id(5), id(3), id(1)],
+            "read at 300, changed at 200 twice with the higher id first, changed at 100; \
+             restoring the open Space at launch moved nothing"
+        );
+
+        lib.open_space(id(1), t(1200));
+
+        assert_eq!(
+            ids(lib.recent(2).into_iter()),
+            vec![id(1), id(2)],
+            "opening a Space makes it the most recent, and the limit cuts the list"
+        );
+    }
+
+    #[test]
+    fn the_greatest_few_are_picked_without_sorting_the_rest() {
+        use std::cell::Cell;
+        use std::cmp::Ordering;
+
+        struct Counted<'a>(u32, &'a Cell<usize>);
+        impl PartialEq for Counted<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+        impl Eq for Counted<'_> {}
+        impl PartialOrd for Counted<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl Ord for Counted<'_> {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.1.set(self.1.get() + 1);
+                self.0.cmp(&other.0)
+            }
+        }
+
+        // 10,000 numbers in a scattered order, each once.
+        let numbers: Vec<u32> = (0..10_000u32).map(|n| n * 7_919 % 10_000).collect();
+        let compared = Cell::new(0);
+        let top = greatest(numbers.iter().copied(), 6, |n| Counted(*n, &compared));
+
+        assert_eq!(top, vec![9_999, 9_998, 9_997, 9_996, 9_995, 9_994]);
+        assert!(
+            compared.get() < 2 * numbers.len(),
+            "picking 6 of 10,000 compares each about once, where sorting them takes over \
+             100,000 comparisons: {}",
+            compared.get()
+        );
+        assert_eq!(greatest(numbers.iter().copied(), 0, |n| *n), vec![]);
+        assert_eq!(greatest([3, 1, 2].into_iter(), 5, |n| *n), vec![3, 2, 1]);
     }
 
     #[test]

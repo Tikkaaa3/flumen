@@ -3,7 +3,7 @@
 //! move the pick, `Enter` or a click picks a row, and `Escape` dismisses
 //! it. The page that opens it frames it and decides what a pick does.
 
-use focus_model::{Space, SpaceId, TaskId};
+use focus_model::{Day, Space, SpaceId, TaskId};
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, SharedString,
     Window, actions, anchored, deferred, div, prelude::*, px,
@@ -53,8 +53,20 @@ pub struct Picked {
 
 pub struct Dismissed;
 
-/// The rows a picker lists for the text in its field.
-type Rows = Box<dyn Fn(&str, &App) -> Vec<PickRow>>;
+/// What a picker lists for the text in its field.
+pub struct Listed {
+    pub rows: Vec<PickRow>,
+    /// How many more match than `rows` holds.
+    pub more: usize,
+}
+
+impl From<Vec<PickRow>> for Listed {
+    fn from(rows: Vec<PickRow>) -> Listed {
+        Listed { rows, more: 0 }
+    }
+}
+
+type Rows = Box<dyn Fn(&str, &App) -> Listed>;
 
 pub struct Picker {
     field: Entity<TextField>,
@@ -70,11 +82,11 @@ impl EventEmitter<Dismissed> for Picker {}
 
 impl Picker {
     /// A picker with its field focused.
-    pub fn new(
+    pub fn new<L: Into<Listed>>(
         placeholder: &'static str,
         empty: &'static str,
         probes: (&'static str, &'static str),
-        rows: impl Fn(&str, &App) -> Vec<PickRow> + 'static,
+        rows: impl Fn(&str, &App) -> L + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Picker {
@@ -99,20 +111,27 @@ impl Picker {
         Picker {
             field,
             pick: 0,
-            rows: Box::new(rows),
+            rows: Box::new(move |query, cx| rows(query, cx).into()),
             empty,
             probes,
         }
     }
 
-    fn rows(&self, cx: &App) -> Vec<PickRow> {
-        let mut rows = (self.rows)(self.field.read(cx).text(), cx);
-        rows.truncate(ROWS);
-        rows
+    /// Whether the picker's field has the keys.
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
+    }
+
+    /// The rows shown, `ROWS` at most, and how many more match.
+    pub fn listed(&self, cx: &App) -> Listed {
+        let mut listed = (self.rows)(self.field.read(cx).text(), cx);
+        listed.more += listed.rows.len().saturating_sub(ROWS);
+        listed.rows.truncate(ROWS);
+        listed
     }
 
     fn pick_highlighted(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows(cx).get(self.pick) {
+        if let Some(row) = self.listed(cx).rows.get(self.pick) {
             cx.emit(Picked {
                 key: row.key,
                 checked: row.checked,
@@ -121,7 +140,7 @@ impl Picker {
     }
 
     fn move_pick(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.rows(cx).len();
+        let count = self.listed(cx).rows.len();
         self.pick = (self.pick as isize + by).clamp(0, count.saturating_sub(1) as isize) as usize;
         cx.notify();
     }
@@ -130,7 +149,7 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let rows = self.rows(cx);
+        let Listed { rows, more } = self.listed(cx);
         let empty = rows.is_empty();
         let (field_probe, item_probe) = self.probes;
         let rows = rows.into_iter().enumerate().map(|(k, row)| {
@@ -195,6 +214,18 @@ impl Render for Picker {
                         .child(self.empty),
                 )
             })
+            .when(more > 0, |list| {
+                list.child(
+                    div()
+                        .relative()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(probe("picker-more", 0))
+                        .child(format!("{more} more. Type to find one.")),
+                )
+            })
     }
 }
 
@@ -206,7 +237,7 @@ pub fn popup_frame<V: 'static>(
     anchor: Anchor,
     theme: &Theme,
     cx: &mut Context<V>,
-    close: impl Fn(&mut V, &mut Context<V>) + 'static,
+    close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> AnyElement {
     let menu = div()
         .occlude()
@@ -218,7 +249,7 @@ pub fn popup_frame<V: 'static>(
         .bg(theme.surface)
         .shadow_md()
         .text_size(px(13.))
-        .on_mouse_down_out(cx.listener(move |view, _, _, cx| close(view, cx)))
+        .on_mouse_down_out(cx.listener(move |view, _, window, cx| close(view, window, cx)))
         .child(body);
     deferred(
         anchored()
@@ -229,9 +260,10 @@ pub fn popup_frame<V: 'static>(
     .into_any_element()
 }
 
-/// The active Spaces whose title holds `query`, ignoring case, newest
-/// first, each checked when `checked` says so. An untitled Space shows its
-/// layout and the day it was made.
+/// The Inbox and then the active Spaces, newest first, whose title holds
+/// `query`, ignoring case, each checked when `checked` says so. An untitled
+/// Space shows its layout and the day it was made. The Inbox is always
+/// named, so it shows neither.
 pub fn space_rows(
     library: &AppLibrary,
     query: &str,
@@ -241,21 +273,63 @@ pub fn space_rows(
     let today = Clock::today(cx);
     let query = query.trim().to_lowercase();
     library
-        .active()
-        .filter(|space| display_title(space).to_lowercase().contains(&query))
+        .space(SpaceId::INBOX)
+        .into_iter()
+        .chain(library.active())
+        .filter(|space| titled(space, &query))
         .take(ROWS)
         .map(|space: &Space| PickRow {
             key: PickKey::Space(space.id()),
             title: display_title(space),
-            detail: space.title().is_none().then(|| {
-                let created = platform::local_day(space.created_at());
-                format!(
-                    "{} \u{b7} {}",
-                    layout_label(space.layout()),
-                    dates::chip(created, today)
-                )
-            }),
+            detail: (space.title().is_none() && !space.is_inbox())
+                .then(|| untitled_detail(space, today)),
             checked: checked(space.id()),
         })
         .collect()
+}
+
+/// What tells one untitled Space from another: its layout and the day it
+/// was made.
+fn untitled_detail(space: &Space, today: Day) -> String {
+    let created = platform::local_day(space.created_at());
+    format!(
+        "{} \u{b7} {}",
+        layout_label(space.layout()),
+        dates::chip(created, today)
+    )
+}
+
+/// Where a capture can move: the active Spaces whose title holds `query`,
+/// ignoring case, the one used last first, each with its layout, and an
+/// untitled one with the day it was made too. The Inbox is never one of
+/// them.
+pub fn move_rows(library: &AppLibrary, query: &str, cx: &App) -> Listed {
+    let today = Clock::today(cx);
+    let query = query.trim().to_lowercase();
+    let rows: Vec<PickRow> = library
+        .recent_where(ROWS, |space| titled(space, &query))
+        .into_iter()
+        .map(|space| PickRow {
+            key: PickKey::Space(space.id()),
+            title: display_title(space),
+            detail: Some(match space.title() {
+                Some(_) => layout_label(space.layout()).to_owned(),
+                None => untitled_detail(space, today),
+            }),
+            checked: false,
+        })
+        .collect();
+    let matching = library
+        .active()
+        .filter(|space| titled(space, &query))
+        .count();
+    Listed {
+        more: matching.saturating_sub(rows.len()),
+        rows,
+    }
+}
+
+/// Whether the title a Space shows holds `query`, which is in lower case.
+fn titled(space: &Space, query: &str) -> bool {
+    display_title(space).to_lowercase().contains(query)
 }

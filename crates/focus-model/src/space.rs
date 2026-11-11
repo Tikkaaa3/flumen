@@ -56,10 +56,14 @@ pub struct Space {
     lifecycle: Lifecycle,
     created_at: Timestamp,
     updated_at: Timestamp,
+    /// When a person last opened it. Restoring the open Space at launch
+    /// doesn't count.
+    opened_at: Option<Timestamp>,
 }
 
 impl Space {
-    /// Rebuilds a stored Space. `None` when a time comes before `created_at`.
+    /// Rebuilds a stored Space. `None` when a time comes before `created_at`,
+    /// or for an Inbox that is trashed or a canvas.
     pub fn from_stored(
         id: SpaceId,
         layout: Layout,
@@ -67,23 +71,32 @@ impl Space {
         lifecycle: Lifecycle,
         created_at: Timestamp,
         updated_at: Timestamp,
+        opened_at: Option<Timestamp>,
     ) -> Option<Space> {
         let trashed_in_order = match lifecycle {
             Lifecycle::Active => true,
             Lifecycle::Trashed { at } => at >= created_at,
         };
-        (updated_at >= created_at && trashed_in_order).then_some(Space {
+        let inbox_fits =
+            id != SpaceId::INBOX || (layout == Layout::Pages && lifecycle == Lifecycle::Active);
+        (updated_at >= created_at && trashed_in_order && inbox_fits).then_some(Space {
             id,
             layout,
             title,
             lifecycle,
             created_at,
             updated_at,
+            opened_at,
         })
     }
 
     pub fn id(&self) -> SpaceId {
         self.id
+    }
+
+    /// The Inbox is always an active Pages Space.
+    pub fn is_inbox(&self) -> bool {
+        self.id == SpaceId::INBOX
     }
 
     pub fn layout(&self) -> Layout {
@@ -110,6 +123,17 @@ impl Space {
         self.updated_at
     }
 
+    pub fn opened_at(&self) -> Option<Timestamp> {
+        self.opened_at
+    }
+
+    /// The later of its last change and its last opening, so a Space that
+    /// was only read counts as used.
+    pub fn last_used(&self) -> Timestamp {
+        self.opened_at
+            .map_or(self.updated_at, |at| at.max(self.updated_at))
+    }
+
     pub(crate) fn new(layout: Layout, now: Timestamp) -> Space {
         Space {
             id: SpaceId::generate(),
@@ -118,7 +142,12 @@ impl Space {
             lifecycle: Lifecycle::Active,
             created_at: now,
             updated_at: now,
+            opened_at: None,
         }
+    }
+
+    pub(crate) fn open(&mut self, now: Timestamp) {
+        self.opened_at = Some(now);
     }
 
     pub(crate) fn set_title(&mut self, title: Option<Title>, now: Timestamp) {
@@ -175,7 +204,15 @@ mod tests {
         let id = SpaceId::from_bytes(&[1; 16]).unwrap();
         let t = Timestamp::from_millis;
         let stored = |lifecycle, created, updated| {
-            Space::from_stored(id, Layout::Pages, None, lifecycle, t(created), t(updated))
+            Space::from_stored(
+                id,
+                Layout::Pages,
+                None,
+                lifecycle,
+                t(created),
+                t(updated),
+                None,
+            )
         };
         assert!(
             stored(Lifecycle::Active, 10, 10).is_some(),
@@ -189,5 +226,52 @@ mod tests {
             stored(Lifecycle::Trashed { at: t(9) }, 10, 12).is_none(),
             "trash before creation"
         );
+    }
+
+    #[test]
+    fn from_stored_takes_the_inbox_only_as_an_active_pages_space() {
+        let t = Timestamp::from_millis;
+        let inbox = |layout, lifecycle| {
+            Space::from_stored(SpaceId::INBOX, layout, None, lifecycle, t(0), t(5), None)
+                .map(|space| space.is_inbox())
+        };
+        assert_eq!(inbox(Layout::Pages, Lifecycle::Active), Some(true));
+        assert_eq!(inbox(Layout::Canvas, Lifecycle::Active), None, "a canvas");
+        assert_eq!(
+            inbox(Layout::Pages, Lifecycle::Trashed { at: t(3) }),
+            None,
+            "trashed"
+        );
+        let other = Space::from_stored(
+            SpaceId::from_bytes(&[1; 16]).unwrap(),
+            Layout::Canvas,
+            None,
+            Lifecycle::Trashed { at: t(3) },
+            t(0),
+            t(5),
+            None,
+        );
+        assert_eq!(other.map(|space| space.is_inbox()), Some(false));
+    }
+
+    #[test]
+    fn last_use_is_the_later_of_the_last_change_and_the_last_opening() {
+        let t = Timestamp::from_millis;
+        let used = |updated, opened: Option<i64>| {
+            Space::from_stored(
+                SpaceId::from_bytes(&[1; 16]).unwrap(),
+                Layout::Pages,
+                None,
+                Lifecycle::Active,
+                t(10),
+                t(updated),
+                opened.map(t),
+            )
+            .unwrap()
+            .last_used()
+        };
+        assert_eq!(used(50, None), t(50), "never opened");
+        assert_eq!(used(50, Some(70)), t(70), "read after its last change");
+        assert_eq!(used(50, Some(20)), t(50), "changed after it was opened");
     }
 }

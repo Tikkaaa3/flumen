@@ -7,11 +7,12 @@ use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
 use crate::space::Layout;
 use crate::textbox::TextBox;
+use crate::time::Timestamp;
 use crate::viewport::Viewport;
 
 mod tx;
 
-pub(crate) use tx::{Cut, Record, RecordId, Records, Tx};
+pub(crate) use tx::{Copied, Cut, Record, RecordId, Records, Tx};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HeadingLevel {
@@ -47,6 +48,11 @@ pub struct Block {
     kind: BlockKind,
     text: String,
     marks: Marks,
+    /// When the block's text began: the edit that made the block, or the
+    /// one that first gave it text when it was made empty. `None` for a
+    /// block stored before blocks had a time, and for a new document's
+    /// first paragraph until it has text.
+    created_at: Option<Timestamp>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -58,6 +64,7 @@ pub enum BlockError {
 
 impl Block {
     /// Rebuilds a stored block, checking every invariant.
+    #[expect(clippy::too_many_arguments, reason = "one argument per stored column")]
     pub fn from_stored(
         id: BlockId,
         space: SpaceId,
@@ -66,6 +73,7 @@ impl Block {
         kind: BlockKind,
         text: String,
         marks: Marks,
+        created_at: Option<Timestamp>,
     ) -> Result<Block, BlockError> {
         if kind != BlockKind::Code && text.contains('\n') {
             return Err(BlockError::NewlineOutsideCode);
@@ -88,6 +96,7 @@ impl Block {
             kind,
             text,
             marks,
+            created_at,
         })
     }
 
@@ -119,6 +128,18 @@ impl Block {
         &self.marks
     }
 
+    pub fn created_at(&self) -> Option<Timestamp> {
+        self.created_at
+    }
+
+    /// False for text that is blank once trimmed, the test `Title::parse`
+    /// uses.
+    pub fn has_text(&self) -> bool {
+        self.text
+            .chars()
+            .any(|c| !c.is_control() && !c.is_whitespace())
+    }
+
     pub(crate) fn len(&self) -> u32 {
         self.text.len() as u32
     }
@@ -128,6 +149,7 @@ impl Block {
         textbox: Option<BoxId>,
         order: OrderKey,
         kind: BlockKind,
+        created_at: Option<Timestamp>,
     ) -> Block {
         Block {
             id: BlockId::generate(),
@@ -137,6 +159,7 @@ impl Block {
             kind,
             text: String::new(),
             marks: Marks::default(),
+            created_at,
         }
     }
 }
@@ -197,6 +220,20 @@ impl Block {
         if self.kind != BlockKind::Code {
             self.marks.set(range, mark, on);
         }
+    }
+
+    /// Takes everything a copy holds. The block is empty, so no anchor in
+    /// it has to move.
+    fn put(&mut self, copy: Copied) {
+        debug_assert!(
+            self.text.is_empty(),
+            "a copy is written into an empty block"
+        );
+        let (kind, text, marks, created_at) = copy.into_parts();
+        self.kind = kind;
+        self.text = text;
+        self.marks = marks;
+        self.created_at = created_at;
     }
 }
 
@@ -320,6 +357,9 @@ pub struct Document {
     /// stroke.
     rev: Rev,
 }
+
+/// The room left between what is on a canvas and a box put beside it.
+const BESIDE_GAP: f32 = 48.0;
 
 /// The strokes anchored in one block, and a revision that changes whenever
 /// one of them is added, removed, or moved.
@@ -488,7 +528,7 @@ impl Document {
     pub(crate) fn new(space: SpaceId, layout: Layout) -> Document {
         let (unsaved, slots) = match layout {
             Layout::Pages => {
-                let block = Block::new(space, None, OrderKey::first(), BlockKind::Paragraph);
+                let block = Block::new(space, None, OrderKey::first(), BlockKind::Paragraph, None);
                 (Some(block.id), vec![Slot { block, rev: Rev(0) }])
             }
             Layout::Canvas => (None, vec![]),
@@ -516,6 +556,12 @@ impl Document {
 
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    /// True for a Pages document with no stored block: all it holds is the
+    /// empty paragraph its first edit will save.
+    pub fn is_untouched(&self) -> bool {
+        self.unsaved.is_some()
     }
 
     /// Where a canvas was last viewed. `None` on Pages and for a canvas
@@ -554,6 +600,33 @@ impl Document {
             .take_while(|slot| slot.block.textbox == Some(id))
             .count();
         Some(first..first + len)
+    }
+
+    /// Where a new box goes so that it touches nothing on the canvas: its
+    /// left edge `BESIDE_GAP` right of the rightmost edge of every text box
+    /// and every stroke placed on the canvas, and its top level with the
+    /// topmost of them. The origin on an empty canvas. A box's height comes
+    /// from its text, so only tops are compared, and ink drawn over a box's
+    /// text isn't counted.
+    pub(crate) fn beside_everything(&self) -> [f32; 2] {
+        let boxes = self.boxes.values().map(|textbox| {
+            let [x, y] = textbox.origin();
+            (x + textbox.width(), y)
+        });
+        let ink = self
+            .strokes
+            .values()
+            .filter_map(|stroke| match stroke.anchor() {
+                InkAnchor::Canvas { origin: [x, y] } => {
+                    let [_, top, right, _] = stroke.bounds();
+                    Some((x + right, y + top))
+                }
+                InkAnchor::Text { .. } | InkAnchor::Margin { .. } => None,
+            });
+        boxes
+            .chain(ink)
+            .reduce(|(right, top), (r, t)| (right.max(r), top.min(t)))
+            .map_or([0.0, 0.0], |(right, top)| [right + BESIDE_GAP, top])
     }
 
     /// The strokes anchored in the box's text.
@@ -607,6 +680,37 @@ impl Document {
 
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.index_of(id).map(|ix| &self.slots[ix].block)
+    }
+
+    /// What a capture is, for everything that acts on one: the run of block
+    /// indexes that holds `ix`, made of neighbouring blocks that have text
+    /// and share one creation time. A block with no time is a capture on
+    /// its own. `None` when the block is missing or has no text.
+    pub fn capture_at(&self, ix: usize) -> Option<Range<usize>> {
+        let block = self.get(ix).filter(|block| block.has_text())?;
+        let Some(at) = block.created_at else {
+            return Some(ix..ix + 1);
+        };
+        let joins = |slot: &&Slot| slot.block.has_text() && slot.block.created_at == Some(at);
+        let before = self.slots[..ix].iter().rev().take_while(joins).count();
+        let after = self.slots[ix + 1..].iter().take_while(joins).count();
+        Some(ix - before..ix + 1 + after)
+    }
+
+    /// How many captures the document holds.
+    pub fn captures(&self) -> usize {
+        let mut count = 0;
+        let mut ix = 0;
+        while ix < self.slots.len() {
+            match self.capture_at(ix) {
+                Some(run) => {
+                    count += 1;
+                    ix = run.end;
+                }
+                None => ix += 1,
+            }
+        }
+        count
     }
 
     /// Every stroke, in id order.
@@ -850,6 +954,10 @@ impl Document {
         &mut self.slots[ix].block
     }
 
+    fn set_created_at(&mut self, ix: usize, at: Option<Timestamp>) {
+        self.slots[ix].block.created_at = at;
+    }
+
     /// Inserts at the sorted position and returns its index.
     fn insert_slot(&mut self, block: Block) -> usize {
         let ix = self
@@ -1007,6 +1115,7 @@ mod tests {
             kind,
             text.into(),
             Marks::plain(text.len() as u32),
+            None,
         )
         .unwrap()
     }
@@ -1033,6 +1142,7 @@ mod tests {
                 kind,
                 text.into(),
                 marks,
+                None,
             )
             .map(|b| b.text().to_owned())
         };
@@ -1104,6 +1214,7 @@ mod tests {
             BlockKind::Paragraph,
             String::new(),
             Marks::default(),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1226,6 +1337,7 @@ mod tests {
             BlockKind::Paragraph,
             format!("b{n}"),
             Marks::plain(2),
+            None,
         )
         .unwrap()
     }
@@ -1407,6 +1519,77 @@ mod tests {
             "one empty paragraph"
         );
         assert_eq!(doc.start(), doc.end(), "start and end meet");
+        assert!(doc.is_untouched(), "nothing of it is stored");
+        let stored = Document::pages(
+            space(),
+            vec![block(1, &[0x80], BlockKind::Paragraph, "")],
+            vec![],
+        )
+        .unwrap();
+        assert!(
+            !stored.is_untouched(),
+            "a stored empty paragraph is a block"
+        );
+    }
+
+    #[test]
+    fn a_capture_is_a_run_of_text_blocks_that_share_a_time() {
+        let texts_and_times = [
+            ("milk", Some(100)),
+            ("talk ideas", Some(200)),
+            ("start with the demo", Some(200)),
+            ("   ", Some(200)),
+            ("end on a question", Some(200)),
+            ("", Some(300)),
+            ("old line", None),
+            ("older line", None),
+            ("call back", Some(400)),
+            ("\t", None),
+        ];
+        let blocks = texts_and_times
+            .iter()
+            .zip(1u8..)
+            .map(|((text, at), n)| {
+                Block::from_stored(
+                    id(n),
+                    space(),
+                    None,
+                    OrderKey::from_bytes(vec![n]).unwrap(),
+                    BlockKind::Paragraph,
+                    (*text).into(),
+                    Marks::plain(text.len() as u32),
+                    at.map(Timestamp::from_millis),
+                )
+                .unwrap()
+            })
+            .collect();
+        let doc = Document::pages(space(), blocks, vec![]).unwrap();
+
+        let runs: Vec<Option<Range<usize>>> = (0..11).map(|ix| doc.capture_at(ix)).collect();
+        assert_eq!(
+            runs,
+            vec![
+                Some(0..1),
+                Some(1..3),
+                Some(1..3),
+                None,
+                Some(4..5),
+                None,
+                Some(6..7),
+                Some(7..8),
+                Some(8..9),
+                None,
+                None,
+            ],
+            "a blank block ends a run and is no capture, a block with no time stands alone, \
+             and an index past the end is none"
+        );
+        assert_eq!(doc.captures(), 6, "the six runs above");
+        assert_eq!(
+            Document::pages(space(), vec![], vec![]).unwrap().captures(),
+            0,
+            "an unused document holds none"
+        );
     }
 
     #[test]

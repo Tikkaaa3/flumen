@@ -28,6 +28,7 @@ pub(super) fn space_at(updated: i64) -> Space {
         Lifecycle::Active,
         Timestamp::from_millis(0),
         Timestamp::from_millis(updated),
+        None,
     )
     .unwrap()
 }
@@ -47,6 +48,34 @@ pub(super) fn block(
         kind,
         text.into(),
         Marks::from_spans(text, spans).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// A block an edit at `NOW` made or first gave text.
+pub(super) fn made(id: BlockId, order: &[u8], kind: BlockKind, text: &str) -> Change {
+    Change::Block(timed(id, order, kind, text, &[], NOW))
+}
+
+/// Like `block`, with the time its text began.
+pub(super) fn timed(
+    id: BlockId,
+    order: &[u8],
+    kind: BlockKind,
+    text: &str,
+    spans: &[MarkSpan],
+    at: Timestamp,
+) -> Block {
+    Block::from_stored(
+        id,
+        space_id(),
+        None,
+        OrderKey::from_bytes(order.to_vec()).unwrap(),
+        kind,
+        text.into(),
+        Marks::from_spans(text, spans).unwrap(),
+        Some(at),
     )
     .unwrap()
 }
@@ -157,6 +186,14 @@ pub(super) fn blocks(lib: &Lib) -> Vec<(BlockKind, String)> {
         .collect()
 }
 
+/// When each block's text began, in milliseconds, in document order.
+pub(super) fn times(lib: &Lib) -> Vec<Option<i64>> {
+    doc(lib)
+        .iter()
+        .map(|(b, _)| b.created_at().map(Timestamp::as_millis))
+        .collect()
+}
+
 pub(super) fn recorded(lib: &mut Lib) -> Vec<Vec<Change>> {
     std::mem::take(&mut lib.sink)
 }
@@ -210,6 +247,7 @@ pub(super) fn canvas_at(updated: i64) -> Space {
         Lifecycle::Active,
         Timestamp::from_millis(0),
         Timestamp::from_millis(updated),
+        None,
     )
     .unwrap()
 }
@@ -242,6 +280,7 @@ pub(super) fn boxed(
         kind,
         text.into(),
         Marks::plain(text.len() as u32),
+        None,
     )
     .unwrap()
 }

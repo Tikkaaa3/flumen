@@ -682,14 +682,22 @@ fn split(tx: &mut Tx, at: Point, kind: BlockKind) -> Point {
 
 /// Appends `cut` to the end of `ix`. Each line after the first starts a new
 /// block with the kind Enter would give it, so a code block's lines become
-/// blocks outside code.
+/// blocks outside code. When the first line moved its time into a blank
+/// block, the later lines take that time too, so text that was one block
+/// stays one capture.
 fn append_lines(tx: &mut Tx, ix: usize, cut: Cut) {
     let mut ix = ix;
+    let mut moved_in = None;
     for (line_no, line) in cut.lines().into_iter().enumerate() {
-        if line_no > 0 {
-            ix = tx.insert_after(ix, continued(tx.block(ix).kind()));
+        if line_no == 0 {
+            moved_in = tx.append(ix, line);
+            continue;
         }
+        ix = tx.insert_after(ix, continued(tx.block(ix).kind()));
         tx.append(ix, line);
+        if let Some(began) = moved_in {
+            tx.set_began(ix, began);
+        }
     }
 }
 

@@ -5,8 +5,10 @@
 //!
 //! A task problem is a joined task that doesn't mirror its checklist line,
 //! an open session the timer doesn't name or a named one that isn't open,
-//! or an open session pointing at another task than the timer's pick.
-//! Exits 1 when any check finds a problem.
+//! or an open session pointing at another task than the timer's pick. The
+//! count also holds the two Inbox rules, so the line keeps its shape: the
+//! Inbox's row exists as an active Pages Space, and no block names a Space
+//! that doesn't exist. Exits 1 when any check finds a problem.
 //!
 //! cargo run --release -p focus-store --example check_db -- <data-dir>
 
@@ -25,6 +27,14 @@ const TASK_RULES: &[&str] = &[
      WHERE t.session IS NOT NULL AND (s.id IS NULL OR s.task IS NOT t.pick_task)",
     "SELECT count(*) FROM timer t JOIN session s ON s.id = t.session
      WHERE s.ended_at IS NOT NULL",
+];
+
+/// Checked once migration 6 has run.
+const INBOX_RULES: &[&str] = &[
+    "SELECT count(*) != 1 FROM space
+     WHERE id = X'494e424f580070008000000000000001' AND layout = 'pages'
+         AND trashed_at IS NULL",
+    "SELECT count(*) FROM block b LEFT JOIN space s ON s.id = b.space WHERE s.id IS NULL",
 ];
 
 fn main() {
@@ -50,17 +60,19 @@ fn main() {
             |row| row.get(0),
         )
         .expect("read the schema");
-    let task_problems: i64 = if migrated {
-        TASK_RULES
-            .iter()
-            .map(|sql| {
-                conn.query_row(sql, [], |row| row.get::<_, i64>(0))
-                    .expect("run a task rule")
-            })
-            .sum()
-    } else {
-        0
-    };
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read the schema version");
+    let rules = TASK_RULES
+        .iter()
+        .filter(|_| migrated)
+        .chain(INBOX_RULES.iter().filter(|_| version >= 6));
+    let task_problems: i64 = rules
+        .map(|sql| {
+            conn.query_row(sql, [], |row| row.get::<_, i64>(0))
+                .expect("run a rule")
+        })
+        .sum();
     println!("integrity={integrity} foreign-key-problems={problems} task-problems={task_problems}");
     if integrity != "ok" || problems != 0 || task_problems != 0 {
         std::process::exit(1);

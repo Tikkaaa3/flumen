@@ -64,6 +64,26 @@ function Get-Dump([string]$dir) {
     if ($LASTEXITCODE -ne 0) { throw "dump failed on $dir" }
     @($dump)
 }
+# Whether the dump's lines are the expected ones. A box's two coordinates
+# are compared within 0.01, because a press at a display scale of 125% puts
+# a box at 199.99998 where 100% puts it at 200. Every other part of every
+# line is compared exactly.
+function Test-DumpLines([string[]]$actual, [string[]]$expected) {
+    if ($actual.Count -ne $expected.Count) { return $false }
+    $box = '^(box \d+) (-?[\d.]+),(-?[\d.]+)( .*)$'
+    for ($i = 0; $i -lt $actual.Count; $i++) {
+        $a = [regex]::Match($actual[$i], $box); $e = [regex]::Match($expected[$i], $box)
+        if (-not ($a.Success -and $e.Success)) {
+            if ($actual[$i] -cne $expected[$i]) { return $false }
+            continue
+        }
+        if ($a.Groups[1].Value -cne $e.Groups[1].Value -or $a.Groups[4].Value -cne $e.Groups[4].Value) { return $false }
+        foreach ($g in 2, 3) {
+            if ([Math]::Abs([double]::Parse($a.Groups[$g].Value, $invariant) - [double]::Parse($e.Groups[$g].Value, $invariant)) -gt 0.01) { return $false }
+        }
+    }
+    $true
+}
 function Get-Db([string]$dir) { & "$examples\check_db.exe" $dir }
 
 function Unquote([string]$s) { $s -replace '\\"', '"' -replace '\\\\', '\' }
@@ -531,7 +551,7 @@ $null = Invoke-Focus $reveal (Save-Replay 'canvas-reveal' @(
         Press-View 700 560
         Open-Tasks; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'line-mark' 1; Text ' soon'; Pause 200))
 $revealDump = @(Get-Dump $reveal | Where-Object { $_ -match '^(box|p|done|check) ' -and $_ -cne 'p [] ""' })
-Check (($revealDump -join "`n") -ceq (@('box 0 200,107 320', 'done [] "Feed the cat"', 'done [] "Fix the tap soon"', 'box 1 200,347 320', 'p [] "Box A"') -join "`n")) "opening a canvas line from Tasks after picking another box leaves that box to Delete, and after a click on empty canvas types at the line's end ($($revealDump -join ' / '))"
+Check (Test-DumpLines $revealDump @('box 0 200,107 320', 'done [] "Feed the cat"', 'done [] "Fix the tap soon"', 'box 1 200,347 320', 'p [] "Box A"')) "opening a canvas line from Tasks after picking another box leaves that box to Delete, and after a click on empty canvas types at the line's end ($($revealDump -join ' / '))"
 
 if ($Shots) {
     . "$PSScriptRoot\win.ps1"

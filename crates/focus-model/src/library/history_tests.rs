@@ -124,7 +124,7 @@ fn undo_restores_records_and_redo_brings_back_the_same_ids() {
         recorded(&mut lib),
         vec![vec![
             changed(id(1), &[0x10], P, "Hello"),
-            changed(new, &[0x11], P, " world"),
+            made(new, &[0x11], P, " world"),
             Change::Space(space_at(3000))
         ]],
         "redo brings back the tail under its original id"
@@ -517,7 +517,8 @@ impl Rows {
                 | Change::Link(_)
                 | Change::LinkRemoved { .. }
                 | Change::Timer(_)
-                | Change::Prefs(_) => {}
+                | Change::Prefs(_)
+                | Change::CaptureDraft(_) => {}
             }
         }
         let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();

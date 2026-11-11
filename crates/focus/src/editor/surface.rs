@@ -748,22 +748,44 @@ impl Text {
     }
 }
 
-/// The side of a checklist line's task button on screen, and its gap from
-/// the text's right edge, which clears a text box's width handle.
-const TASK_BUTTON: Pixels = px(20.);
-const TASK_BUTTON_GAP: Pixels = px(8.);
+/// The side of a line's control on screen, and its gap from the text's
+/// right edge, which clears a text box's width handle.
+const CONTROL_SIDE: Pixels = px(20.);
+const CONTROL_GAP: Pixels = px(8.);
+/// How far a tinted run of blocks reaches past its text column on each
+/// side, in page units.
+const TINT_PAD: Pixels = px(6.);
 
-/// A measured checklist line in view, by block index, as its task button
-/// sees it.
+/// Which lines carry a control: a checklist line its task button, and in
+/// the Inbox every line, as part of a capture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lines {
+    Checks,
+    All,
+}
+
+/// A measured line in view that can carry a control, by block index.
 #[derive(Clone, PartialEq, Debug)]
-pub struct CheckLine {
+pub struct ControlLine {
     pub block: usize,
     /// Where the pointer is on the line: its rows on each piece, across the
-    /// sheet on Pages, and across its box and the button on a canvas.
+    /// sheet on Pages, and across its box and the slot on a canvas.
     pub bands: Vec<PageRect>,
-    /// The button at the right end of the line's last row, when that row is
-    /// placed.
-    pub button: Option<PageRect>,
+    /// Where a control sits, at the right end of the line's last row, when
+    /// that row is placed.
+    pub slot: Option<PageRect>,
+}
+
+impl ControlLine {
+    /// The slot right of `slot`, the same gap on, for a line with two
+    /// controls.
+    pub fn next_slot(slot: PageRect, view: &ViewMap) -> PageRect {
+        let step = view.page_length(CONTROL_GAP + CONTROL_SIDE);
+        PageRect(Bounds::new(
+            point(slot.0.origin.x + step, slot.0.origin.y),
+            slot.0.size,
+        ))
+    }
 }
 
 /// What the frame paints on top of the text.
@@ -772,6 +794,9 @@ pub struct Overlay {
     pub selection: Option<(Spot, Spot)>,
     /// The IME composition, inside one block.
     pub composition: Option<(usize, Range<u32>)>,
+    /// Blocks tinted whole behind their text, so they show as one thing:
+    /// the capture whose menu is open.
+    pub tint: Option<Range<usize>>,
     /// Grips, handles, outlines, and the marquee, on a canvas.
     pub marks: CanvasMarks,
 }
@@ -907,7 +932,7 @@ impl Frame {
     }
 
     /// `boxes_in`, counting each box `reach` wider on its right, where its
-    /// lines' task buttons sit.
+    /// lines' controls sit.
     fn boxes_reaching(&self, view: &ViewMap, reach: Pixels) -> Vec<usize> {
         let shown = view.page_bounds();
         let mut boxes: Vec<usize> = (0..self.boxes().len())
@@ -993,12 +1018,16 @@ impl Frame {
         ))
     }
 
-    /// The measured checklist lines `view` shows, in flow order, for their
-    /// task buttons.
-    pub fn check_lines(&self, view: &ViewMap) -> Vec<CheckLine> {
+    /// The measured lines of `lines` that `view` shows, in flow order, each
+    /// with the slot of its control.
+    pub fn control_lines(&self, view: &ViewMap, lines: Lines) -> Vec<ControlLine> {
+        let carries = |marker: Marker| match lines {
+            Lines::Checks => matches!(marker, Marker::Check { .. }),
+            Lines::All => true,
+        };
         let (top, bottom) = (view.top, view.top + view.height());
-        let gap = view.page_length(TASK_BUTTON_GAP);
-        let side = view.page_length(TASK_BUTTON);
+        let gap = view.page_length(CONTROL_GAP);
+        let side = view.page_length(CONTROL_SIDE);
         let pieces: Vec<(&Piece, Pixels, Pixels)> = match &self.ground {
             Ground::Sheets(sheets) => self
                 .visible(top, bottom)
@@ -1015,10 +1044,10 @@ impl Frame {
                 })
                 .collect(),
         };
-        let mut lines: Vec<CheckLine> = vec![];
+        let mut lines: Vec<ControlLine> = vec![];
         for (piece, left, width) in pieces {
             let placed = &self.blocks[piece.block];
-            let (Marker::Check { .. }, Some(layout)) = (placed.marker, placed.layout()) else {
+            let Some(layout) = placed.layout().filter(|_| carries(placed.marker)) else {
                 continue;
             };
             if !self.settled_block(piece.block) {
@@ -1039,7 +1068,7 @@ impl Frame {
                     ),
                 ),
             };
-            let button = (piece.rows.end == layout.rows().len()).then(|| {
+            let slot = (piece.rows.end == layout.rows().len()).then(|| {
                 let row = piece.origin.y + height * (piece.rows.len() - 1) as f32;
                 PageRect(Bounds::new(
                     point(right + gap, row + (height - side) / 2.),
@@ -1049,12 +1078,12 @@ impl Frame {
             match lines.last_mut() {
                 Some(line) if line.block == piece.block => {
                     line.bands.push(PageRect(band));
-                    line.button = line.button.or(button);
+                    line.slot = line.slot.or(slot);
                 }
-                _ => lines.push(CheckLine {
+                _ => lines.push(ControlLine {
                     block: piece.block,
                     bands: vec![PageRect(band)],
-                    button,
+                    slot,
                 }),
             }
         }
@@ -1892,6 +1921,21 @@ impl Frame {
             self.paint_rows(piece, view, window, |row, layout, at, window| {
                 painter::backgrounds(layout.ink(row), at, theme.selected, window);
             });
+        }
+        if let (Some(tint), Ground::Sheets(sheets)) = (&overlay.tint, &self.ground) {
+            // One rectangle per sheet, over the gaps between the blocks too.
+            let mut tinted = pieces.iter().filter(|piece| tint.contains(&piece.block));
+            if let Some(first) = tinted.next() {
+                let last = tinted.next_back().unwrap_or(first);
+                let rows = Bounds::from_corners(
+                    point(first.origin.x - TINT_PAD, first.origin.y),
+                    point(
+                        first.origin.x + sheets.paper.text_width() + TINT_PAD,
+                        last.origin.y + self.piece_height(last),
+                    ),
+                );
+                window.paint_quad(fill(view.rect(rows), theme.selection).corner_radii(px(4.)));
+            }
         }
         if let Some((start, end)) = overlay.selection {
             for piece in pieces {
@@ -2775,7 +2819,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checklist_line_puts_its_task_button_after_its_last_row() {
+    fn a_checklist_line_has_its_control_slot_after_its_last_row() {
         let check = Marker::Check { done: false };
         let frame = place(vec![
             paragraph(4),
@@ -2783,27 +2827,67 @@ mod tests {
             (guess(BlockKind::Check { done: false }, 1), check),
         ]);
         assert_eq!(
-            frame.check_lines(&view(0., 500.)),
-            vec![CheckLine {
+            frame.control_lines(&view(0., 500.), Lines::Checks),
+            vec![ControlLine {
                 block: 1,
                 bands: vec![rect(0., 138., 300., 164.), rect(0., 236., 300., 288.)],
-                button: Some(rect(288., 265., 308., 285.)),
+                slot: Some(rect(288., 265., 308., 285.)),
             }],
-            "the line crosses a break, and the estimate has no button"
+            "the line crosses a break, and the estimate has no slot"
         );
         assert_eq!(
-            frame.check_lines(&view(0., 150.)),
-            vec![CheckLine {
+            frame.control_lines(&view(0., 150.), Lines::Checks),
+            vec![ControlLine {
                 block: 1,
                 bands: vec![rect(0., 138., 300., 164.)],
-                button: None,
+                slot: None,
             }],
             "the last row is out of view"
         );
     }
 
     #[test]
-    fn a_task_button_on_a_canvas_keeps_its_screen_size_beside_the_box() {
+    fn every_line_can_carry_a_control_and_a_second_slot_sits_one_step_right() {
+        let check = Marker::Check { done: false };
+        let frame = place(vec![
+            paragraph(1),
+            (layout(BlockKind::Check { done: false }, 1), check),
+            (guess(BlockKind::Paragraph, 1), Marker::None),
+        ]);
+        let view = view(0., 500.);
+        assert_eq!(
+            frame.control_lines(&view, Lines::All),
+            vec![
+                ControlLine {
+                    block: 0,
+                    bands: vec![rect(0., 30., 300., 56.)],
+                    slot: Some(rect(288., 33., 308., 53.)),
+                },
+                ControlLine {
+                    block: 1,
+                    bands: vec![rect(0., 60., 300., 86.)],
+                    slot: Some(rect(288., 63., 308., 83.)),
+                },
+            ],
+            "a paragraph has a slot like a checklist line's, and the estimate has none"
+        );
+        assert_eq!(
+            frame.control_lines(&view, Lines::Checks),
+            vec![ControlLine {
+                block: 1,
+                bands: vec![rect(0., 60., 300., 86.)],
+                slot: Some(rect(288., 63., 308., 83.)),
+            }]
+        );
+        assert_eq!(
+            ControlLine::next_slot(rect(288., 63., 308., 83.), &view),
+            rect(316., 63., 336., 83.),
+            "the second slot is the control's side and its gap further right"
+        );
+    }
+
+    #[test]
+    fn a_control_slot_on_a_canvas_keeps_its_screen_size_beside_the_box() {
         let a = textbox(1, [100., -50.], 320., 1);
         let frame = place_canvas(
             placed(vec![
@@ -2816,26 +2900,26 @@ mod tests {
             vec![((&a).into(), 0..2)],
         );
         assert_eq!(
-            frame.check_lines(&canvas_view([0., -100.], 2., 800., 600.)),
-            vec![CheckLine {
+            frame.control_lines(&canvas_view([0., -100.], 2., 800., 600.), Lines::Checks),
+            vec![ControlLine {
                 block: 0,
                 bands: vec![rect(96., -50., 434., 2.)],
-                button: Some(rect(424., -16., 434., -6.)),
+                slot: Some(rect(424., -16., 434., -6.)),
             }]
         );
         assert_eq!(
-            frame.check_lines(&canvas_view([1000., -100.], 2., 800., 600.)),
+            frame.control_lines(&canvas_view([1000., -100.], 2., 800., 600.), Lines::Checks),
             vec![],
             "the box is out of view"
         );
         assert_eq!(
-            frame.check_lines(&canvas_view([430., -100.], 2., 800., 600.)),
-            vec![CheckLine {
+            frame.control_lines(&canvas_view([430., -100.], 2., 800., 600.), Lines::Checks),
+            vec![ControlLine {
                 block: 0,
                 bands: vec![rect(96., -50., 434., 2.)],
-                button: Some(rect(424., -16., 434., -6.)),
+                slot: Some(rect(424., -16., 434., -6.)),
             }],
-            "the box's edge is just out of view, and its button is in it"
+            "the box's edge is just out of view, and its slot is in it"
         );
     }
 

@@ -5,10 +5,13 @@ mod clock;
 mod editor;
 mod error_window;
 mod focus_page;
+mod home;
+mod loads;
 mod picker;
 mod platform;
 mod replay;
 mod report;
+mod rows;
 mod shell;
 mod spaces;
 mod tasks;
@@ -38,6 +41,8 @@ struct Args {
     report_canvas: bool,
     report_focus: bool,
     no_activate: bool,
+    forget_inbox: bool,
+    slow_loads: Option<Duration>,
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
     clock_offset_ms: i64,
@@ -58,7 +63,12 @@ impl Args {
     /// without taking the foreground, so a scripted launch leaves the
     /// desktop to whoever is using it. `--replay <file>` feeds the steps
     /// in a JSON file to the window after its first frame, and quits with
-    /// exit code 3 when one fails (see `replay.rs`). `--clock-offset <ms>`
+    /// exit code 3 when one fails (see `replay.rs`). `--forget-inbox` starts
+    /// without the Inbox's document in memory, as a launch whose read of
+    /// it failed does, so a check can capture into an Inbox that has to
+    /// load first. `--slow-loads <ms>` makes every document take that much
+    /// longer to load, so a check can act while one loads.
+    /// `--clock-offset <ms>`
     /// moves the app's
     /// clock that far from the system's, and the app prints the offset as
     /// `clock-offset=<ms>` when it quits, so a check can restart on the
@@ -72,6 +82,8 @@ impl Args {
         let mut report_canvas = false;
         let mut report_focus = false;
         let mut no_activate = false;
+        let mut forget_inbox = false;
+        let mut slow_loads = None;
         let mut replay = None;
         let mut appearance = None;
         let mut clock_offset_ms = 0;
@@ -89,6 +101,16 @@ impl Args {
                 Some("--report-canvas") => report_canvas = true,
                 Some("--report-focus") => report_focus = true,
                 Some("--no-activate") => no_activate = true,
+                Some("--forget-inbox") => forget_inbox = true,
+                Some("--slow-loads") => {
+                    let ms: u64 = args
+                        .next()
+                        .as_ref()
+                        .and_then(|a| a.to_str())
+                        .and_then(|a| a.parse().ok())
+                        .ok_or("--slow-loads needs whole milliseconds")?;
+                    slow_loads = Some(Duration::from_millis(ms));
+                }
                 Some("--replay") => {
                     let file = args.next().ok_or("--replay needs a file")?;
                     let text = std::fs::read_to_string(&file)
@@ -127,6 +149,8 @@ impl Args {
             report_canvas,
             report_focus,
             no_activate,
+            forget_inbox,
+            slow_loads,
             replay,
             appearance,
             clock_offset_ms,
@@ -169,16 +193,22 @@ fn main() {
         if args.report_focus {
             cx.set_global(FocusReport::default());
         }
+        if let Some(slow) = args.slow_loads {
+            cx.set_global(loads::SlowLoads(slow));
+        }
         if let Some(steps) = args.replay.take() {
             cx.set_global(replay::Replay::new(steps));
             cx.set_global(replay::Probes::default());
         }
 
         let app_ready = started.elapsed();
-        let (writer, snapshot) = match storage.wait() {
+        let (writer, mut snapshot) = match storage.wait() {
             Ok(opened) => opened,
             Err(error) => return error_window::open(error, &args.data_dir, cx),
         };
+        if args.forget_inbox {
+            snapshot.inbox_document = None;
+        }
         let storage_ready = started.elapsed();
 
         // GPUI runs this callback synchronously inside `App::shutdown` and

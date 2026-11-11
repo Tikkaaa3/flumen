@@ -1,18 +1,19 @@
 use std::collections::HashSet;
 
 use focus_model::{BlockId, Document, Layout, Page, Space, SpaceId, TaskId, Timestamp};
-use focus_store::{LoadError, Writer};
+use focus_store::Writer;
 use gpui::{
     Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, SharedString, Stateful,
     Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::clock::Clock;
-use crate::editor::DocumentEditor;
+use crate::editor::{DocumentEditor, MoveCapture};
 use crate::focus_page::{minutes, mode_label};
-use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE};
+use crate::loads::{self, LoadQueue};
+use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX};
 use crate::replay::probe;
-use crate::report::{FocusReport, LinkedSessionLine, LinkedSnapshot};
+use crate::report::{FocusReport, LinkedSessionLine, LinkedSnapshot, SpacesSnapshot};
 use crate::shell::{AppLibrary, Navigate, ShowTask};
 use crate::tasks::dates;
 use crate::tasks::{TasksPage, check_box};
@@ -31,6 +32,9 @@ pub fn layout_label(layout: Layout) -> &'static str {
 }
 
 pub fn display_title(space: &Space) -> SharedString {
+    if space.is_inbox() {
+        return "Inbox".into();
+    }
     match space.title() {
         Some(title) => title.as_str().to_owned().into(),
         None => "Untitled".into(),
@@ -45,8 +49,15 @@ pub struct SpacesPage {
     /// the open Space changes, so trimming never fights the typing.
     title_shows: Option<SpaceId>,
     showing_trash: bool,
+    /// Whether the Spaces page was the one shown when the library last
+    /// changed, so coming back from another page gives the editor the keys.
+    shown: bool,
     list_focus: FocusHandle,
     store: Writer,
+    /// The captures on their way out of the Inbox. It is held here, so one
+    /// that waits for its target's document still moves when the Inbox's
+    /// editor has gone.
+    moves: Entity<LoadQueue<MoveCapture>>,
     /// The editor of the open Space, or of the last one while the list
     /// shows, so its caret and view survive going back to the list.
     editor: Option<Entity<DocumentEditor>>,
@@ -99,13 +110,16 @@ impl SpacesPage {
             page.sync(window, cx);
         })
         .detach();
+        let moves = cx.new(|_| LoadQueue::new(library.clone(), store.clone()));
         let mut page = SpacesPage {
             library,
             title,
             title_shows: None,
             showing_trash: false,
+            shown: false,
             list_focus: cx.focus_handle(),
             store,
+            moves,
             editor: None,
             document: DocumentState::Ready,
             tasks,
@@ -136,8 +150,20 @@ impl SpacesPage {
     /// don't stay with an editor that has left the screen, and saves where
     /// a canvas was viewed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.library.read(cx).ui().open_space();
+        let ui = self.library.read(cx).ui();
+        let (open, shown) = (ui.open_space(), ui.page() == Page::Spaces);
+        let arrived = shown && !self.shown;
+        self.shown = shown;
         let changed = open != self.title_shows;
+        if (changed || !shown)
+            && let Some(editor) = &self.editor
+        {
+            // A menu left open would be there on the way back, pinned to
+            // a capture that may have gone.
+            editor.update(cx, |editor, cx| {
+                editor.close_capture_menu(window, cx);
+            });
+        }
         if changed {
             self.save_view(cx);
             self.sync_title(open, cx);
@@ -148,7 +174,7 @@ impl SpacesPage {
                 }
             }
         }
-        self.sync_editor(changed, window, cx);
+        self.sync_editor(changed || arrived, window, cx);
         self.place_pending_line(window, cx);
         cx.notify();
     }
@@ -157,7 +183,7 @@ impl SpacesPage {
     /// line, once its editor is open.
     pub fn open_line(&mut self, space: SpaceId, block: BlockId, cx: &mut Context<Self>) {
         self.pending_line = Some((space, block));
-        self.edit(cx, |library, _| library.open_space(space));
+        self.edit(cx, |library, now| library.open_space(space, now));
     }
 
     fn place_pending_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,18 +203,18 @@ impl SpacesPage {
     }
 
     /// Keeps `editor` on the open Space, loading its document first when it
-    /// isn't in memory. An editor that appears, new or reopened, takes
-    /// focus unless the title field has it, as it does right after creating
-    /// a Space.
+    /// isn't in memory. An editor that appears, new, reopened, or shown
+    /// again after another page, takes focus unless the title field has
+    /// it, as it does right after creating a Space.
     fn sync_editor(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let Some(id) = library.ui().open_space() else {
             return;
         };
-        let Some(layout) = library.space(id).map(Space::layout) else {
+        if library.space(id).is_none() {
             self.editor = None;
             return;
-        };
+        }
         let title_focused = self.title.focus_handle(cx).is_focused(window);
         if let Some(editor) = &self.editor
             && editor.read(cx).space() == id
@@ -199,7 +225,9 @@ impl SpacesPage {
             return;
         }
         if library.document(id).is_some() {
-            let editor = cx.new(|cx| DocumentEditor::new(self.library.clone(), id, window, cx));
+            let editor = cx.new(|cx| {
+                DocumentEditor::new(self.library.clone(), self.moves.clone(), id, window, cx)
+            });
             if !title_focused {
                 window.focus(&editor.focus_handle(cx), cx);
             }
@@ -212,11 +240,11 @@ impl SpacesPage {
             return;
         }
         self.document = DocumentState::Loading(id);
-        let load = self.store.load_document(id, layout);
-        cx.spawn_in(window, async move |page, cx| {
-            let result = load.await;
+        let load = loads::load(&self.store, &self.library, id, cx);
+        cx.spawn(async move |page, cx| {
+            let loaded = load.await;
             let _ = page.update(cx, |page, cx| {
-                if let Err(reason) = attach_loaded(&page.library, result, cx) {
+                if let Err(reason) = loaded {
                     page.document = DocumentState::Failed(id, reason);
                     cx.notify();
                 }
@@ -242,6 +270,8 @@ impl SpacesPage {
         });
     }
 
+    /// Makes a Space, opens it on this page, and puts the caret in its
+    /// title.
     fn create(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         self.showing_trash = false;
         self.edit(cx, |library, now| {
@@ -277,34 +307,73 @@ impl SpacesPage {
                         "Spaces"
                     }))
                     .child(
-                        text_button("trash-toggle", toggle, theme).on_click(cx.listener(
-                            |page, _, _, cx| {
+                        text_button("trash-toggle", toggle, theme)
+                            .relative()
+                            .child(probe("trash-toggle", 0))
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.showing_trash = !page.showing_trash;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
             .when(!self.showing_trash, |header| {
-                header.child(
+                header.child(new_space_buttons(cx.entity(), theme))
+            })
+    }
+
+    /// The Inbox's row, pinned above the list of Spaces, with how many
+    /// captures it holds once its document is in memory.
+    fn inbox_row(
+        &self,
+        captures: Option<usize>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let holds = match captures {
+            None => String::new(),
+            Some(0) => "No captures".to_owned(),
+            Some(1) => "1 capture".to_owned(),
+            Some(count) => format!("{count} captures"),
+        };
+        let hover = theme.hover;
+        div().px(px(8.)).child(
+            div()
+                .id("inbox-row")
+                .relative()
+                .child(probe("inbox-row", 0))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .h(px(ROW_HEIGHT))
+                .w_full()
+                .px(px(12.))
+                .rounded(px(6.))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(16.))
+                        .text_color(theme.muted)
+                        .child(GLYPH_INBOX),
+                )
+                .child(
                     div()
                         .flex()
-                        .gap(px(8.))
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(div().text_size(px(14.)).child("Inbox"))
                         .child(
-                            button("new-pages", "New Pages Space", theme)
-                                .relative()
-                                .child(probe("new-pages", 0))
-                                .on_click(cx.listener(|page, _, window, cx| {
-                                    page.create(Layout::Pages, window, cx)
-                                })),
-                        )
-                        .child(button("new-canvas", "New Canvas Space", theme).on_click(
-                            cx.listener(|page, _, window, cx| {
-                                page.create(Layout::Canvas, window, cx)
-                            }),
-                        )),
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.muted)
+                                .child(holds),
+                        ),
                 )
-            })
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.edit(cx, |library, now| library.open_space(SpaceId::INBOX, now))
+                })),
+        )
     }
 
     fn list(&self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -377,7 +446,7 @@ impl SpacesPage {
                             let hover = theme.hover;
                             row.hover(move |s| s.bg(hover)).on_click(cx.listener(
                                 move |page, _, _, cx| {
-                                    page.edit(cx, |library, _| library.open_space(id))
+                                    page.edit(cx, |library, now| library.open_space(id, now))
                                 },
                             ))
                         };
@@ -458,7 +527,21 @@ impl SpacesPage {
                     .child(button("back", "\u{2190}", theme).on_click(|_, window, cx| {
                         window.dispatch_action(Navigate(Page::Spaces).boxed_clone(), cx)
                     }))
-                    .child(div().flex_1().min_w_0().child(self.title.clone()))
+                    .child(if space.is_inbox() {
+                        // Where the title field's text is, in its size.
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(11.))
+                            .py(px(7.))
+                            .text_size(px(20.))
+                            .line_height(px(28.))
+                            .child(probe("inbox-title", 0))
+                            .child("Inbox")
+                    } else {
+                        div().flex_1().min_w_0().child(self.title.clone())
+                    })
                     .when(count > 0, |header| {
                         header.child(
                             button("linked", "Linked", theme)
@@ -476,14 +559,16 @@ impl SpacesPage {
                                 })),
                         )
                     })
-                    .child(
-                        button("trash-open", "Move to Trash", theme)
-                            .relative()
-                            .child(probe("space-trash", 0))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.edit(cx, |library, now| library.trash_space(id, now))
-                            })),
-                    ),
+                    .when(!space.is_inbox(), |header| {
+                        header.child(
+                            button("trash-open", "Move to Trash", theme)
+                                .relative()
+                                .child(probe("space-trash", 0))
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    page.edit(cx, |library, now| library.trash_space(id, now))
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -542,12 +627,7 @@ impl SpacesPage {
                 let at = platform::local_time(session.started_at());
                 LinkedSession {
                     line: LinkedSessionLine {
-                        when: format!(
-                            "{} {:02}:{:02}",
-                            dates::past_heading(at.day, today),
-                            at.hour,
-                            at.minute
-                        ),
+                        when: dates::moment(at.day, at.hour, at.minute, today),
                         focused: minutes(session.worked_ms()),
                         mode: mode_key(session.mode()),
                         task: session
@@ -725,26 +805,6 @@ struct LinkedTask {
     read_only: bool,
 }
 
-/// Attaches a document the store loaded, or says why it couldn't load.
-pub fn attach_loaded(
-    library: &Entity<AppLibrary>,
-    loaded: Result<Document, LoadError>,
-    cx: &mut App,
-) -> Result<(), String> {
-    match loaded {
-        Ok(document) => {
-            let now = Clock::now(cx);
-            library.update(cx, |library, cx| {
-                library.attach_document(document, now);
-                cx.notify();
-            });
-            Ok(())
-        }
-        Err(LoadError::Corrupt { reason }) => Err(reason),
-        Err(LoadError::Stopped) => Err("the storage thread stopped".into()),
-    }
-}
-
 fn card(label: &'static str, note: SharedString, theme: &Theme) -> AnyElement {
     div()
         .flex()
@@ -760,6 +820,26 @@ fn card(label: &'static str, note: SharedString, theme: &Theme) -> AnyElement {
         .child(div().text_size(px(18.)).child(label))
         .child(div().text_size(px(13.)).text_color(theme.muted).child(note))
         .into_any_element()
+}
+
+/// The two buttons that make a Space, as the Spaces list shows them and
+/// Home does while there is no Space.
+pub fn new_space_buttons(page: Entity<SpacesPage>, theme: &Theme) -> impl IntoElement {
+    let new = |id, label, layout| {
+        let page = page.clone();
+        button(id, label, theme).on_click(move |_, window, cx| {
+            page.update(cx, |page, cx| page.create(layout, window, cx))
+        })
+    };
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(
+            new("new-pages", "New Pages Space", Layout::Pages)
+                .relative()
+                .child(probe("new-pages", 0)),
+        )
+        .child(new("new-canvas", "New Canvas Space", Layout::Canvas))
 }
 
 fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
@@ -809,6 +889,16 @@ impl Render for SpacesPage {
         if let Some(space) = open {
             return self.open_space_panel(&space, &theme, cx);
         }
+        let inbox =
+            (!self.showing_trash).then(|| library.document(SpaceId::INBOX).map(Document::captures));
+        FocusReport::observe_spaces(
+            cx,
+            SpacesSnapshot {
+                trash: self.showing_trash,
+                inbox,
+                rows: count,
+            },
+        );
         div()
             .track_focus(&self.list_focus)
             .flex()
@@ -818,6 +908,7 @@ impl Render for SpacesPage {
             .h_full()
             .pb(px(8.))
             .child(self.list_header(trashed, &theme, cx))
+            .children(inbox.map(|captures| self.inbox_row(captures, &theme, cx)))
             .child(self.list(count, &theme, cx))
             .into_any_element()
     }

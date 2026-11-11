@@ -10,7 +10,9 @@ use crate::id::{BlockId, BoxId, StrokeId};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
+use crate::space::Layout;
 use crate::textbox::TextBox;
+use crate::time::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum RecordId {
@@ -58,6 +60,9 @@ pub(crate) struct Cut {
     text: String,
     marks: Marks,
     anchors: Vec<(StrokeId, u32)>,
+    /// When the text began, for the whole text of a removed block. `None`
+    /// for text split off a block that stays.
+    began: Option<Option<Timestamp>>,
 }
 
 impl Cut {
@@ -72,6 +77,7 @@ impl Cut {
             text,
             mut marks,
             anchors,
+            began,
         } = self;
         let starts: Vec<u32> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1))
@@ -90,9 +96,12 @@ impl Cut {
                     text: line.to_owned(),
                     marks: std::mem::replace(&mut marks, next),
                     anchors: vec![],
+                    began: None,
                 }
             })
             .collect();
+        // Only the first line can land in a block that was there before.
+        lines[0].began = began;
         for (id, at) in anchors {
             let line = starts.partition_point(|start| *start <= at) - 1;
             lines[line].anchors.push((id, at - starts[line]));
@@ -101,20 +110,69 @@ impl Cut {
     }
 }
 
+/// What a block holds apart from its id and its place, to write the same
+/// block somewhere else.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Copied {
+    kind: BlockKind,
+    text: String,
+    marks: Marks,
+    created_at: Option<Timestamp>,
+}
+
+impl Copied {
+    /// One plain paragraph whose text began at `created_at`. The text
+    /// holds no line break.
+    pub(crate) fn paragraph(text: String, created_at: Timestamp) -> Copied {
+        debug_assert!(!text.contains('\n'), "a paragraph is one line");
+        Copied {
+            kind: BlockKind::Paragraph,
+            marks: Marks::plain(text.len() as u32),
+            text,
+            created_at: Some(created_at),
+        }
+    }
+
+    pub(super) fn into_parts(self) -> (BlockKind, String, Marks, Option<Timestamp>) {
+        (self.kind, self.text, self.marks, self.created_at)
+    }
+}
+
+impl Block {
+    pub(crate) fn copied(&self) -> Copied {
+        Copied {
+            kind: self.kind(),
+            text: self.text().to_owned(),
+            marks: self.marks().clone(),
+            created_at: self.created_at(),
+        }
+    }
+}
+
 /// Records each record's state on first touch, so no block, stroke, or box
-/// can change without being persisted and undoable.
+/// can change without being persisted and undoable. It also gives blocks
+/// their time: a block it makes, and a block it takes from empty to text,
+/// is created at `now`.
 pub(crate) struct Tx<'d> {
     doc: &'d mut Document,
     before: Records,
     seen: HashSet<RecordId>,
+    now: Timestamp,
+    /// The blocks this transaction gave a time itself: one put back as it
+    /// was, or one written from a copy. The empty-to-text rule leaves them
+    /// alone.
+    timed: HashSet<BlockId>,
 }
 
 impl<'d> Tx<'d> {
-    pub(crate) fn new(doc: &'d mut Document) -> Tx<'d> {
+    /// `now` is the time of the edit this transaction applies.
+    pub(crate) fn new(doc: &'d mut Document, now: Timestamp) -> Tx<'d> {
         Tx {
             doc,
             before: vec![],
             seen: HashSet::new(),
+            now,
+            timed: HashSet::new(),
         }
     }
 
@@ -195,7 +253,13 @@ impl<'d> Tx<'d> {
             self.doc.get(ix + 1).map(Block::order),
         );
         let textbox = self.block(ix).textbox();
-        self.insert(Block::new(self.doc.space(), textbox, order, kind))
+        self.insert(Block::new(
+            self.doc.space(),
+            textbox,
+            order,
+            kind,
+            Some(self.now),
+        ))
     }
 
     /// A new empty block right before `ix`, keyed between it and the
@@ -206,7 +270,13 @@ impl<'d> Tx<'d> {
             Some(self.block(ix).order()),
         );
         let textbox = self.block(ix).textbox();
-        self.insert(Block::new(self.doc.space(), textbox, order, kind))
+        self.insert(Block::new(
+            self.doc.space(),
+            textbox,
+            order,
+            kind,
+            Some(self.now),
+        ))
     }
 
     /// A new box at `origin`, above every other box, holding one empty
@@ -224,6 +294,7 @@ impl<'d> Tx<'d> {
             Some(id),
             order,
             BlockKind::Paragraph,
+            Some(self.now),
         ))
     }
 
@@ -293,19 +364,28 @@ impl<'d> Tx<'d> {
             text,
             marks,
             anchors: self.lift_anchors(id, at),
+            began: None,
         }
     }
 
-    /// Puts a cut at the end of `ix`, and its anchors with it.
-    pub(crate) fn append(&mut self, ix: usize, cut: Cut) {
+    /// Puts a cut at the end of `ix`, and its anchors with it. A blank
+    /// block that takes the text of a removed block takes its time too:
+    /// the text began when it began, not when the blocks merged. Returns
+    /// the time that moved in with the text, when one did.
+    pub(crate) fn append(&mut self, ix: usize, cut: Cut) -> Option<Option<Timestamp>> {
         let Cut {
             text,
             marks,
             anchors,
+            began,
         } = cut;
         let len = self.block(ix).len();
+        let moved_in = began.filter(|_| !self.block(ix).has_text());
         self.block_mut(ix).append(text, marks);
         let block = self.block(ix).id();
+        if let Some(began) = moved_in {
+            self.set_began(ix, began);
+        }
         for (id, at) in anchors {
             self.reanchor(
                 id,
@@ -315,6 +395,14 @@ impl<'d> Tx<'d> {
                 },
             );
         }
+        moved_in
+    }
+
+    /// Says when the text of `ix` began, for text that moved in from a
+    /// block with a time of its own.
+    pub(crate) fn set_began(&mut self, ix: usize, began: Option<Timestamp>) {
+        self.timed.insert(self.block(ix).id());
+        self.doc.set_created_at(ix, began);
     }
 
     /// Removes block `ix` and lifts out all of its text and anchors.
@@ -322,12 +410,99 @@ impl<'d> Tx<'d> {
         let id = self.block(ix).id();
         self.touch_block(id);
         let anchors = self.lift_anchors(id, 0);
-        let (text, marks) = self.doc.remove_slot(ix).split_off(0);
+        let mut removed = self.doc.remove_slot(ix);
+        let began = Some(removed.created_at());
+        let (text, marks) = removed.split_off(0);
         Cut {
             text,
             marks,
             anchors,
+            began,
         }
+    }
+
+    /// Removes the blocks of `run` whole, on Pages. No neighbour is merged
+    /// or changed, so the blocks around the run keep their ids, text, and
+    /// times. A document that would be left empty first gets one new empty
+    /// paragraph, never an emptied old block, which could be a tracked
+    /// line. Ink on a removed block stays in the document, as ink on
+    /// deleted text does: it moves to the end of the nearest block before
+    /// the run, else to the start of the nearest one after it, which the
+    /// new paragraph is when nothing else is left.
+    pub(crate) fn remove_blocks(&mut self, run: Range<usize>) {
+        if run.is_empty() {
+            return;
+        }
+        if run.len() == self.doc.slots.len() {
+            self.insert_after(run.end - 1, BlockKind::Paragraph);
+        }
+        let landing = match run.start.checked_sub(1) {
+            Some(before) => Point {
+                block: self.block(before).id(),
+                offset: self.block(before).len(),
+            },
+            None => Point {
+                block: self.block(run.end).id(),
+                offset: 0,
+            },
+        };
+        let mut removed = HashSet::new();
+        for ix in run.rev() {
+            removed.insert(self.block(ix).id());
+            for (stroke, _) in self.remove(ix).anchors {
+                self.reanchor(stroke, landing);
+            }
+        }
+        // A stroke row that names a deleted block fails the commit's
+        // foreign key, and the writer would retry that batch forever.
+        assert!(
+            self.doc.strokes().all(|stroke| stroke
+                .anchor()
+                .point()
+                .is_none_or(|at| !removed.contains(&at.block))),
+            "every stroke on a removed block is anchored again"
+        );
+    }
+
+    /// Writes `copies` at the end of a Pages document, each as a block of
+    /// its own with a new id. When the copies start with a paragraph and
+    /// the document ends in an empty one, the first copy fills it, so no
+    /// blank line is left between. Returns where the copies are.
+    pub(crate) fn append_blocks(&mut self, copies: Vec<Copied>) -> Range<usize> {
+        let last = self.doc.slots.len() - 1;
+        let fills = self.block(last).kind() == BlockKind::Paragraph
+            && self.block(last).text().is_empty()
+            && copies
+                .first()
+                .is_some_and(|copy| copy.kind == BlockKind::Paragraph);
+        let first = if fills {
+            last
+        } else {
+            self.insert_after(last, BlockKind::Paragraph)
+        };
+        self.write(first, copies)
+    }
+
+    /// Writes `copies` into a new text box at `origin`, above every other
+    /// box.
+    pub(crate) fn add_box_of(&mut self, origin: [f32; 2], copies: Vec<Copied>) {
+        let first = self.add_box(origin);
+        self.write(first, copies);
+    }
+
+    /// Block `first`, an empty paragraph, takes the first copy, and each
+    /// later copy a new block after the one before. A copy keeps its own
+    /// time.
+    fn write(&mut self, first: usize, copies: Vec<Copied>) -> Range<usize> {
+        let mut ix = first;
+        for (n, copy) in copies.into_iter().enumerate() {
+            if n > 0 {
+                ix = self.insert_after(ix, BlockKind::Paragraph);
+            }
+            self.timed.insert(self.block(ix).id());
+            self.block_mut(ix).put(copy);
+        }
+        first..ix + 1
     }
 
     pub(crate) fn set_kind(&mut self, ix: usize, kind: BlockKind) {
@@ -396,6 +571,7 @@ impl<'d> Tx<'d> {
         match record {
             Record::Block(id, state) => {
                 self.touch_block(id);
+                self.timed.insert(id);
                 if let Some(ix) = self.doc.index_of(id) {
                     self.doc.remove_slot(ix);
                 }
@@ -421,12 +597,34 @@ impl<'d> Tx<'d> {
     }
 
     /// The before-states of the records that really changed, in first-touch
-    /// order. Gives each changed block a fresh `Rev`. Panics when the
-    /// transaction broke a box's run of blocks, which is a bug.
+    /// order. Gives each changed block a fresh `Rev`, and each block that
+    /// went from empty to text the transaction's time. Panics when the
+    /// transaction broke a box's run of blocks or emptied a Pages document,
+    /// which is a bug.
     pub(crate) fn finish(self) -> Records {
-        let Tx { doc, before, .. } = self;
+        let Tx {
+            doc,
+            before,
+            now,
+            timed,
+            ..
+        } = self;
         if let Err(error) = doc.check_boxes() {
             panic!("a transaction left the text boxes inconsistent: {error:?}");
+        }
+        assert!(
+            doc.layout != Layout::Pages || !doc.slots.is_empty(),
+            "a transaction left a Pages document with no block"
+        );
+        for record in &before {
+            if let Record::Block(id, Some(was)) = record
+                && !was.has_text()
+                && !timed.contains(id)
+                && let Some(ix) = doc.index_of(*id)
+                && doc.slots[ix].block.has_text()
+            {
+                doc.set_created_at(ix, Some(now));
+            }
         }
         let mut changed: Records = before
             .into_iter()

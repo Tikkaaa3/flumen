@@ -15,16 +15,16 @@ use gpui::{
     transparent_black,
 };
 
-use super::line_task::{LineControl, LineTasks};
+use super::line_control::{Control, LineControl, LineControls};
 use super::painter;
 use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
 use super::{DocumentEditor, PrepareMode, Wheeled};
-use crate::platform::{CAPTION_FONT, GLYPH_LINE, UI_FONT};
+use crate::platform::{CAPTION_FONT, GLYPH_LINE, GLYPH_MORE, UI_FONT};
 use crate::replay::{self, Replay};
 use crate::report::Report;
 use crate::theme::Theme;
 
-const STRIP_HEIGHT: Pixels = px(28.);
+pub(super) const STRIP_HEIGHT: Pixels = px(28.);
 const STRIP_FONT: Pixels = px(12.);
 const STRIP_PADDING: Pixels = px(16.);
 
@@ -39,11 +39,11 @@ pub struct Prepaint {
     overlay: Overlay,
     ink: Vec<PlacedInk>,
     selection: Option<PageRect>,
-    lines: LineTasks,
+    lines: LineControls,
     /// Each control's hitbox, in the order of `lines.controls`, and each
-    /// line's while a replay runs.
+    /// line's while a replay runs, with its probe and block.
     line_hitboxes: Vec<Hitbox>,
-    band_hitboxes: Vec<(usize, Hitbox)>,
+    band_hitboxes: Vec<(&'static str, usize, Hitbox)>,
     wheeled: Option<Wheeled>,
     prepared: Duration,
     prepaint_took: Duration,
@@ -109,8 +109,10 @@ impl Element for DocumentElement {
             let wheeled = editor.time_frame(started, cx);
             let theme = *cx.global::<Theme>();
             let (ink, selection) = editor.placed_ink(&frame, &theme, window, cx);
-            let lines = editor.line_tasks(&frame, focused, cx);
+            let lines = editor.line_controls(&frame, focused, cx);
+            editor.pin_capture_menu(&lines, bounds.origin, window, cx);
             editor.observe_lines(&frame, &lines, cx);
+            editor.observe_captures(&lines, cx);
             Prepaint {
                 prepared,
                 overlay: editor.overlay(&frame, focused, cx),
@@ -134,8 +136,9 @@ impl Element for DocumentElement {
                     .lines
                     .bands
                     .iter()
-                    .map(|(block, band)| {
-                        (*block, window.insert_hitbox(*band, HitboxBehavior::Normal))
+                    .map(|band| {
+                        let hitbox = window.insert_hitbox(band.bounds, HitboxBehavior::Normal);
+                        (band.probe, band.block, hitbox)
                     })
                     .collect();
             }
@@ -205,7 +208,7 @@ impl Element for DocumentElement {
             }),
             |window| {
                 for control in &lines.controls {
-                    paint_line_task(control, &theme, window, cx);
+                    paint_control(control, &theme, window, cx);
                 }
             },
         );
@@ -257,8 +260,8 @@ impl Element for DocumentElement {
         for line_hitbox in line_hitboxes.iter() {
             window.set_cursor_style(CursorStyle::PointingHand, line_hitbox);
         }
-        for (block, band) in band_hitboxes.drain(..) {
-            replay::register_probe("check-line", block, band, window, cx);
+        for (probe, block, band) in band_hitboxes.drain(..) {
+            replay::register_probe(probe, block, band, window, cx);
         }
         // The editor reads the window's pointer, so a replay's moves show
         // a line's button as the real pointer's do.
@@ -285,23 +288,19 @@ impl Element for DocumentElement {
         // After the editor's own, so these hear a press first and keep it
         // from placing the caret.
         for (control, line_hitbox) in lines.controls.iter().zip(line_hitboxes.iter()) {
-            let name = if control.task.is_some() {
-                "line-mark"
-            } else {
-                "line-button"
-            };
-            let (editor, block, pressed) = (self.editor.clone(), control.id, line_hitbox.clone());
+            let (editor, pressed) = (self.editor.clone(), line_hitbox.clone());
+            let (kind, pressing) = (control.kind, control.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
                     && pressed.is_hovered(window)
                 {
                     cx.stop_propagation();
-                    editor.update(cx, |editor, cx| editor.press_line_task(block, window, cx));
+                    editor.update(cx, |editor, cx| editor.press_control(&pressing, window, cx));
                 }
             });
             // After the press's handler, so the probe hears the press first.
-            replay::register_probe(name, control.block, line_hitbox.clone(), window, cx);
+            replay::register_probe(kind.probe(), control.block, line_hitbox.clone(), window, cx);
         }
     }
 }
@@ -371,25 +370,30 @@ impl DocumentElement {
     }
 }
 
-/// A line's task button, muted on a tint, or its mark, in the accent
-/// colour, each darker under the pointer.
-fn paint_line_task(control: &LineControl, theme: &Theme, window: &mut Window, cx: &mut App) {
+/// A line's button, muted on a tint, or its mark, in the accent colour,
+/// each darker under the pointer. A capture's button is as dark while its
+/// menu is open.
+fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: &mut App) {
     let bounds = control.bounds;
-    let tint = match (control.task, control.hovered) {
-        (None, false) | (Some(_), true) => Some(theme.hover),
-        (None, true) => Some(theme.selected),
-        (Some(_), false) => None,
+    let pressed = control.hovered || control.pinned;
+    let tint = match (control.kind, pressed) {
+        (Control::Track | Control::Capture, false) | (Control::Mark(_), true) => Some(theme.hover),
+        (Control::Track | Control::Capture, true) => Some(theme.selected),
+        (Control::Mark(_), false) => None,
+    };
+    let glyph = match control.kind {
+        Control::Track | Control::Mark(_) => GLYPH_LINE,
+        Control::Capture => GLYPH_MORE,
     };
     if let Some(tint) = tint {
         window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
     }
     let run = TextRun {
-        len: GLYPH_LINE.len(),
+        len: glyph.len(),
         font: font(CAPTION_FONT),
-        color: if control.task.is_some() {
-            theme.accent
-        } else {
-            theme.muted
+        color: match control.kind {
+            Control::Mark(_) => theme.accent,
+            Control::Track | Control::Capture => theme.muted,
         },
         background_color: None,
         underline: None,
@@ -398,7 +402,7 @@ fn paint_line_task(control: &LineControl, theme: &Theme, window: &mut Window, cx
     let glyph =
         window
             .text_system()
-            .shape_line(GLYPH_LINE.into(), bounds.size.height * 0.6, &[run], None);
+            .shape_line(glyph.into(), bounds.size.height * 0.6, &[run], None);
     let origin = point(
         bounds.left() + (bounds.size.width - glyph.width) / 2.,
         bounds.top(),

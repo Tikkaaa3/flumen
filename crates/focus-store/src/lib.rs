@@ -18,7 +18,8 @@ use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId};
 use writer::Msg;
 
 /// The longest a change waits in memory before its commit starts. A killed
-/// process loses at most the changes made in the last window.
+/// process loses at most the changes made in the last window, and none
+/// that `Persist::commit_now` followed and whose commit had ended.
 pub const AUTOSAVE_WINDOW: Duration = Duration::from_millis(100);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -185,6 +186,10 @@ impl Persist for Writer {
         // already reports.
         let _ = self.send(Msg::Changes(changes));
     }
+
+    fn commit_now(&mut self) {
+        let _ = self.send(Msg::CommitNow);
+    }
 }
 
 impl Drop for Inner {
@@ -208,6 +213,14 @@ impl Drop for StoppedOnExit {
 impl Writer {
     pub(crate) fn fail_next_commits(&self, count: u32) {
         let _ = self.send(Msg::Test(writer::Hook::FailCommits(count)));
+    }
+
+    pub(crate) fn set_window(&self, window: Duration) {
+        let _ = self.send(Msg::Test(writer::Hook::Window(window)));
+    }
+
+    pub(crate) fn set_idle(&self, idle: Duration) {
+        let _ = self.send(Msg::Test(writer::Hook::Idle(idle)));
     }
 
     pub(crate) fn observe_commits(&self) -> mpsc::Receiver<writer::Committed> {

@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::clock::Clock;
+use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
 use crate::platform::{
     CAPTION_FONT, GLYPH_CALENDAR, GLYPH_CHECK, GLYPH_DELETE, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
@@ -25,7 +26,7 @@ use crate::platform::{
 use crate::replay::probe;
 use crate::report::{FocusReport, TaskLine, TasksSnapshot};
 use crate::shell::{AppLibrary, OpenLine};
-use crate::spaces::{attach_loaded, display_title};
+use crate::spaces::display_title;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::timer_verb;
@@ -74,7 +75,7 @@ fn due_on_add(view: TasksView, today: Day) -> Option<Day> {
 /// The open tasks a view lists, with the lingering checked ones kept in
 /// the places they had, in the view's order: by day in Upcoming, and by
 /// creation everywhere.
-fn listed<'a>(
+pub fn listed<'a>(
     view: TasksView,
     today: Day,
     open: Vec<&'a Task>,
@@ -96,17 +97,15 @@ fn listed<'a>(
 }
 
 /// A verb the page may have to call again once a document has loaded.
-#[derive(Clone)]
 enum LineVerb {
     Done(TaskId, bool),
     Rename(TaskId, String),
     Restore(TaskId),
 }
 
-impl LineVerb {
-    /// Whether `other` sets what this sets, so only the later one counts.
-    fn replaces(&self, other: &LineVerb) -> bool {
-        match (self, other) {
+impl Queued for LineVerb {
+    fn replaces(&self, earlier: &LineVerb) -> bool {
+        match (self, earlier) {
             (LineVerb::Done(a, _), LineVerb::Done(b, _))
             | (LineVerb::Rename(a, _), LineVerb::Rename(b, _))
             | (LineVerb::Restore(a), LineVerb::Restore(b)) => a == b,
@@ -114,11 +113,15 @@ impl LineVerb {
         }
     }
 
-    fn apply(&self, library: &mut AppLibrary, now: Timestamp) -> Result<(), NeedsDocument> {
-        match self {
+    fn apply(&self, library: &mut AppLibrary, now: Timestamp) -> Applied {
+        let result = match self {
             LineVerb::Done(id, done) => library.set_task_done(*id, *done, now),
             LineVerb::Rename(id, text) => library.rename_task(*id, text, now),
             LineVerb::Restore(id) => library.restore_task(*id, now),
+        };
+        match result {
+            Ok(()) => Applied::Done,
+            Err(NeedsDocument(space)) => Applied::Needs(space),
         }
     }
 }
@@ -213,10 +216,13 @@ pub fn space_chip(
         return frame
             .on_click(move |_, window, cx| match line {
                 Some(block) => window.dispatch_action(OpenLine { space, block }.boxed_clone(), cx),
-                None => library.update(cx, |library, cx| {
-                    library.open_space(space);
-                    cx.notify();
-                }),
+                None => {
+                    let now = Clock::now(cx);
+                    library.update(cx, |library, cx| {
+                        library.open_space(space, now);
+                        cx.notify();
+                    })
+                }
             })
             .into_any_element();
     }
@@ -314,7 +320,6 @@ impl RowData {
 
 pub struct TasksPage {
     library: Entity<AppLibrary>,
-    store: Writer,
     focus: FocusHandle,
     add: Entity<TextField>,
     rename: Option<Rename>,
@@ -329,9 +334,9 @@ pub struct TasksPage {
     deleted: Option<Deleted>,
     /// Why a document couldn't load for a change.
     problem: Option<SharedString>,
-    /// The changes waiting for each Space's document to load, the latest
-    /// of each kind per task, in the order they were made.
-    loading: HashMap<SpaceId, Vec<LineVerb>>,
+    /// Calls the changes that may need a line's document, the latest of
+    /// each kind per task while one loads.
+    loading: Entity<LoadQueue<LineVerb>>,
     next_token: u64,
     /// The page and view the last frame showed, so leaving either ends
     /// every linger.
@@ -371,9 +376,16 @@ impl TasksPage {
         })
         .detach();
         let shown = shown_view(library.read(cx).ui());
+        let loading = cx.new(|_| LoadQueue::new(library.clone(), store));
+        cx.subscribe(&loading, |page, _, settled, cx| {
+            if let Settled::Failed(reason) = settled {
+                page.problem = Some(format!("The Space can\u{2019}t be opened: {reason}").into());
+                cx.notify();
+            }
+        })
+        .detach();
         TasksPage {
             library,
-            store,
             focus: cx.focus_handle(),
             add,
             rename: None,
@@ -384,7 +396,7 @@ impl TasksPage {
             done_open: false,
             deleted: None,
             problem: None,
-            loading: HashMap::new(),
+            loading,
             next_token: 0,
             shown,
             highlight: None,
@@ -416,63 +428,20 @@ impl TasksPage {
         });
     }
 
-    /// Calls a verb that may need its line's document, loading and
-    /// attaching that document first when it isn't in memory, as the
-    /// Spaces page does. A verb made while the document loads waits for
-    /// the same load.
+    /// Calls a verb that may need its line's document.
     fn line_verb(&mut self, verb: LineVerb, cx: &mut Context<Self>) {
-        let now = Clock::now(cx);
-        let result = self.library.update(cx, |library, cx| {
-            let result = verb.apply(library, now);
-            cx.notify();
-            result
-        });
-        let Err(NeedsDocument(space)) = result else {
-            return;
-        };
-        if let Some(waiting) = self.loading.get_mut(&space) {
-            waiting.retain(|earlier| !verb.replaces(earlier));
-            waiting.push(verb);
-            return;
-        }
-        let Some(layout) = self.library.read(cx).space(space).map(Space::layout) else {
-            return;
-        };
-        self.loading.insert(space, vec![verb]);
-        let load = self.store.load_document(space, layout);
-        cx.spawn(async move |page, cx| {
-            let loaded = load.await;
-            let _ = page.update(cx, |page, cx| {
-                let waiting = page.loading.remove(&space).unwrap_or_default();
-                if let Err(reason) = attach_loaded(&page.library, loaded, cx) {
-                    page.problem = Some(format!("The Space can't be opened: {reason}").into());
-                    cx.notify();
-                    return;
-                }
-                let now = Clock::now(cx);
-                let again = page.library.update(cx, |library, cx| {
-                    let results: Vec<_> = waiting
-                        .iter()
-                        .map(|verb| verb.apply(library, now))
-                        .collect();
-                    cx.notify();
-                    results
-                });
-                if again.iter().any(Result::is_err) {
-                    page.problem = Some("The Space's document didn't load.".into());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.loading
+            .update(cx, |loading, cx| loading.call(verb, cx));
     }
 
     /// Whether `id` is done, counting a check that waits for its document.
-    fn shown_done(&self, id: TaskId, cx: &App) -> Option<bool> {
+    /// Every box that toggles through this page shows this, so the next
+    /// click toggles what the person sees.
+    pub fn shown_done(&self, id: TaskId, cx: &App) -> Option<bool> {
         let waiting = self
             .loading
-            .values()
-            .flat_map(|verbs| verbs.iter().rev())
+            .read(cx)
+            .waiting()
             .find_map(|verb| match *verb {
                 LineVerb::Done(task, done) if task == id => Some(done),
                 _ => None,
@@ -1035,7 +1004,7 @@ impl TasksPage {
                 Anchor::TopRight,
                 theme,
                 cx,
-                |page, cx| {
+                |page, _, cx| {
                     page.popup = None;
                     cx.notify();
                 },

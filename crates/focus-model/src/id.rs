@@ -44,6 +44,19 @@ pub type TaskId = Id<Task>;
 pub type SessionId = Id<FocusSession>;
 pub type LinkId = Id<Link>;
 
+impl SpaceId {
+    /// The Inbox, the one Space every file holds. Its bytes spell "INBOX"
+    /// and then read as a UUIDv7's version and variant, and migration 6
+    /// writes them out. Being the Inbox is this id and nothing else.
+    pub const INBOX: SpaceId = Id {
+        raw: Uuid::from_bytes([
+            0x49, 0x4e, 0x42, 0x4f, 0x58, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ]),
+        kind: PhantomData,
+    };
+}
+
 impl<K> Id<K> {
     pub(crate) fn generate() -> Self {
         Self::from_uuid(Uuid::now_v7())

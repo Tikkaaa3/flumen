@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use focus_model::Snapshot;
+use focus_model::{Layout, Snapshot, SpaceId};
 use rusqlite::{Connection, ErrorCode};
 
 use crate::OpenError;
@@ -21,18 +21,39 @@ pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenE
             .find(|s| s.id() == id && s.is_active())
             .map(|s| (id, s.layout()))
     });
-    if let Some((space, layout)) = open {
-        snapshot.open_document = Some(
-            load_document(&conn, space, layout).map_err(|reason| OpenError::Corrupt { reason })?,
-        );
+    // A capture never waits for a load, so the Inbox's document is read on
+    // every launch. Rows of it that don't parse must not stop the launch:
+    // any other Space with a bad document fails only when it is opened.
+    let inbox = load_document(&conn, SpaceId::INBOX, Layout::Pages).ok();
+    match open {
+        Some((space, _)) if space == SpaceId::INBOX => snapshot.open_document = inbox,
+        Some((space, layout)) => {
+            snapshot.open_document = Some(
+                load_document(&conn, space, layout)
+                    .map_err(|reason| OpenError::Corrupt { reason })?,
+            );
+            snapshot.inbox_document = inbox;
+        }
+        None => snapshot.inbox_document = inbox,
     }
-    // The first write of a session creates the WAL file. In the crash test
-    // that took 2 to 100 ms against under 1 ms for later commits, which
-    // pushed the first autosave past its window. Writing once here, while
-    // GPUI starts up, keeps that cost out of the first save.
-    conn.pragma_update(None, "user_version", MIGRATIONS.len() as u32)
-        .map_err(sql_error)?;
+    // A run that was killed left its WAL behind, and one that is killed
+    // before its first idle second never copies it in. Without this, runs
+    // that are each killed early would only add to it. Here, before the
+    // first change can arrive, no save waits behind it.
+    checkpoint(&conn).map_err(sql_error)?;
     Ok((conn, snapshot))
+}
+
+/// Copies the WAL into the database file, so the WAL starts over and stays
+/// short, and then writes once. The first write of a session, and the
+/// first after a checkpoint that emptied the WAL, starts the WAL file and
+/// syncs its header. In the crash test that took 2 to 100 ms against under
+/// 1 ms for later commits, which pushed the first autosave past its
+/// window. Writing here, while GPUI starts up or the writer is idle, keeps
+/// that cost out of the next save.
+pub(crate) fn checkpoint(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+    conn.pragma_update(None, "user_version", MIGRATIONS.len() as u32)
 }
 
 /// Opens the file with the production pragmas. With exclusive locking, a

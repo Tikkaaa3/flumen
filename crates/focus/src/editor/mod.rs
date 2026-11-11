@@ -3,11 +3,12 @@
 //! no copy.
 
 mod canvas;
+mod capture;
 mod element;
 mod ink;
 mod input;
 mod layout;
-mod line_task;
+mod line_control;
 mod motion;
 mod painter;
 mod pointer;
@@ -33,10 +34,13 @@ use gpui::{
 };
 
 use crate::clock::Clock;
+use crate::loads::LoadQueue;
 use crate::report::{CanvasPaint, InkLine, InkReport, Measured, PageReport, PageSnapshot, Report};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
 use canvas::Canvas;
+use capture::Captures;
+pub use capture::MoveCapture;
 use element::DocumentElement;
 use ink::{
     Done, Draw, DrawStyle, Drawing, Gesture, InkCache, Live, OnScreen, PenStyle,
@@ -250,6 +254,10 @@ pub struct DocumentEditor {
     /// Where a canvas is viewed and what the pointer does on it. `Some`
     /// exactly when the Space is a canvas, which a Space stays for its life.
     canvas: Option<Canvas>,
+    /// The capture menu and what the last capture action did. `Some`
+    /// exactly when the Space is the Inbox, the only Space whose lines are
+    /// captures.
+    captures: Option<Captures>,
     /// The last placement, for hit-testing and IME bounds.
     frame: Option<Rc<Frame>>,
     view: ViewMap,
@@ -286,6 +294,7 @@ impl DocumentEditor {
     /// start, and a canvas with no caret where it was last viewed.
     pub fn new(
         library: Entity<AppLibrary>,
+        moves: Entity<LoadQueue<MoveCapture>>,
         space: SpaceId,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -308,6 +317,7 @@ impl DocumentEditor {
                 editor.end_space_pan(cx);
             }
         });
+        let captures = (space == SpaceId::INBOX).then(|| Captures::new(moves, cx));
         DocumentEditor {
             library,
             space,
@@ -326,6 +336,7 @@ impl DocumentEditor {
             inks: InkCache::default(),
             surface: Surface::a4(),
             canvas,
+            captures,
             frame: None,
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
@@ -972,6 +983,7 @@ impl DocumentEditor {
             caret,
             selection,
             composition,
+            tint: self.pinned_capture(cx),
             marks: self.canvas_marks(frame, cx),
         }
     }
@@ -1556,6 +1568,7 @@ impl DocumentEditor {
         if self.canvas.is_some() {
             self.canvas_draw_key(window, cx);
         }
+        self.close_capture_menu(window, cx);
         self.draw = match self.draw {
             Some(_) => None,
             None => Some(Draw::new()),
@@ -1582,7 +1595,7 @@ impl DocumentEditor {
     /// `Esc` cancels what the pointer is doing, and otherwise leaves draw
     /// mode.
     fn leave_draw(&mut self, _: &LeaveDraw, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas_escape(window, cx) {
+        if self.close_capture_menu(window, cx) || self.canvas_escape(window, cx) {
             return;
         }
         match &mut self.draw {
@@ -1893,12 +1906,14 @@ impl DocumentEditor {
 }
 
 impl Render for DocumentEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let toolbar = self
             .draw
             .as_ref()
             .map(|draw| toolbar::toolbar(draw.gesture.tool(), self.style, &self.focus, &theme));
+        let capture_status = self.capture_status(&theme, cx);
+        let capture_menu = self.capture_menu(&theme, window, cx);
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -2023,6 +2038,8 @@ impl Render for DocumentEditor {
                 editor: cx.entity(),
             })
             .children(toolbar)
+            .children(capture_status)
+            .children(capture_menu)
     }
 }
 

@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
 use focus_store::{StoreEvent, Writer};
 use gpui::{
-    Action, AnyElement, App, Bounds, Context, Entity, KeyBinding, SharedString, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    Action, App, Bounds, Context, Entity, KeyBinding, SharedString, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
 use crate::editor::DocumentEditor;
 use crate::focus_page::FocusPage;
+use crate::home::HomePage;
 use crate::platform::UI_FONT;
 use crate::replay;
 use crate::spaces::SpacesPage;
@@ -141,6 +142,7 @@ enum SaveHealth {
 
 pub struct Shell {
     library: Entity<AppLibrary>,
+    home: Entity<HomePage>,
     spaces: Entity<SpacesPage>,
     tasks: Entity<TasksPage>,
     focus: Entity<FocusPage>,
@@ -167,6 +169,18 @@ impl Shell {
         let spaces = cx
             .new(|cx| SpacesPage::new(library.clone(), writer.clone(), tasks.clone(), window, cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), cx));
+        // Made after the Spaces page, so on Home the capture box has the
+        // focus the list took for itself.
+        let home = cx.new(|cx| {
+            HomePage::new(
+                library.clone(),
+                writer.clone(),
+                tasks.clone(),
+                spaces.clone(),
+                window,
+                cx,
+            )
+        });
         let page = focus.downgrade();
         let ticker = cx.new(|cx| Ticker::new(library.clone(), page, window, cx));
         // App-level, as `Navigate` is, so the editor and the Linked panel
@@ -205,6 +219,7 @@ impl Shell {
         replay::start(window, cx);
         Shell {
             library,
+            home,
             spaces,
             tasks,
             focus,
@@ -289,18 +304,6 @@ impl Shell {
     }
 }
 
-fn placeholder(title: &'static str, note: &'static str, theme: &Theme) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .gap(px(6.))
-        .p(px(32.))
-        .child(div().text_size(px(22.)).child(title))
-        .child(div().text_size(px(14.)).text_color(theme.muted).child(note))
-        .into_any_element()
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
@@ -323,11 +326,7 @@ impl Render for Shell {
                     .child(self.rail(page, &theme))
                     .child(match page {
                         Page::Spaces => self.spaces.clone().into_any_element(),
-                        Page::Home => placeholder(
-                            "Home",
-                            "Capture and your day at a glance arrive in a later version.",
-                            &theme,
-                        ),
+                        Page::Home => self.home.clone().into_any_element(),
                         Page::Focus => self.focus.clone().into_any_element(),
                         Page::Tasks => self.tasks.clone().into_any_element(),
                     }),

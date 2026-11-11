@@ -1,18 +1,20 @@
-//! A single-line text field adapted from `gpui-pre/examples/input.rs`. It
-//! emits `Edited` after every accepted edit. IME composition emits only when
-//! the composed text is committed.
+//! A text field adapted from `gpui-pre/examples/input.rs`: one line, or
+//! with `multiline` several, which wrap at the field's width, grow to a
+//! number of rows, and then scroll. It emits `Edited` after every accepted
+//! edit. IME composition emits only when the composed text is committed.
 
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::rows::{Affinity, Row, end_affinity, offset_at, row_of, wrapped_rows, x_for};
 use crate::theme::Theme;
 
 actions!(
@@ -27,6 +29,11 @@ actions!(
         SelectAll,
         Home,
         End,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
+        NewLine,
         Paste,
         Cut,
         Copy,
@@ -36,6 +43,9 @@ actions!(
 );
 
 const CONTEXT: &str = "TextField";
+/// A multi-line field's second context, so its keys bind nowhere else and
+/// a single-line field leaves Up and Down to whatever holds it.
+const AREA: &str = "TextArea";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -53,7 +63,130 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
         KeyBinding::new("enter", Submit, Some(CONTEXT)),
         KeyBinding::new("escape", Done, Some(CONTEXT)),
+        KeyBinding::new("up", Up, Some(AREA)),
+        KeyBinding::new("down", Down, Some(AREA)),
+        KeyBinding::new("shift-up", SelectUp, Some(AREA)),
+        KeyBinding::new("shift-down", SelectDown, Some(AREA)),
+        KeyBinding::new("shift-enter", NewLine, Some(AREA)),
     ]);
+}
+
+/// Where Up or Down lands from `row` when the caret keeps to `x`: the
+/// nearest place on the row above or below, or the text's start or end
+/// when there is no such row.
+fn vertical(rows: &[Row], row: usize, x: Pixels, down: bool) -> (u32, Affinity) {
+    let target = if down {
+        Some(row + 1).filter(|next| *next < rows.len())
+    } else {
+        row.checked_sub(1)
+    };
+    match target {
+        Some(target) => offset_at(rows, target, x),
+        None if down => (rows[rows.len() - 1].bytes.end, Affinity::Downstream),
+        None => (rows[0].bytes.start, Affinity::Downstream),
+    }
+}
+
+/// The start or the end of `row`, with the affinity that keeps the caret
+/// on it.
+fn row_edge(rows: &[Row], row: usize, end: bool) -> (u32, Affinity) {
+    if end {
+        let offset = rows[row].bytes.end;
+        (offset, end_affinity(rows, row, offset))
+    } else {
+        (rows[row].bytes.start, Affinity::Downstream)
+    }
+}
+
+/// How many rows a field of `total` rows shows.
+fn shown_rows(total: usize, max_rows: Option<usize>) -> usize {
+    max_rows.map_or(1, |max| total.clamp(1, max.max(1)))
+}
+
+/// The first row to show, from the one shown now, so that the caret's row
+/// is among the `shown` and no room is left under the last row.
+fn scrolled(first: usize, caret_row: usize, shown: usize, total: usize) -> usize {
+    let first = first.min(total.saturating_sub(shown));
+    if caret_row < first {
+        caret_row
+    } else if caret_row >= first + shown {
+        caret_row + 1 - shown
+    } else {
+        first
+    }
+}
+
+/// The part of each row a selection covers, as x from the row's left edge.
+/// A row whose line break is selected shows 4 px more, so an empty line
+/// in a selection shows too.
+fn selected_spans(rows: &[Row], selected: &Range<u32>) -> Vec<(usize, Range<Pixels>)> {
+    let mut spans = vec![];
+    for (ix, row) in rows.iter().enumerate() {
+        let from = selected.start.max(row.bytes.start);
+        let to = selected.end.min(row.bytes.end);
+        let breaks = rows.get(ix + 1).is_some_and(|next| next.line != row.line);
+        let past_break = breaks && selected.start <= row.bytes.end && selected.end > row.bytes.end;
+        if from < to || past_break {
+            let from = from.min(row.bytes.end);
+            let end = x_for(rows, ix, to.max(from)) + px(if past_break { 4. } else { 0. });
+            spans.push((ix, x_for(rows, ix, from)..end));
+        }
+    }
+    spans
+}
+
+/// What a paste puts in the field: its line breaks as `'\n'` in a
+/// multi-line field, and as spaces in a single line.
+fn pasted(text: &str, multiline: bool) -> String {
+    if multiline {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.replace(['\r', '\n'], " ")
+    }
+}
+
+/// The one row of a text with nothing in it.
+fn blank_row() -> Vec<Row> {
+    vec![Row {
+        line: 0,
+        bytes: 0..0,
+        stops: vec![(0, px(0.))],
+    }]
+}
+
+/// Shapes `text`, wrapped at `wrap` when there is one. A shaping error
+/// leaves nothing to paint.
+fn shape(
+    text: SharedString,
+    runs: &[TextRun],
+    font_size: Pixels,
+    wrap: Option<Pixels>,
+    window: &Window,
+) -> Vec<WrappedLine> {
+    window
+        .text_system()
+        .shape_text(text, font_size, runs, wrap, None)
+        .map_or(vec![], |lines| lines.into_vec())
+}
+
+fn rows_of(text: &SharedString, lines: &[WrappedLine]) -> Vec<Row> {
+    let rows = if text.is_empty() {
+        vec![]
+    } else {
+        wrapped_rows(lines)
+    };
+    if rows.is_empty() { blank_row() } else { rows }
+}
+
+fn plain_run(len: usize, font: Font, color: gpui::Hsla) -> TextRun {
+    TextRun {
+        len,
+        font,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
 }
 
 /// The field's whole text after an accepted edit.
@@ -72,11 +205,37 @@ pub struct TextField {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
-    last_bounds: Option<Bounds<Pixels>>,
+    laid: Option<Laid>,
     is_selecting: bool,
     /// Body-sized text, for fields inside a list.
     compact: bool,
+    /// The most rows a multi-line field shows before it scrolls. `None`
+    /// for a single line.
+    max_rows: Option<usize>,
+    /// The first row shown, once there are more rows than `max_rows`.
+    first_row: usize,
+    /// The row the caret is on where one row wraps into the next.
+    affinity: Affinity,
+    /// The x Up and Down keep to across rows of different lengths.
+    goal_x: Option<Pixels>,
+}
+
+/// The field's text as the last frame laid it out.
+struct Laid {
+    text: SharedString,
+    rows: Vec<Row>,
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    first_row: usize,
+    font: Font,
+    font_size: Pixels,
+    wrap: Option<Pixels>,
+}
+
+impl Laid {
+    fn rows_shown(&self) -> usize {
+        (self.bounds.size.height / self.line_height).round() as usize
+    }
 }
 
 impl EventEmitter<Edited> for TextField {}
@@ -92,10 +251,23 @@ impl TextField {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
-            last_layout: None,
-            last_bounds: None,
+            laid: None,
             is_selecting: false,
             compact: false,
+            max_rows: None,
+            first_row: 0,
+            affinity: Affinity::Downstream,
+            goal_x: None,
+        }
+    }
+
+    /// Several lines: `Shift+Enter` breaks the line, the text wraps at the
+    /// field's width, and the field grows to `max_rows` rows and then
+    /// scrolls to keep the caret in view. `Enter` still submits.
+    pub fn multiline(self, max_rows: usize) -> Self {
+        TextField {
+            max_rows: Some(max_rows),
+            ..self
         }
     }
 
@@ -105,6 +277,11 @@ impl TextField {
             compact: true,
             ..self
         }
+    }
+
+    /// How many rows tall the last frame drew the field.
+    pub fn rows_shown(&self) -> usize {
+        self.laid.as_ref().map_or(1, Laid::rows_shown)
     }
 
     pub fn text(&self) -> &str {
@@ -118,7 +295,93 @@ impl TextField {
         self.selected_range = text.len()..text.len();
         self.selection_reversed = false;
         self.marked_range = None;
+        self.caret_moved();
         cx.notify();
+    }
+
+    /// The caret is where an edit or a plain move put it, on the later row
+    /// at a wrap, and Up and Down start from its own x again.
+    fn caret_moved(&mut self) {
+        self.affinity = Affinity::Downstream;
+        self.goal_x = None;
+    }
+
+    /// The rows of the text as it is now: the last frame's, or the text
+    /// shaped again when it changed since. `None` before the first frame.
+    fn rows(&self, window: &Window) -> Option<Vec<Row>> {
+        let laid = self.laid.as_ref()?;
+        if laid.text == self.content {
+            return Some(laid.rows.clone());
+        }
+        let run = plain_run(self.content.len(), laid.font.clone(), gpui::black());
+        let lines = shape(
+            self.content.clone(),
+            &[run],
+            laid.font_size,
+            laid.wrap,
+            window,
+        );
+        Some(rows_of(&self.content, &lines))
+    }
+
+    fn caret_row(&self, rows: &[Row]) -> usize {
+        row_of(rows, self.cursor_offset() as u32, self.affinity)
+    }
+
+    /// Moves the caret, or the selection's moving end, to an edge of its
+    /// row.
+    fn move_to_row_edge(&mut self, end: bool, window: &Window, cx: &mut Context<Self>) {
+        let (offset, affinity) = match self.rows(window) {
+            Some(rows) => row_edge(&rows, self.caret_row(&rows), end),
+            None if end => (self.content.len() as u32, Affinity::Downstream),
+            None => (0, Affinity::Downstream),
+        };
+        self.move_to(offset as usize, window, cx);
+        self.affinity = affinity;
+    }
+
+    fn move_vertically(
+        &mut self,
+        down: bool,
+        select: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rows) = self.rows(window) else {
+            return;
+        };
+        let row = self.caret_row(&rows);
+        let x = self
+            .goal_x
+            .unwrap_or_else(|| x_for(&rows, row, self.cursor_offset() as u32));
+        let (offset, affinity) = vertical(&rows, row, x, down);
+        if select {
+            self.select_to(offset as usize, window, cx);
+        } else {
+            self.move_to(offset as usize, window, cx);
+        }
+        self.affinity = affinity;
+        self.goal_x = Some(x);
+    }
+
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(false, false, window, cx);
+    }
+
+    fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(true, false, window, cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(false, true, window, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(true, true, window, cx);
+    }
+
+    fn new_line(&mut self, _: &NewLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, "\n", window, cx);
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,11 +414,11 @@ impl TextField {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        self.move_to_row_edge(false, window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        self.move_to_row_edge(true, window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -190,11 +453,13 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         self.is_selecting = true;
+        let (offset, affinity) = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(offset, window, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(offset, window, cx)
         }
+        self.affinity = affinity;
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -208,13 +473,16 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            let (offset, affinity) = self.index_for_mouse_position(event.position);
+            self.select_to(offset, window, cx);
+            self.affinity = affinity;
         }
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+            let text = pasted(&text, self.max_rows.is_some());
+            self.replace_text_in_range(None, &text, window, cx);
         }
     }
 
@@ -236,6 +504,7 @@ impl TextField {
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.caret_moved();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
     }
@@ -248,18 +517,23 @@ impl TextField {
         }
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
-            return 0;
+    /// The caret place nearest a point in the window, on the row the point
+    /// is over.
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> (usize, Affinity) {
+        let Some(laid) = self.laid.as_ref().filter(|laid| laid.text == self.content) else {
+            return (0, Affinity::Downstream);
         };
+        let bounds = laid.bounds;
         if self.content.is_empty() || position.y < bounds.top() {
-            return 0;
+            return (0, Affinity::Downstream);
         }
         if position.y > bounds.bottom() {
-            return self.content.len();
+            return (self.content.len(), Affinity::Downstream);
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let over = ((position.y - bounds.top()) / laid.line_height).floor() as usize;
+        let row = (laid.first_row + over).min(laid.rows.len() - 1);
+        let (offset, affinity) = offset_at(&laid.rows, row, position.x - bounds.left());
+        (offset as usize, affinity)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -272,6 +546,7 @@ impl TextField {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.caret_moved();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
     }
@@ -356,6 +631,7 @@ impl EntityInputHandler for TextField {
     ) {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
+        self.caret_moved();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -393,6 +669,7 @@ impl EntityInputHandler for TextField {
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range = None;
+        self.caret_moved();
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Edited(self.content.clone()));
         cx.notify();
@@ -425,6 +702,7 @@ impl EntityInputHandler for TextField {
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
+        self.caret_moved();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -436,19 +714,20 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self
-            .last_layout
-            .as_ref()
-            .filter(|l| l.text == self.content)?;
+        let laid = self.laid.as_ref().filter(|l| l.text == self.content)?;
         let range = self.range_from_utf16(&range_utf16);
+        // The part of the range on the row it starts on.
+        let row = row_of(&laid.rows, range.start as u32, Affinity::Downstream);
+        let end = (range.end as u32).min(laid.rows[row].bytes.end);
+        let top = bounds.top() + laid.line_height * (row as f32 - laid.first_row as f32);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
-                bounds.top(),
+                bounds.left() + x_for(&laid.rows, row, range.start as u32),
+                top,
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
-                bounds.bottom(),
+                bounds.left() + x_for(&laid.rows, row, end),
+                top + laid.line_height,
             ),
         ))
     }
@@ -459,12 +738,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self
-            .last_layout
-            .as_ref()
-            .filter(|l| l.text == self.content)?;
-        Some(self.offset_to_utf16(last_layout.closest_index_for_x(line_point.x)))
+        let laid = self.laid.as_ref().filter(|l| l.text == self.content)?;
+        laid.bounds.localize(&point)?;
+        Some(self.offset_to_utf16(self.index_for_mouse_position(point).0))
     }
 }
 
@@ -473,9 +749,10 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    line: Option<ShapedLine>,
+    lines: Vec<WrappedLine>,
+    laid: Option<Laid>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
 }
 
 impl IntoElement for TextElement {
@@ -507,8 +784,29 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let line_height = window.line_height();
+        let field = self.field.read(cx);
+        let Some(max_rows) = field.max_rows else {
+            style.size.height = line_height.into();
+            return (window.request_layout(style, [], cx), ());
+        };
+        // The height follows the rows, which follow the width, which is
+        // only known while the layout is computed.
+        let text = field.content.clone();
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+            });
+            let run = plain_run(text.len(), font.clone(), gpui::black());
+            let lines = shape(text.clone(), &[run], font_size, width, window);
+            let rows = shown_rows(rows_of(&text, &lines).len(), Some(max_rows));
+            size(width.unwrap_or_default(), line_height * rows as f32)
+        });
+        (layout, ())
     }
 
     fn prepaint(
@@ -523,21 +821,14 @@ impl Element for TextElement {
         let theme = *cx.global::<Theme>();
         let field = self.field.read(cx);
         let selected_range = field.selected_range.clone();
-        let cursor = field.cursor_offset();
+        let cursor = field.cursor_offset() as u32;
         let style = window.text_style();
         let (display_text, text_color) = if field.content.is_empty() {
             (field.placeholder.clone(), theme.muted)
         } else {
             (field.content.clone(), style.color)
         };
-        let run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        let run = plain_run(display_text.len(), style.font(), text_color);
         let runs = match field.marked_range.as_ref() {
             Some(marked) => [
                 TextRun {
@@ -564,22 +855,47 @@ impl Element for TextElement {
             None => vec![run],
         };
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
+        let line_height = window.line_height();
+        let wrap = field.max_rows.map(|_| bounds.size.width);
+        let lines = shape(display_text, &runs, font_size, wrap, window);
+        let rows = rows_of(&field.content, &lines);
+        let shown = shown_rows(rows.len(), field.max_rows);
+        let caret_row = row_of(&rows, cursor, field.affinity);
+        let first_row = scrolled(field.first_row, caret_row, shown, rows.len());
+        let row_top = |row: usize| bounds.top() + line_height * (row as f32 - first_row as f32);
+        let visible = first_row..first_row + shown;
         let (selection, cursor) = if selected_range.is_empty() {
-            let x = bounds.left() + line.x_for_index(cursor);
-            let caret = Bounds::new(point(x, bounds.top()), size(px(1.5), bounds.size.height));
-            (None, Some(fill(caret, theme.accent)))
+            let x = bounds.left() + x_for(&rows, caret_row, cursor);
+            let caret = Bounds::new(point(x, row_top(caret_row)), size(px(1.5), line_height));
+            (vec![], Some(fill(caret, theme.accent)))
         } else {
-            let start = bounds.left() + line.x_for_index(selected_range.start);
-            let end = bounds.left() + line.x_for_index(selected_range.end);
-            let area =
-                Bounds::from_corners(point(start, bounds.top()), point(end, bounds.bottom()));
-            (Some(fill(area, theme.selection)), None)
+            let selected = selected_range.start as u32..selected_range.end as u32;
+            let quads = selected_spans(&rows, &selected)
+                .into_iter()
+                .filter(|(row, _)| visible.contains(row))
+                .map(|(row, span)| {
+                    let area = Bounds::from_corners(
+                        point(bounds.left() + span.start, row_top(row)),
+                        point(bounds.left() + span.end, row_top(row) + line_height),
+                    );
+                    fill(area, theme.selection)
+                })
+                .collect();
+            (quads, None)
+        };
+        let laid = Laid {
+            text: field.content.clone(),
+            rows,
+            bounds,
+            line_height,
+            first_row,
+            font: style.font(),
+            font_size,
+            wrap,
         };
         PrepaintState {
-            line: Some(line),
+            lines,
+            laid: Some(laid),
             cursor,
             selection,
         }
@@ -601,26 +917,49 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.field.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
+        for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection)
         }
-        let line = prepaint.line.take().expect("prepaint shaped the line");
-        let _ = line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        let laid = prepaint.laid.take().expect("prepaint laid the text out");
+        let line_height = laid.line_height;
+        let paint_lines = |window: &mut Window, cx: &mut App| {
+            let mut top = bounds.top() - line_height * laid.first_row as f32;
+            for line in &prepaint.lines {
+                let _ = line.paint(
+                    point(bounds.left(), top),
+                    line_height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                top += line_height * (line.wrap_boundaries().len() + 1) as f32;
+            }
+        };
+        // Only a multi-line field has rows scrolled out of its box. A
+        // single line paints unclipped, as it always has.
+        if laid.wrap.is_some() {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                paint_lines(window, cx)
+            });
+        } else {
+            paint_lines(window, cx);
+        }
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
         }
+        // Whoever holds a multi-line field reads its height in rows, which
+        // is only known now, so it draws again when that changes. A notify
+        // during a frame is dropped, so it waits for the next.
+        if laid.wrap.is_some() && self.field.read(cx).rows_shown() != laid.rows_shown() {
+            let field = self.field.clone();
+            window.on_next_frame(move |_, cx| field.update(cx, |_, cx| cx.notify()));
+        }
         self.field.update(cx, |field, _| {
-            field.last_layout = Some(line);
-            field.last_bounds = Some(bounds);
+            field.first_row = laid.first_row;
+            field.laid = Some(laid);
         });
     }
 }
@@ -629,10 +968,23 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let focused = self.focus_handle.is_focused(window);
+        let multiline = self.max_rows.is_some();
         div()
             .flex()
-            .key_context(CONTEXT)
+            .key_context(if multiline {
+                "TextField TextArea"
+            } else {
+                CONTEXT
+            })
             .track_focus(&self.focus_handle)
+            .when(multiline, |field| {
+                field
+                    .on_action(cx.listener(Self::up))
+                    .on_action(cx.listener(Self::down))
+                    .on_action(cx.listener(Self::select_up))
+                    .on_action(cx.listener(Self::select_down))
+                    .on_action(cx.listener(Self::new_line))
+            })
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -654,7 +1006,11 @@ impl Render for TextField {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .px(px(if self.compact { 8. } else { 10. }))
-            .py(px(if self.compact { 3. } else { 6. }))
+            .py(px(match (self.compact, multiline) {
+                (true, _) => 3.,
+                (false, false) => 6.,
+                (false, true) => 10.,
+            }))
             .rounded(px(6.))
             .border_1()
             .border_color(if focused { theme.accent } else { theme.border })
@@ -668,5 +1024,164 @@ impl Render for TextField {
 impl Focusable for TextField {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(line: usize, stops: &[(u32, f32)]) -> Row {
+        Row {
+            line,
+            bytes: stops[0].0..stops[stops.len() - 1].0,
+            stops: stops.iter().map(|(b, x)| (*b, px(*x))).collect(),
+        }
+    }
+
+    /// "ab cd" wrapped after "ab ", then a line break and "x", then an
+    /// empty last line.
+    fn rows() -> Vec<Row> {
+        vec![
+            row(0, &[(0, 0.), (1, 10.), (2, 20.), (3, 30.)]),
+            row(0, &[(3, 0.), (4, 10.), (5, 20.)]),
+            row(1, &[(6, 0.), (7, 10.)]),
+            row(2, &[(8, 0.)]),
+        ]
+    }
+
+    #[test]
+    fn up_and_down_move_by_visual_row_and_keep_the_column() {
+        let rows = rows();
+        let down = Affinity::Downstream;
+        assert_eq!(
+            vertical(&rows, 0, px(20.), true),
+            (5, down),
+            "Down from \"ab|\" lands under it, at the end of \"cd\""
+        );
+        assert_eq!(
+            vertical(&rows, 1, px(20.), true),
+            (7, down),
+            "Down onto a shorter row lands at its end"
+        );
+        assert_eq!(
+            vertical(&rows, 2, px(20.), true),
+            (8, down),
+            "and onto an empty row at its start"
+        );
+        assert_eq!(
+            vertical(&rows, 3, px(20.), true),
+            (8, down),
+            "Down on the last row goes to the end of the text"
+        );
+        assert_eq!(
+            vertical(&rows, 2, px(9.), false),
+            (4, down),
+            "Up lands on the nearest place of the row above"
+        );
+        assert_eq!(
+            vertical(&rows, 1, px(31.), false),
+            (3, Affinity::Upstream),
+            "Up to the end of a wrapped row stays on that row, not the start of the next"
+        );
+        assert_eq!(row_of(&rows, 3, Affinity::Upstream), 0);
+        assert_eq!(
+            vertical(&rows, 0, px(20.), false),
+            (0, down),
+            "Up on the first row goes to the start of the text"
+        );
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_edges_of_the_visual_row() {
+        let rows = rows();
+        assert_eq!(row_edge(&rows, 0, false), (0, Affinity::Downstream));
+        assert_eq!(
+            row_edge(&rows, 0, true),
+            (3, Affinity::Upstream),
+            "End on a wrapped row stays on it"
+        );
+        assert_eq!(
+            row_edge(&rows, 1, false),
+            (3, Affinity::Downstream),
+            "Home on the row after a wrap is that row's start"
+        );
+        assert_eq!(
+            row_edge(&rows, 1, true),
+            (5, Affinity::Downstream),
+            "End before a line break needs no affinity"
+        );
+        assert_eq!(row_edge(&rows, 2, false), (6, Affinity::Downstream));
+        assert_eq!(row_edge(&rows, 3, true), (8, Affinity::Downstream));
+    }
+
+    #[test]
+    fn a_field_grows_to_its_rows_and_then_scrolls_to_the_caret() {
+        assert_eq!(shown_rows(1, None), 1, "a single line is one row");
+        assert_eq!(shown_rows(9, None), 1);
+        assert_eq!(
+            [1, 2, 6, 7, 40].map(|total| shown_rows(total, Some(6))),
+            [1, 2, 6, 6, 6],
+            "a multi-line field shows every row up to its most"
+        );
+
+        assert_eq!(scrolled(0, 5, 6, 6), 0, "six rows fit");
+        assert_eq!(
+            scrolled(0, 6, 6, 7),
+            1,
+            "a seventh row scrolls the first out"
+        );
+        assert_eq!(scrolled(1, 3, 6, 7), 1, "a caret in view moves nothing");
+        assert_eq!(
+            scrolled(4, 2, 6, 12),
+            2,
+            "a caret above the view pulls it up"
+        );
+        assert_eq!(scrolled(2, 11, 6, 12), 6, "and one below pushes it down");
+        assert_eq!(
+            scrolled(6, 5, 6, 8),
+            2,
+            "rows deleted from the end leave no room under the last row"
+        );
+        assert_eq!(scrolled(3, 0, 1, 1), 0, "a single line never scrolls");
+    }
+
+    #[test]
+    fn a_selection_covers_its_part_of_each_row_and_the_breaks_inside_it() {
+        let rows = rows();
+        let spans = |from: u32, to: u32| -> Vec<(usize, f32, f32)> {
+            selected_spans(&rows, &(from..to))
+                .into_iter()
+                .map(|(row, x)| (row, x.start.into(), x.end.into()))
+                .collect()
+        };
+        assert_eq!(spans(1, 2), vec![(0, 10., 20.)], "inside one row");
+        assert_eq!(
+            spans(1, 4),
+            vec![(0, 10., 30.), (1, 0., 10.)],
+            "across a wrap, with nothing added at the wrap"
+        );
+        assert_eq!(
+            spans(4, 7),
+            vec![(1, 10., 24.), (2, 0., 10.)],
+            "across a line break, which shows as 4 px past the row"
+        );
+        assert_eq!(spans(5, 6), vec![(1, 20., 24.)], "a line break alone shows");
+        assert_eq!(
+            spans(0, 8),
+            vec![(0, 0., 30.), (1, 0., 24.), (2, 0., 14.)],
+            "everything, where the empty last row has nothing to show"
+        );
+        assert_eq!(spans(3, 3), vec![], "a caret is no selection");
+    }
+
+    #[test]
+    fn a_paste_keeps_its_line_breaks_only_in_a_multi_line_field() {
+        assert_eq!(pasted("a\r\nb\rc\nd", true), "a\nb\nc\nd");
+        assert_eq!(
+            pasted("a\r\nb\rc\nd", false),
+            "a  b c d",
+            "a single line takes each break as a space, as it always has"
+        );
     }
 }

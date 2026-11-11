@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockKind, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
-    Library, Lifecycle, Mark, MarkSet, Page, Point, Selected, Selection, Space, Stroke, StrokeCut,
-    StrokeOrigin, TextBox, Timestamp, UiState, Viewport,
+    Block, BlockKind, Captured, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy,
+    Layout, Library, Lifecycle, Mark, MarkSet, MoveError, Page, Point, Selected, Selection, Space,
+    SpaceId, Stroke, StrokeCut, StrokeOrigin, TextBox, Timestamp, UiState, Viewport,
 };
 use focus_store::{LoadError, OpenError, start};
 use rusqlite::Connection;
@@ -41,10 +41,15 @@ fn spaces_and_session_survive_a_restart() {
     library.trash_space(board, t(5_000));
     library.restore_space(board, t(6_000));
     library.trash_space(draft, t(7_000));
-    library.open_space(notes);
+    library.open_space(notes, t(8_000));
     library.navigate(Page::Focus);
     writer.flush(Duration::from_secs(2)).unwrap();
-    let mut before: Vec<Space> = library.active().chain(library.trashed()).cloned().collect();
+    let mut before: Vec<Space> = library
+        .active()
+        .chain(library.trashed())
+        .chain(library.space(SpaceId::INBOX))
+        .cloned()
+        .collect();
     drop((library, writer));
 
     let (_, reopened) = start(path).wait().unwrap();
@@ -59,8 +64,9 @@ fn spaces_and_session_survive_a_restart() {
             (Layout::Pages, Some("Notes".to_owned()), true),
             (Layout::Canvas, None, true),
             (Layout::Pages, None, false),
+            (Layout::Pages, None, true),
         ],
-        "layouts, titles, and Trash state are the ones written"
+        "layouts, titles, and Trash state are the ones written, and the Inbox sorts last"
     );
     let draft_space = after.iter().find(|s| s.id() == draft).unwrap();
     assert_eq!(
@@ -68,10 +74,50 @@ fn spaces_and_session_survive_a_restart() {
         Lifecycle::Trashed { at: t(7_000) },
         "the trash time is kept"
     );
+    let opened: Vec<Option<Timestamp>> = after.iter().map(Space::opened_at).collect();
+    assert_eq!(
+        opened,
+        vec![Some(t(8_000)), None, None, None],
+        "only the Space that was opened has the time it was"
+    );
     assert_eq!(
         reopened.ui,
         UiState::new(Page::Focus, Some(notes)),
         "the page and open Space are restored"
+    );
+}
+
+#[test]
+fn the_capture_draft_survives_a_restart_apart_from_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    assert_eq!(snapshot.capture_draft, "", "a new file has no draft");
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+
+    library.set_capture_draft("buy");
+    library.set_capture_draft("buy milk\nand 🥖 ");
+    library.navigate(Page::Tasks);
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (writer, reopened) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        (reopened.capture_draft.as_str(), reopened.ui.page()),
+        ("buy milk\nand 🥖 ", Page::Tasks),
+        "the last draft comes back as typed, and so does the page"
+    );
+    let mut library = Library::open(reopened, writer.clone(), Timestamp::now());
+    library.navigate(Page::Focus);
+    library.set_capture_draft("");
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_, cleared) = start(path).wait().unwrap();
+    assert_eq!(
+        (cleared.capture_draft.as_str(), cleared.ui.page()),
+        ("", Page::Focus),
+        "a cleared draft stays cleared"
     );
 }
 
@@ -103,13 +149,16 @@ fn the_database_refuses_a_layout_change() {
     let path = dir.path().join("focus.db");
     let (writer, snapshot) = start(path.clone()).wait().unwrap();
     let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
-    library.create_space(Layout::Pages, Timestamp::now());
+    let id = library.create_space(Layout::Pages, Timestamp::now());
     writer.flush(Duration::from_secs(2)).unwrap();
     drop((library, writer));
 
     let conn = Connection::open(&path).unwrap();
     let error = conn
-        .execute("UPDATE space SET layout = 'canvas'", [])
+        .execute(
+            "UPDATE space SET layout = 'canvas' WHERE id = ?1",
+            [id.to_bytes()],
+        )
         .unwrap_err();
 
     assert_eq!(
@@ -118,9 +167,151 @@ fn the_database_refuses_a_layout_change() {
         "the trigger aborts the update"
     );
     let layout: String = conn
-        .query_row("SELECT layout FROM space", [], |row| row.get(0))
+        .query_row(
+            "SELECT layout FROM space WHERE id = ?1",
+            [id.to_bytes()],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(layout, "pages", "the stored layout is unchanged");
+}
+
+#[test]
+fn a_file_whose_inbox_row_is_gone_or_wrong_is_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    drop(start(path.clone()).wait().unwrap());
+    let inbox = SpaceId::INBOX;
+    let cases = [
+        (
+            "UPDATE space SET layout = 'canvas'",
+            format!("space {inbox}: the Inbox is trashed or a canvas"),
+        ),
+        (
+            "DROP TRIGGER inbox_stays; UPDATE space SET trashed_at = 5",
+            format!("space {inbox}: the Inbox is trashed or a canvas"),
+        ),
+        (
+            "DROP TRIGGER inbox_kept; DELETE FROM space",
+            "space: the Inbox has no row".to_owned(),
+        ),
+    ];
+    for (damage, reason) in cases {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TRIGGER IF EXISTS space_layout_is_fixed")
+            .unwrap();
+        conn.execute_batch(damage).unwrap();
+        drop(conn);
+
+        assert_eq!(
+            start(path.clone()).wait().map(|_| ()),
+            Err(OpenError::Corrupt { reason }),
+            "{damage}"
+        );
+
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("UPDATE space SET layout = 'pages', trashed_at = NULL")
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_inbox_is_read_once_when_it_is_the_open_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        (
+            snapshot.open_document.as_ref().map(Document::space),
+            snapshot.inbox_document.as_ref().map(Document::space)
+        ),
+        (None, Some(SpaceId::INBOX)),
+        "with nothing open, the Inbox's document still loads"
+    );
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    assert!(
+        !library.needs_document(SpaceId::INBOX),
+        "and is in memory from the start"
+    );
+    library.open_space(SpaceId::INBOX, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_, reopened) = start(path).wait().unwrap();
+    assert_eq!(
+        (
+            reopened.open_document.as_ref().map(Document::space),
+            reopened.inbox_document.as_ref().map(Document::space)
+        ),
+        (Some(SpaceId::INBOX), None),
+        "as the open Space it is the open document, and isn't read again"
+    );
+}
+
+#[test]
+fn a_damaged_inbox_does_not_stop_the_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let notes = library.create_space(Layout::Pages, Timestamp::now());
+    library.rename_space(notes, "Notes", Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO block (id, space, ord, kind, done, text, marks)
+         VALUES (X'000000000000000000000000000000b1', ?1, X'80', 'p', 0, 'x', 'b0-99')",
+        [SpaceId::INBOX.to_bytes()],
+    )
+    .unwrap();
+    drop(conn);
+    let reason = "block 00000000-0000-0000-0000-0000000000b1: marks: \
+                  OutOfRange(MarkSpan { start: 0, end: 99, mark: Bold })";
+
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        (
+            snapshot.inbox_document.is_none(),
+            snapshot.open_document.as_ref().map(Document::space),
+            summary(&snapshot.spaces)
+        ),
+        (
+            true,
+            Some(notes),
+            vec![
+                (Layout::Pages, None, true),
+                (Layout::Pages, Some("Notes".to_owned()), true)
+            ]
+        ),
+        "the file opens with everything but the Inbox's document"
+    );
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    assert!(
+        library.needs_document(SpaceId::INBOX),
+        "the Inbox's document isn't in memory"
+    );
+    assert_eq!(
+        block_on(writer.load_document(SpaceId::INBOX, Layout::Pages)),
+        Err(LoadError::Corrupt {
+            reason: reason.into()
+        }),
+        "loading it reports the row, as for any Space"
+    );
+    library.open_space(SpaceId::INBOX, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_, snapshot) = start(path).wait().unwrap();
+    assert_eq!(
+        (
+            snapshot.ui.open_space(),
+            snapshot.open_document.is_none(),
+            snapshot.inbox_document.is_none()
+        ),
+        (Some(SpaceId::INBOX), true, true),
+        "nor does a damaged Inbox that is the open Space"
+    );
 }
 
 fn blocks_of(document: &Document) -> Vec<Block> {
@@ -172,6 +363,91 @@ fn a_twenty_page_document_comes_back_field_by_field() {
         blocks_of(&loaded),
         written,
         "load_document reads the same blocks"
+    );
+}
+
+#[test]
+fn a_stored_empty_block_that_gets_text_is_stored_again_with_its_new_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let t = Timestamp::from_millis;
+    let space = library.create_space(Layout::Pages, t(1_000));
+    let first = library.document(space).unwrap().start().unwrap();
+    let range = library
+        .document(space)
+        .unwrap()
+        .range(first, first)
+        .unwrap();
+    let second = library
+        .edit(
+            space,
+            Selection::caret(first).into(),
+            Edit::Break { range },
+            t(2_000),
+        )
+        .and_then(|after| after.text())
+        .unwrap()
+        .head;
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let stored_times = |path: &std::path::Path| -> Vec<Option<i64>> {
+        Connection::open(path)
+            .unwrap()
+            .prepare("SELECT created_at FROM block ORDER BY ord")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        stored_times(&path),
+        vec![None, Some(2_000)],
+        "the placeholder has no time, and the Enter's line is inserted with its own"
+    );
+
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    for (at, now) in [(second, 63_000), (first, 64_000)] {
+        let range = library.document(space).unwrap().range(at, at).unwrap();
+        library
+            .edit(
+                space,
+                Selection::caret(at).into(),
+                Edit::Insert {
+                    range,
+                    text: "typed later".into(),
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Typing,
+                },
+                t(now),
+            )
+            .unwrap();
+    }
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    assert_eq!(
+        stored_times(&path),
+        vec![Some(64_000), Some(63_000)],
+        "each row's update carries the time its text began"
+    );
+    let (_, reopened) = start(path).wait().unwrap();
+    let loaded: Vec<(String, Option<Timestamp>)> = reopened
+        .open_document
+        .unwrap()
+        .iter()
+        .map(|(b, _)| (b.text().to_owned(), b.created_at()))
+        .collect();
+    assert_eq!(
+        loaded,
+        vec![
+            ("typed later".to_owned(), Some(t(64_000))),
+            ("typed later".to_owned(), Some(t(63_000)))
+        ],
+        "and the times load"
     );
 }
 
@@ -644,6 +920,174 @@ fn a_canvas_whose_box_was_removed_comes_back_with_its_ink_pinned() {
 }
 
 #[test]
+fn captures_and_what_was_done_with_them_come_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let t = Timestamp::from_millis;
+    let mut library = Library::open(snapshot, writer.clone(), t(0));
+    let notes = library.create_space(Layout::Pages, t(1_000));
+    let board = library.create_space(Layout::Canvas, t(2_000));
+    library
+        .edit(
+            board,
+            Selected::Nothing,
+            Edit::AddBox {
+                origin: [40.0, -10.0],
+                text: "already here".into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            },
+            t(3_000),
+        )
+        .unwrap();
+    library.set_capture_draft("half typed");
+    library.navigate(Page::Spaces);
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    // A new session with no Space open, so neither target's document is in
+    // memory.
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), t(4_000));
+    let texts = [
+        "keep me",
+        "to the notes\nin two lines",
+        "to the board",
+        "a task",
+        "gone",
+    ];
+    for (text, now) in texts
+        .into_iter()
+        .zip([10_000, 11_000, 12_000, 13_000, 14_000])
+    {
+        assert_eq!(library.capture(text, t(now)), Captured::Saved);
+    }
+    let first_of = |library: &Library<_>, text: &str| {
+        library
+            .document(SpaceId::INBOX)
+            .unwrap()
+            .iter()
+            .find(|(block, _)| block.text() == text)
+            .map(|(block, _)| block.id())
+            .unwrap()
+    };
+    let gone = first_of(&library, "gone");
+    library
+        .edit(
+            SpaceId::INBOX,
+            Selected::Nothing,
+            Edit::AddStroke {
+                anchor: InkAnchor::Text { block: gone, at: 2 },
+                width: InkWidth::Fine,
+                color: InkColor::Red,
+                points: vec![[1.0, 2.0], [3.0, 4.0]],
+            },
+            t(15_000),
+        )
+        .unwrap();
+    for (text, space, layout) in [
+        ("in two lines", notes, Layout::Pages),
+        ("to the board", board, Layout::Canvas),
+    ] {
+        let block = first_of(&library, text);
+        assert_eq!(
+            library.move_capture(block, space, t(16_000)),
+            Err(MoveError::NeedsDocument(space)),
+            "{text}: the target loads first"
+        );
+        let document = block_on(writer.load_document(space, layout)).unwrap();
+        library.attach_document(document, t(16_000));
+        assert_eq!(
+            library.move_capture(block, space, t(17_000)),
+            Ok(()),
+            "{text}"
+        );
+    }
+    let task = library
+        .capture_to_task(first_of(&library, "a task"), t(18_000))
+        .unwrap()
+        .task();
+    assert!(library.delete_capture(gone, t(19_000)));
+    assert_eq!(
+        writer.flush(Duration::from_secs(2)),
+        Ok(()),
+        "every batch commits, the one that moves ink off a removed block too"
+    );
+    let memory = |space| {
+        let document = library.document(space).unwrap();
+        (canvas_of(document), document.captures())
+    };
+    let (inbox, pages, canvas) = (memory(SpaceId::INBOX), memory(notes), memory(board));
+    drop((library, writer));
+
+    let lines = |(_, blocks, _): &(Vec<TextBox>, Vec<Block>, Vec<Stroke>)| -> Vec<(String, i64)> {
+        blocks
+            .iter()
+            .map(|b| {
+                (
+                    b.text().to_owned(),
+                    b.created_at().map_or(-1, Timestamp::as_millis),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        (lines(&inbox.0), lines(&pages.0), lines(&canvas.0)),
+        (
+            vec![("keep me".to_owned(), 10_000)],
+            vec![
+                ("to the notes".to_owned(), 11_000),
+                ("in two lines".to_owned(), 11_000)
+            ],
+            vec![
+                ("already here".to_owned(), 3_000),
+                ("to the board".to_owned(), 12_000)
+            ],
+        ),
+        "what memory holds: one capture kept, one in each target with its time, two gone"
+    );
+    assert_eq!(
+        canvas
+            .0
+            .0
+            .iter()
+            .map(|b| (b.origin(), b.width()))
+            .collect::<Vec<_>>(),
+        vec![([40.0, -10.0], 320.0), ([408.0, -10.0], 320.0)],
+        "the moved capture's box is 48 right of the box that was there, level with it"
+    );
+
+    let (writer, reopened) = start(path).wait().unwrap();
+    let stored = |document: &Document| (canvas_of(document), document.captures());
+    assert_eq!(
+        reopened.inbox_document.as_ref().map(stored),
+        Some(inbox),
+        "the Inbox comes back field by field, the stroke on the block that stayed"
+    );
+    assert_eq!(
+        (
+            stored(&block_on(writer.load_document(notes, Layout::Pages)).unwrap()),
+            stored(&block_on(writer.load_document(board, Layout::Canvas)).unwrap())
+        ),
+        (pages, canvas),
+        "and so do both targets"
+    );
+    assert_eq!(
+        (
+            reopened.capture_draft.as_str(),
+            reopened
+                .tasks
+                .iter()
+                .map(|task| (task.id(), task.title()))
+                .collect::<Vec<_>>()
+        ),
+        ("", vec![(task, "a task")]),
+        "the first capture cleared the draft, and the task is stored"
+    );
+}
+
+#[test]
 fn a_canvas_view_comes_back_and_never_moves_updated_at() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
@@ -664,8 +1108,12 @@ fn a_canvas_view_comes_back_and_never_moves_updated_at() {
         "the startup snapshot has the last view"
     );
     assert_eq!(
-        reopened.spaces[0].updated_at(),
-        Timestamp::from_millis(1_000),
+        reopened
+            .spaces
+            .iter()
+            .find(|s| s.id() == space)
+            .map(Space::updated_at),
+        Some(Timestamp::from_millis(1_000)),
         "viewing left updated_at at creation"
     );
     let loaded = block_on(writer.load_document(space, Layout::Canvas)).unwrap();

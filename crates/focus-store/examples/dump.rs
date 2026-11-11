@@ -13,6 +13,14 @@
 //! view <x>,<y> <zoom>
 //! box <seq> <x>,<y> <width>
 //!
+//! The Inbox comes after every other Space, and only when it holds a stored
+//! block, so a folder whose Inbox was never used dumps as it did before the
+//! Inbox. Its header counts its captures, and each of its blocks that has a
+//! time ends in it:
+//!
+//! space "Inbox" inbox captures=<n>
+//! p [] "Call the plumber" captured <ms>
+//!
 //! Tasks, sessions, and links follow, by Space title, with no ids, then the
 //! timer and the prefs when they differ from a new file's:
 //!
@@ -105,8 +113,11 @@ fn stroke_line(document: &Document, stroke: &Stroke) -> String {
     )
 }
 
-/// The blocks, each box's header before its run.
-fn print_blocks(document: &Document) {
+/// The blocks, each box's header before its run. `timed` adds each block's
+/// time, which the Inbox always shows and any other Space only under
+/// `--times`, so a dump of a file that never used the Inbox reads as it
+/// did before blocks had a time.
+fn print_blocks(document: &Document, timed: bool) {
     let mut shown = None;
     for (block, _) in document.iter() {
         if let Some(id) = block.textbox()
@@ -117,19 +128,55 @@ fn print_blocks(document: &Document) {
             println!("box {} {x},{y} {}", textbox.seq(), textbox.width());
             shown = Some(id);
         }
-        println!("{}", line(block));
+        match block.created_at().filter(|_| timed) {
+            Some(at) => println!("{} captured {}", line(block), at.as_millis()),
+            None => println!("{}", line(block)),
+        }
+    }
+}
+
+fn print_strokes(document: &Document) {
+    let mut strokes: Vec<&Stroke> = document.strokes().collect();
+    strokes.sort_by_key(|s| s.seq());
+    for stroke in strokes {
+        println!("{}", stroke_line(document, stroke));
+    }
+}
+
+/// What every line shows a Space as.
+fn title(space: &Space) -> &str {
+    if space.is_inbox() {
+        "Inbox"
+    } else {
+        space.title().map_or("Untitled", |t| t.as_str())
     }
 }
 
 fn main() {
-    let Some(dir) = std::env::args().nth(1) else {
-        eprintln!("usage: dump <data-dir>");
-        std::process::exit(2);
+    let mut args = std::env::args().skip(1);
+    let (dir, every_time) = match (args.next(), args.next().as_deref()) {
+        (Some(dir), None) => (dir, false),
+        (Some(dir), Some("--times")) => (dir, true),
+        _ => {
+            eprintln!("usage: dump <data-dir> [--times]");
+            std::process::exit(2);
+        }
     };
-    let (writer, snapshot) = focus_store::start(PathBuf::from(dir).join("focus.db"))
+    let (writer, mut snapshot) = focus_store::start(PathBuf::from(dir).join("focus.db"))
         .wait()
         .expect("open the data folder");
-    let mut spaces: Vec<&Space> = snapshot.spaces.iter().filter(|s| s.is_active()).collect();
+    let inbox = [
+        snapshot.inbox_document.take(),
+        snapshot.open_document.take(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|document| document.space() == SpaceId::INBOX);
+    let mut spaces: Vec<&Space> = snapshot
+        .spaces
+        .iter()
+        .filter(|s| s.is_active() && !s.is_inbox())
+        .collect();
     spaces.sort_by_key(|s| (s.layout() == Layout::Canvas, s.created_at(), s.id()));
     for space in spaces {
         let began = Instant::now();
@@ -141,21 +188,25 @@ fn main() {
             space.id(),
             began.elapsed()
         );
-        let title = space.title().map_or("Untitled", |t| t.as_str());
         match space.layout() {
-            Layout::Pages => println!("space {:?}", title),
-            Layout::Canvas => println!("space {:?} canvas", title),
+            Layout::Pages => println!("space {:?}", title(space)),
+            Layout::Canvas => println!("space {:?} canvas", title(space)),
         }
         if let Some(view) = document.view() {
             let [x, y] = view.corner();
             println!("view {x},{y} {}", view.zoom());
         }
-        print_blocks(&document);
-        let mut strokes: Vec<&Stroke> = document.strokes().collect();
-        strokes.sort_by_key(|s| s.seq());
-        for stroke in strokes {
-            println!("{}", stroke_line(&document, stroke));
+        print_blocks(&document, every_time);
+        print_strokes(&document);
+    }
+    match inbox {
+        Some(document) if !document.is_untouched() => {
+            println!("space \"Inbox\" inbox captures={}", document.captures());
+            print_blocks(&document, true);
+            print_strokes(&document);
         }
+        Some(_) => {}
+        None => eprintln!("the Inbox's document doesn't load"),
     }
     print_focus(&snapshot);
 }
@@ -191,9 +242,7 @@ fn print_focus(snapshot: &Snapshot) {
             .spaces
             .iter()
             .find(|s| s.id() == space)
-            .map_or("missing".to_owned(), |s| {
-                format!("{:?}", s.title().map_or("Untitled", |t| t.as_str()))
-            })
+            .map_or("missing".to_owned(), |s| format!("{:?}", title(s)))
     };
     let spaces = |from: LinkFrom| {
         let mut links: Vec<_> = snapshot.links.iter().filter(|l| l.from() == from).collect();

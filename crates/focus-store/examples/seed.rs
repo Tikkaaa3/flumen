@@ -5,6 +5,9 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --canvas <boxes> [--strokes <n>]
 //! cargo run --release -p focus-store --example seed -- <data-dir> --canvas-dense <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --tasks <n>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --inbox <n>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --damage-inbox
+//! cargo run --release -p focus-store --example seed -- <data-dir> --forget-times
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -30,6 +33,13 @@
 //! linked to a Space and every seventh done. Then `n / 2` Pomodoros run on
 //! them half an hour apart, ending an hour before now: two of every three
 //! complete and the third is stopped after ten minutes.
+//!
+//! `--inbox` adds `n` captures to the Inbox a second apart, the last a
+//! second before now, every fifth with three lines.
+//!
+//! `--damage-inbox` gives every stored block of the Inbox marks that reach
+//! past its text, so the Inbox's document no longer loads and the rest of
+//! the file does. It needs an Inbox that holds a stored block.
 
 #[path = "../tests/support/sample.rs"]
 mod sample;
@@ -39,8 +49,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use focus_model::{
-    BlockKind, Day, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library,
-    MarkSet, Persist, Selected, Selection, SpaceId, TaskId, TextRange, Timestamp,
+    BlockKind, Captured, Day, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
+    Library, MarkSet, Persist, Selected, Selection, SpaceId, TaskId, TextRange, Timestamp,
 };
 
 const STROKE_POINTS: usize = 12;
@@ -68,7 +78,9 @@ const DENSE_STEP: [f32; 2] = [18., 8.];
 
 fn usage() -> ! {
     eprintln!(
-        "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>"
+        "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>\n       seed <data-dir> --inbox <n>
+       seed <data-dir> --damage-inbox
+       seed <data-dir> --forget-times"
     );
     std::process::exit(2);
 }
@@ -78,7 +90,32 @@ fn main() {
     let (Some(dir), Some(what)) = (args.next(), args.next()) else {
         usage();
     };
-    let (writer, snapshot) = focus_store::start(PathBuf::from(dir).join("focus.db"))
+    let path = PathBuf::from(dir).join("focus.db");
+    if what == "--damage-inbox" {
+        let conn = rusqlite::Connection::open(&path).expect("open the file");
+        let damaged = conn
+            .execute(
+                "UPDATE block SET marks = 'b0-9999' WHERE space = ?1",
+                [SpaceId::INBOX.to_bytes()],
+            )
+            .expect("damage the Inbox's blocks");
+        assert!(damaged > 0, "the Inbox holds no stored block to damage");
+        println!("damaged {damaged} blocks of the Inbox");
+        return;
+    }
+    if what == "--forget-times" {
+        let conn = rusqlite::Connection::open(&path).expect("open the file");
+        let untimed = conn
+            .execute(
+                "UPDATE block SET created_at = NULL WHERE space = ?1",
+                [SpaceId::INBOX.to_bytes()],
+            )
+            .expect("clear the Inbox's times");
+        assert!(untimed > 0, "the Inbox holds no stored block");
+        println!("forgot the times of {untimed} blocks of the Inbox");
+        return;
+    }
+    let (writer, snapshot) = focus_store::start(path)
         .wait()
         .expect("open the data folder");
     let number = |arg: Option<String>| -> usize {
@@ -99,6 +136,40 @@ fn main() {
         println!(
             "seeded {n} tasks: {} tracked lines, {} dated, {} done, {} links, {} sessions",
             seeded.lines, seeded.dated, seeded.done, seeded.links, seeded.sessions
+        );
+        return;
+    }
+
+    if what == "--inbox" {
+        let n = number(args.next());
+        let first = Timestamp::now().as_millis() - n as i64 * 1_000;
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::from_millis(first));
+        let mut rng = fastrand::Rng::with_seed(6);
+        for k in 0..n {
+            let lines = if k % 5 == 4 { 3 } else { 1 };
+            let text: Vec<String> = (0..lines)
+                .map(|_| {
+                    let chars = 20 + rng.usize(0..60);
+                    sample::sentence(&mut rng, chars)
+                })
+                .collect();
+            let at = Timestamp::from_millis(first + k as i64 * 1_000);
+            assert_eq!(
+                library.capture(&text.join("\n"), at),
+                Captured::Saved,
+                "the Inbox's document loads"
+            );
+        }
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the captures");
+        let inbox = library
+            .document(SpaceId::INBOX)
+            .expect("the Inbox has a document");
+        println!(
+            "seeded {n} captures: the Inbox holds {} captures in {} blocks",
+            inbox.captures(),
+            inbox.iter().len()
         );
         return;
     }

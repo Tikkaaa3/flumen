@@ -271,9 +271,11 @@ fn timer_columns(state: State) -> TimerColumns {
     }
 }
 
-/// Writes one full record. `layout`, `created_at`, a block's `space` and
-/// `textbox`, and a box's `space` are in the insert and never in the update. `INSERT OR REPLACE` would delete the old row and
-/// slip past the layout trigger, so it is never used.
+/// Writes one full record. A Space's `layout` and `created_at`, a block's
+/// `space` and `textbox`, and a box's `space` are in the insert and never in
+/// the update. A block's `created_at` is in both, since a block that goes
+/// from empty to text takes a new one. `INSERT OR REPLACE` would delete the
+/// old row and slip past the layout trigger, so it is never used.
 pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> {
     match change {
         Change::Space(space) => {
@@ -282,12 +284,13 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 Lifecycle::Trashed { at } => Some(at.as_millis()),
             };
             conn.prepare_cached(
-                "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      updated_at = excluded.updated_at,
-                     trashed_at = excluded.trashed_at",
+                     trashed_at = excluded.trashed_at,
+                     opened_at = excluded.opened_at",
             )?
             .execute(params![
                 space.id().to_bytes(),
@@ -296,6 +299,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 space.created_at().as_millis(),
                 space.updated_at().as_millis(),
                 trashed_at,
+                space.opened_at().map(Timestamp::as_millis),
             ])?;
         }
         Change::Ui(ui) => {
@@ -315,14 +319,15 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         Change::Block(block) => {
             let (kind, done) = kind_key(block.kind());
             conn.prepare_cached(
-                "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (id) DO UPDATE SET
                      ord = excluded.ord,
                      kind = excluded.kind,
                      done = excluded.done,
                      text = excluded.text,
-                     marks = excluded.marks",
+                     marks = excluded.marks,
+                     created_at = excluded.created_at",
             )?
             .execute(params![
                 block.id().to_bytes(),
@@ -333,6 +338,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 block.text(),
                 marks_text(block.marks()),
                 block.textbox().map(BoxId::to_bytes),
+                block.created_at().map(Timestamp::as_millis),
             ])?;
         }
         Change::BlockRemoved { id, .. } => {
@@ -551,6 +557,10 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 prefs.notify(),
             ])?;
         }
+        Change::CaptureDraft(text) => {
+            conn.prepare_cached("UPDATE ui_state SET capture_draft = ?1 WHERE id = 1")?
+                .execute(params![text])?;
+        }
     }
     Ok(())
 }
@@ -559,23 +569,29 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
 /// `Corrupt`, with its table and ID in the reason.
 pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
     let mut stmt = conn
-        .prepare("SELECT id, layout, title, created_at, updated_at, trashed_at FROM space")
+        .prepare(
+            "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at FROM space",
+        )
         .map_err(sql_error)?;
     let mut rows = stmt.query([]).map_err(sql_error)?;
     let mut spaces = vec![];
     while let Some(row) = rows.next().map_err(sql_error)? {
         spaces.push(space_from_row(row)?);
     }
+    if !spaces.iter().any(Space::is_inbox) {
+        return Err(corrupt("space: the Inbox has no row".into()));
+    }
 
-    let (page, open_space, tasks_view) = conn
+    let (page, open_space, tasks_view, capture_draft) = conn
         .query_row(
-            "SELECT page, open_space, tasks_view FROM ui_state WHERE id = 1",
+            "SELECT page, open_space, tasks_view, capture_draft FROM ui_state WHERE id = 1",
             [],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<Vec<u8>>>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             },
         )
@@ -597,6 +613,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         spaces,
         ui: UiState::new(page, open_space).with_tasks_view(tasks_view),
         open_document: None,
+        inbox_document: None,
         tasks: rows_of(
             conn,
             "SELECT id, title, done_at, due, line_space, line_block, joined, created_at,
@@ -617,6 +634,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         )?,
         timer: load_timer(conn)?,
         prefs: load_prefs(conn)?,
+        capture_draft,
     })
 }
 
@@ -893,8 +911,22 @@ fn space_from_row(row: &Row) -> Result<Space, OpenError> {
             at: Timestamp::from_millis(at),
         },
     };
-    Space::from_stored(id, layout, title, lifecycle, created_at, updated_at)
-        .ok_or_else(|| bad("a time comes before created_at".into()))
+    let inbox_fits =
+        id != SpaceId::INBOX || (layout == Layout::Pages && lifecycle == Lifecycle::Active);
+    let opened_at = row
+        .get::<_, Option<i64>>(6)
+        .map_err(column)?
+        .map(Timestamp::from_millis);
+    Space::from_stored(
+        id, layout, title, lifecycle, created_at, updated_at, opened_at,
+    )
+    .ok_or_else(|| {
+        bad(if inbox_fits {
+            "a time comes before created_at".into()
+        } else {
+            "the Inbox is trashed or a canvas".into()
+        })
+    })
 }
 
 /// Reads one Space's blocks, strokes, and on a canvas its boxes and view,
@@ -908,7 +940,7 @@ pub(crate) fn load_document(
     let sql = |e: rusqlite::Error| format!("block: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, ord, kind, done, text, marks, textbox FROM block
+            "SELECT id, ord, kind, done, text, marks, textbox, created_at FROM block
              WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -1021,8 +1053,18 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
                 .ok_or_else(|| bad(format!("textbox {raw:02x?} is not 16 bytes")))?,
         ),
     };
-    Block::from_stored(id, space, textbox, order, kind, text, marks)
-        .map_err(|e| bad(format!("{e:?}")))
+    let created_at: Option<i64> = row.get(7).map_err(column)?;
+    Block::from_stored(
+        id,
+        space,
+        textbox,
+        order,
+        kind,
+        text,
+        marks,
+        created_at.map(Timestamp::from_millis),
+    )
+    .map_err(|e| bad(format!("{e:?}")))
 }
 
 fn stroke_from_row(row: &Row, space: SpaceId) -> Result<Stroke, String> {

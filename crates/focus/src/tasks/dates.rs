@@ -80,6 +80,12 @@ pub fn past_heading(day: Day, today: Day) -> String {
     }
 }
 
+/// A past moment as the Linked panel and the capture menu say it: its day
+/// and its time on the 24-hour clock, such as "Today 14:05".
+pub fn moment(day: Day, hour: u16, minute: u16, today: Day) -> String {
+    format!("{} {hour:02}:{minute:02}", past_heading(day, today))
+}
+
 /// The Monday after `today`, a week on when today is a Monday.
 pub fn next_monday(today: Day) -> Day {
     let after = (1..=7)

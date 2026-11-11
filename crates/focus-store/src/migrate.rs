@@ -11,6 +11,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_strokes.sql"),
     include_str!("../migrations/0004_canvas.sql"),
     include_str!("../migrations/0005_tasks.sql"),
+    include_str!("../migrations/0006_inbox.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -107,10 +108,37 @@ mod tests {
             lifecycle,
             Timestamp::from_millis(created),
             Timestamp::from_millis(updated),
+            None,
         )
         .unwrap()
     }
 
+    fn opened(space: Space, at: i64) -> Space {
+        Space::from_stored(
+            space.id(),
+            space.layout(),
+            space.title().cloned(),
+            space.lifecycle(),
+            space.created_at(),
+            space.updated_at(),
+            Some(Timestamp::from_millis(at)),
+        )
+        .unwrap()
+    }
+
+    /// The Inbox as migration 6 inserts it, last changed at `updated`.
+    fn inbox(updated: i64) -> Space {
+        space(
+            SpaceId::INBOX,
+            Layout::Pages,
+            None,
+            Lifecycle::Active,
+            0,
+            updated,
+        )
+    }
+
+    /// The fixtures' two Spaces. The Inbox sorts after them.
     fn fixture_spaces() -> Vec<Space> {
         vec![
             space(
@@ -134,13 +162,21 @@ mod tests {
         ]
     }
 
-    /// What each fixture holds once it is opened.
-    type DocumentRows = Vec<(BlockKind, String, Vec<MarkSpan>)>;
+    /// What each fixture holds once it is opened: each block's kind, text,
+    /// marks, and the time its text began.
+    type DocumentRows = Vec<(BlockKind, String, Vec<MarkSpan>, Option<i64>)>;
 
     fn document_rows(document: &Document) -> DocumentRows {
         document
             .iter()
-            .map(|(b, _)| (b.kind(), b.text().to_owned(), b.marks().spans()))
+            .map(|(b, _)| {
+                (
+                    b.kind(),
+                    b.text().to_owned(),
+                    b.marks().spans(),
+                    b.created_at().map(Timestamp::as_millis),
+                )
+            })
             .collect()
     }
 
@@ -188,7 +224,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            3..=5 => vec![
+            3..=6 => vec![
                 (
                     1,
                     "text",
@@ -213,31 +249,76 @@ mod tests {
     }
 
     /// The open document each fixture loads at startup.
+    /// Every block was stored before migration 6 gave blocks a time, so
+    /// each loads with none.
     fn expected_document(version: usize) -> Option<DocumentRows> {
         match version {
             0 => None,
-            1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![])]),
-            2..=5 => Some(vec![
+            1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![], None)]),
+            2..=6 => Some(vec![
                 (
                     BlockKind::Heading(HeadingLevel::One),
                     "Café notes".into(),
                     vec![span(Mark::Italic, 0, 5)],
+                    None,
                 ),
                 (
                     BlockKind::Paragraph,
                     "Bold, then 漢字 😀".into(),
                     vec![span(Mark::Bold, 0, 4), span(Mark::Code, 11, 17)],
+                    None,
                 ),
-                (BlockKind::Check { done: true }, "Buy milk".into(), vec![]),
+                (
+                    BlockKind::Check { done: true },
+                    "Buy milk".into(),
+                    vec![],
+                    None,
+                ),
                 (
                     BlockKind::Code,
                     "fn main() {
 }"
                     .into(),
                     vec![],
+                    None,
                 ),
             ]),
             _ => panic!("add the expected document for fixture v{version}"),
+        }
+    }
+
+    /// The Inbox's blocks each fixture loads at startup, with the time each
+    /// one's text began.
+    fn expected_inbox(version: usize) -> DocumentRows {
+        match version {
+            0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
+            6 => vec![
+                (
+                    BlockKind::Paragraph,
+                    "Call the plumber".into(),
+                    vec![],
+                    Some(4000),
+                ),
+                (
+                    BlockKind::Paragraph,
+                    "Ideas for the talk".into(),
+                    vec![],
+                    Some(4500),
+                ),
+                (
+                    BlockKind::Bulleted,
+                    "start with the demo".into(),
+                    vec![span(Mark::Bold, 11, 19)],
+                    Some(4500),
+                ),
+                (
+                    BlockKind::Check { done: false },
+                    "an older line".into(),
+                    vec![],
+                    None,
+                ),
+            ],
+            _ => panic!("add the expected Inbox for fixture v{version}"),
         }
     }
 
@@ -266,7 +347,7 @@ mod tests {
         Option<i64>,
     );
 
-    /// The tasks, sessions, links, timer, and prefs fixture v5 holds.
+    /// The tasks, sessions, links, timer, and prefs fixtures v5 and v6 hold.
     fn fixture_v5(snapshot: Snapshot) -> Snapshot {
         let task = |(n, title, done, due, line, [created, updated], deleted): TaskRow| {
             Task::from_stored(
@@ -357,16 +438,30 @@ mod tests {
 
     /// What each fixture holds once it is opened, apart from its document.
     fn expected(version: usize) -> Snapshot {
-        let rows = |page, open| Snapshot {
-            spaces: fixture_spaces(),
+        let rows = |page, open, inbox_updated| Snapshot {
+            spaces: fixture_spaces()
+                .into_iter()
+                .chain([inbox(inbox_updated)])
+                .collect(),
             ui: UiState::new(page, open),
             ..Snapshot::default()
         };
         match version {
-            0 => Snapshot::default(),
-            1 => rows(Page::Tasks, Some(id(0x0a))),
-            2..=4 => rows(Page::Spaces, Some(id(0x0a))),
-            5 => fixture_v5(rows(Page::Tasks, Some(id(0x0a)))),
+            // A file with no Space of its own opens on Home.
+            0 => Snapshot {
+                spaces: vec![inbox(0)],
+                ui: UiState::new(Page::Home, None),
+                ..Snapshot::default()
+            },
+            1 => rows(Page::Tasks, Some(id(0x0a)), 0),
+            2..=4 => rows(Page::Spaces, Some(id(0x0a)), 0),
+            5 => fixture_v5(rows(Page::Tasks, Some(id(0x0a)), 0)),
+            6 => {
+                let mut snapshot = fixture_v5(rows(Page::Tasks, Some(id(0x0a)), 5000));
+                snapshot.spaces[0] = opened(snapshot.spaces[0].clone(), 2100);
+                snapshot.capture_draft = "half a thought\non two lines".into();
+                snapshot
+            }
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }
@@ -414,6 +509,7 @@ mod tests {
             drop(writer);
             snapshot.spaces.sort_by_key(Space::id);
             let document = snapshot.open_document.take();
+            let inbox = snapshot.inbox_document.take().expect("the Inbox loads");
 
             assert_eq!(
                 document.as_ref().map(document_rows),
@@ -426,6 +522,16 @@ mod tests {
                 "fixture v{version} loads its strokes"
             );
 
+            assert_eq!(
+                (inbox.space(), document_rows(&inbox)),
+                (SpaceId::INBOX, expected_inbox(version)),
+                "fixture v{version} loads its Inbox beside the open document"
+            );
+            assert_eq!(
+                inbox.captures(),
+                if version == 6 { 3 } else { 0 },
+                "fixture v{version} holds its captures"
+            );
             assert_eq!(
                 snapshot,
                 expected(version),
@@ -573,9 +679,10 @@ mod tests {
     fn fixture_v4_loads_its_canvas_with_boxes_ink_and_both_anchors() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
-        let conn = Connection::open(&path).unwrap();
+        let mut conn = Connection::open(&path).unwrap();
         conn.execute_batch(&std::fs::read_to_string(fixture_path(4)).unwrap())
             .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
         drop(conn);
 
         let document =
@@ -744,6 +851,123 @@ mod tests {
     }
 
     #[test]
+    fn migration_6_adds_the_inbox_and_refuses_to_trash_rename_or_delete_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let inbox = "X'494e424f580070008000000000000001'";
+        let other = "X'000000000000000000000000000000a1'";
+        type Row = (Vec<u8>, String, Option<String>, i64, i64, Option<i64>);
+        let spaces = |conn: &Connection| -> Vec<Row> {
+            conn.prepare(
+                "SELECT id, layout, title, created_at, updated_at, trashed_at FROM space ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let inbox_id = SpaceId::INBOX.to_bytes().to_vec();
+
+        assert_eq!(
+            spaces(&conn),
+            vec![(inbox_id.clone(), "pages".into(), None, 0, 0, None)],
+            "a new file holds the Inbox under the id the code knows"
+        );
+        let page: String = conn
+            .query_row("SELECT page FROM ui_state", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(page, "home", "and opens on Home");
+
+        conn.execute_batch(&format!(
+            "INSERT INTO space (id, layout, created_at, updated_at) VALUES ({other}, 'pages', 1, 1)"
+        ))
+        .unwrap();
+        let fails = |sql: String| conn.execute_batch(&sql).unwrap_err().to_string();
+        assert_eq!(
+            fails(format!(
+                "UPDATE space SET trashed_at = 9 WHERE id = {inbox}"
+            )),
+            "the Inbox cannot be trashed or renamed"
+        );
+        assert_eq!(
+            fails(format!(
+                "UPDATE space SET title = 'Mine' WHERE id = {inbox}"
+            )),
+            "the Inbox cannot be trashed or renamed"
+        );
+        assert_eq!(
+            fails(format!("DELETE FROM space WHERE id = {inbox}")),
+            "the Inbox cannot be deleted"
+        );
+        assert_eq!(
+            fails("DELETE FROM space".into()),
+            "the Inbox cannot be deleted",
+            "also in a delete of every row"
+        );
+
+        conn.execute_batch(&format!(
+            "UPDATE space SET updated_at = 7, title = NULL, trashed_at = NULL WHERE id = {inbox};
+             UPDATE space SET title = 'Kept', trashed_at = 5 WHERE id = {other};"
+        ))
+        .unwrap();
+        assert_eq!(
+            spaces(&conn),
+            vec![
+                (
+                    vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa1],
+                    "pages".into(),
+                    Some("Kept".into()),
+                    1,
+                    1,
+                    Some(5)
+                ),
+                (inbox_id.clone(), "pages".into(), None, 0, 7, None),
+            ],
+            "the Inbox's other columns change, and so does any other Space"
+        );
+        conn.execute_batch(&format!("DELETE FROM space WHERE id = {other}"))
+            .unwrap();
+        assert_eq!(
+            spaces(&conn),
+            vec![(inbox_id, "pages".into(), None, 0, 7, None)],
+            "another Space can be deleted"
+        );
+    }
+
+    #[test]
+    fn migration_6_keeps_the_page_of_a_file_that_holds_a_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO space (id, layout, created_at, updated_at, trashed_at) VALUES
+                 (X'000000000000000000000000000000a1', 'canvas', 1, 2, 2);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, MIGRATIONS).unwrap();
+
+        let page: String = conn
+            .query_row("SELECT page FROM ui_state", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            page, "spaces",
+            "even a trashed Space means the file was used"
+        );
+    }
+
+    #[test]
     fn a_newer_file_is_left_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
@@ -760,7 +984,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 5
+                supported: 6
             }),
             "a newer version is refused"
         );

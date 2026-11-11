@@ -12,28 +12,8 @@ use gpui::{
 };
 
 use crate::platform::{MONO_FONT, UI_FONT};
-
-/// Which side of a soft wrap a caret sits on when its offset ends one row
-/// and starts the next.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Affinity {
-    /// At the start of the later row.
-    #[default]
-    Downstream,
-    /// At the end of the earlier row, after End or a click past a row's end.
-    Upstream,
-}
-
-/// One visual row of a block.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Row {
-    /// The `'\n'`-separated line it belongs to.
-    pub line: usize,
-    pub bytes: Range<u32>,
-    /// Caret positions in byte order: block byte offset and x from the row's
-    /// left edge. The last one is the row's end.
-    pub stops: Vec<(u32, Pixels)>,
-}
+use crate::rows::{self, wrapped_rows};
+pub use crate::rows::{Affinity, Row};
 
 /// How a kind looks, in pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -163,58 +143,18 @@ impl BlockLayout {
 
     /// The row a caret at `offset` is drawn on.
     pub fn row_of(&self, offset: u32, affinity: Affinity) -> usize {
-        let last = self.rows.len() - 1;
-        let ix = self
-            .rows
-            .iter()
-            .position(|row| offset < row.bytes.end)
-            .unwrap_or(last);
-        let ix = if offset < self.rows[ix].bytes.start {
-            ix.saturating_sub(1)
-        } else {
-            ix
-        };
-        if affinity == Affinity::Upstream
-            && ix > 0
-            && offset == self.rows[ix].bytes.start
-            && self.rows[ix - 1].line == self.rows[ix].line
-        {
-            return ix - 1;
-        }
-        ix
+        rows::row_of(&self.rows, offset, affinity)
     }
 
     /// The x of `offset` on `row`, from the text's left edge.
     pub fn x_for(&self, row: usize, offset: u32) -> Pixels {
-        let stops = &self.rows[row].stops;
-        stops
-            .iter()
-            .find(|(byte, _)| *byte >= offset)
-            .or(stops.last())
-            .map_or(px(0.), |(_, x)| *x)
+        rows::x_for(&self.rows, row, offset)
     }
 
     /// The caret offset nearest `x` on `row`, with the affinity that keeps
     /// the caret on that row.
     pub fn offset_at(&self, row: usize, x: Pixels) -> (u32, Affinity) {
-        let stops = &self.rows[row].stops;
-        let (offset, _) = stops
-            .iter()
-            .min_by(|(_, a), (_, b)| {
-                f32::from((*a - x).abs()).total_cmp(&f32::from((*b - x).abs()))
-            })
-            .copied()
-            .unwrap_or((self.rows[row].bytes.start, px(0.)));
-        let wraps = self
-            .rows
-            .get(row + 1)
-            .is_some_and(|next| next.line == self.rows[row].line);
-        let affinity = if wraps && offset == self.rows[row].bytes.end {
-            Affinity::Upstream
-        } else {
-            Affinity::Downstream
-        };
-        (offset, affinity)
+        rows::offset_at(&self.rows, row, x)
     }
 }
 
@@ -233,11 +173,11 @@ pub fn shape(block: &Block, width: Pixels, window: &Window) -> BlockLayout {
     let mut ink = vec![];
     match text_system.shape_text(text, style.font_size, &runs, Some(wrap), None) {
         Ok(lines) => {
+            rows = wrapped_rows(&lines);
             let mut start = 0u32;
-            for (line_ix, line) in lines.iter().enumerate() {
+            for line in &lines {
                 let layout = &line.unwrapped_layout;
                 let wraps = line.wrap_boundaries();
-                rows.extend(line_rows(layout, wraps, line_ix, start));
                 ink.extend(line_ink(
                     layout,
                     wraps,
@@ -272,48 +212,6 @@ fn log_shape_error_once(error: &dyn std::fmt::Display) {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| eprintln!("focus: shaping a block failed: {error:#}"));
-}
-
-/// The visual rows of one `'\n'`-separated line that starts at block byte
-/// `start`, cut at its wrap boundaries.
-fn line_rows(layout: &LineLayout, wraps: &[WrapBoundary], line: usize, start: u32) -> Vec<Row> {
-    let glyphs: Vec<(u32, Pixels)> = layout
-        .runs
-        .iter()
-        .flat_map(|run| run.glyphs.iter())
-        .map(|glyph| (glyph.index as u32, glyph.position.x))
-        .collect();
-    let mut starts = vec![(0u32, px(0.))];
-    starts.extend(wraps.iter().map(|boundary| {
-        let glyph = &layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
-        (glyph.index as u32, glyph.position.x)
-    }));
-    let mut rows = vec![];
-    for (ix, &(from, from_x)) in starts.iter().enumerate() {
-        let (to, to_x) = starts
-            .get(ix + 1)
-            .copied()
-            .unwrap_or((layout.len as u32, layout.width));
-        let mut stops: Vec<(u32, Pixels)> = vec![];
-        for &(byte, x) in &glyphs {
-            if byte >= from
-                && byte < to
-                && stops.last().is_none_or(|(last, _)| *last < start + byte)
-            {
-                stops.push((start + byte, x - from_x));
-            }
-        }
-        if stops.first().is_none_or(|(first, _)| *first > start + from) {
-            stops.insert(0, (start + from, px(0.)));
-        }
-        stops.push((start + to, to_x - from_x));
-        rows.push(Row {
-            line,
-            bytes: start + from..start + to,
-            stops,
-        });
-    }
-    rows
 }
 
 /// What each visual row of one line paints. This follows GPUI's
@@ -620,6 +518,7 @@ fn wrap_width(style: &BlockStyle, width: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rows::line_rows;
     use focus_model::{Marks, OrderKey, SpaceId};
 
     #[test]
@@ -633,6 +532,7 @@ mod tests {
                 kind,
                 text.into(),
                 Marks::from_spans(text, &[]).unwrap(),
+                None,
             )
             .unwrap()
         };

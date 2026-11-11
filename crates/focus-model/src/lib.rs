@@ -30,7 +30,9 @@ pub use edit::{DeleteBy, Edit, InsertBy, StrokeCut, StrokeOrigin, StrokePlacemen
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use later::Tag;
-pub use library::{Change, Chime, Library, NeedsDocument, Persist, Snapshot};
+pub use library::{
+    Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist, Snapshot, ToTask,
+};
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;

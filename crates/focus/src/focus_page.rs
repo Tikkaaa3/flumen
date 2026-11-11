@@ -282,7 +282,7 @@ impl FocusPage {
                             detail: None,
                             checked: picked == Some(task.id()),
                         })
-                        .collect()
+                        .collect::<Vec<_>>()
                 },
                 window,
                 cx,
@@ -365,7 +365,7 @@ impl FocusPage {
             }
             _ => return None,
         };
-        let frame = popup_frame(body, anchor, theme, cx, |page, cx| {
+        let frame = popup_frame(body, anchor, theme, cx, |page, _, cx| {
             page.popup = None;
             cx.notify();
         });
@@ -887,7 +887,7 @@ impl FocusPage {
                     )
                 }))
                 .into_any_element();
-            let frame = popup_frame(body, Anchor::TopRight, theme, cx, |page, cx| {
+            let frame = popup_frame(body, Anchor::TopRight, theme, cx, |page, _, cx| {
                 page.popup = None;
                 cx.notify();
             });
@@ -1024,7 +1024,8 @@ fn switch(on: bool, theme: &Theme) -> impl IntoElement {
         .child(div().size(px(14.)).rounded(px(7.)).bg(theme.surface))
 }
 
-fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+/// The filled button of a page's main action, with a probe named `id`.
+pub fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .relative()
