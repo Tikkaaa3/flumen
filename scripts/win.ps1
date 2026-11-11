@@ -13,6 +13,10 @@
 # another window covers it. Resize-Window sends no input. It changes only a
 # window that belongs to the given process, and leaves the foreground alone.
 
+# The dump and the app print UTF-8. Without this a console on another
+# code page garbles the seeded text, and byte offsets into it land wrong.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
 Add-Type -AssemblyName System.Drawing.Common, System.Drawing.Primitives
 if (-not ('FocusWin' -as [type])) {
 Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Collections, System.Threading.Thread, System.Runtime.InteropServices, System.Linq, System.Private.Windows.GdiPlus, System.Private.Windows.Core, System.ComponentModel.Primitives, System.Diagnostics.Process -TypeDefinition @'
@@ -170,8 +174,12 @@ public static class FocusWin {
     static INPUT[] Chord(ushort[] mods, ushort vk) {
         var list = new System.Collections.Generic.List<INPUT>();
         foreach (var m in mods) list.Add(Key(m, 0, 0));
-        list.Add(Key(vk, 0, 0));
-        list.Add(Key(vk, 0, 2));
+        // The arrows, Home, End, PageUp, PageDown, Insert, and Delete are
+        // extended keys. Sent without the flag they are the number pad's,
+        // and with Num Lock on Windows drops Shift from them.
+        uint ext = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E ? 1u : 0u;
+        list.Add(Key(vk, 0, ext));
+        list.Add(Key(vk, 0, ext | 2));
         for (int i = mods.Length - 1; i >= 0; i--) list.Add(Key(mods[i], 0, 2));
         return list.ToArray();
     }
