@@ -6,8 +6,8 @@
 # canvas's old boxes and strokes unchanged and the new boxes clear of them,
 # make a task, delete, undo of each, the line at the foot and its links, a
 # move into a Space whose document isn't in memory, a capture with ink on
-# it, a tracked line moved, and a restart. It also proves what the review of
-# phase 3 asked for: the keys after a press outside the move picker and
+# it, a tracked line moved, and a restart. It also proves the load queue and
+# the move picker: the keys after a press outside the move picker and
 # while it is open, a move that waits while another Space is opened or its
 # target is trashed, the last of two targets winning, ten untitled Spaces in
 # the move picker, and the foot when Make it a task made none.

@@ -215,7 +215,7 @@ $denseAll = Summarize 'dense' 'editor-frame-ms'
 $denseScroll = Summarize 'dense' 'scroll-frame-ms'
 $denseGap = Summarize 'dense' 'scroll-gap-ms'
 ''
-'against the design (test app C culled: frame interval 6.93 ms p50, 9.30 ms p95; dense sheet: every frame after the opening one under 16 ms)'
+'against the baselines in docs/architecture.md (test app C culled: frame interval 6.93 ms p50, 9.30 ms p95; dense sheet: every frame after the opening one under 16 ms)'
 "ink scroll-gap p50 $('{0:N2}' -f $ink.P50) ms $(if ($ink.P50 -le 6.93) { 'meets' } else { 'misses' }) 6.93; p95 $('{0:N2}' -f $ink.P95) ms $(if ($ink.P95 -le 9.30) { 'meets' } else { 'misses' }) 9.30"
 "dense every frame after the opening, whole frames (scroll-gap-ms max over an unbroken sweep): $('{0:N2}' -f $denseGap.Max) ms $(if ($denseGap.Max -lt 16) { 'meets' } else { 'misses' }) 16"
 "dense editor CPU per frame after the opening (later-frame-ms max, for the record): $('{0:N2}' -f $dense.Max) ms; opening included: $('{0:N2}' -f $denseAll.Max) ms"

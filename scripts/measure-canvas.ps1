@@ -28,8 +28,8 @@
 # -DryRun sends no input. It seeds both canvases, then launches each case
 # with --no-activate and a replay of the same pans and zooms, the zoom
 # pausing at 400%, 100%, 25%, and 10% on the way out and back, and checks
-# that every report line appears, that each paused view draws as the
-# design says, and that every view that settled filled in. Its frame
+# that every report line appears, that each paused view draws as
+# docs/architecture.md says, and that every view that settled filled in. Its frame
 # numbers are throttled by --no-activate and are not a measurement.
 param(
     [int]$Runs = 5,
@@ -368,7 +368,7 @@ foreach ($case in $cases) {
     }
 }
 ''
-'against the design (test app C culled: frame interval 6.93 ms p50, 9.30 ms p95, for the sparse pan; the dense pan, and zoom: every frame after the opening one under 16 ms; every view fills in within 250 ms)'
+'against the baselines in docs/architecture.md (test app C culled: frame interval 6.93 ms p50, 9.30 ms p95, for the sparse pan; the dense pan, and zoom: every frame after the opening one under 16 ms; every view fills in within 250 ms)'
 foreach ($name in 'sparse', 'dense') {
     $pan = Summarize "$name pan" 'scroll-gap-ms'
     if ($name -eq 'dense') {
