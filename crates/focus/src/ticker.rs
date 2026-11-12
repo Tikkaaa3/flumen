@@ -8,11 +8,10 @@
 use std::time::Duration;
 
 use focus_model::{Chime, Mode, Phase, Prefs, State, Timer, Timestamp};
-use gpui::{App, Context, Entity, Task, WeakEntity, Window};
+use gpui::{App, Context, Entity, Task, Window};
 
 use crate::chime;
 use crate::clock::Clock;
-use crate::focus_page::FocusPage;
 use crate::platform;
 use crate::replay;
 use crate::report::{FocusReport, TimerSnapshot};
@@ -154,13 +153,13 @@ pub fn timer_verb(
         cx.notify();
         chime
     });
-    ring(library, chime, verb, cx);
+    chime_for(library, chime, verb, cx);
 }
 
 /// Plays the chime when the sound is on, and shows a toast when the
 /// notification is on. A replay only notes each in `--report-focus`, so
 /// checks stay silent.
-fn ring(library: &Entity<AppLibrary>, chime: Chime, verb: &'static str, cx: &mut App) {
+fn chime_for(library: &Entity<AppLibrary>, chime: Chime, verb: &'static str, cx: &mut App) {
     if chime == Chime::Quiet {
         return;
     }
@@ -198,27 +197,44 @@ fn toast_text(state: State) -> (&'static str, &'static str) {
     }
 }
 
+/// How much of the timer's progress ring is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ring {
+    /// Idle, or waiting between Pomodoro intervals.
+    Off,
+    /// A stopwatch, which has no length to measure against.
+    Whole,
+    /// The share of a timed interval gone so far, from 0 to 1.
+    Part(f32),
+}
+
+pub fn ring(timer: &Timer, now: Timestamp) -> Ring {
+    let length = match timer.state() {
+        State::Idle | State::Waiting { .. } => return Ring::Off,
+        State::Running { length_ms, .. } | State::Paused { length_ms, .. } => length_ms,
+    };
+    let (Some(length), Some(elapsed)) = (length, timer.elapsed_ms(now)) else {
+        return Ring::Whole;
+    };
+    Ring::Part((elapsed as f64 / length as f64).clamp(0., 1.) as f32)
+}
+
+/// Notifies its observers on each second that ends nothing, and leaves the
+/// library alone then, so only what shows the time redraws.
 pub struct Ticker {
     library: Entity<AppLibrary>,
-    page: WeakEntity<FocusPage>,
     title: String,
     next: Option<Task<()>>,
 }
 
 impl Ticker {
-    pub fn new(
-        library: Entity<AppLibrary>,
-        page: WeakEntity<FocusPage>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Ticker {
+    pub fn new(library: Entity<AppLibrary>, window: &mut Window, cx: &mut Context<Self>) -> Ticker {
         cx.observe_in(&library, window, |ticker, _, window, cx| {
             ticker.refresh(window, cx)
         })
         .detach();
         let mut ticker = Ticker {
             library,
-            page,
             title: String::new(),
             next: None,
         };
@@ -270,7 +286,7 @@ impl Ticker {
 
     /// Catches the timer up. An interval that ended changes the library,
     /// whose observers show it everywhere. Otherwise only the title and
-    /// the Focus page's time change.
+    /// the ticker's observers change.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Clock::now(cx);
         let (chime, changed) = self.library.update(cx, |library, cx| {
@@ -282,10 +298,10 @@ impl Ticker {
             }
             (chime, changed)
         });
-        ring(&self.library, chime, "tick", cx);
+        chime_for(&self.library, chime, "tick", cx);
         if !changed {
             self.refresh(window, cx);
-            let _ = self.page.update(cx, |_, cx| cx.notify());
+            cx.notify();
         }
     }
 }
@@ -380,6 +396,83 @@ mod tests {
                 pair("00:01", "00:01 \u{b7} Focus"),
                 pair("15:00", "Break time \u{b7} Focus"),
                 pair("25:00", "Back to focus \u{b7} Focus"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ring_shows_how_far_the_interval_has_gone() {
+        let focus = Interval::Focus(SessionId::from_bytes(&[1; 16]).unwrap());
+        let running = |length_ms, mode| {
+            timer(
+                State::Running {
+                    interval: focus,
+                    since: at(1_000),
+                    banked_ms: 0,
+                    length_ms,
+                },
+                mode,
+            )
+        };
+        let paused = |banked_ms, length_ms, mode| {
+            timer(
+                State::Paused {
+                    interval: focus,
+                    banked_ms,
+                    length_ms,
+                },
+                mode,
+            )
+        };
+        let rings: Vec<Ring> = [
+            (timer(State::Idle, Mode::Pomodoro), 0),
+            (timer(State::Idle, Mode::Countdown), 0),
+            (timer(State::Idle, Mode::Stopwatch), 0),
+            (
+                timer(
+                    State::Waiting {
+                        next: Phase::ShortBreak,
+                    },
+                    Mode::Pomodoro,
+                ),
+                0,
+            ),
+            (
+                timer(State::Waiting { next: Phase::Focus }, Mode::Pomodoro),
+                0,
+            ),
+            (running(Some(400_000), Mode::Pomodoro), 1_000),
+            (running(Some(400_000), Mode::Pomodoro), 101_000),
+            (running(Some(400_000), Mode::Countdown), 301_000),
+            (running(Some(400_000), Mode::Countdown), 401_000),
+            (running(Some(400_000), Mode::Countdown), 9_000_000),
+            (paused(100_000, Some(400_000), Mode::Pomodoro), 9_000_000),
+            (paused(200_000, Some(400_000), Mode::Countdown), 0),
+            (running(None, Mode::Stopwatch), 1_000),
+            (running(None, Mode::Stopwatch), 9_000_000),
+            (paused(60_000, None, Mode::Stopwatch), 0),
+        ]
+        .into_iter()
+        .map(|(timer, now)| ring(&timer, at(now)))
+        .collect();
+        assert_eq!(
+            rings,
+            vec![
+                Ring::Off,
+                Ring::Off,
+                Ring::Off,
+                Ring::Off,
+                Ring::Off,
+                Ring::Part(0.),
+                Ring::Part(0.25),
+                Ring::Part(0.75),
+                Ring::Part(1.),
+                Ring::Part(1.),
+                Ring::Part(0.25),
+                Ring::Part(0.5),
+                Ring::Whole,
+                Ring::Whole,
+                Ring::Whole,
             ]
         );
     }

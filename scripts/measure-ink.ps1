@@ -97,7 +97,10 @@ function Start-Focus([string]$exe, [string]$name, [string[]]$extra) {
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     Copy-Item -Recurse $script:seeds[$name] $dir
     $psi = [Diagnostics.ProcessStartInfo]::new($exe)
-    foreach ($a in @('--data-dir', $dir, '--report-latency', '--report-pages') + $extra) { $psi.ArgumentList.Add($a) }
+    # The baseline build is from before --no-companion.
+    [string[]]$companion = @()
+    if ($exe -eq $inkExe) { $companion = @('--no-companion') }
+    foreach ($a in $companion + @('--data-dir', $dir, '--report-latency', '--report-pages') + $extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false

@@ -230,8 +230,9 @@ impl Render for Picker {
 }
 
 /// A popup's frame, anchored at its `anchor` corner to the element it
-/// opens from and kept 8 px inside the window. It takes the mouse, and a
-/// press outside it calls `close`.
+/// opens from and kept 8 px inside the window. A top corner opens it
+/// downward and a bottom corner upward, 4 px clear of that element. It
+/// takes the mouse, and a press outside it calls `close`.
 pub fn popup_frame<V: 'static>(
     body: AnyElement,
     anchor: Anchor,
@@ -241,7 +242,10 @@ pub fn popup_frame<V: 'static>(
 ) -> AnyElement {
     let menu = div()
         .occlude()
-        .mt(px(4.))
+        .map(|menu| match anchor.is_bottom() {
+            true => menu.mb(px(4.)),
+            false => menu.mt(px(4.)),
+        })
         .p(px(6.))
         .rounded(px(8.))
         .border_1()

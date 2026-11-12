@@ -1,5 +1,6 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
+mod companion;
 mod day;
 mod document;
 mod edit;
@@ -21,6 +22,9 @@ mod timer;
 mod ui;
 mod viewport;
 
+pub use companion::{
+    Companion, Hotkey, HotkeyKey, IconOffset, IconPlace, KeyKind, Mods, MonitorKey,
+};
 pub use day::{Day, Weekday};
 pub use document::{
     Block, BlockError, BlockKind, Document, DocumentError, HeadingLevel, Marker, Point, Rev,
@@ -31,7 +35,8 @@ pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, Ta
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use later::Tag;
 pub use library::{
-    Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist, Snapshot, ToTask,
+    CaptureFrom, Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist, Snapshot,
+    ToTask,
 };
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};

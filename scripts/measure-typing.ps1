@@ -23,7 +23,7 @@ cargo run --release -q -p focus-store --example seed -- $Data --document 20
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 
 $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-foreach ($a in @('--data-dir', $Data, '--report-latency')) { $psi.ArgumentList.Add($a) }
+foreach ($a in @('--no-companion', '--data-dir', $Data, '--report-latency')) { $psi.ArgumentList.Add($a) }
 $psi.RedirectStandardOutput = $true
 $psi.UseShellExecute = $false
 $p = [Diagnostics.Process]::Start($psi)

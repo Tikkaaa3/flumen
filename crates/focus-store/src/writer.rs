@@ -3,7 +3,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BoxId, Change, Document, Layout, LinkId, SessionId, SpaceId, StrokeId, TaskId,
+    BlockId, BoxId, Change, Document, Layout, LinkId, MonitorKey, SessionId, SpaceId, StrokeId,
+    TaskId,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -74,6 +75,8 @@ enum Key {
     Timer,
     Prefs,
     CaptureDraft,
+    Companion,
+    IconPlace(MonitorKey),
 }
 
 fn key(change: &Change) -> Key {
@@ -95,6 +98,8 @@ fn key(change: &Change) -> Key {
         Change::Timer(_) => Key::Timer,
         Change::Prefs(_) => Key::Prefs,
         Change::CaptureDraft(_) => Key::CaptureDraft,
+        Change::Companion(_) => Key::Companion,
+        Change::IconPlace(place) => Key::IconPlace(place.monitor().clone()),
     }
 }
 
@@ -132,7 +137,9 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::LinkRemoved { .. }
         | Change::Timer(_)
         | Change::Prefs(_)
-        | Change::CaptureDraft(_) => false,
+        | Change::CaptureDraft(_)
+        | Change::Companion(_)
+        | Change::IconPlace(_) => false,
     }
 }
 
@@ -308,7 +315,9 @@ impl Storage {
                                 | Key::Link(_)
                                 | Key::Timer
                                 | Key::Prefs
-                                | Key::CaptureDraft => None,
+                                | Key::CaptureDraft
+                                | Key::Companion
+                                | Key::IconPlace(_) => None,
                             })
                             .collect(),
                     });
@@ -391,8 +400,8 @@ mod tests {
     use std::thread;
 
     use focus_model::{
-        Block, BlockKind, BoxId, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout, Library,
-        Mark, MarkSpan, Marks, OrderKey, Persist, Stroke, TextBox, Timestamp,
+        Block, BlockKind, BoxId, CaptureFrom, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout,
+        Library, Mark, MarkSpan, Marks, OrderKey, Persist, Stroke, TextBox, Timestamp,
     };
 
     use super::*;
@@ -1001,6 +1010,7 @@ b"
             let sent = Instant::now();
             library.capture(
                 &format!("capture {n}"),
+                CaptureFrom::Draft,
                 Timestamp::from_millis(1_000 * (n + 1)),
             );
             let commit = commits
@@ -1056,7 +1066,11 @@ b"
                 let mut wal = 0;
                 for n in 0..count as i64 {
                     let sent = Instant::now();
-                    library.capture(&format!("capture {n}"), Timestamp::from_millis(1_000 + n));
+                    library.capture(
+                        &format!("capture {n}"),
+                        CaptureFrom::Draft,
+                        Timestamp::from_millis(1_000 + n),
+                    );
                     writer.flush(Duration::from_secs(10)).unwrap();
                     trips.push(sent.elapsed());
                     if n > 0 && n % burst == 0 && !pause.is_zero() {

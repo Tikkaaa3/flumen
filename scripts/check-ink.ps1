@@ -175,7 +175,7 @@ function Read-Report([string[]]$lines) {
 # Launches with a replay that ends in quit and returns the parsed report.
 function Invoke-Focus([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-ink', '--report-pages')) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-ink', '--report-pages')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -520,7 +520,7 @@ $killReplay = Save-Replay 'kill'
 function Invoke-Kill([int]$attempt) {
     $dir = New-Data "kill-$attempt"
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $killReplay)) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $killReplay)) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.UseShellExecute = $false
     $p = [Diagnostics.Process]::Start($psi)

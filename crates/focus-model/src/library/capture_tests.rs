@@ -325,6 +325,7 @@ fn a_capture_appends_its_lines_as_one_capture_and_commits_at_once() {
 
     let captured = lib.capture(
         "  buy bread \r\n\r\n\teggs\u{0}too\n   \n- not a list\n",
+        CaptureFrom::Draft,
         t(5000),
     );
 
@@ -372,7 +373,7 @@ fn a_capture_fills_an_empty_last_paragraph_and_nothing_else() {
         (P, "", Some(150)),
     ])));
 
-    lib.capture("eggs\nbread", t(5000));
+    lib.capture("eggs\nbread", CaptureFrom::Draft, t(5000));
 
     assert_eq!(
         (shown(&lib, INBOX), ids(&lib, INBOX)[..2].to_vec()),
@@ -385,7 +386,7 @@ fn a_capture_fills_an_empty_last_paragraph_and_nothing_else() {
     assert_eq!(lib.document(INBOX).unwrap().captures(), 2);
 
     let mut lib = lib_ending_in(CHECK, "");
-    lib.capture("eggs", t(5000));
+    lib.capture("eggs", CaptureFrom::Draft, t(5000));
     assert_eq!(
         shown(&lib, INBOX),
         strs(&["p \"milk\" @100", "check \"\" @150", "p \"eggs\" @5000"]),
@@ -393,7 +394,7 @@ fn a_capture_fills_an_empty_last_paragraph_and_nothing_else() {
     );
 
     let mut lib = lib_ending_in(P, "  ");
-    lib.capture("eggs", t(5000));
+    lib.capture("eggs", CaptureFrom::Draft, t(5000));
     assert_eq!(
         shown(&lib, INBOX),
         strs(&["p \"milk\" @100", "p \"  \" @150", "p \"eggs\" @5000"]),
@@ -414,7 +415,10 @@ fn the_first_capture_of_a_new_file_fills_the_inbox() {
     lib.set_capture_draft("first thought");
     sent(&mut lib);
 
-    assert_eq!(lib.capture("first thought", t(5000)), Captured::Saved);
+    assert_eq!(
+        lib.capture("first thought", CaptureFrom::Draft, t(5000)),
+        Captured::Saved
+    );
 
     assert_eq!(shown(&lib, INBOX), strs(&["p \"first thought\" @5000"]));
     assert_eq!(lib.document(INBOX).unwrap().captures(), 1);
@@ -434,12 +438,41 @@ fn the_first_capture_of_a_new_file_fills_the_inbox() {
 }
 
 #[test]
+fn a_capture_from_aside_saves_at_once_and_keeps_the_draft() {
+    let mut lib = lib(Some(Document::pages(INBOX, vec![], vec![]).unwrap()));
+    lib.set_capture_draft("half typed on Home");
+    sent(&mut lib);
+
+    assert_eq!(
+        lib.capture("from the popup", CaptureFrom::Aside, t(5000)),
+        Captured::Saved
+    );
+
+    assert_eq!(shown(&lib, INBOX), strs(&["p \"from the popup\" @5000"]));
+    assert_eq!(
+        sent(&mut lib),
+        vec![
+            strs(&[
+                "+inbox p \"from the popup\" @5000",
+                "space inbox updated 5000",
+            ]),
+            strs(&["commit now"]),
+        ],
+        "no draft change in the batch, and the request to commit it"
+    );
+    assert_eq!(lib.capture_draft(), "half typed on Home");
+}
+
+#[test]
 fn a_blank_capture_and_a_missing_inbox_change_nothing() {
     let mut lib = lib(Some(three_captures()));
     lib.set_capture_draft(" \n");
     sent(&mut lib);
 
-    assert_eq!(lib.capture(" \n\t\r\n", t(5000)), Captured::Blank);
+    assert_eq!(
+        lib.capture(" \n\t\r\n", CaptureFrom::Draft, t(5000)),
+        Captured::Blank
+    );
     assert_eq!(
         (
             sent(&mut lib),
@@ -453,27 +486,33 @@ fn a_blank_capture_and_a_missing_inbox_change_nothing() {
     let mut unloaded = super::capture_tests::lib(None);
     unloaded.set_capture_draft("keep me");
     sent(&mut unloaded);
-    assert_eq!(unloaded.capture("keep me", t(5000)), Captured::NoInbox);
+    assert_eq!(
+        unloaded.capture("keep me", CaptureFrom::Draft, t(5000)),
+        Captured::NoInbox
+    );
     assert_eq!(
         (sent(&mut unloaded), unloaded.capture_draft()),
         (nothing(), "keep me"),
         "an Inbox that isn't in memory takes nothing, and the draft stays"
     );
     assert_eq!(
-        unloaded.capture("  ", t(5000)),
+        unloaded.capture("  ", CaptureFrom::Draft, t(5000)),
         Captured::Blank,
         "blank text is blank whatever the Inbox"
     );
 
     let mut empty: Lib = Library::open(Snapshot::default(), Sink::default(), t(0));
-    assert_eq!(empty.capture("no file", t(5000)), Captured::NoInbox);
+    assert_eq!(
+        empty.capture("no file", CaptureFrom::Draft, t(5000)),
+        Captured::NoInbox
+    );
     assert_eq!(sent(&mut empty), nothing(), "a snapshot with no Inbox row");
 }
 
 #[test]
 fn a_capture_is_one_undo_step_and_redo_keeps_its_time() {
     let mut lib = lib(Some(three_captures()));
-    lib.capture("one\ntwo", t(5000));
+    lib.capture("one\ntwo", CaptureFrom::Draft, t(5000));
     let captured = ids(&lib, INBOX);
     sent(&mut lib);
 
@@ -1632,7 +1671,7 @@ fn the_batches_of_every_capture_verb_rebuild_both_documents() {
     let mut lib = lib(Some(inbox));
     lib.attach_document(notes(), t(0));
 
-    lib.capture("one\ntwo", t(1000));
+    lib.capture("one\ntwo", CaptureFrom::Draft, t(1000));
     lib.move_capture(bid(2), pages(), t(2000)).unwrap();
     lib.capture_to_task(bid(4), t(3000)).unwrap();
     let last = *ids(&lib, INBOX).last().unwrap();

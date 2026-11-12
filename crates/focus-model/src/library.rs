@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
@@ -66,6 +67,10 @@ pub enum Change {
     /// The capture box's unsent text. One per database, apart from `Ui`,
     /// which every navigation rewrites.
     CaptureDraft(String),
+    /// The floating companion's settings. One per database.
+    Companion(Companion),
+    /// Where the icon sits on one monitor. Keyed by its monitor.
+    IconPlace(IconPlace),
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -133,6 +138,9 @@ pub struct Snapshot {
     pub prefs: Prefs,
     /// The capture box's unsent text.
     pub capture_draft: String,
+    pub companion: Companion,
+    /// In monitor order.
+    pub icon_places: Vec<IconPlace>,
 }
 
 /// The single owner of the state the UI renders.
@@ -156,6 +164,8 @@ pub struct Library<P: Persist> {
     /// Beside `ui`, not in it: `UiState` is `Copy` and is rewritten on
     /// every navigation.
     capture_draft: String,
+    companion: Companion,
+    icon_places: BTreeMap<MonitorKey, IconPlace>,
     sink: P,
 }
 
@@ -204,6 +214,12 @@ impl<P: Persist> Library<P> {
             timer: snapshot.timer,
             prefs: snapshot.prefs,
             capture_draft: snapshot.capture_draft,
+            companion: snapshot.companion,
+            icon_places: snapshot
+                .icon_places
+                .into_iter()
+                .map(|place| (place.monitor().clone(), place))
+                .collect(),
             sink,
         };
         for document in [snapshot.open_document, snapshot.inbox_document]
@@ -610,11 +626,12 @@ fn touch(
 }
 
 mod capture;
+mod companion;
 mod focus;
 mod links;
 mod tasks;
 
-pub use capture::{Captured, MoveError, ToTask};
+pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::Chime;
 use links::Links;
 use tasks::Tasks;
@@ -623,6 +640,8 @@ use tasks::Tasks;
 mod canvas_tests;
 #[cfg(test)]
 mod capture_tests;
+#[cfg(test)]
+mod companion_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]

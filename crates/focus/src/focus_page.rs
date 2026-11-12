@@ -22,7 +22,7 @@ use crate::report::{FaceSnapshot, FocusReport, HistoryDayLine, HistoryRowLine, H
 use crate::shell::AppLibrary;
 use crate::tasks::{Chip, Dismiss, chip_frame, dates, space_chip};
 use crate::theme::Theme;
-use crate::ticker::{Face, FaceState, mode_key, state_key, timer_verb};
+use crate::ticker::{Face, FaceState, Ticker, mode_key, state_key, timer_verb};
 
 const CONTEXT: &str = "Focus";
 
@@ -31,7 +31,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The gear's glyph in Segoe Fluent Icons.
-const GLYPH_SETTINGS: &str = "\u{E713}";
+pub const GLYPH_SETTINGS: &str = "\u{E713}";
 /// Each history line, a day's heading or a session, is this tall, so the
 /// list draws only the lines in view.
 const HISTORY_LINE: f32 = 36.;
@@ -205,6 +205,77 @@ pub fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
+/// A timer button's action.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verb {
+    Start,
+    Pause,
+    Resume,
+    StartNext,
+    Stop,
+    Reset,
+}
+
+impl Verb {
+    /// Runs the verb on the timer at the clock's time.
+    pub fn run(self, library: &Entity<AppLibrary>, cx: &mut App) {
+        match self {
+            Verb::Start => timer_verb(library, "start", cx, |l, now| l.start_timer(now)),
+            Verb::Pause => timer_verb(library, "pause", cx, |l, now| l.pause_timer(now)),
+            Verb::Resume => timer_verb(library, "resume", cx, |l, now| l.resume_timer(now)),
+            Verb::StartNext => timer_verb(library, "next", cx, |l, now| l.start_next(now)),
+            Verb::Stop => timer_verb(library, "stop", cx, |l, now| l.stop_timer(now)),
+            Verb::Reset => timer_verb(library, "reset", cx, |l, now| l.reset_timer(now)),
+        }
+    }
+
+    fn probe(self) -> &'static str {
+        match self {
+            Verb::Start => "focus-start",
+            Verb::Pause => "focus-pause",
+            Verb::Resume => "focus-resume",
+            Verb::StartNext => "focus-next",
+            Verb::Stop => "focus-stop",
+            Verb::Reset => "focus-reset",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Control {
+    pub verb: Verb,
+    pub label: &'static str,
+    /// Drawn as the filled button rather than the outlined one.
+    pub primary: bool,
+}
+
+const fn control(verb: Verb, label: &'static str, primary: bool) -> Control {
+    Control {
+        verb,
+        label,
+        primary,
+    }
+}
+
+const STOP: Control = control(Verb::Stop, "Stop", false);
+const RESET: Control = control(Verb::Reset, "Reset", false);
+const IDLE: [Control; 1] = [control(Verb::Start, "Start", true)];
+const RUNNING: [Control; 3] = [control(Verb::Pause, "Pause", false), STOP, RESET];
+const PAUSED: [Control; 3] = [control(Verb::Resume, "Resume", true), STOP, RESET];
+const WAITING_FOCUS: [Control; 3] = [control(Verb::StartNext, "Start focus", true), STOP, RESET];
+const WAITING_BREAK: [Control; 3] = [control(Verb::StartNext, "Start break", true), STOP, RESET];
+
+/// The timer's buttons for a face, in order.
+pub fn timer_controls(face: &Face) -> &'static [Control] {
+    match (face.state, face.phase) {
+        (FaceState::Idle, _) => &IDLE,
+        (FaceState::Running, _) => &RUNNING,
+        (FaceState::Paused, _) => &PAUSED,
+        (FaceState::Waiting, Some(Phase::Focus)) => &WAITING_FOCUS,
+        (FaceState::Waiting, _) => &WAITING_BREAK,
+    }
+}
+
 /// A day's sessions with the local time each started.
 type DaySessions<'a> = (Day, Vec<(LocalTime, &'a FocusSession)>);
 
@@ -225,7 +296,12 @@ fn by_day(
 }
 
 impl FocusPage {
-    pub fn new(library: Entity<AppLibrary>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        library: Entity<AppLibrary>,
+        ticker: &Entity<Ticker>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(ticker, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |page, library, cx| {
             if library.read(cx).ui().page() != Page::Focus {
                 page.popup = None;
@@ -454,45 +530,32 @@ impl FocusPage {
                     )
             })
             .collect();
-        let switch_row = |name: &'static str, label: &'static str, on: bool, sound: bool| {
-            div()
-                .id(name)
-                .relative()
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(32.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .hover(|s| s.bg(theme.hover))
-                .child(probe(name, 0))
-                .child(label)
-                .child(switch(on, theme))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    page.library.update(cx, |library, cx| {
-                        let prefs = *library.prefs();
-                        let (sound, notify) = if sound {
-                            (!on, prefs.notify())
-                        } else {
-                            (prefs.sound(), !on)
-                        };
-                        if let Some(changed) = Prefs::new(
-                            prefs.focus_min(),
-                            prefs.short_break_min(),
-                            prefs.long_break_min(),
-                            prefs.long_every(),
-                            prefs.countdown_min(),
-                            sound,
-                            notify,
-                        ) {
-                            library.set_prefs(changed);
-                            cx.notify();
-                        }
-                    });
-                    if !sound && !on && !replay::probing(cx) {
-                        platform::register_toasts();
+        let pref_row = |name: &'static str, label: &'static str, on: bool, sound: bool| {
+            switch_row(name, label, on, theme).on_click(cx.listener(move |page, _, _, cx| {
+                page.library.update(cx, |library, cx| {
+                    let prefs = *library.prefs();
+                    let (sound, notify) = if sound {
+                        (!on, prefs.notify())
+                    } else {
+                        (prefs.sound(), !on)
+                    };
+                    if let Some(changed) = Prefs::new(
+                        prefs.focus_min(),
+                        prefs.short_break_min(),
+                        prefs.long_break_min(),
+                        prefs.long_every(),
+                        prefs.countdown_min(),
+                        sound,
+                        notify,
+                    ) {
+                        library.set_prefs(changed);
+                        cx.notify();
                     }
-                }))
+                });
+                if !sound && !on && !replay::probing(cx) {
+                    platform::register_toasts();
+                }
+            }))
         };
         div()
             .w(px(320.))
@@ -509,13 +572,13 @@ impl FocusPage {
             )
             .children(rows)
             .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
-            .child(switch_row(
+            .child(pref_row(
                 "pref-sound",
                 "Sound when an interval ends",
                 prefs.sound(),
                 true,
             ))
-            .child(switch_row(
+            .child(pref_row(
                 "pref-notify",
                 "Notification when an interval ends",
                 prefs.notify(),
@@ -571,51 +634,20 @@ impl FocusPage {
                     })
             })
             .collect();
-        let next_label = match face.phase {
-            Some(Phase::Focus) => "Start focus",
-            _ => "Start break",
-        };
-        let buttons: Vec<AnyElement> = match face.state {
-            FaceState::Idle => vec![
-                primary("focus-start", "Start", theme)
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.verb("start", cx, |library, now| library.start_timer(now))
-                    }))
-                    .into_any_element(),
-            ],
-            FaceState::Running | FaceState::Paused | FaceState::Waiting => {
-                let first = match face.state {
-                    FaceState::Running => secondary("focus-pause", "Pause", theme).on_click(
-                        cx.listener(|page, _, _, cx| {
-                            page.verb("pause", cx, |library, now| library.pause_timer(now))
-                        }),
-                    ),
-                    FaceState::Paused => primary("focus-resume", "Resume", theme).on_click(
-                        cx.listener(|page, _, _, cx| {
-                            page.verb("resume", cx, |library, now| library.resume_timer(now))
-                        }),
-                    ),
-                    _ => primary("focus-next", next_label, theme).on_click(cx.listener(
-                        |page, _, _, cx| {
-                            page.verb("next", cx, |library, now| library.start_next(now))
-                        },
-                    )),
+        let buttons: Vec<AnyElement> = timer_controls(&face)
+            .iter()
+            .map(|control| {
+                let verb = control.verb;
+                let button = if control.primary {
+                    primary(verb.probe(), control.label, theme)
+                } else {
+                    secondary(verb.probe(), control.label, theme)
                 };
-                vec![
-                    first.into_any_element(),
-                    secondary("focus-stop", "Stop", theme)
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.verb("stop", cx, |library, now| library.stop_timer(now))
-                        }))
-                        .into_any_element(),
-                    secondary("focus-reset", "Reset", theme)
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.verb("reset", cx, |library, now| library.reset_timer(now))
-                        }))
-                        .into_any_element(),
-                ]
-            }
-        };
+                button
+                    .on_click(cx.listener(move |page, _, _, cx| verb.run(&page.library, cx)))
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -1010,6 +1042,30 @@ fn inline_chips(chips: &[Chip]) -> usize {
     }
 }
 
+/// A settings row: its label, and a switch showing `on`, with a probe named
+/// `name`. The caller says what a click does.
+pub fn switch_row(
+    name: &'static str,
+    label: &'static str,
+    on: bool,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    let hover = theme.hover;
+    div()
+        .id(name)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(px(32.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .hover(move |s| s.bg(hover))
+        .child(probe(name, 0))
+        .child(label)
+        .child(switch(on, theme))
+}
+
 fn switch(on: bool, theme: &Theme) -> impl IntoElement {
     div()
         .flex()
@@ -1045,7 +1101,8 @@ pub fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful
         .child(label)
 }
 
-fn secondary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+/// The outlined button of a page's other actions, with a probe named `id`.
+pub fn secondary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
     div()
         .id(id)
@@ -1192,6 +1249,48 @@ impl Render for FocusPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_timer_state_shows_its_buttons_in_order() {
+        let face = |state, phase| Face {
+            state,
+            phase,
+            seconds: 0,
+        };
+        let shown: Vec<Vec<(Verb, &str, bool)>> = [
+            face(FaceState::Idle, None),
+            face(FaceState::Running, Some(Phase::Focus)),
+            face(FaceState::Running, Some(Phase::ShortBreak)),
+            face(FaceState::Paused, Some(Phase::Focus)),
+            face(FaceState::Paused, None),
+            face(FaceState::Waiting, Some(Phase::Focus)),
+            face(FaceState::Waiting, Some(Phase::ShortBreak)),
+            face(FaceState::Waiting, Some(Phase::LongBreak)),
+        ]
+        .iter()
+        .map(|face| {
+            timer_controls(face)
+                .iter()
+                .map(|c| (c.verb, c.label, c.primary))
+                .collect()
+        })
+        .collect();
+        let stop = (Verb::Stop, "Stop", false);
+        let reset = (Verb::Reset, "Reset", false);
+        assert_eq!(
+            shown,
+            vec![
+                vec![(Verb::Start, "Start", true)],
+                vec![(Verb::Pause, "Pause", false), stop, reset],
+                vec![(Verb::Pause, "Pause", false), stop, reset],
+                vec![(Verb::Resume, "Resume", true), stop, reset],
+                vec![(Verb::Resume, "Resume", true), stop, reset],
+                vec![(Verb::StartNext, "Start focus", true), stop, reset],
+                vec![(Verb::StartNext, "Start break", true), stop, reset],
+                vec![(Verb::StartNext, "Start break", true), stop, reset],
+            ]
+        );
+    }
 
     #[test]
     fn focused_time_reads_in_minutes_and_hours() {

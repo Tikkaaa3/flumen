@@ -10,7 +10,7 @@ Focus is a desktop notes app for Windows, written in Rust on GPUI. This document
 |---|---|---|
 | `crates/focus-model` | The pure domain: every record type, the edit rules, undo, the timer, and `Library`, the single owner of app state | `uuid` |
 | `crates/focus-store` | The SQLite file: migrations, loading, and the one writer thread | `focus-model`, `rusqlite` (bundled SQLite), `async-channel` |
-| `crates/focus` | The GPUI binary: the window, the four pages, the editor, and the check levers | both crates above, `gpui`, `serde_json`, `unicode-segmentation`, `windows`, `windows-registry` |
+| `crates/focus` | The GPUI binary: the main window, the four pages, the editor, the floating companion, and the check levers | both crates above, `gpui`, `async-channel`, `global-hotkey`, `raw-window-handle`, `serde_json`, `tray-icon`, `unicode-segmentation`, `windows`, `windows-registry` |
 
 The crate boundaries enforce the layering. `focus-model` has no GPUI and no SQLite, so its tests run every rule against `Library<Vec<Vec<Change>>>` with no window and no file. No `rusqlite` type crosses the boundary of `focus-store`, so the app cannot open a connection. Every module of `focus-model` and `focus-store` is private, and each `lib.rs` re-exports the public names.
 
@@ -18,7 +18,7 @@ GPUI comes from `gpui-pre =0.3.10`, a pinned weekly snapshot of Zed's main branc
 
 The `spikes/` crates are six throwaway test apps that measured GPUI before the app was built. Nothing depends on them, and their own dependencies are not all pinned. Two still give baselines: `a-window` is the empty GPUI window that `scripts/measure-startup.ps1` can time, and `f-storage` is the raw SQLite benchmark.
 
-**One platform module.** Every Windows API call is in `crates/focus/src/platform.rs`: the data folder, the fonts and icon glyphs, local time, the chime's playback, and the toast. The rest of the code stays portable.
+**One platform module.** Every Windows API call is in `crates/focus/src/platform/`, a module of three files. `mod.rs` holds the data folder, the fonts and icon glyphs, local time, the chime's playback, and the toast. `desk.rs` holds windows, monitors, the foreground, and the claim of one Focus per data folder. `tray.rs` holds the tray icon, the global hotkey, and the events Windows sends the app. No `tray-icon`, `global-hotkey`, or `raw-window-handle` type leaves the module. The rest of the code stays portable.
 
 ## Data model
 
@@ -143,7 +143,7 @@ A `FocusSession` is one stretch of focused work: a `Mode` (`Pomodoro`, `Stopwatc
 
 - `Prefs` is one record: focus, short break, and long break lengths in minutes (defaults 25, 5, 15, each 1 to 180), long break every n intervals (default 4, from 2 to 12), the countdown length (default 10, from 1 to 600), sound on, and notification off. A change applies from the next interval.
 - `UiState` holds the page, the open Space, and the Tasks view. It is `Copy` and is rewritten on every navigation. `Page::ALL` is the only list of pages, and the rail, the `Ctrl+1` to `Ctrl+4` bindings, and the stored page name derive from it.
-- The capture draft, the unsent text of Home's capture box, is a `String` beside `UiState` with its own change, so navigation does not rewrite it.
+- The capture draft, the unsent text of Home's capture box, is a `String` beside `UiState` with its own change, so navigation does not rewrite it. Text the companion's popup could not save goes to the end of the draft, on a line of its own, and Home's box shows it.
 
 ### The Inbox and captures
 
@@ -153,11 +153,23 @@ The Inbox is one Pages Space with the fixed id `SpaceId::INBOX`. See [decision 0
 - `Library::active()` and `recent` leave it out. Each list draws it on its own or omits it. `display_title` in the app is the one place that says "Inbox".
 - A capture is a maximal run of neighbouring Inbox blocks that have text and share one `created_at`. A block with no time is a capture on its own. `Document::capture_at` is the one function that answers this, and everything else asks it.
 - `Library::capture` appends one `Paragraph` block per non-blank line, all with `created_at = now`, as one undo step in the Inbox. When the Inbox ends in an empty paragraph, the first line fills that paragraph, which keeps its id. Markdown shortcuts do not run.
+- `CaptureFrom` says which box the text came from. `Draft` is Home's capture box, and a capture clears the draft in the same batch. `Aside` is the companion's popup, and a capture leaves the draft alone, so text half typed on Home survives.
 - Two captures made in the same millisecond would join. A person cannot do that. Replay steps that share an `at` can, so the checks give each capture its own `at`.
+
+### The companion record
+
+`companion.rs` holds the floating companion's types.
+
+- `Companion` is one record: `enabled`, `icon_shown`, and a `Hotkey`. `enabled` turns off the icon, the tray icon, the hotkey, and running in the tray, all together. `icon_shown` is kept while the companion is off, so turning it on again restores the icon as it was. Every combination is valid. `Companion::DEFAULT` is on, shown, and `Ctrl+Alt+N`, and migration 7 seeds the same row.
+- `Hotkey` is a set of `Mods` and a `HotkeyKey`. It always holds Ctrl, Alt, or Win, because a bare key or Shift and a key would take that typing from every app. Its text is canonical, `Ctrl+Alt+Shift+Win+<Key>` with the absent modifiers left out. `Hotkey::parse` reads only that text, so the text and the value map one to one.
+- `HotkeyKey` is a letter, a digit, `F1` to `F24`, or `Space`. Each has a Windows virtual key. `HotkeyKey::named` takes GPUI's key names, so the settings recorder passes a keystroke's key straight through.
+- `MonitorKey` is the name the platform module gives a monitor, 1 to 128 characters with no control character. The model never looks inside it.
+- `IconOffset` is the distance in logical pixels from a monitor's top-left corner to the icon's top-left corner, each axis 0 to 32,767. It is clamped inside the monitor's work area before it is stored, so it is never negative.
+- `IconPlace` is where the icon sits on one monitor: a `MonitorKey`, an `IconOffset`, and `placed_at`. The icon opens at the place with the latest `placed_at` among the monitors plugged in. That is derived, so no pointer to a last monitor can dangle.
 
 ## The Library
 
-`Library<P: Persist>` is the single owner of the state the UI renders: Spaces, `UiState`, loaded documents with their undo histories, tasks, links, sessions, the timer, the prefs, and the capture draft. The app holds one `Library<Writer>` in a GPUI entity.
+`Library<P: Persist>` is the single owner of the state the UI renders: Spaces, `UiState`, loaded documents with their undo histories, tasks, links, sessions, the timer, the prefs, the capture draft, the `Companion` record, and the icon's places. The app holds one `Library<Writer>` in a GPUI entity.
 
 ### One verb, one batch
 
@@ -174,6 +186,11 @@ Each verb changes memory and hands every changed record to the sink as one `Vec<
 | Tasks | `add_task`, `rename_task`, `set_task_done`, `set_due`, `delete_task`, `restore_task`, `promote_line`, `link_task`, `unlink_task` |
 | Timer | `start_timer`, `pause_timer`, `resume_timer`, `stop_timer`, `reset_timer`, `start_next`, `tick`, `set_timer_mode`, `set_picks`, `focus_on_task`, `set_prefs` |
 | Captures | `capture`, `move_capture`, `capture_to_task`, `delete_capture`, `set_capture_draft` |
+| Companion | `set_companion`, `place_icon` |
+
+- `set_companion` writes the whole record. The settings popover and the tray call it.
+- `place_icon(monitor, at, now)` stores where a drag left the icon on `monitor` and makes it the latest place. A drag that leaves the latest place where it was writes nothing. `placed_at` is `now`, or 1 ms past the latest when the clock went back, so the latest is never a tie.
+- Neither companion verb calls `commit_now`, so a kill can lose a change made in the last autosave window.
 
 `Library` keeps one invariant across records. `ui.open_space` names an active Space or is `None`. Going to Spaces while Spaces already shows an open Space closes it, which brings back the list.
 
@@ -218,7 +235,7 @@ Undo restores records. It does not invert operations. A step holds the before-st
 - `attach_document` ignores a document for a Space already in memory, because memory is newer. It checks each tracked block against its task and repairs a difference in one batch.
 - `crates/focus/src/loads.rs` holds the one `load` function and `LoadQueue<V>`. Verbs wait behind one load per Space. A later verb replaces an earlier one that sets the same thing, under every Space's load. So two clicks during a load cannot act twice, and the last Space picked for a capture wins. The Tasks page holds a queue of `LineVerb`s, and the Spaces page holds the queue of `MoveCapture`s.
 - A load counts as done only when the document is in memory afterwards.
-- `capture` never waits for a document, because the store reads the Inbox's document on every launch. When that read failed, `capture` returns `Captured::NoInbox`, and Home loads the Inbox and captures again.
+- `capture` never waits for a document, because the store reads the Inbox's document on every launch. When that read failed, `capture` returns `Captured::NoInbox`, and `capture::send` in the app loads the Inbox and captures again, for Home's box and for the popup alike.
 
 ## Storage
 
@@ -226,7 +243,7 @@ Undo restores records. It does not invert operations. A step holds the before-st
 
 The database is `focus.db` in `%APPDATA%\Focus`. `--data-dir` replaces the folder. See [decision 0001](decisions/0001-sqlite-wal-one-writer-thread.md).
 
-`open` sets, in order: a zero busy timeout, `locking_mode=EXCLUSIVE`, `journal_mode=WAL`, `synchronous=NORMAL`, and `foreign_keys=ON`. With exclusive locking a second Focus process fails its first read, which maps to `OpenError::InUse`.
+`open` sets, in order: a zero busy timeout, `locking_mode=EXCLUSIVE`, `journal_mode=WAL`, `synchronous=NORMAL`, and `foreign_keys=ON`. With exclusive locking a second Focus process fails its first read, which maps to `OpenError::InUse`. The app's single-instance claim stops a second launch on the same folder before it opens the file, so the app meets `InUse` only when that claim failed.
 
 | Table | Holds |
 |---|---|
@@ -237,6 +254,8 @@ The database is `focus.db` in `%APPDATA%\Focus`. `--data-dir` replaces the folde
 | `textbox`, `canvas_view` | A canvas's boxes and its saved viewport |
 | `task`, `session`, `link` | Tasks, focus sessions, and links, with partial unique indexes |
 | `timer`, `timer_pick`, `prefs` | One timer row with its picked Spaces, and one prefs row |
+| `companion` | One row: `enabled`, `icon_shown`, and the hotkey's canonical text. Migration 7 inserts it on, so data from before the companion opens with it on |
+| `icon_place` | One row per monitor the icon was dragged on, keyed by the monitor's name, with `x` and `y` in logical pixels and `placed_at` |
 
 Every table is `STRICT`. Every id is a 16-byte BLOB. Every time is milliseconds since the epoch. Child rows use deferred foreign keys, so a batch may apply its rows in any order that the unique indexes allow.
 
@@ -285,7 +304,7 @@ Unique indexes check each statement at once, unlike the deferred foreign keys. S
 | 0 | `LinkRemoved`, `SessionRemoved` | A removed link frees its `(task, space)` or `(session, space)` pair for a replacement with another id. A removed session frees the open slot for `session_one_open` |
 | 1 | A `Task` that is deleted or has no line, and a closed `Session` | They release a line for `task_line_once` and the open slot for `session_one_open` |
 | 2 | `Timer`, and an open `Session` | The next session claims the open slot after the last one closed |
-| 3 | Everything else | In key order: `Ui`, Spaces, text boxes, blocks, strokes, views, tasks, links, prefs, the draft |
+| 3 | Everything else, the `Companion` record and icon places included | In key order: `Ui`, Spaces, text boxes, blocks, strokes, views, tasks, links, prefs, the draft, the companion, icon places. The two companion tables have no unique index besides their keys |
 
 In tier 3 a text box sorts before the blocks that name it, which the same-Space trigger on `block.textbox` needs. `order_tests.rs` covers each pair with ids in both orders.
 
@@ -312,7 +331,7 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 
 ### Corrupt and damaged data
 
-- At startup `load` parses every Space, task, session, link, the timer, the prefs, and `ui_state`. A row that does not parse is `OpenError::Corrupt` with its table and id in the reason. So is a missing Inbox, timer, prefs, or `ui_state` row.
+- At startup `load` parses every Space, task, session, link, and icon place, the timer, the prefs, `ui_state`, and the `companion` row. A row that does not parse is `OpenError::Corrupt` with its table and id in the reason. So is a missing Inbox, timer, prefs, `ui_state`, or `companion` row, and a hotkey whose text is not canonical.
 - An `OpenError` opens a small window that states the problem and the data folder. It writes nothing.
 - Documents are parsed when they load. The open Space's document loads at startup, and a bad one is `Corrupt`. Any other Space with a bad document fails only when it is opened, with `LoadError::Corrupt`.
 - The Inbox's document is read on every launch. When its rows do not parse, the launch continues without it, `Snapshot::inbox_document` is `None`, and `capture` returns `NoInbox`. Home then tries the load once more and, if that fails, keeps the text in the box as the draft and shows the store's reason.
@@ -323,15 +342,15 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 
 ### Startup and quit
 
-`main` parses the arguments, starts the storage thread, and runs GPUI. Inside the run callback it sets the theme and the `Clock`, waits for the snapshot, binds keys, builds `Library::open(snapshot, writer, now)`, and opens the window.
+`main` parses the arguments, claims the data folder for this process, starts the storage thread, and runs GPUI. A launch that finds another Focus on the same folder exits before it opens the file, and wakes that Focus unless the launch is a check's (see "The main window and the second launch"). Inside the run callback `main` sets the theme and the `Clock`, waits for the snapshot, binds keys, builds `Library::open(snapshot, writer, now)`, and opens the main window. `Shell` builds the companion's controller in that window, and the companion appears after the window's first frame.
 
-- The window is 1040 by 680 at first and 640 by 420 at least.
-- `on_window_closed` quits when the last window closes, because GPUI's Windows backend keeps running otherwise.
-- The quit hook saves the open canvas's view, flushes the writer, prints any reports, and prints `clock-offset=<ms>`.
+- The main window is 1040 by 680 at first and 640 by 420 at least.
+- `on_window_closed` quits once no `Shell` window remains. GPUI's Windows backend keeps running after the last window closes, and the companion's windows alone do not keep the app open.
+- The quit hook calls `Shell::before_quit`, which saves the open canvas's view and lets the companion keep the popup's text and let go of the tray icon and the hotkey. Then the hook flushes the writer, prints any reports, and prints `clock-offset=<ms>`.
 
 ### The shell and the pages
 
-`Shell` is the root view. It draws the title bar, the navigation rail, the current page, and the save-problem banner. It also owns the `Ticker` and the replay runner.
+`Shell` is the main window's root view. It draws the title bar, the navigation rail with the settings gear at its foot, the current page, and the save-problem banner. It also owns the `Ticker`, the replay runner, the companion's controller `Float`, and the settings popover while it is open. `Shell` lives as long as the process, because closing its window either hides the window or ends the app.
 
 | Page | File | What it shows |
 |---|---|---|
@@ -340,9 +359,9 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 | Focus | `focus_page.rs` | The time, the mode, the buttons, "Working on", the settings menu, and the session history |
 | Tasks | `tasks.rs` | The Today, Upcoming, and All views, the add field, and each task's row |
 
-- `Navigate(Page)`, `ShowTask`, and `OpenLine` are app-level actions, so they work wherever focus is. `Ctrl+1` to `Ctrl+4` bind `Navigate` from `Page::ALL`.
+- `Navigate(Page)`, `ShowTask`, and `OpenLine` are app-level actions, so they work wherever focus is. `Ctrl+1` to `Ctrl+4` bind `Navigate` from `Page::ALL`. The companion's icon and popup stop `Navigate` at their roots, so those keys typed there never change the page of a main window the user cannot see.
 - The title bar is drawn by the app, 32 px tall, with `WindowControlArea` cells that Windows hit-tests for drag, minimize, maximize, and close. It always says "Focus". The window title, which the taskbar shows, carries the timer.
-- `Theme` is a GPUI global with a light and a dark palette. It follows the Windows setting, and `--theme light|dark` replaces that at launch.
+- `Theme` is a GPUI global with a light and a dark palette. It follows the Windows setting, and `--theme light|dark` replaces that at launch. Every window draws from it, and a change of the Windows setting redraws them all.
 - The Spaces list shows only while no Space is open. The fold is derived from `UiState.open_space` and adds no state.
 - Fresh data opens on Home. A file in use opens on its last page and Space.
 - `text_field.rs` is the one text field, single-line or multi-line. Both modes lay text out as rows through `rows.rs`, which the editor's blocks also use. The multi-line keys bind in a second key context, `TextArea`.
@@ -357,6 +376,8 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 - Every way of closing the capture menu's move picker gives the keys back to the editor. `close_capture_menu` is the one place that does it.
 - On the Tasks page a rename ends on `Enter`, on a press outside its field, or on a blur. Only `Enter` and `Escape` give the focus back to the page.
 - A single-line field leaves `Up` and `Down` to whatever holds it, which the picker needs.
+- While the settings popover is open, it sees each keystroke in the main window before any key binding. With the recorder idle it takes only `Escape`, which closes it. While the recorder listens it takes every key, so `Ctrl+1` becomes a hotkey and not a page change.
+- The companion's windows open without the keyboard focus. The icon never takes the foreground. The popup takes it through `Effect::Foreground`, and its capture view puts the caret in its field. Its timer view gives the focus to the popup's root, where `Escape` still closes it.
 
 ### The editor
 
@@ -461,22 +482,183 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 
 ### The ticker
 
-`Ticker` in `ticker.rs` is one entity the shell holds. While the timer runs it sets one timer for 10 ms after the shown second next turns, and none otherwise. Every change of the library sets it again.
+`Ticker` in `ticker.rs` is one entity the shell holds, in the main window. While the timer runs it sets one timer for 10 ms after the shown second next turns, and none otherwise. Every change of the library sets it again. The main window is never destroyed while the companion is on, so the ticker keeps running while the window is hidden.
 
-- A tick that ends nothing redraws only the Focus page and sets the window title. A tick that ends an interval notifies the library, so every page shows the end.
+- A tick that ends nothing notifies the ticker's observers, which are the Focus page, the companion icon, and the popup, and sets the window title. A tick that ends an interval notifies the library, so every page and the companion show the end.
+- `Face::of` turns the timer into what a view shows, `ticker::ring` into how much of the icon's ring is drawn, and `focus_page::timer_controls` into the buttons for a face. The Focus page, the icon, and the popup all draw the timer through them.
 - The window title is the time and "Focus", such as `24:13 · Focus`. Paused adds "Paused", and `Waiting` shows "Break time" or "Back to focus".
 - When a verb returns `Chime::Ring`, the ticker plays the chime if the sound is on and shows a toast if notifications are on.
 
+### The floating companion
+
+The companion is an always-on-top icon, a popup with Quick Capture and a compact timer, a tray icon, and a global hotkey. Its code is in `crates/focus/src/float/`. `Float` in `float/mod.rs` is its controller, one entity that `Shell` builds once, in the main window.
+
+`Float` owns the icon window and the popup window while they are open, the tray icon, the hotkey's registration and its status, the main window's handle, and the window the popup gives the foreground back to. It reads the `Companion` record from the `Library` and keeps only the last record it saw, to notice a change.
+
+**One channel.** Every input becomes one `FloatEvent` on one `async-channel` channel. Each source only sends, apart from the popup's own close, which "The popup" describes. The tray, menu, and hotkey handlers run inside Windows' window procedures, and the second-launch waiter runs on its own thread. None of them touches the GPUI `App`.
+
+| Source | Event |
+|---|---|
+| The global hotkey | `Hotkey` |
+| A left click on the tray icon, and a row of its menu | `TrayClick`, `TrayMenu(Toggle)`, `TrayMenu(Capture)`, `TrayMenu(Open)`, `TrayMenu(Quit)` |
+| A second launch on the same data folder | `SecondLaunch` |
+| The end of the user's move loop on the icon | `DragEnded(hwnd)` |
+| A press on the icon that came up without moving | `IconClicked` |
+| The main window's Close, with the companion on | `MainCloseAsked` |
+| The popup's `Enter`, `Escape`, and loss of the foreground | `Dismiss(Enter)`, `Dismiss(Escape)`, `Dismiss(Away)` |
+| The popup's "Open Focus" | `OpenMain` |
+| GPUI's display observer | `DisplaysChanged` |
+| A change of the `Companion` record, and the main window's first frame | `CompanionChanged` |
+| A replay's `os` step | The event the step stands for |
+
+**The receiver task.** One task, spawned by `Float::new`, takes each message in order. For an event it calls `Float::handle` inside an `update`. `handle` changes GPUI state and returns `Effects`, the changes to make to Windows' windows. With that update over and no `App` borrowed, the task calls `platform::apply(effects)`. A second update then records what Windows reports, for `--report-float`. The task is the app's only caller of `platform::apply`.
+
+**The borrow rule.** A Windows call that sends a message to a GPUI window runs only inside `platform::apply`, and only while no GPUI `App` is borrowed. `SetWindowPos`, `ShowWindow`, `SetForegroundWindow`, and a restyle with `SWP_FRAMECHANGED` all send messages, and GPUI's window procedure borrows the `App` to handle them. Under a borrow, a move across monitors panics, and a move on one monitor drops GPUI's bounds update without any error, so GPUI's idea of the window goes stale. `cx.defer` does not release the borrow. `apply` takes no `cx` for this reason, and `Effects` is `#[must_use]`. A call that only reads, or only posts a message, is safe anywhere. `start_drag` and `request_close` post, and `watch_drag_end` installs a window subclass and sends nothing.
+
+| Effect | What `apply` does |
+|---|---|
+| `Seat { hwnd, rect, kind }` | Runs right after GPUI opens a companion window. Replaces GPUI's caption style with `WS_POPUP`, which removes the 1 px line at the top edge and the shadow, adds `WS_EX_NOACTIVATE` to the icon, and sets the exact position and physical size |
+| `Move { hwnd, rect }` | Sets the position and the physical size, onto a monitor of another scale too |
+| `Show`, `Hide` | Shows the window without taking the foreground, or hides it |
+| `BringBack` | Shows the main window when hidden, restores it when minimized, and centres it on the primary monitor's work area when no monitor holds it, all without taking the foreground |
+| `Foreground` | `SetForegroundWindow`, never GPUI's `activate_window`, which sends a synthetic Alt press to the app the user is in |
+
+An effect on a window that is gone does nothing. To move a window onto a monitor of another scale, `apply` first moves it without a size, so Windows rescales it at the crossing, and then sets the exact size. One call with the size leaves the window too large by the ratio of the two scales (measured). After `Seat`, nothing calls GPUI's `Window::resize` on a companion window, because GPUI keeps the frame size it measured before the restyle.
+
+**Opening a companion window.** `open_companion_window` opens a `WindowKind::PopUp` window with a transparent background, no title bar, no keyboard focus, explicit bounds, and the `display_id` of the target monitor. Without explicit bounds GPUI copies the active window's, and bounds whose centre is off the display become a large centred window. It then pushes the window's `Seat`. GPUI makes a pop-up window topmost and a tool window, so the companion stays on top and out of the taskbar.
+
+**The reconcile.** `Float::reconcile` makes what exists match the record and the launch, and running it again changes nothing. The companion is on when the record says `enabled` and the launch did not pass `--no-companion`.
+
+- With the companion on, the tray icon is made when it is missing, and its toggle row follows `icon_shown`. The record's hotkey is registered, or its refusal is recorded. The icon window is opened when it is missing, then shown or hidden by `icon_shown`.
+- With the companion off, the popup closes and keeps its text, the icon window closes, the tray icon goes, the hotkey is let go, and a hidden main window comes back.
+
+`CompanionChanged` runs it. The main window's first frame sends the first one, so the companion never delays launch. After that, an observer of the `Library` sends one whenever the record differs from the one `Float` last saw. The settings popover and the tray's toggle are what change the record.
+
+`main` decides once, in `float::Launch`, what the run may do:
+
+| Field | False under | Effect |
+|---|---|---|
+| `companion` | `--no-companion` | The run acts as if the record had the companion off, and writes nothing |
+| `take_foreground` | `--no-activate` | No window takes the foreground, and the popup records no window to give it back to |
+| `system_wide` | `--replay`, `--exit-after-first-frame` | The tray icon and the hotkey are recorded and never registered with Windows, so a check never takes the hotkey from the user's own Focus |
+
+`Launch::taken` holds the hotkeys `--hotkey-taken` names, which the pretended registration refuses as taken.
+
+**Ignored events.** `Float::ignores` says why an event would do nothing now. With the companion off, every event except `CompanionChanged`, `SecondLaunch`, and `OpenMain` does nothing. `Dismiss` does nothing while the popup is closed, and `DisplaysChanged` while the icon is not open. `handle` asks first and prints a `float-ignored` line for an ignored event. A replay's `os` step asks before it sends.
+
+### The main window and the second launch
+
+With the companion on, closing the main window hides it, and `Shell` with everything it owns lives for the whole process. See [decision 0009](decisions/0009-main-window-hides-to-the-tray.md).
+
+| State | Entered by | Left by |
+|---|---|---|
+| Shown | The launch, and `Effect::BringBack` from Hidden. A minimized window counts as shown | Close with the companion on, while the tray icon exists or the icon shows, gives Hidden. Any other Close gives Gone. The tray's "Quit Focus" ends the app |
+| Hidden | Close with the companion on, while the tray icon exists or the icon shows | A second launch, the tray's "Open Focus", and the popup's "Open Focus" give Shown. The tray's "Quit Focus" ends the app |
+| Gone | Close with the companion off, or with no tray icon and no icon showing | Nothing. `on_window_closed` quits once no `Shell` window remains |
+
+- `Float::main_may_close` is the one place that decides whether Close hides or closes. `on_window_should_close` saves the canvas view, then asks it. To hide, it sends `MainCloseAsked` and returns false, and the controller applies `Effect::Hide`. To close, it returns true, GPUI destroys the window, and the app quits. `main_closes` is the pure rule behind it. The window closes when the companion is off, and also when the tray icon failed to appear and the icon is hidden, because nothing on screen could then bring a hidden window back.
+- A `WM_CLOSE` from outside the app goes through the same handler, so with the companion on it hides the window.
+- A second launch, the tray's "Open Focus", and the popup's "Open Focus" each close an open popup, apply `BringBack`, and give the main window the foreground when the run may take it.
+- Turning the companion off brings a hidden main window back, so the window is never hidden with no way to reach it.
+- Nothing may assume the main window is visible. `cx.windows()` holds it while it is hidden, and GPUI draws no frames for it then.
+
+**One Focus per data folder.** Before the store opens, `platform::claim_instance` creates a named auto-reset event, `Local\Focus.` and a 64-bit FNV-1a hash of the data folder's full path, spelled one way and in lower case.
+
+- The process that creates the event is the first. A thread in it, `focus-instance`, waits on the event and sends `SecondLaunch` each time it is set. A wake that comes before the thread waits stays set in the event, so it is not lost.
+- A process that finds the event already there is a second launch. It lets any process take the foreground with `AllowSetForegroundWindow`, sets the event, prints `focus: second-launch woke=<true|false>`, and exits with code 0. It opens no file, window, tray icon, or hotkey. A second launch with `--replay` or `--exit-after-first-frame` wakes nobody. It prints why and exits with code 2, so a check never passes by waking another Focus.
+- A second launch with `--replay` or `--exit-after-first-frame` prints why and exits with code 2 instead, so a check never passes by waking another Focus.
+- Two data folders are two instances. When Windows refuses the event, each launch runs on its own.
+
+### The companion icon
+
+`float/icon.rs` draws a 44 px disc with a pen glyph in a window 56 logical pixels square.
+
+- The icon window opens hidden. Its `Seat` gives it `WS_EX_NOACTIVATE`, so a click on it leaves the foreground with the user's app. Then `Show` or `Hide` follows `icon_shown`, so an icon the setting hides never flashes for a frame.
+- The icon and the popup refuse `WM_CLOSE`. Only the controller closes them.
+- `float/place.rs` turns places into rectangles in physical pixels, and back. Positions from displays of different scales are not one coordinate space in GPUI's logical pixels, so every position the companion computes is a `PhysRect`.
+- The default place is the middle of the right edge of the primary monitor's work area, 12 logical pixels in from it. Windows shows its notifications in the bottom-right corner, so the icon keeps clear of them.
+- The icon opens at the latest place among the monitors plugged in, at that monitor's scale and settled inside its work area. With no such place it opens at the default place. Opening writes nothing.
+- A press on the disc that moves more than 4 logical pixels starts a drag. `platform::start_drag` releases the mouse capture and posts `WM_NCLBUTTONDOWN` with `HTCAPTION`, so Windows runs its own move loop. GPUI hears no mouse-up after it. A press that comes up without moving is a click, `IconClicked`.
+- The end of a drag is known from `WM_EXITSIZEMOVE`, which only the user's move loop sends. `watch_drag_end` subclasses the icon's window and turns that message into `DragEnded`. The app's own `Seat` and `Move` never send it.
+- Only a drag end writes a place. `Float::icon_dropped` puts the icon on the monitor that holds its centre, or the nearest one, at that monitor's size and fully inside its work area. It moves the icon there when the drop left it partly outside, then calls `Library::place_icon`.
+- `DisplaysChanged` sizes the icon for its monitor's scale and settles it inside the work area. When its monitor is gone it moves the icon to where it would open. It writes nothing.
+- While the timer runs, a 2 px ring around the disc shows how far the interval has gone, clockwise from the top. `ticker::ring` decides it: no ring while idle or waiting, the whole ring for a stopwatch, and the share gone so far for a timed interval. The ring takes the accent colour, and the muted one during a break. GPUI paints it at the window's scale, so it stays sharp at 125%.
+
+### The popup
+
+`float/popup.rs` holds Quick Capture and the compact timer in one window, 320 by 176 logical pixels for both views, so it never resizes. It opens fresh each time and is destroyed when it closes.
+
+- The hotkey, the tray's "Quick capture", and a click on the icon open it in the capture view. While it is open, the hotkey and "Quick capture" switch it back to the capture view, and a click on the icon closes it.
+- Two tabs switch the views. The capture view is a multi-line `TextField` two rows tall, and longer text scrolls inside it. A click anywhere in the capture view that is not on a button leaves the keyboard in the field. The timer view shows the time, the state, and the buttons `timer_controls` gives the Focus page, without Reset, and they run the same verbs on the one timer. "Open Focus" brings the main window back.
+- `Enter` saves and closes. `Shift+Enter` starts a new line. `Escape` saves and closes, from the field or from the timer view. Losing the foreground saves and closes, but only once the popup has had it.
+- The popup's own `Enter`, `Escape`, and loss of the foreground are handled through `cx.defer` as soon as GPUI has dispatched them, not a turn later through the channel. So a kill right after `Escape` still finds the text saved. Their effects still go to the receiver task.
+- At quit, `Float::before_quit` keeps the text with `capture::keep_now`, which cannot wait for a load.
+
+**Text is never dropped.** Every way the popup closes goes through `Float::close_popup`, which takes the field's text and calls `capture::keep`. The popup closes at once, whatever keeping the text takes.
+
+1. `keep` captures the text into the Inbox with `CaptureFrom::Aside`.
+2. When the Inbox's document is not in memory, it loads it once and captures again.
+3. When the Inbox cannot be read, it appends the text to Home's capture draft, on a line of its own. Home's box follows a draft changed elsewhere, so it shows the text.
+
+`capture.rs` holds `send`, the one capture path for Home's box and the popup, and `keep`.
+
+**The foreground.** Before the popup opens, `Float` records the window to give the foreground back to. `return_to` keeps only another app's window, or the main window while it shows. Any other window of the app is never recorded, because the tray library puts its own hidden window in the foreground before it shows its menu. The popup then takes the foreground through `Effect::Foreground`. `Enter`, `Escape`, and a click on the icon give it back to the recorded window. A click elsewhere leaves it where the user went, and so do "Open Focus" and turning the companion off. Under `--no-activate` nothing is recorded or taken.
+
+**Where it opens.** The popup opens beside the icon, 8 logical pixels from it and level with its centre. It goes on the left when the icon's centre is in the right half of the work area, and on the right otherwise. Then it moves inside the work area at any edge. With the icon hidden or not open, it opens in the middle of the work area of the monitor that holds the foreground window, or of the primary monitor.
+
+### The tray, the hotkey, and the settings popover
+
+**The tray.** `platform::Tray` builds the tray icon with `tray-icon`. The icon is a dark disc with an orange ring, drawn in code, and its tooltip is "Focus". A left click toggles `icon_shown`. A right click opens the menu.
+
+| Row | Does |
+|---|---|
+| "Hide companion", or "Show companion" while the icon is hidden | Toggles `icon_shown`, as a left click does |
+| "Quick capture" | Opens the popup |
+| "Open Focus" | Brings the main window back and gives it the foreground |
+| "Quit Focus" | Quits the app |
+
+Each row's menu id is its name, `toggle`, `capture`, `open`, or `quit`, which replay steps and report lines also use. When the tray icon fails to appear, the app prints why and runs without it, and Close then hides the main window only while the icon shows.
+
+**The hotkey.** `platform::Hotkeys` holds the one registered hotkey through `global-hotkey`. A new hotkey is registered before the old one is let go. `HotkeyStatus` is what the settings popover shows and the report prints.
+
+| Status | Report name | Means |
+|---|---|---|
+| `Off` | `off` | The companion is off |
+| `Active` | `active` | Registered. Pressing it reaches Focus from any app |
+| `Pretend` | `pretend` | Recorded and not registered, as under a replay |
+| `Refused(Taken)` | `taken` | Another app holds the combination |
+| `Refused(Failed)` | `failed` | Windows refused it for another reason |
+
+A refused hotkey stays in the record, and nothing is registered in its place. The next reconcile tries it again.
+
+**The settings popover.** The gear at the foot of the rail opens `SettingsPanel` in `settings.rs`, above the gear. The shell makes a new one each time it opens. It holds the "Floating companion" switch and the shortcut, and it writes only the `Companion` record. `Float` makes Windows match.
+
+- A click outside the popover, a second click on the gear, or `Escape` closes it.
+- A click on the shortcut starts the recorder. A modifier alone waits for the key, and `Escape` cancels. A keystroke that holds Ctrl, Alt, or Win and ends in a letter, a digit, an F key, or `Space` becomes the hotkey. Any other keystroke is shown as refused and changes nothing.
+- The line under the shortcut says what the recorder wants, or how the hotkey stands. A taken or refused hotkey shows on a warning line.
+- With the companion off, the shortcut is muted and a click on it does nothing.
+
 ### The platform module
 
-| Function | What it does |
-|---|---|
-| `default_data_dir` | `%APPDATA%\Focus` |
-| `local_day`, `local_time` | Convert a `Timestamp` to the local date and time with `SystemTimeToTzSpecificLocalTime`, through two hand-declared `kernel32` calls |
-| `play_wav` | Plays the chime from memory with `PlaySoundW`, a hand-declared `winmm` call, asynchronously. `chime.rs` makes the samples in code: two tones, 0.8 s, 16-bit mono |
-| `register_toasts`, `notify` | Register the app id `Focus.App` under `HKCU\Software\Classes\AppUserModelId` and show a toast on its own thread. A failure prints once to stderr and never holds up the window |
+`crates/focus/src/platform/` has three files.
 
-The two `kernel32` calls and the one `winmm` call are the app crate's only `unsafe` code. The module also holds the font names and the Segoe Fluent Icons glyph constants. Under a replay the chime and the toast are report lines and nothing plays, and the registry is left alone.
+| File | Function or type | What it does |
+|---|---|---|
+| `mod.rs` | `default_data_dir` | `%APPDATA%\Focus` |
+| `mod.rs` | `local_day`, `local_time` | Convert a `Timestamp` to the local date and time with `SystemTimeToTzSpecificLocalTime`, through two hand-declared `kernel32` calls |
+| `mod.rs` | `play_wav` | Plays the chime from memory with `PlaySoundW`, a hand-declared `winmm` call, asynchronously. `chime.rs` makes the samples in code: two tones, 0.8 s, 16-bit mono |
+| `mod.rs` | `register_toasts`, `notify` | Register the app id `Focus.App` under `HKCU\Software\Classes\AppUserModelId` and show a toast on its own thread. A failure prints once to stderr and never holds up the window |
+| `desk.rs` | `Hwnd`, `PhysRect`, `Monitor` | A window handle, a rectangle in physical pixels on the virtual screen, and a connected monitor with its bounds, work area, DPI, and `MonitorKey` |
+| `desk.rs` | `monitors`, `monitor_of`, `window_rect`, `dpi_of`, `is_hidden`, `foreground`, `monitor_holding`, `pointer_monitor` | Reads that send no message to any window, so they are safe anywhere |
+| `desk.rs` | `Effect`, `Effects`, `apply` | The window changes that send messages, and the one function that runs them (see "The floating companion") |
+| `desk.rs` | `start_drag`, `watch_drag_end`, `request_close` | Start the system move loop, hear its end, and post `WM_CLOSE`. Each only posts or installs, so each is safe while the `App` is borrowed |
+| `desk.rs` | `claim_instance` | The single-instance claim on a data folder, and the wake of the first instance |
+| `tray.rs` | `OsEvents::install` | Sets the hotkey, tray, and menu handlers, which only send, and starts the second-launch waiter. It runs once per process, and a second call panics |
+| `tray.rs` | `Tray`, `Hotkeys` | The tray icon and its menu, and the one registered hotkey. Each has a pretended form that registers nothing with Windows |
+
+The monitor key is made in one place, `monitor_key` in `desk.rs`, from the monitor's GDI device name, such as `\\.\DISPLAY1`. It stays the same across runs while Windows keeps its display numbering.
+
+All of the app crate's `unsafe` code is in this module, in `mod.rs` and `desk.rs`. `mod.rs` hand-declares two `kernel32` calls and one `winmm` call, and `desk.rs` calls Win32 through the `windows` crate. The module also holds the font names and the Segoe Fluent Icons glyph constants. Under a replay the chime and the toast are report lines and nothing plays, and the registry is left alone.
 
 ## Invariants
 
@@ -499,11 +681,17 @@ A reviewer can check a change against this list.
 15. A shipped migration and its fixture are never edited. Schema changes are new numbered migrations.
 16. A commit applies releases before claims, by the tiers above.
 17. The app reads the time only through `Clock`. The one exception is the `unix-ms` of a report line or a replay step line, which `report.rs` reads from the system clock directly.
-18. Every Windows API call is in `platform.rs`.
+18. Every Windows API call is in the platform module, `crates/focus/src/platform/`.
 19. Page geometry and the zoom formula stay inside `editor/surface.rs`. Window pixels and page units convert only through `ViewMap`.
 20. Estimated or stale layout is never painted, and neither is ink whose text is not measured.
 21. Frame-time work that can grow with the document has a per-frame budget and asks for another frame when it defers.
 22. A check never passes by doing nothing. A replay step that cannot run fails the replay with exit code 3.
+23. A Windows call that sends a message to a GPUI window runs only inside `platform::apply`, and only `Float`'s receiver task calls `apply`, with no GPUI `App` borrowed. Inside an `update`, a render, a GPUI callback, or `cx.defer`, a Windows call may only read, post a message, or install the drag-end subclass. Window changes leave as `Effect`s.
+24. Only the end of a drag writes an icon place, either the user's move loop ending or a replay's `drag-icon`. The app's own placements of the icon write nothing.
+25. The popup's text is never dropped. Every way it closes, quit included, saves the text to the Inbox or appends it to the capture draft.
+26. Companion code never calls GPUI's `activate_window`. The foreground moves only through `Effect::Foreground`.
+27. A companion window opens with explicit bounds and the `display_id` of its monitor, and its `Seat` sets its exact rectangle. Nothing calls `Window::resize` on it afterwards.
+28. Nothing assumes the main window is visible. With the companion on it may be hidden, and the app quits only when no `Shell` window remains.
 
 ## Verification
 
@@ -513,26 +701,35 @@ Run every command from the repository root on Windows, in PowerShell 7.
 
 - `focus-model` tests call `Library<Vec<Vec<Change>>>` and assert the state and the exact batches recorded.
 - `focus-store` tests use real SQLite files: round trips, coalescing, the deadline, batch atomicity, the commit tiers, failure and recovery, a second instance, the WAL checkpoints, and every migration against its fixture.
-- `crates/focus` tests cover layout, placement, the report line formats, and the replay parser.
+- `crates/focus` tests cover layout, placement, the report line formats, the replay parser, the companion's geometry on both reference displays, the hotkey recorder and key map, and the single-instance claim.
+- Two `crates/focus` tests are `#[ignore]`, because each needs the desktop. One shows a real toast. `companion_windows_seat_and_move_across_two_scales` seats and moves real windows on two displays at different scales.
 
 ### The replay format
 
-`--replay <file>` feeds timed steps to the window after its first frame. Nothing goes through Windows, so a replay moves no real cursor and needs no foreground. While a replay runs, the real mouse reaches no handler. The file is a JSON list, and `at` is milliseconds after the replay starts. Steps that share an `at` run in one turn.
+`--replay <file>` feeds timed steps to the app's windows after the main window's first frame. Nothing goes through Windows, so a replay moves no real cursor and needs no foreground. While a replay runs, the real mouse reaches no handler in any window that draws `frame_start`, which the main window, the icon, and the popup all do. The file is a JSON list, and `at` is milliseconds after the replay starts. Steps that share an `at` run in one turn.
 
 | Step | Runs in | Does |
 |---|---|---|
-| `key`, `text` | Window | A keystroke through GPUI's dispatch, or text through the input handler one character at a time |
-| `hold`, `release` | Window | Press a key without releasing it, and let it go |
-| `action` | Window | Dispatch an action by name, such as `editor::SelectEraser` |
-| `click`, `hover`, `scroll`, `wait` | Window | Act on a probe by name and `nth`. `click` takes `clicks`, and `scroll` takes `notches` |
-| `blur` | Window | Take the focus from whatever has it |
-| `advance` | Window | Move the app's clock by a length such as `25m` or `-5m` |
-| `stray` | Window | Send a `move`, an `exit`, or a `bounds` change as the real pointer would, which the replay must ignore |
-| `quit` | Window | Quit the app |
+| `key`, `text` | A window | A keystroke through GPUI's dispatch, or text through the input handler one character at a time |
+| `hold`, `release` | A window | Press a key without releasing it, and let it go |
+| `action` | A window | Dispatch an action by name, such as `editor::SelectEraser` |
+| `click`, `hover`, `scroll`, `wait` | A window | Act on a probe by name and `nth`. `click` takes `clicks`, and `scroll` takes `notches`. `wait` waits up to 2 s for the probe, and for its window to open and show |
+| `blur` | A window | Take the focus from whatever has it |
+| `advance` | App | Move the app's clock by a length such as `25m` or `-5m` |
+| `stray` | Main window | Send a `move`, an `exit`, or a `bounds` change as the real pointer would, which the replay must ignore |
+| `close` | Main window | `{"close": "main"}` posts `WM_CLOSE` to the main window, as its Close button does, so the window's own close handler decides |
+| `gone` | App | Wait up to 2 s until `main`, `icon`, or `popup` is destroyed or hidden |
+| `os` | App | Stand for an event from Windows, which the app handles as the real source's event |
+| `quit` | App | Quit the app |
 | `down`, `move`, `up` | Editor | A pointer event at a page point, a character point, or a view point. `button` is `left` or `middle` |
 | `wheel`, `touchpad`, `pinch` | Editor | A wheel turn in notches with `shift`, `ctrl`, and `over`, a pan by exact pixels, or a pinch |
 | `compose`, `commit` | Editor | Call the input handler as an IME does |
 
+- A window step goes to the window its `window` field names, `main`, `icon`, or `popup`, and to the main window without one. Each window registers its name when it opens. A step whose window is not open fails. So does a step whose window is open but hidden, because GPUI would dispatch to a hidden window and a check could pass by typing into a window nobody sees.
+- A step that carries a key its kind does not read, such as a misspelt `windw`, is refused when the file is read, so it never runs somewhere the file did not mean. A script that keeps its own notes on a step leaves them out of the file it writes.
+- `os` takes `hotkey`, `tray-click`, `tray-menu` with an `item` of `toggle`, `capture`, `open`, or `quit`, `click-away`, `drag-icon` with `by: [dx, dy]` in physical pixels, and `displays-changed`. `Float` installs the handler with `replay::on_os_step`. It asks the controller whether it would ignore the event, and sends the event when not. The step fails when the app ignored it, or, with `"expect": "ignored"`, when the app handled it. `drag-icon` moves the icon and then sends the `DragEnded` a real drag ends with, so it runs the same save path.
+- `tray-menu` with `quit`, like `quit`, must be the last step.
+- When the main window is destroyed, the replay ends at once and the app quits. A `gone main` among the steps left passes, and any other step left fails, so a replay that closes the app ends with `close`, then `gone main`. `gone` fails for a window that was never open in the run.
 - Editor steps go to the editor that is open when they run. They wait up to 2 s for an editor and up to 10 s for its first measuring pass, and fail the replay when none appears. When the window opens on a Space, the replay starts once that editor's first measuring pass settles.
 - The editor leaves its own mouse handlers out while a replay runs, so a window `click` reaches only elements with their own handlers. A click on document content uses the editor's `down` and `up` steps.
 - Each step prints a line with the wall clock once it has run, so a script can time a kill. A failing step prints `replay step=<n> <kind> failed: <reason>` to stderr and the app exits with code 3. An unknown action fails the same way.
@@ -541,7 +738,7 @@ Run every command from the repository root on Windows, in PowerShell 7.
 
 ### Probes
 
-A probe is an element that registers where it painted under a name and an index, such as `task-check` 0, each frame while a replay runs. A probe counts only where it is visible. A `click` or `hover` fails when something that blocks the mouse covers the probe's centre, and a `click` also fails when the probe's own listener did not hear the press. Probe names are string literals at each `probe(` and `register_probe(` call, or are returned by `Control::probe` in `editor/line_control.rs` and `Setting::probes` in `focus_page.rs`. Search for those four to list them.
+A probe is an element that registers where it painted under a name and an index, such as `task-check` 0, each frame while a replay runs. A probe belongs to the window that painted it, and so does the replay's pointer. A probe counts only where it is visible. A `click` or `hover` fails when something that blocks the mouse covers the probe's centre, and a `click` also fails when the probe's own listener did not hear the press. Probe names are string literals at each `probe(` and `register_probe(` call, or at the call that hands a name to one, such as `primary(`, `secondary(`, and `switch_row(`. `Control::probe` in `editor/line_control.rs`, and `Verb::probe` and `Setting::probes` in `focus_page.rs`, return the rest. Search for those to list them.
 
 ### The Clock
 
@@ -557,19 +754,26 @@ Each flag keeps values in memory and prints when the app quits. A snapshot is ke
 | `--report-ink` | `ink snapshot= strokes=`, an `ink-stroke seq= anchor= block= at= sheet= origin= bounds=` line per stroke, then `ink-paint frames= deferred= first= last=`. On a canvas also `canvas-paint` per run of frames drawn the same way |
 | `--report-canvas` | `canvas snapshot= view= zoom= size= pointer= boxes= caret= picked= picked-strokes= ime= marked=`, with `canvas-box` and `canvas-stroke` lines when they change |
 | `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `home` has `home-recent` and `home-task`. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` stands alone. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` stands alone. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
+| `--report-float` | `float snapshot= main= icon= popup= tray= hotkey= hotkey-status=` after each event's effects ran, read from Windows, so a line cannot disagree with the screen. `float-icon snapshot= monitor= rect= dpi= offset=` for each place of the icon. `float-face snapshot= where= state= shown= ring=` for each change of what the icon or the popup drew. Then a `float-event kind=` line per handled event, a `float-capture outcome= text=` line per text the popup kept, with `saved`, `blank`, or `kept-as-draft`, a `float-foreground action= ok=` line per close of the popup before quit, with `returned`, `left`, or `none`, and a `float-ignored kind= why=` line per ignored event. Every line carries `unix-ms` |
 | `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines |
 
 `edit-latency` runs from an input reaching the editor to the start of the frame after the one that drew it. `editor-frame-ms` is the editor's prepaint and paint, CPU only. The `-gap-ms` lines are intervals between consecutive frames, so they span scene submission, the GPU, and presentation. Frame-time rules are judged on the gap lines.
 
-Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme light|dark`, `--no-activate`, `--forget-inbox`, and `--slow-loads <ms>`. `--no-activate` opens the window without taking the foreground. GPUI then draws that window at about 30 frames a second, so timing runs must not use it.
+Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme light|dark`, `--no-activate`, `--no-companion`, `--hotkey-taken <hotkey>`, `--forget-inbox`, and `--slow-loads <ms>`.
 
-Three examples in `crates/focus-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`.
+- `--no-activate` opens the window without taking the foreground, and no companion window takes it either. GPUI then draws the main window at about 30 frames a second, so timing runs must not use it.
+- `--no-companion` runs with the companion off whatever the stored record says, and changes no setting. No icon appears, and closing the main window quits.
+- `--hotkey-taken <hotkey>`, such as `Ctrl+Alt+N`, makes the pretended hotkey registration refuse that hotkey as taken, as Windows does when another app holds it. It can be given more than once.
+- Under `--replay` and `--exit-after-first-frame` the tray icon and the hotkey are recorded and never registered with Windows.
+
+Four examples in `crates/focus-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration.
 
 ### The check scripts
 
 | Script | Covers | Input |
 |---|---|---|
-| `scripts/check.ps1` | `cargo fmt --check`, clippy with `-D warnings`, every test, and the release build | None |
+| `scripts/check.ps1` | `cargo fmt --check`, clippy with `-D warnings`, every test except the kill tests, and the release build | None |
+| `scripts/check-crash.ps1` | The five kill tests of the crash suite | None. Nothing else may build or run beside it |
 | `scripts/check-ink.ps1` | The pen, anchoring, erasers, lasso, undo, a reopen, and a kill, on the seeded 20-page document | Replay |
 | `scripts/check-canvas.ps1` | Pan and zoom from every input, boxes, editing in a box, ink on a canvas, picks, moves, deletes, undo, a reopen, and a kill | Replay |
 | `scripts/check-tasks.ps1` | The Tasks page, links, the picker, promotion on both layouts, the mirror both ways, the Linked panel, and a restart | Replay |
@@ -577,6 +781,9 @@ Three examples in `crates/focus-store/examples/` support the checks. `seed` fill
 | `scripts/check-slice.ps1` | One path from an empty folder: write, draw, track a line, link a task, run a Pomodoro, restart | Replay |
 | `scripts/check-home.ps1` | Home, the capture box, the draft, the kill check for a capture, recent Spaces, Today, and a damaged Inbox | Replay |
 | `scripts/check-inbox.ps1` | The Inbox row, the capture button and menu, moves to Pages and to a canvas, make a task, delete, undo, and the load queue | Replay |
+| `scripts/check-float.ps1` | The companion. The icon window's styles and default place, the tray's show and hide, Close to the tray, a second launch, the tray's Open and Quit, `--no-companion`, data from before the companion, and a taken hotkey. The popup's captures on every way it closes, across a kill, and with the Inbox missing or damaged, and the compact timer against the Focus page. The settings popover and the recorder. Places per monitor, a settled drop, and the ring | Replay, plus one real second launch. Each `scripts/float/*.ps1` file is one section, run in name order, and `-Only <name>` runs one. A check that needs a second monitor prints NOT RUN on a PC with one, and `-TwoMonitors` makes that a failure |
+| `scripts/check-replay.ps1` | The replay steps that reach past one window: `close` then `gone main`, a step left after the main window is gone, `os` with and without `expect`, a window that is not open or is hidden, `gone` on a window never open, and a key a step does not read | Replay |
+| `scripts/check-float-real.ps1` | The companion under real input: the real hotkey, a click on the tray icon, a click and a drag of the icon, and the foreground going back to the app the user was in | Real keyboard and mouse |
 | `scripts/compare-pages.ps1` | Pages behaves as a baseline build does, by identical reports and dumps | Replay |
 | `scripts/check-pages.ps1` | Markdown shortcuts, marks, cut and paste, undo and redo, a reopen compared by screenshot, and a kill while typing | Real keyboard and mouse |
 | `scripts/check-paging.ps1` | Page breaks after a reopen, a resize, and a theme change, and the caret and selection across a break | Real keyboard, mouse, and wheel |
@@ -587,19 +794,21 @@ Three examples in `crates/focus-store/examples/` support the checks. `seed` fill
 | `scripts/measure-startup.ps1` | Launch to first frame, idle CPU, and memory of the executable given as `-Exe` | None. `-ExtraArgs` must hold `--data-dir`, and may hold `--no-activate` to leave the foreground alone |
 
 - A replay script passes `--no-activate` and sends no input through Windows, so it can run while someone uses the PC.
+- Every script that launches the app passes `--no-companion`, except `check-float.ps1` and `check-float-real.ps1`. Seven scripts end the app with `WM_CLOSE` or `Alt+F4`, which would only hide the window with the companion on, and no other check should put an icon on the screen of a PC in use. `compare-pages.ps1` passes the flag to the head build only, and `measure-startup.ps1 -BeforeCompanion` leaves it out, for a build older than the flag.
+- `check-float.ps1` puts a real topmost icon on the screen and hides and shows a real main window. Every launch in it but one passes `--no-activate` and runs a replay, so it takes no foreground and registers no tray icon or hotkey. The other is a second process on a folder a replay already runs on, which only wakes the first and exits. Each run uses its own data folder, named after the process, because two runs on one folder would be each other's second launch.
 - A real-input script takes the foreground and sends keys through `scripts/win.ps1`. Nobody may use the mouse or keyboard while it runs. Every input function in `win.ps1` refuses to send unless the Focus window is the foreground window.
 - The measure scripts in timing mode need a quiet PC and an active window.
-- `scripts/win.ps1` holds the shared helpers: window lookup, `PrintWindow` captures, guarded input, and `Resize-Window`.
+- `scripts/win.ps1` holds the shared helpers: window lookup, `PrintWindow` captures, guarded input, `Resize-Window`, and the monitors as Windows describes them. `[FocusWin]::WindowsOf` leaves out tool windows, such as the icon and the popup, so a lookup of the main window never returns one. `[FocusWin]::ToolWindowsOf` and `Wait-Window -Tool` find them.
 
 ### The crash suite must run alone
 
 `crates/focus-store/tests/crash.rs` runs five kill tests. Each spawns a child that works through `Library<Writer>` and reports each step, kills it 100 times, and checks the file after each kill. `integrity_check` must be `ok`, nothing may be half applied, and everything reported more than the autosave window plus 50 ms before the kill must be there. The children write Spaces, typed text, canvas boxes and ink, tasks with a running timer, and captures that are moved and deleted. For the first four, what is stored must be a prefix of what was reported. For captures, each must be whole, and a moved one must be in exactly one of the Inbox and its target. The capture test also requires that at least nine in ten of the captures made 10 to 50 ms before a kill are stored. That rule is the only test of `commit_now` under a kill.
 
-The timing rules are the reason for running it alone. Load on the PC delays a child's commit past the 50 ms margin, and the test then fails with nothing wrong. Inside the suite, the tasks test and the capture test take a write lock so each runs with no other kill test beside it. Outside it, run `scripts/check.ps1` with no other build, test, or check running. The suite fails intermittently when anything else builds or runs beside it.
+The timing rules are the reason for running it alone. Load on the PC delays a child's commit past the 50 ms margin, and the test then fails with nothing wrong. Inside the suite, the tasks test and the capture test take a write lock so each runs with no other kill test beside it. The five kill tests are marked `#[ignore]`, so `cargo test` and `scripts/check.ps1` skip them and can run beside other work. `scripts/check-crash.ps1` runs them, and it fails unless all five ran. Run it with no other build, test, or check running. The suite fails intermittently when anything else builds or runs beside it.
 
 ### Standing gates
 
-Every change keeps these green. Run each alone.
+Every change keeps these green. Run `scripts/check-crash.ps1` with nothing else running on the PC.
 
 1. `scripts/check.ps1`
 2. `scripts/check-ink.ps1`
@@ -609,11 +818,14 @@ Every change keeps these green. Run each alone.
 6. `scripts/check-slice.ps1`
 7. `scripts/check-home.ps1`
 8. `scripts/check-inbox.ps1`
-9. `scripts/compare-pages.ps1 -Baseline 6ecc983`
+9. `scripts/check-float.ps1`
+10. `scripts/check-replay.ps1`
+11. `scripts/compare-pages.ps1 -Baseline 6ecc983`
+12. `scripts/check-crash.ps1`
 
 `6ecc983` is the commit Pages is compared against. The script builds it in a separate worktree, runs the same replay on both builds, and requires identical reports and dumps. Pass the commit explicitly. The script's default, `m4-prep`, is a branch name that a fresh clone has only as `origin/m4-prep`.
 
-`check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard. Run them in a session at the PC after a change to the editor's input, layout, or painting.
+`check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, `check-float-real.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard. Run them in a session at the PC after a change to the editor's input, layout, or painting, or for `check-float-real.ps1`, to the companion's input or foreground.
 
 ## Performance baselines
 
@@ -626,6 +838,7 @@ Later work is compared against these numbers. All were measured on one PC with r
 | Empty GPUI window, launch to first frame | Median 156 ms, range 152 to 792 ms | A | `measure-startup.ps1 -Exe target/release/a-window.exe -ExtraArgs @('--data-dir', <a scratch folder>)`, 9 runs |
 | Empty GPUI window, idle CPU and memory | 6 to 10 ms of CPU a second, 58 MB working set | A | The same script, 20 s idle |
 | App idle CPU | The budget is within 2x of the empty window's 6 to 10 ms of CPU a second, which is under 1% of one core | A | The empty window's idle measurement in the row above |
+| App working set, main window shown and hidden | 89.1 to 89.2 MB with the window shown, and the same after 10 s hidden. An empty GPUI window measured 70.8 MB on 2026-11-12 | A | The seeded 20-page document open, the working set read shown and then hidden, 3 runs |
 | App launch to first frame, empty data | Median 144.8 and 148.9 ms. The budget is 250 ms | A | `measure-startup.ps1`, 7 runs a round, 2 rounds |
 | App launch to first frame, 20-page document open | Median 158.9 to 159.8 ms | A | `measure-startup.ps1`, 7 runs a round, 3 rounds |
 | App `main` to first frame, fresh data opening on Home | Median 162.5 to 181.8 ms | B | `measure-startup.ps1` with `--no-activate`, 9 launches a round, 5 rounds |
@@ -709,6 +922,20 @@ Later work is compared against these numbers. All were measured on one PC with r
 - The capture menu has no keyboard path, and the capture box does not scroll with the wheel.
 - A move that settles while the Inbox is closed says nothing.
 - The move picker matches titles only, so typing cannot pick among untitled Spaces.
+
+**Companion**
+
+- The monitor key is the display's Windows name, such as `\\.\DISPLAY1`. Windows can renumber displays after a cable or port change, and then a stored place belongs to whichever monitor has that name.
+- A real display unplug and a change of a display's scale were not tried. Replays send `displays-changed` with no change behind it.
+- Windows 11 puts a new tray icon in the overflow area until a person pins it.
+- Behaviour beside a full-screen app was not tried.
+- Windows reads `AltGr` as `Ctrl+Alt`. On a keyboard layout where `AltGr+N` types a character, the default hotkey `Ctrl+Alt+N` takes that character from every app.
+- A kill while the popup is open loses its text, which lives only in the popup until it closes.
+- With the companion on, a `WM_CLOSE` from outside the app, such as `taskkill` without `/f` or an installer, hides the main window instead of ending the app. The icon and the popup refuse it.
+- When Windows refuses the popup the foreground, a click elsewhere does not close it, because only a popup that has had the foreground closes on losing it. `Enter`, `Escape`, and a click on the icon still close it.
+- When `global-hotkey` cannot start, the run carries on with a pretended hotkey. The settings popover then says the shortcut opens capture from any app, though nothing is registered.
+- Focus does not start at sign-in.
+- Whether the icon and the popup stay out of Alt+Tab was not looked at. Both are tool windows.
 
 **Storage**
 

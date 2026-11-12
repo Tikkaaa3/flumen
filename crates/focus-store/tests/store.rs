@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockKind, Captured, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy,
-    Layout, Library, Lifecycle, Mark, MarkSet, MoveError, Page, Point, Selected, Selection, Space,
-    SpaceId, Stroke, StrokeCut, StrokeOrigin, TextBox, Timestamp, UiState, Viewport,
+    Block, BlockKind, CaptureFrom, Captured, Companion, DeleteBy, Document, Edit, Hotkey,
+    IconOffset, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, Lifecycle, Mark, MarkSet,
+    MonitorKey, MoveError, Page, Point, Selected, Selection, Space, SpaceId, Stroke, StrokeCut,
+    StrokeOrigin, TextBox, Timestamp, UiState, Viewport,
 };
 use focus_store::{LoadError, OpenError, start};
 use rusqlite::Connection;
@@ -119,6 +120,89 @@ fn the_capture_draft_survives_a_restart_apart_from_the_page() {
         ("", Page::Focus),
         "a cleared draft stays cleared"
     );
+}
+
+#[test]
+fn the_companion_and_the_icon_places_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        (snapshot.companion, snapshot.icon_places.len()),
+        (Companion::DEFAULT, 0),
+        "a new file has the companion on and no places"
+    );
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let t = Timestamp::from_millis;
+    let monitor = |name: &str| MonitorKey::new(name).unwrap();
+    let offset = |x, y| IconOffset::new(x, y).unwrap();
+    let (one, two) = (r"\\.\DISPLAY1", r"\\.\DISPLAY2");
+
+    let changed = Companion::new(false, false, Hotkey::parse("Ctrl+Shift+Win+F12").unwrap());
+    library.set_companion(changed);
+    library.place_icon(monitor(two), offset(32767, 0), t(1_000));
+    library.place_icon(monitor(one), offset(10, 20), t(2_000));
+    library.place_icon(monitor(one), offset(300, 400), t(3_000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_, reopened) = start(path).wait().unwrap();
+    assert_eq!(
+        (
+            reopened.companion.enabled(),
+            reopened.companion.icon_shown(),
+            reopened.companion.hotkey().to_string()
+        ),
+        (false, false, "Ctrl+Shift+Win+F12".into()),
+        "the companion comes back field by field"
+    );
+    let places: Vec<(&str, u16, u16, i64)> = reopened
+        .icon_places
+        .iter()
+        .map(|place| {
+            let at = place.offset();
+            let placed_at = place.placed_at().as_millis();
+            (place.monitor().as_str(), at.x(), at.y(), placed_at)
+        })
+        .collect();
+    assert_eq!(
+        places,
+        vec![(one, 300, 400, 3_000), (two, 32767, 0, 1_000)],
+        "both monitors in key order, and two drags on one monitor in one autosave \
+         window keep the last"
+    );
+}
+
+#[test]
+fn a_bad_companion_row_or_icon_place_is_corrupt() {
+    let cases = [
+        (
+            "UPDATE companion SET hotkey = 'Shift+K'",
+            r#"companion: hotkey "Shift+K" is not a hotkey"#,
+        ),
+        ("DELETE FROM companion", "companion: there is no row"),
+        (
+            "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('DISPLAY' || char(10), 1, 2, 3)",
+            "icon_place \"DISPLAY\\n\": the monitor is not a monitor key",
+        ),
+    ];
+    for (damage, reason) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        drop(start(path.clone()).wait().unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(damage)
+            .unwrap();
+
+        assert_eq!(
+            start(path).wait().map(|_| ()),
+            Err(OpenError::Corrupt {
+                reason: reason.into()
+            }),
+            "{damage}"
+        );
+    }
 }
 
 #[test]
@@ -961,7 +1045,10 @@ fn captures_and_what_was_done_with_them_come_back_after_a_restart() {
         .into_iter()
         .zip([10_000, 11_000, 12_000, 13_000, 14_000])
     {
-        assert_eq!(library.capture(text, t(now)), Captured::Saved);
+        assert_eq!(
+            library.capture(text, CaptureFrom::Draft, t(now)),
+            Captured::Saved
+        );
     }
     let first_of = |library: &Library<_>, text: &str| {
         library

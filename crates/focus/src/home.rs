@@ -4,16 +4,18 @@
 
 use std::collections::HashSet;
 
-use focus_model::{Captured, Document, Page, Space, SpaceId, State, TaskId, TasksView, Timestamp};
+use focus_model::{
+    CaptureFrom, Document, Page, Space, SpaceId, State, TaskId, TasksView, Timestamp,
+};
 use focus_store::Writer;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, MouseButton, SharedString, Window,
     div, prelude::*, px,
 };
 
+use crate::capture::{self, Outcome, Sent};
 use crate::clock::Clock;
 use crate::focus_page::primary;
-use crate::loads;
 use crate::platform;
 use crate::replay::probe;
 use crate::report::{FocusReport, HomeSnapshot};
@@ -61,6 +63,9 @@ pub struct HomePage {
     tasks: Entity<TasksPage>,
     spaces: Entity<SpacesPage>,
     capture: Entity<TextField>,
+    /// The capture draft as the box last wrote or showed it. A draft that
+    /// differs was changed elsewhere, such as by the companion's popup.
+    draft: String,
     status: Status,
     /// The Inbox's document is loading for a capture that found it
     /// missing.
@@ -92,6 +97,7 @@ impl HomePage {
             field
         });
         cx.subscribe(&capture, |page, _, Edited(text), cx| {
+            page.draft = text.to_string();
             page.library.update(cx, |library, cx| {
                 library.set_capture_draft(text);
                 cx.notify();
@@ -110,6 +116,13 @@ impl HomePage {
         })
         .detach();
         cx.observe_in(&library, window, |page, library, window, cx| {
+            let draft = library.read(cx).capture_draft();
+            if draft != page.draft {
+                page.draft = draft.to_owned();
+                let draft = page.draft.clone();
+                page.capture
+                    .update(cx, |field, cx| field.set_text(&draft, cx));
+            }
             let shown = library.read(cx).ui().page() == Page::Home;
             if shown && !page.shown {
                 page.checked.clear();
@@ -128,6 +141,7 @@ impl HomePage {
             tasks,
             spaces,
             capture,
+            draft,
             status: Status::Quiet,
             reading_inbox: false,
             checked: HashSet::new(),
@@ -162,43 +176,39 @@ impl HomePage {
     }
 
     /// Sends the box's text to the Inbox. When the Inbox's document isn't
-    /// in memory, loads it as the Spaces page loads any document and then
-    /// captures what the box holds. A load that fails, or that leaves the
-    /// document out of memory, keeps the text in the box and says why, so
-    /// a capture never loads twice.
+    /// in memory, loads it and then captures what the box holds. A load
+    /// that fails keeps the text in the box and says why.
     fn capture(&mut self, cx: &mut Context<Self>) {
         if self.reading_inbox {
             return;
         }
-        let text = self.capture.read(cx).text().to_owned();
-        let now = Clock::now(cx);
-        let captured = self.library.update(cx, |library, cx| {
-            let captured = library.capture(&text, now);
-            cx.notify();
-            captured
-        });
-        match captured {
-            Captured::Saved => {
-                self.capture.update(cx, |field, cx| field.set_text("", cx));
-                self.status = Status::Saved;
-            }
-            Captured::Blank => {}
-            Captured::NoInbox => {
+        let field = self.capture.clone();
+        let text = move |cx: &App| field.read(cx).text().to_owned();
+        match capture::send(&self.library, &self.store, CaptureFrom::Draft, text, cx) {
+            Sent::Now(outcome) => self.captured(outcome, cx),
+            Sent::Later(task) => {
                 self.reading_inbox = true;
-                let load = loads::load(&self.store, &self.library, SpaceId::INBOX, cx);
                 cx.spawn(async move |page, cx| {
-                    let loaded = load.await;
+                    let outcome = task.await;
                     let _ = page.update(cx, |page, cx| {
                         page.reading_inbox = false;
-                        match loaded {
-                            Ok(()) => page.capture(cx),
-                            Err(reason) => page.status = Status::Unread(reason),
-                        }
-                        cx.notify();
+                        page.captured(outcome, cx);
                     });
                 })
                 .detach();
+                cx.notify();
             }
+        }
+    }
+
+    fn captured(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        match outcome {
+            Outcome::Saved => {
+                self.capture.update(cx, |field, cx| field.set_text("", cx));
+                self.status = Status::Saved;
+            }
+            Outcome::Blank => {}
+            Outcome::Unread(reason) => self.status = Status::Unread(reason),
         }
         cx.notify();
     }

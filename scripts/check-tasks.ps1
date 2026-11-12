@@ -156,14 +156,21 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
         $s.at = $t; $t += $gap; $s
     }
     if ($quitAfter -ge 0) { $timed = @($timed) + @{ at = $t - $gap + $quitAfter; quit = $true } }
+    # The parser refuses a key a step's kind does not read, so the script's
+    # own notes on a step stay out of the file.
+    $written = foreach ($s in $timed) {
+        $step = @{}
+        foreach ($key in $s.Keys) { if ($key -notin @('mark')) { $step[$key] = $s[$key] } }
+        $step
+    }
     $path = Join-Path $Data "$name.json"
-    [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($written) -Depth 6 -Compress), $utf8)
     $path
 }
 
 function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false

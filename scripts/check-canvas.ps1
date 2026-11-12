@@ -134,7 +134,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [switch]$Report, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    $list = @('--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra
+    $list = @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra
     if ($Report) { $list += '--report-canvas' }
     foreach ($a in $list) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true

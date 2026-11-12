@@ -132,13 +132,26 @@ impl EditorStep {
 /// Reads a step the editor runs, or `None` when `step` names none of
 /// them.
 pub fn parse_step(step: &Value) -> Option<Result<EditorStep, String>> {
-    let kinds = [
-        "down", "move", "up", "wheel", "touchpad", "pinch", "compose", "commit",
-    ];
-    kinds
-        .iter()
-        .any(|kind| step.get(kind).is_some())
-        .then(|| parse_editor(step))
+    step_kind(step).map(|_| parse_editor(step))
+}
+
+/// The key that names each kind of editor step, in the order `parse_editor`
+/// looks for them, and the other keys a step of that kind reads.
+const KINDS: [(&str, &[&str]); 8] = [
+    ("down", &["clicks", "button"]),
+    ("move", &[]),
+    ("up", &["button"]),
+    ("wheel", &["shift", "ctrl", "over"]),
+    ("touchpad", &["ctrl", "over"]),
+    ("pinch", &["over"]),
+    ("compose", &["range", "selected"]),
+    ("commit", &["range"]),
+];
+
+/// The kind of editor step `step` is and the other keys that kind reads,
+/// or `None` when `step` names none of them.
+pub fn step_kind(step: &Value) -> Option<(&'static str, &'static [&'static str])> {
+    KINDS.into_iter().find(|(kind, _)| step.get(kind).is_some())
 }
 
 fn parse_editor(step: &Value) -> Result<EditorStep, String> {

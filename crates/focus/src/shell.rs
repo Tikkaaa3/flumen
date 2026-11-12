@@ -3,15 +3,18 @@ use std::time::{Duration, Instant};
 use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
 use focus_store::{StoreEvent, Writer};
 use gpui::{
-    Action, App, Bounds, Context, Entity, KeyBinding, SharedString, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    Action, Anchor, App, Bounds, ClickEvent, Context, Entity, KeyBinding, Pixels, Point,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
 use crate::editor::DocumentEditor;
-use crate::focus_page::FocusPage;
+use crate::float::{Float, Launch};
+use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
 use crate::home::HomePage;
-use crate::platform::UI_FONT;
+use crate::picker::{Dismissed, popup_frame};
+use crate::platform::{CAPTION_FONT, UI_FONT};
 use crate::replay;
+use crate::settings::SettingsPanel;
 use crate::spaces::SpacesPage;
 use crate::tasks::TasksPage;
 use crate::theme::Theme;
@@ -76,10 +79,18 @@ pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
     });
 }
 
+/// For the root of a window that is not the main window. `Ctrl+1` to
+/// `Ctrl+4` belong to the main window, so they stop here before the
+/// app-level handler changes its page out of sight.
+pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
+    element.on_action(|_: &Navigate, _, _| {})
+}
+
 pub fn open_main_window(
     library: Entity<AppLibrary>,
     writer: Writer,
     startup: Startup,
+    launch: Launch,
     cx: &mut App,
 ) {
     let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
@@ -95,7 +106,7 @@ pub fn open_main_window(
             focus: startup.activate,
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| Shell::new(library, writer, window, cx)),
+        |window, cx| cx.new(|cx| Shell::new(library, writer, launch, window, cx)),
     )
     .expect("open the main window");
     let activate = startup.activate;
@@ -147,6 +158,13 @@ pub struct Shell {
     tasks: Entity<TasksPage>,
     focus: Entity<FocusPage>,
     _ticker: Entity<Ticker>,
+    float: Entity<Float>,
+    /// The popover behind the rail's gear, while it is open.
+    settings: Option<Entity<SettingsPanel>>,
+    /// Where the press that last closed the popover from outside it went
+    /// down. When that press was on the gear, its click must not open the
+    /// popover again.
+    settings_closed_at: Option<Point<Pixels>>,
     save: SaveHealth,
 }
 
@@ -154,21 +172,23 @@ impl Shell {
     fn new(
         library: Entity<AppLibrary>,
         writer: Writer,
+        launch: Launch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         // GPUI handles WM_SETTINGCHANGE, so this fires when Windows switches
-        // between light and dark.
+        // between light and dark. Every window draws from the one `Theme`.
         cx.observe_window_appearance(window, |_, window, cx| {
             cx.set_global(Theme::for_appearance(window.appearance()));
-            window.refresh();
+            cx.refresh_windows();
         })
         .detach();
         let tasks = cx.new(|cx| TasksPage::new(library.clone(), writer.clone(), window, cx));
         let spaces = cx
             .new(|cx| SpacesPage::new(library.clone(), writer.clone(), tasks.clone(), window, cx));
-        let focus = cx.new(|cx| FocusPage::new(library.clone(), cx));
+        let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
+        let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
         // Made after the Spaces page, so on Home the capture box has the
         // focus the list took for itself.
         let home = cx.new(|cx| {
@@ -181,8 +201,6 @@ impl Shell {
                 cx,
             )
         });
-        let page = focus.downgrade();
-        let ticker = cx.new(|cx| Ticker::new(library.clone(), page, window, cx));
         // App-level, as `Navigate` is, so the editor and the Linked panel
         // reach the Tasks page, and the Tasks page the editor, wherever
         // focus is.
@@ -194,10 +212,21 @@ impl Shell {
         App::on_action(cx, move |line: &OpenLine, cx| {
             let _ = opening.update(cx, |page, cx| page.open_line(line.space, line.block, cx));
         });
+        let float = cx.new(|cx| {
+            Float::new(
+                library.clone(),
+                writer.clone(),
+                ticker.clone(),
+                launch,
+                window,
+                cx,
+            )
+        });
         let closing = spaces.clone();
+        let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
             closing.update(cx, |page, cx| page.save_view(cx));
-            true
+            asked.read(cx).main_may_close(cx)
         });
         cx.spawn(async move |shell, cx| {
             while let Some(event) = writer.next_event().await {
@@ -224,13 +253,18 @@ impl Shell {
             tasks,
             focus,
             _ticker: ticker,
+            float,
+            settings: None,
+            settings_closed_at: None,
             save: SaveHealth::Saving,
         }
     }
 
-    /// Keeps where an open canvas is viewed, before the app quits.
-    pub fn save_view(&self, cx: &mut App) {
+    /// What the app keeps and lets go of before it quits: where an open
+    /// canvas is viewed, then the companion's tray icon and hotkey.
+    pub fn before_quit(&self, cx: &mut App) {
         self.spaces.update(cx, |page, cx| page.save_view(cx));
+        self.float.update(cx, |float, cx| float.before_quit(cx));
     }
 
     /// The open Space's editor, while the Spaces page shows it.
@@ -241,7 +275,69 @@ impl Shell {
         self.spaces.read(cx).open_editor(cx)
     }
 
-    fn rail(&self, current: Page, theme: &Theme) -> impl IntoElement {
+    fn gear_clicked(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = match click {
+            ClickEvent::Mouse(click) => Some(click.down.position),
+            _ => None,
+        };
+        let closed_by_this_press = pressed.is_some() && pressed == self.settings_closed_at.take();
+        if self.settings.take().is_none() && !closed_by_this_press {
+            let library = self.library.clone();
+            let float = self.float.clone();
+            let panel = cx.new(|cx| SettingsPanel::new(library, float, window, cx));
+            cx.subscribe(&panel, |shell, _, _: &Dismissed, cx| {
+                shell.settings = None;
+                cx.notify();
+            })
+            .detach();
+            self.settings = Some(panel);
+        }
+        cx.notify();
+    }
+
+    /// The gear at the rail's foot, and the settings popover above it.
+    fn rail_foot(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = theme.hover;
+        let open = self.settings.is_some();
+        let popover = self.settings.clone().map(|panel| {
+            let frame = popup_frame(
+                panel.into_any_element(),
+                Anchor::BottomLeft,
+                theme,
+                cx,
+                |shell, window, cx| {
+                    shell.settings = None;
+                    shell.settings_closed_at = Some(window.mouse_position());
+                    cx.notify();
+                },
+            );
+            div().absolute().bottom_full().left_0().child(frame)
+        });
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("rail-gear")
+                    .relative()
+                    .child(replay::probe("rail-gear", 0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.))
+                    .rounded(px(6.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(14.))
+                    .when(open, |gear| gear.bg(theme.selected))
+                    .when(!open, |gear| {
+                        gear.text_color(theme.muted).hover(move |s| s.bg(hover))
+                    })
+                    .on_click(cx.listener(Self::gear_clicked))
+                    .child(GLYPH_SETTINGS),
+            )
+            .children(popover)
+    }
+
+    fn rail(&self, current: Page, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = theme.hover;
         div()
             .flex()
@@ -280,6 +376,8 @@ impl Shell {
                         .child(div().text_size(px(11.)).text_color(theme.muted).child(hint))
                 },
             ))
+            .child(div().flex_1())
+            .child(self.rail_foot(theme, cx))
     }
 
     fn banner(&self, theme: &Theme) -> Option<impl IntoElement> {
@@ -323,7 +421,7 @@ impl Render for Shell {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.rail(page, &theme))
+                    .child(self.rail(page, &theme, cx))
                     .child(match page {
                         Page::Spaces => self.spaces.clone().into_any_element(),
                         Page::Home => self.home.clone().into_any_element(),

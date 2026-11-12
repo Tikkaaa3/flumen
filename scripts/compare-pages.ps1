@@ -66,9 +66,9 @@ Add-Step @{ quit = $true } 0
 $replay = Join-Path $Data 'replay.json'
 [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject $steps.ToArray() -Depth 6 -Compress), $utf8)
 
-function Invoke-Focus([string]$exe, [string]$dir) {
+function Invoke-Focus([string]$exe, [string]$dir, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Resolve-Path $exe).Path)
-    foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-ink')) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-ink') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -96,7 +96,10 @@ foreach ($name in $builds.Keys) {
     $dir = Join-Path $Data $name
     $seeded = & (Join-Path $bin 'examples\seed.exe') $dir --document 20 --strokes 200
     if ($LASTEXITCODE -ne 0) { throw "seeding with $name failed" }
-    $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir
+    # The baseline build is from before --no-companion.
+    [string[]]$flags = @()
+    if ($name -eq 'head') { $flags = @('--no-companion') }
+    $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir $flags
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }
     $runs[$name] = [pscustomobject]@{

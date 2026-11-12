@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, Change, Day, Document, Ending, FocusSession, HeadingLevel,
-    InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark,
-    MarkSpan, Marks, Mode, OrderKey, Page, Phase, Picks, Prefs, SessionId, Snapshot, Space,
-    SpaceId, State, Stroke, StrokeId, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Title,
-    UiState, Viewport,
+    Block, BlockId, BlockKind, BoxId, Change, Companion, Day, Document, Ending, FocusSession,
+    HeadingLevel, IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout,
+    Lifecycle, Line, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
+    Page, Phase, Picks, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke, StrokeId, Task,
+    TaskId, TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -561,6 +561,36 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached("UPDATE ui_state SET capture_draft = ?1 WHERE id = 1")?
                 .execute(params![text])?;
         }
+        Change::Companion(companion) => {
+            conn.prepare_cached(
+                "INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET
+                     enabled = excluded.enabled,
+                     icon_shown = excluded.icon_shown,
+                     hotkey = excluded.hotkey",
+            )?
+            .execute(params![
+                companion.enabled(),
+                companion.icon_shown(),
+                companion.hotkey().to_string(),
+            ])?;
+        }
+        Change::IconPlace(place) => {
+            let offset = place.offset();
+            conn.prepare_cached(
+                "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (monitor) DO UPDATE SET
+                     x = excluded.x,
+                     y = excluded.y,
+                     placed_at = excluded.placed_at",
+            )?
+            .execute(params![
+                place.monitor().as_str(),
+                offset.x(),
+                offset.y(),
+                place.placed_at().as_millis(),
+            ])?;
+        }
     }
     Ok(())
 }
@@ -635,6 +665,12 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         timer: load_timer(conn)?,
         prefs: load_prefs(conn)?,
         capture_draft,
+        companion: load_companion(conn)?,
+        icon_places: rows_of(
+            conn,
+            "SELECT monitor, x, y, placed_at FROM icon_place ORDER BY monitor",
+            place_from_row,
+        )?,
     })
 }
 
@@ -880,6 +916,41 @@ fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
         .ok_or_else(|| bad("there is no row".into()))?;
     Prefs::new(focus, short, long, every, countdown, sound, notify)
         .ok_or_else(|| bad("a value is out of its range".into()))
+}
+
+fn load_companion(conn: &Connection) -> Result<Companion, OpenError> {
+    let bad = |what: String| corrupt(format!("companion: {what}"));
+    let (enabled, icon_shown, hotkey): (bool, bool, String) = conn
+        .query_row(
+            "SELECT enabled, icon_shown, hotkey FROM companion WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| bad(e.to_string()))?
+        .ok_or_else(|| bad("there is no row".into()))?;
+    Companion::from_stored(enabled, icon_shown, &hotkey)
+        .ok_or_else(|| bad(format!("hotkey {hotkey:?} is not a hotkey")))
+}
+
+/// `ORDER BY monitor` compares bytes and `MonitorKey` compares a `String`,
+/// which is the same order for UTF-8, so the rows arrive in key order.
+fn place_from_row(row: &Row) -> Result<IconPlace, OpenError> {
+    let monitor: String = row
+        .get(0)
+        .map_err(|e| corrupt(format!("icon_place: {e}")))?;
+    let bad = |what: String| corrupt(format!("icon_place {monitor:?}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let (x, y): (i64, i64) = (row.get(1).map_err(column)?, row.get(2).map_err(column)?);
+    let placed_at: i64 = row.get(3).map_err(column)?;
+    let key = MonitorKey::new(monitor.as_str())
+        .ok_or_else(|| bad("the monitor is not a monitor key".into()))?;
+    let offset = IconOffset::new(x, y).ok_or_else(|| bad(format!("{x},{y} is off the monitor")))?;
+    Ok(IconPlace::from_stored(
+        key,
+        offset,
+        Timestamp::from_millis(placed_at),
+    ))
 }
 
 fn space_from_row(row: &Row) -> Result<Space, OpenError> {

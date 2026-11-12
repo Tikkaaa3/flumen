@@ -12,6 +12,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_canvas.sql"),
     include_str!("../migrations/0005_tasks.sql"),
     include_str!("../migrations/0006_inbox.sql"),
+    include_str!("../migrations/0007_companion.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -52,10 +53,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use focus_model::{
-        BlockKind, Day, Document, Ending, FocusSession, HeadingLevel, InkAnchor, InkColor,
-        InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, Mark, MarkSpan, Mode, Page,
-        Picks, Prefs, Snapshot, Space, SpaceId, State, Task, TasksView, Timer, Timestamp, Title,
-        UiState,
+        BlockKind, Companion, Day, Document, Ending, FocusSession, HeadingLevel, IconOffset,
+        IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link,
+        LinkFrom, Mark, MarkSpan, Mode, MonitorKey, Page, Picks, Prefs, Snapshot, Space, SpaceId,
+        State, Task, TasksView, Timer, Timestamp, Title, UiState,
     };
 
     use super::*;
@@ -224,7 +225,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            3..=6 => vec![
+            3..=7 => vec![
                 (
                     1,
                     "text",
@@ -255,7 +256,7 @@ mod tests {
         match version {
             0 => None,
             1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![], None)]),
-            2..=6 => Some(vec![
+            2..=7 => Some(vec![
                 (
                     BlockKind::Heading(HeadingLevel::One),
                     "Café notes".into(),
@@ -292,7 +293,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6 => vec![
+            6..=7 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -462,6 +463,23 @@ mod tests {
                 snapshot.capture_draft = "half a thought\non two lines".into();
                 snapshot
             }
+            7 => {
+                let place = |monitor: &str, x, y, at| {
+                    IconPlace::from_stored(
+                        MonitorKey::new(monitor).unwrap(),
+                        IconOffset::new(x, y).unwrap(),
+                        t(at),
+                    )
+                };
+                Snapshot {
+                    companion: Companion::from_stored(false, false, "Ctrl+Shift+K").unwrap(),
+                    icon_places: vec![
+                        place(r"\\.\DISPLAY1", 120, 840, 6000),
+                        place(r"\\.\DISPLAY2", 1500, 20, 7000),
+                    ],
+                    ..expected(6)
+                }
+            }
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }
@@ -529,7 +547,7 @@ mod tests {
             );
             assert_eq!(
                 inbox.captures(),
-                if version == 6 { 3 } else { 0 },
+                if version >= 6 { 3 } else { 0 },
                 "fixture v{version} holds its captures"
             );
             assert_eq!(
@@ -968,6 +986,97 @@ mod tests {
     }
 
     #[test]
+    fn migration_7_turns_the_companion_on_for_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        conn.execute_batch(&std::fs::read_to_string(fixture_path(6)).unwrap())
+            .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+
+        let row: (i64, i64, i64, String) = conn
+            .query_row(
+                "SELECT id, enabled, icon_shown, hotkey FROM companion",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1, 1, 1, "Ctrl+Alt+N".into()), "the one row is on");
+        let places: i64 = conn
+            .query_row("SELECT count(*) FROM icon_place", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(places, 0, "the icon was never dragged");
+    }
+
+    #[test]
+    fn migration_7_refuses_a_second_companion_row_and_values_out_of_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        conn.execute_batch(
+            "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('m', 0, 32767, 1)",
+        )
+        .unwrap();
+        let fails = |sql: &str| conn.execute_batch(sql).unwrap_err().to_string();
+
+        let refused = [
+            (
+                "INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (2, 1, 1, 'Alt+A')",
+                "CHECK constraint failed: id = 1",
+            ),
+            (
+                "UPDATE companion SET enabled = 2",
+                "CHECK constraint failed: enabled IN (0, 1)",
+            ),
+            (
+                "UPDATE companion SET icon_shown = -1",
+                "CHECK constraint failed: icon_shown IN (0, 1)",
+            ),
+            (
+                "UPDATE companion SET hotkey = ''",
+                "CHECK constraint failed: hotkey <> ''",
+            ),
+            (
+                "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('', 0, 0, 1)",
+                "CHECK constraint failed: length(monitor) BETWEEN 1 AND 128",
+            ),
+            (
+                &format!(
+                    "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('{}', 0, 0, 1)",
+                    "é".repeat(129)
+                ),
+                "CHECK constraint failed: length(monitor) BETWEEN 1 AND 128",
+            ),
+            (
+                "UPDATE icon_place SET x = -1",
+                "CHECK constraint failed: x BETWEEN 0 AND 32767",
+            ),
+            (
+                "UPDATE icon_place SET y = 32768",
+                "CHECK constraint failed: y BETWEEN 0 AND 32767",
+            ),
+            (
+                "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('m', 1, 1, 2)",
+                "UNIQUE constraint failed: icon_place.monitor",
+            ),
+            (
+                "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('n', 1, 1, NULL)",
+                "NOT NULL constraint failed: icon_place.placed_at",
+            ),
+        ];
+        for (sql, error) in refused {
+            assert_eq!(fails(sql), error, "{sql}");
+        }
+        assert!(
+            conn.execute_batch(&format!(
+                "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES ('{}', 0, 0, 1)",
+                "é".repeat(128)
+            ))
+            .is_ok(),
+            "128 characters fit, counted as characters"
+        );
+    }
+
+    #[test]
     fn a_newer_file_is_left_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
@@ -984,7 +1093,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 6
+                supported: 7
             }),
             "a newer version is refused"
         );

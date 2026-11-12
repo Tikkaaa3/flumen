@@ -61,19 +61,75 @@ public static class FocusWin {
 
     static FocusWin() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
 
-    public static IntPtr[] WindowsOf(uint pid) {
+    const int WS_EX_TOOLWINDOW = 0x80;
+
+    // The process's shown top-level windows with a size, top of the z-order
+    // first. Tool windows, such as the floating icon and popup, are left
+    // out, so a lookup of the main window never returns one.
+    public static IntPtr[] WindowsOf(uint pid) { return Shown(pid, false); }
+
+    // The process's shown tool windows, top of the z-order first.
+    public static IntPtr[] ToolWindowsOf(uint pid) { return Shown(pid, true); }
+
+    static IntPtr[] Shown(uint pid, bool tool) {
         var list = new System.Collections.Generic.List<IntPtr>();
         EnumWindows((h, l) => {
             uint p; GetWindowThreadProcessId(h, out p);
             RECT r; GetWindowRect(h, out r);
-            if (p == pid && IsWindowVisible(h) && r.R - r.L > 0 && r.B - r.T > 0) list.Add(h);
+            bool isTool = (GetWindowLong(h, -20) & WS_EX_TOOLWINDOW) != 0;
+            if (p == pid && isTool == tool && IsWindowVisible(h) && r.R - r.L > 0 && r.B - r.T > 0) list.Add(h);
             return true;
         }, IntPtr.Zero);
         return list.ToArray();
     }
 
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorProc cb, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFOEX info);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr m, int type, out uint x, out uint y);
+    delegate bool MonitorProc(IntPtr m, IntPtr hdc, ref RECT r, IntPtr l);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX {
+        public int Size; public RECT Monitor; public RECT Work; public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+    }
+
+    // One display: its GDI device name, such as \\.\DISPLAY1, its bounds and
+    // its work area as [x, y, w, h] in physical pixels, and its effective DPI.
+    public class Display {
+        public string Device; public int[] Bounds; public int[] Work; public uint Dpi; public bool Primary;
+    }
+
+    static Display DisplayOf(IntPtr m) {
+        var info = new MONITORINFOEX(); info.Size = Marshal.SizeOf(typeof(MONITORINFOEX));
+        if (!GetMonitorInfoW(m, ref info)) throw new InvalidOperationException("GetMonitorInfo failed");
+        uint dx, dy;
+        if (GetDpiForMonitor(m, 0, out dx, out dy) != 0) dx = 0;
+        var d = new Display();
+        d.Device = info.Device;
+        d.Bounds = new int[] { info.Monitor.L, info.Monitor.T, info.Monitor.R - info.Monitor.L, info.Monitor.B - info.Monitor.T };
+        d.Work = new int[] { info.Work.L, info.Work.T, info.Work.R - info.Work.L, info.Work.B - info.Work.T };
+        d.Dpi = dx;
+        d.Primary = (info.Flags & 1) != 0;
+        return d;
+    }
+
+    public static Display[] Monitors() {
+        var list = new System.Collections.Generic.List<Display>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr hdc, ref RECT r, IntPtr l) => { list.Add(DisplayOf(m)); return true; }, IntPtr.Zero);
+        return list.ToArray();
+    }
+
+    // The display h is on, or the nearest one.
+    public static Display MonitorOf(IntPtr h) { return DisplayOf(MonitorFromWindow(h, 2)); }
+
+    // The work area of the display h is on, as [x, y, w, h].
+    public static int[] WorkArea(IntPtr h) { return MonitorOf(h).Work; }
+
     public static string Title(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
     public static int ExStyle(IntPtr h) { return GetWindowLong(h, -20); }
+    public static int Style(IntPtr h) { return GetWindowLong(h, -16); }
     public static uint Dpi(IntPtr h) { return GetDpiForWindow(h); }
 
     public static int[] ClientRect(IntPtr h) {
@@ -322,11 +378,12 @@ $script:VkNames = @{
     'F7' = 0x76; 'F8' = 0x77; 'F9' = 0x78; 'F10' = 0x79; 'F11' = 0x7A; 'F12' = 0x7B
 }
 
+# -Tool waits for a tool window, such as the floating icon, instead.
 function Wait-Window {
-    param([int]$ProcessId, [int]$TimeoutMs = 15000, [string]$Title)
+    param([int]$ProcessId, [int]$TimeoutMs = 15000, [string]$Title, [switch]$Tool)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        $hs = [FocusWin]::WindowsOf([uint32]$ProcessId)
+        $hs = if ($Tool) { [FocusWin]::ToolWindowsOf([uint32]$ProcessId) } else { [FocusWin]::WindowsOf([uint32]$ProcessId) }
         if ($Title) { $hs = $hs | Where-Object { [FocusWin]::Title($_) -like $Title } }
         if ($hs) { return @($hs)[0] }
         Start-Sleep -Milliseconds 50

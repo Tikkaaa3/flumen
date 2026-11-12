@@ -2,13 +2,16 @@ param(
     [Parameter(Mandatory)] [string]$Exe,
     [int]$Runs = 9,
     [int]$IdleSeconds = 20,
-    [string[]]$ExtraArgs = @()
+    [string[]]$ExtraArgs = @(),
+    # For a build from before --no-companion.
+    [switch]$BeforeCompanion
 )
 
 $ErrorActionPreference = 'Stop'
 if ($ExtraArgs -notcontains '--data-dir') {
     throw 'pass -ExtraArgs @(''--data-dir'', <scratch folder>) so the runs never open %APPDATA%\Focus'
 }
+if (-not $BeforeCompanion) { $ExtraArgs = @('--no-companion') + $ExtraArgs }
 $exePath = (Resolve-Path $Exe).Path
 
 function Get-Median([double[]]$xs) {

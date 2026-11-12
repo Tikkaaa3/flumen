@@ -7,6 +7,18 @@ use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::HSTRING;
 
+mod desk;
+mod tray;
+
+pub use desk::start_drag;
+pub use desk::{
+    Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, PhysRect, SeatKind, apply,
+    claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close, watch_drag_end,
+    window_rect,
+};
+pub use desk::{Foreground, foreground, monitor_holding, pointer_monitor};
+pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
+
 /// `%APPDATA%\Focus`, or `None` when `APPDATA` is not set.
 pub fn default_data_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("Focus"))

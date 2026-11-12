@@ -518,7 +518,9 @@ impl Rows {
                 | Change::LinkRemoved { .. }
                 | Change::Timer(_)
                 | Change::Prefs(_)
-                | Change::CaptureDraft(_) => {}
+                | Change::CaptureDraft(_)
+                | Change::Companion(_)
+                | Change::IconPlace(_) => {}
             }
         }
         let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();

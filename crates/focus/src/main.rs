@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod chime;
 mod clock;
 mod editor;
 mod error_window;
+mod float;
 mod focus_page;
 mod home;
 mod loads;
@@ -12,6 +14,7 @@ mod platform;
 mod replay;
 mod report;
 mod rows;
+mod settings;
 mod shell;
 mod spaces;
 mod tasks;
@@ -23,12 +26,12 @@ mod titlebar;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use focus_model::Library;
+use focus_model::{Hotkey, Library};
 use gpui::{App, AppContext, WindowAppearance};
 use gpui_platform::application;
 
 use crate::clock::Clock;
-use crate::report::{CanvasReport, FocusReport, InkReport, PageReport, Report};
+use crate::report::{CanvasReport, FloatReport, FocusReport, InkReport, PageReport, Report};
 use crate::shell::{Shell, Startup};
 use crate::theme::Theme;
 
@@ -40,7 +43,10 @@ struct Args {
     report_ink: bool,
     report_canvas: bool,
     report_focus: bool,
+    report_float: bool,
     no_activate: bool,
+    no_companion: bool,
+    hotkey_taken: Vec<Hotkey>,
     forget_inbox: bool,
     slow_loads: Option<Duration>,
     replay: Option<Vec<replay::Step>>,
@@ -57,11 +63,16 @@ impl Args {
     /// `--report-ink` does the same for every stroke's anchor and place.
     /// `--report-canvas` does it for a canvas's boxes, its view, and what
     /// the pointer is doing. `--report-focus` does it for the Tasks view
-    /// and its rows.
+    /// and its rows. `--report-float` does it for the floating companion.
     /// `--theme light|dark` replaces the Windows setting at launch, so
     /// scripts can capture both palettes. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
-    /// desktop to whoever is using it. `--replay <file>` feeds the steps
+    /// desktop to whoever is using it. `--no-companion` runs with the
+    /// floating companion off whatever the stored setting says, and changes
+    /// no setting, so closing the window quits and no icon appears.
+    /// `--hotkey-taken <hotkey>` makes a replay's pretended hotkey
+    /// registration refuse that hotkey, such as `Ctrl+Alt+N`, as Windows
+    /// does when another app holds it. `--replay <file>` feeds the steps
     /// in a JSON file to the window after its first frame, and quits with
     /// exit code 3 when one fails (see `replay.rs`). `--forget-inbox` starts
     /// without the Inbox's document in memory, as a launch whose read of
@@ -81,7 +92,10 @@ impl Args {
         let mut report_ink = false;
         let mut report_canvas = false;
         let mut report_focus = false;
+        let mut report_float = false;
         let mut no_activate = false;
+        let mut no_companion = false;
+        let mut hotkey_taken = Vec::new();
         let mut forget_inbox = false;
         let mut slow_loads = None;
         let mut replay = None;
@@ -100,7 +114,18 @@ impl Args {
                 Some("--report-ink") => report_ink = true,
                 Some("--report-canvas") => report_canvas = true,
                 Some("--report-focus") => report_focus = true,
+                Some("--report-float") => report_float = true,
                 Some("--no-activate") => no_activate = true,
+                Some("--no-companion") => no_companion = true,
+                Some("--hotkey-taken") => {
+                    let hotkey = args
+                        .next()
+                        .as_ref()
+                        .and_then(|a| a.to_str())
+                        .and_then(Hotkey::parse)
+                        .ok_or("--hotkey-taken needs a hotkey such as Ctrl+Alt+N")?;
+                    hotkey_taken.push(hotkey);
+                }
                 Some("--forget-inbox") => forget_inbox = true,
                 Some("--slow-loads") => {
                     let ms: u64 = args
@@ -148,7 +173,10 @@ impl Args {
             report_ink,
             report_canvas,
             report_focus,
+            report_float,
             no_activate,
+            no_companion,
+            hotkey_taken,
             forget_inbox,
             slow_loads,
             replay,
@@ -164,14 +192,40 @@ fn main() {
         eprintln!("focus: {problem}");
         std::process::exit(2);
     });
+    // Before the store opens: a second launch on the same data folder only
+    // wakes the first and leaves the file to it.
+    let first = match platform::claim_instance(&args.data_dir) {
+        // A check's launch must run its own steps or fail. It never passes
+        // by waking someone else's Focus.
+        platform::Instance::Second(_) if args.replay.is_some() || args.exit_after_first_frame => {
+            eprintln!(
+                "focus: another Focus has {} open, so this run cannot start",
+                args.data_dir.display()
+            );
+            std::process::exit(2);
+        }
+        platform::Instance::Second(running) => {
+            println!("focus: second-launch woke={}", running.wake());
+            return;
+        }
+        platform::Instance::First(first) => first,
+    };
+    let launch = float::Launch {
+        first,
+        companion: !args.no_companion,
+        take_foreground: !args.no_activate,
+        system_wide: args.replay.is_none() && !args.exit_after_first_frame,
+        taken: std::mem::take(&mut args.hotkey_taken),
+    };
     // The storage thread opens and loads the file while GPUI spends about
     // 105 ms on platform and DirectX setup.
     let storage = focus_store::start(args.data_dir.join("focus.db"));
 
     application().run(move |cx: &mut App| {
-        // The Windows backend keeps running after the last window closes.
+        // The Windows backend keeps running after the last window closes,
+        // and a companion window alone does not keep the app open.
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if !cx.windows().iter().any(|w| w.downcast::<Shell>().is_some()) {
                 cx.quit();
             }
         })
@@ -192,6 +246,9 @@ fn main() {
         }
         if args.report_focus {
             cx.set_global(FocusReport::default());
+        }
+        if args.report_float {
+            cx.set_global(FloatReport::default());
         }
         if let Some(slow) = args.slow_loads {
             cx.set_global(loads::SlowLoads(slow));
@@ -216,12 +273,12 @@ fn main() {
         // the blocking flush always gets its full timeout.
         let quit_writer = writer.clone();
         cx.on_app_quit(move |cx| {
-            // A quit with the window still open, as `--replay` does, saves
-            // the canvas view first. Closing the window saves it as it
-            // closes.
+            // A quit with the window still open, as `--replay` and the
+            // tray's Quit do, saves the canvas view first. Closing the
+            // window saves it as it closes.
             for window in cx.windows() {
                 if let Some(shell) = window.downcast::<Shell>() {
-                    let _ = shell.update(cx, |shell, _, cx| shell.save_view(cx));
+                    let _ = shell.update(cx, |shell, _, cx| shell.before_quit(cx));
                 }
             }
             let _ = quit_writer.flush(Duration::from_secs(2));
@@ -241,6 +298,11 @@ fn main() {
                 }
             }
             if let Some(report) = cx.try_global::<FocusReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
+            if let Some(report) = cx.try_global::<FloatReport>() {
                 for line in report.lines() {
                     println!("{line}");
                 }
@@ -273,6 +335,7 @@ fn main() {
                 exit_after_first_frame: args.exit_after_first_frame,
                 activate: !args.no_activate,
             },
+            launch,
             cx,
         );
     });

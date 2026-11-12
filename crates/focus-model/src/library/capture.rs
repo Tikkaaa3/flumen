@@ -19,6 +19,18 @@ pub enum Captured {
     NoInbox,
 }
 
+/// Which box a capture was typed in, so `Library::capture` knows whether
+/// the text it saves was the capture draft.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CaptureFrom {
+    /// Home's capture box, whose unsent text is the draft. A capture
+    /// clears it.
+    Draft,
+    /// A box with no draft of its own. A capture leaves the draft alone,
+    /// so text half typed on Home survives.
+    Aside,
+}
+
 /// What `Library::capture_to_task` did with a capture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToTask {
@@ -64,9 +76,10 @@ impl<P: Persist> Library<P> {
 
     /// Appends `text` to the Inbox as one capture: a paragraph per line
     /// that isn't blank, all made at `now`, typed as given with no Markdown
-    /// shortcut. It clears the draft in the same batch, is one step in the
-    /// Inbox's undo history, and asks the store to commit at once.
-    pub fn capture(&mut self, text: &str, now: Timestamp) -> Captured {
+    /// shortcut. From the draft, it clears the draft in the same batch. It
+    /// is one step in the Inbox's undo history and asks the store to commit
+    /// at once.
+    pub fn capture(&mut self, text: &str, from: CaptureFrom, now: Timestamp) -> Captured {
         let lines = capture_lines(text);
         if lines.is_empty() {
             return Captured::Blank;
@@ -93,7 +106,7 @@ impl<P: Persist> Library<P> {
         let records = tx.finish();
         let mut batch = changes(document, &records, tasks, now);
         touch(spaces, SpaceId::INBOX, now, &mut batch);
-        if !capture_draft.is_empty() {
+        if from == CaptureFrom::Draft && !capture_draft.is_empty() {
             capture_draft.clear();
             batch.push(Change::CaptureDraft(String::new()));
         }

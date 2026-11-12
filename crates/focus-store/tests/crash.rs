@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockKind, Captured, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library,
-    MarkSet, MoveError, Selected, Selection, SpaceId, TextRange, Timestamp,
+    BlockKind, CaptureFrom, Captured, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy,
+    Layout, Library, MarkSet, MoveError, Selected, Selection, SpaceId, TextRange, Timestamp,
 };
 use focus_store::{AUTOSAVE_WINDOW, Writer, start};
 use rusqlite::Connection;
@@ -58,6 +58,7 @@ fn crash_child() {
 }
 
 #[test]
+#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
 fn killed_writers_keep_a_gap_free_prefix() {
     let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
@@ -245,6 +246,7 @@ fn typing_child() {
 }
 
 #[test]
+#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
 fn killed_typing_keeps_a_prefix_of_what_was_typed() {
     let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
@@ -557,6 +559,7 @@ const BROKEN: &[(&str, &str)] = &[
 ];
 
 #[test]
+#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
 fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
     let _turn = alone();
     let dir = tempfile::tempdir().unwrap();
@@ -804,6 +807,7 @@ fn canvas_child() {
 }
 
 #[test]
+#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
 fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
     let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
@@ -1060,7 +1064,10 @@ fn capture_child() {
     let mut out = std::io::stdout().lock();
     loop {
         let text = format!("cap {n} a\ncap {n} b\ncap {n} c");
-        assert_eq!(library.capture(&text, capture_time(n)), Captured::Saved);
+        assert_eq!(
+            library.capture(&text, CaptureFrom::Draft, capture_time(n)),
+            Captured::Saved
+        );
         writeln!(out, "captured {n}").unwrap();
         out.flush().unwrap();
         settle(&mut library, n);
@@ -1152,6 +1159,7 @@ fn stored_captures(conn: &Connection, run: usize) -> BTreeMap<usize, Vec<Place>>
 }
 
 #[test]
+#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
 fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
     let _turn = alone();
     let dir = tempfile::tempdir().unwrap();

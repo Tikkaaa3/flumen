@@ -70,7 +70,7 @@ function Read-Placement([string]$line) {
 # settled placement.
 function Invoke-Focus([string[]]$extra, [scriptblock]$drive) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    foreach ($a in @('--data-dir', $Data, '--report-pages') + $extra) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $Data, '--report-pages') + $extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.UseShellExecute = $false
     $p = [Diagnostics.Process]::Start($psi)

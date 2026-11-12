@@ -1,7 +1,8 @@
-//! `--replay <file>`: timed steps fed to the window once it has drawn its
-//! first frame. Nothing goes through Windows, so a replay moves no real
-//! cursor and needs no foreground. The real mouse reaches no handler while
-//! a replay runs.
+//! `--replay <file>`: timed steps fed to the app's windows once the main
+//! window has drawn its first frame. No input goes through Windows, so a
+//! replay moves no real cursor and needs no foreground. The real mouse
+//! reaches no handler, in any window that draws `frame_start`, while a
+//! replay runs.
 //!
 //! The file is a JSON list. `at` is milliseconds after the replay starts:
 //!
@@ -58,24 +59,59 @@
 //! a resize, or a change of activation does, which reads the real
 //! pointer's position from Windows. GPUI's pointer goes back then too.
 //!
+//! Three windows take steps: `main`, the floating `icon`, and the `popup`.
+//! `click`, `hover`, `scroll`, `wait`, `key`, `hold`, `release`, `text`,
+//! `action`, and `blur` take `"window": "main" | "icon" | "popup"`, and go
+//! to the main window without it. A step that carries a key its kind does
+//! not read, such as a misspelt `"windw"`, is refused when the file is
+//! read, so it can never run somewhere the file did not mean. A window is found by the name the code
+//! that opened it registered (see `register`). A step whose window is not
+//! open fails, and so does one whose window is open but hidden, because
+//! GPUI would dispatch to a hidden window and a check could pass by typing
+//! into a window nobody sees. `wait` waits, within its 2 seconds, for the
+//! window to open and show as well as for the probe. Probes and the
+//! replay's pointer belong to the window that painted them. Pointer,
+//! editor, and `stray` steps go to the main window.
+//!
+//! `{"close": "main"}` posts `WM_CLOSE` to the main window, as its Close
+//! button does, so the window's own close handler decides what happens.
+//! `{"gone": "main" | "icon" | "popup"}` waits up to 2 seconds until that
+//! window is destroyed or hidden. It fails for a window that was never open
+//! in this run, which would otherwise pass without anything having gone. When the main window is destroyed, the
+//! replay ends with it at once and the app quits: a `gone main` among the
+//! steps left passes, and any other step left fails, so a replay that
+//! closes the app ends `close`, then `gone main`.
+//!
+//! An `os` step stands for an event that comes from Windows: `{"os":
+//! "hotkey"}`, `"tray-click"`, `{"os": "tray-menu", "item": "toggle" |
+//! "capture" | "open" | "quit"}`, `"click-away"`, `{"os": "drag-icon",
+//! "by": [dx, dy]}` in physical pixels, and `"displays-changed"`. The
+//! handler the app installed (see `on_os_step`) takes it. The step fails
+//! when the app ignored it, or, with `"expect": "ignored"`, when the app
+//! handled it. `tray-menu` with `quit`, like `quit`, must be the last step.
+//!
 //! Each step prints a line with the wall clock once it has run, so a script
 //! can time a kill. A step that fails prints `replay step=<n> <kind>
 //! failed: <reason>` to stderr, and the app quits with exit code 3.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AsyncWindowContext, Bounds, Context, DispatchPhase, Entity, Global, Hitbox,
-    HitboxBehavior, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollEvent, Styled, WeakEntity, Window, canvas, point, px,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, DispatchPhase, Entity, Global,
+    Hitbox, HitboxBehavior, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInput, Point, ScrollDelta, ScrollEvent, Styled, WeakEntity, Window, WindowId, canvas,
+    point, px,
 };
 use serde_json::Value;
 
 use crate::clock::{self, Clock};
 use crate::editor::{self, DocumentEditor, EditorReplay, EditorStep};
+use crate::platform;
 use crate::report::unix_ms;
 use crate::shell::Shell;
 
@@ -94,7 +130,63 @@ impl Replay {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Step {
     at: Duration,
+    /// Where a window step runs. Other steps keep `Main`.
+    window: Target,
     event: Event,
+}
+
+/// A window a replay step can go to, by the name a replay file gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Target {
+    Main,
+    Icon,
+    Popup,
+}
+
+impl Target {
+    fn parse(name: &Value, field: &str) -> Result<Target, String> {
+        match name.as_str() {
+            Some("main") => Ok(Target::Main),
+            Some("icon") => Ok(Target::Icon),
+            Some("popup") => Ok(Target::Popup),
+            _ => Err(format!("{field} must be main, icon, or popup")),
+        }
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Target::Main => "main",
+            Target::Icon => "icon",
+            Target::Popup => "popup",
+        })
+    }
+}
+
+/// An event that comes from Windows, which an `os` step stands for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OsEvent {
+    /// The global hotkey was pressed.
+    Hotkey,
+    /// The tray icon was clicked.
+    TrayClick,
+    /// An item of the tray icon's menu was chosen.
+    TrayMenu(platform::TrayItem),
+    /// A click landed outside the popup.
+    ClickAway,
+    /// The icon was dragged by this many physical pixels, right and down.
+    DragIcon { dx: i32, dy: i32 },
+    /// A display was plugged, unplugged, or rearranged, or its scale changed.
+    DisplaysChanged,
+}
+
+/// What the app did with an `OsEvent`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum OsOutcome {
+    Handled,
+    /// Nothing happened, and why.
+    Ignored(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -112,6 +204,10 @@ enum Event {
     Wait(ProbeAt),
     Advance(i64),
     Stray(Stray),
+    Close,
+    Gone(Target),
+    /// The event, and whether the step expects the app to ignore it.
+    Os(OsEvent, bool),
     Quit,
 }
 
@@ -156,8 +252,47 @@ impl Event {
             Event::Wait(_) => "wait",
             Event::Advance(_) => "advance",
             Event::Stray(_) => "stray",
+            Event::Close => "close",
+            Event::Gone(_) => "gone",
+            Event::Os(..) => "os",
             Event::Quit => "quit",
         }
+    }
+
+    /// The key that names this kind of step in a replay file, and the keys
+    /// it reads besides that one and `at`.
+    fn keys(&self, step: &Value) -> (&'static str, Vec<&'static str>) {
+        let fields: &[&str] = match self {
+            Event::Editor(_) => {
+                let (kind, fields) =
+                    editor::replay_step_kind(step).expect("an editor step names its kind");
+                return (kind, fields.to_vec());
+            }
+            Event::Key(_)
+            | Event::Hold(_)
+            | Event::Release(_)
+            | Event::Text(_)
+            | Event::Action(_)
+            | Event::Blur => &["window"],
+            Event::Click(..) => &["nth", "clicks", "window"],
+            Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
+            Event::Scroll(..) => &["nth", "notches", "window"],
+            Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
+            Event::Os(OsEvent::DragIcon { .. }, _) => &["expect", "by"],
+            Event::Os(..) => &["expect"],
+            Event::Advance(_) | Event::Stray(_) | Event::Close | Event::Gone(_) | Event::Quit => {
+                &[]
+            }
+        };
+        (self.name(), fields.to_vec())
+    }
+
+    /// Whether the app quits once this step has run.
+    fn ends_app(&self) -> bool {
+        matches!(
+            self,
+            Event::Quit | Event::Os(OsEvent::TrayMenu(platform::TrayItem::Quit), _)
+        )
     }
 }
 
@@ -172,10 +307,14 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         }
         parsed.push(step);
     }
-    if let Some(ix) = parsed.iter().position(|step| step.event == Event::Quit)
+    if let Some(ix) = parsed.iter().position(|step| step.event.ends_app())
         && ix + 1 != parsed.len()
     {
-        return Err(format!("step {ix}: quit must be the last step"));
+        let kind = match parsed[ix].event {
+            Event::Quit => "quit",
+            _ => "tray-menu quit",
+        };
+        return Err(format!("step {ix}: {kind} must be the last step"));
     }
     Ok(parsed)
 }
@@ -237,32 +376,104 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             Some("bounds") => Stray::Bounds,
             _ => return Err("stray must be move, exit, or bounds".into()),
         })
+    } else if let Some(window) = step.get("close") {
+        if window.as_str() != Some("main") {
+            return Err("close must be main".into());
+        }
+        Event::Close
+    } else if let Some(window) = step.get("gone") {
+        Event::Gone(Target::parse(window, "gone")?)
+    } else if let Some(os) = step.get("os") {
+        let expect_ignored = match step.get("expect") {
+            None => false,
+            Some(expect) if expect.as_str() == Some("ignored") => true,
+            Some(_) => return Err("expect must be ignored".into()),
+        };
+        Event::Os(parse_os(os, step)?, expect_ignored)
     } else if step.get("quit").is_some() {
         Event::Quit
     } else {
         return Err(
             "no down, move, up, key, hold, release, text, action, wheel, touchpad, pinch, \
-             blur, compose, commit, click, hover, scroll, wait, advance, stray, or quit"
+             blur, compose, commit, click, hover, scroll, wait, advance, stray, close, gone, \
+             os, or quit"
                 .into(),
         );
     };
+    // A key the step's kind does not read would be ignored, and the step
+    // would run as if it were not there.
+    let (kind, fields) = event.keys(step);
+    let unread = step.as_object().and_then(|keys| {
+        keys.keys()
+            .find(|key| *key != "at" && *key != kind && !fields.contains(&key.as_str()))
+    });
+    if let Some(key) = unread {
+        return Err(format!("{kind} takes no {key}"));
+    }
+    let window = match step.get("window") {
+        None => Target::Main,
+        Some(window) => Target::parse(window, "window")?,
+    };
     Ok(Step {
         at: Duration::from_millis(at),
+        window,
         event,
     })
 }
 
-/// Where each probe painted in the last frame. Present only under
-/// `--replay`.
+fn parse_os(os: &Value, step: &Value) -> Result<OsEvent, String> {
+    Ok(match os.as_str() {
+        Some("hotkey") => OsEvent::Hotkey,
+        Some("tray-click") => OsEvent::TrayClick,
+        Some("tray-menu") => OsEvent::TrayMenu(
+            step.get("item")
+                .and_then(Value::as_str)
+                .and_then(platform::TrayItem::named)
+                .ok_or("tray-menu needs an item: toggle, capture, open, or quit")?,
+        ),
+        Some("click-away") => OsEvent::ClickAway,
+        Some("drag-icon") => {
+            let by = step.get("by").and_then(Value::as_array);
+            let pixels = |ix: usize| {
+                by.and_then(|by| by.get(ix))
+                    .and_then(Value::as_i64)
+                    .and_then(|n| i32::try_from(n).ok())
+            };
+            match (by.map(Vec::len), pixels(0), pixels(1)) {
+                (Some(2), Some(dx), Some(dy)) => OsEvent::DragIcon { dx, dy },
+                _ => return Err("drag-icon needs by: [dx, dy] in whole pixels".into()),
+            }
+        }
+        Some("displays-changed") => OsEvent::DisplaysChanged,
+        _ => {
+            return Err(
+                "os must be hotkey, tray-click, tray-menu, click-away, drag-icon, \
+                        or displays-changed"
+                    .into(),
+            );
+        }
+    })
+}
+
+/// Where each probe painted in each window's last frame, and the windows a
+/// step can go to. Present only under `--replay`.
 #[derive(Default)]
 pub struct Probes {
     painted: Vec<Painted>,
     /// The probes a replayed press reached, in the order their listeners
     /// heard it.
     pressed: Vec<(&'static str, usize)>,
+    /// Where the replay last put each window's pointer. A window it never
+    /// pointed into has it outside, so wherever the real pointer was hovers
+    /// nothing.
+    pointers: HashMap<WindowId, Point<Pixels>>,
+    windows: HashMap<Target, AnyWindowHandle>,
+    /// Every target a window registered as in this run, open or not.
+    opened: HashSet<Target>,
 }
 
 struct Painted {
+    window: WindowId,
     name: &'static str,
     nth: usize,
     /// The part inside the content mask.
@@ -273,14 +484,24 @@ struct Painted {
 impl Global for Probes {}
 
 impl Probes {
-    fn find(&self, probe: &ProbeAt) -> Option<&Painted> {
-        self.painted
-            .iter()
-            .find(|painted| painted.name == probe.name && painted.nth == probe.nth)
+    fn find(&self, window: WindowId, probe: &ProbeAt) -> Option<&Painted> {
+        self.painted.iter().find(|painted| {
+            painted.window == window && painted.name == probe.name && painted.nth == probe.nth
+        })
     }
 
-    fn count(&self, name: &str) -> usize {
-        self.painted.iter().filter(|p| p.name == name).count()
+    fn count(&self, window: WindowId, name: &str) -> usize {
+        self.painted
+            .iter()
+            .filter(|p| p.window == window && p.name == name)
+            .count()
+    }
+
+    fn pointer(&self, window: WindowId) -> Point<Pixels> {
+        self.pointers
+            .get(&window)
+            .copied()
+            .unwrap_or(point(px(-1.), px(-1.)))
     }
 }
 
@@ -334,6 +555,7 @@ pub fn register_probe(
         }
     });
     cx.global_mut::<Probes>().painted.push(Painted {
+        window: window.window_handle().window_id(),
         name,
         nth,
         visible,
@@ -344,34 +566,28 @@ pub fn register_probe(
 thread_local! {
     /// Set while the replay dispatches its own mouse events.
     static INJECTING: Cell<bool> = const { Cell::new(false) };
-    /// Where the replay last put the pointer. It starts outside the window,
-    /// so wherever the real pointer was at launch hovers nothing.
-    static REPLAY_AT: Cell<Point<Pixels>> = const {
-        Cell::new(Point {
-            x: px(-1.),
-            y: px(-1.),
-        })
-    };
 }
 
-/// The window's first child. It forgets the last frame's probes before
-/// any element registers again, and while a replay runs it stops the real
-/// mouse in the capture phase, before any handler sees it.
+/// The first child of a window's root. It forgets the window's last frame
+/// of probes before any element registers again, and while a replay runs
+/// it stops the real mouse in the capture phase, before any handler sees
+/// it.
 pub fn frame_start() -> impl IntoElement {
     fn real_mouse<E>(_: &E, phase: DispatchPhase, window: &mut Window, cx: &mut App) {
         if phase == DispatchPhase::Capture && !INJECTING.with(Cell::get) {
             cx.stop_propagation();
             // GPUI moved its pointer to the real one before any handler ran,
             // and the next frame's hover would follow it there.
-            window.defer(cx, |window, cx| {
-                pointer(REPLAY_AT.with(Cell::get), 0, window, cx)
-            });
+            window.defer(cx, put_pointer_back);
         }
     }
     canvas(
-        |_, _, cx| {
+        |_, window, cx| {
             if cx.has_global::<Probes>() {
-                cx.global_mut::<Probes>().painted.clear();
+                let this = window.window_handle().window_id();
+                cx.global_mut::<Probes>()
+                    .painted
+                    .retain(|painted| painted.window != this);
             }
         },
         |_, _, window, cx| {
@@ -388,11 +604,123 @@ pub fn frame_start() -> impl IntoElement {
     .size_0()
 }
 
+fn put_pointer_back(window: &mut Window, cx: &mut App) {
+    let at = cx
+        .global::<Probes>()
+        .pointer(window.window_handle().window_id());
+    pointer(at, 0, window, cx);
+}
+
+/// Makes `window` the one replay steps naming `target` go to, while a
+/// replay runs. Call it as the window opens, from its root view, and call
+/// `forget` as it closes. Opening another window under the same name
+/// replaces it.
+pub fn register<V: 'static>(target: Target, window: &mut Window, cx: &mut Context<V>) {
+    if !cx.has_global::<Probes>() {
+        return;
+    }
+    let handle = window.window_handle();
+    cx.global_mut::<Probes>().opened.insert(target);
+    let replaced = cx.global_mut::<Probes>().windows.insert(target, handle);
+    if let Some(old) = replaced.filter(|old| *old != handle) {
+        forget_window(old.window_id(), cx);
+    }
+    // A move, a resize, or a change of activation sets GPUI's pointer to the
+    // real one before the observers run, and the next frame's hover would
+    // follow it there.
+    cx.observe_window_bounds(window, |_, window, cx| {
+        window.defer(cx, put_pointer_back);
+    })
+    .detach();
+}
+
+/// Stops replay steps naming `target` from finding a window, and drops
+/// what the window painted.
+pub fn forget(target: Target, cx: &mut App) {
+    if !cx.has_global::<Probes>() {
+        return;
+    }
+    if let Some(handle) = cx.global_mut::<Probes>().windows.remove(&target) {
+        forget_window(handle.window_id(), cx);
+    }
+}
+
+fn forget_window(window: WindowId, cx: &mut App) {
+    let probes = cx.global_mut::<Probes>();
+    probes.painted.retain(|painted| painted.window != window);
+    probes.pointers.remove(&window);
+}
+
+/// What takes `os` steps: the app's own path for each event Windows would
+/// send.
+#[derive(Clone)]
+struct OsSteps(Rc<OsHandler>);
+
+type OsHandler = dyn Fn(OsEvent, &mut App) -> OsOutcome;
+
+impl Global for OsSteps {}
+
+/// Installs what takes `os` steps, while a replay runs. It runs with the
+/// app borrowed, inside the replay's turn, so it must hand the event to the
+/// app as the real source does and return, not call into Windows. Without
+/// it every `os` step fails.
+pub fn on_os_step(handler: impl Fn(OsEvent, &mut App) -> OsOutcome + 'static, cx: &mut App) {
+    if cx.has_global::<Probes>() {
+        cx.set_global(OsSteps(Rc::new(handler)));
+    }
+}
+
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 /// True after a step failed, for the exit code.
 pub fn failed() -> bool {
     FAILED.load(Ordering::Relaxed)
+}
+
+/// The steps and how far the replay has got, shared by the task that runs
+/// them and the handler that ends them when the main window is destroyed.
+struct Run {
+    steps: Vec<Step>,
+    /// The first step that has not printed its line.
+    next: usize,
+    ended: bool,
+}
+
+impl Run {
+    /// Prints the step's line, and on a failure ends the replay and quits.
+    /// False once the replay has ended.
+    fn report(&mut self, ix: usize, ran: Result<(), String>, cx: &mut App) -> bool {
+        let name = self.steps[ix].event.name();
+        self.next = ix + 1;
+        match ran {
+            Ok(()) => {
+                println!("replay step={ix} {name} unix-ms={}", unix_ms());
+                if self.next == self.steps.len() {
+                    self.ended = true;
+                }
+            }
+            Err(reason) => {
+                eprintln!("replay step={ix} {name} failed: {reason}");
+                FAILED.store(true, Ordering::Relaxed);
+                self.ended = true;
+                cx.quit();
+            }
+        }
+        !self.ended
+    }
+
+    /// The main window was destroyed, so no step can run in it again. A
+    /// `gone main` left passes, and the first other step left fails.
+    fn main_destroyed(&mut self, cx: &mut App) {
+        while !self.ended {
+            let ran = match self.steps[self.next].event {
+                Event::Gone(Target::Main) => Ok(()),
+                _ => Err("the main window was destroyed".into()),
+            };
+            self.report(self.next, ran, cx);
+        }
+        cx.quit();
+    }
 }
 
 /// Starts the replay after the shell's first frame, if steps are waiting.
@@ -405,32 +733,33 @@ pub fn start(window: &mut Window, cx: &mut Context<Shell>) {
     else {
         return;
     };
-    // A move, a resize, or a change of activation sets GPUI's pointer to the
-    // real one before the observers run, and the next frame's hover would
-    // follow it there.
-    cx.observe_window_bounds(window, |_, window, cx| {
-        window.defer(cx, |window, cx| {
-            pointer(REPLAY_AT.with(Cell::get), 0, window, cx)
-        });
+    register(Target::Main, window, cx);
+    let run = Rc::new(RefCell::new(Run {
+        ended: steps.is_empty(),
+        steps,
+        next: 0,
+    }));
+    let main = window.window_handle().window_id();
+    let ending = run.clone();
+    cx.on_window_closed(move |cx, closed| {
+        let mut run = ending.borrow_mut();
+        if closed == main && !run.ended {
+            run.main_destroyed(cx);
+        }
     })
     .detach();
-    let shell = cx.weak_entity();
     // The first callback runs as the first frame starts, the second once
     // it has been drawn.
+    let shell = cx.weak_entity();
     window.on_next_frame(move |window, _| {
-        window.on_next_frame(move |window, cx| {
-            let Some(entity) = shell.upgrade() else {
-                return;
-            };
-            entity.update(cx, |_, cx| {
-                cx.spawn_in(window, async move |shell, cx| run(shell, steps, cx).await)
-                    .detach();
-            });
+        window.on_next_frame(move |_, cx| {
+            cx.spawn(async move |cx| steps_of(run, shell, cx).await)
+                .detach();
         });
     });
 }
 
-async fn run(shell: WeakEntity<Shell>, steps: Vec<Step>, cx: &mut AsyncWindowContext) {
+async fn steps_of(run: Rc<RefCell<Run>>, shell: WeakEntity<Shell>, cx: &mut AsyncApp) {
     let opened_on_editor = shell
         .read_with(cx, |shell, cx| shell.open_editor(cx).is_some())
         .unwrap_or(false);
@@ -439,129 +768,203 @@ async fn run(shell: WeakEntity<Shell>, steps: Vec<Step>, cx: &mut AsyncWindowCon
     }
     let mut last = Duration::ZERO;
     let mut editor_state = EditorReplay::default();
-    for (ix, step) in steps.into_iter().enumerate() {
+    loop {
+        let (ix, step) = {
+            let run = run.borrow();
+            if run.ended {
+                return;
+            }
+            (run.next, run.steps[run.next].clone())
+        };
         // Each step waits its gap after the previous one ran, so a stall
         // never bunches later steps together.
         cx.background_executor()
             .timer(step.at.saturating_sub(last))
             .await;
         last = step.at;
-        let name = step.event.name();
-        let ran: Result<(), String> = match step.event {
-            Event::Editor(step) => match open_editor(&shell, cx).await {
-                Ok(editor) => cx
-                    .update(|window, cx| {
-                        editor.update(cx, |editor, cx| {
-                            editor.replay(step, &mut editor_state, window, cx)
-                        })
-                    })
-                    .map_err(|_| "the window closed".into()),
-                Err(reason) => Err(reason),
-            },
-            Event::Key(keystroke) | Event::Hold(keystroke) => window(cx, |window, cx| {
-                window.dispatch_keystroke(keystroke, cx);
+        if run.borrow().ended {
+            return;
+        }
+        let ran = one_step(step, &shell, &mut editor_state, cx).await;
+        let going = cx.update(|cx| {
+            let mut run = run.borrow_mut();
+            !run.ended && run.report(ix, ran, cx)
+        });
+        if !going {
+            return;
+        }
+    }
+}
+
+async fn one_step(
+    step: Step,
+    shell: &WeakEntity<Shell>,
+    editor_state: &mut EditorReplay,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let target = step.window;
+    match step.event {
+        Event::Editor(step) => {
+            let editor = open_editor(shell, cx).await?;
+            on(Target::Main, cx, |window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.replay(step, editor_state, window, cx);
+                });
                 Ok(())
-            }),
-            Event::Release(keystroke) => window(cx, |window, cx| {
-                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-                Ok(())
-            }),
-            Event::Text(text) => window(cx, |window, cx| {
-                type_text(&text, window, cx);
-                Ok(())
-            }),
-            Event::Action(name) => window(cx, |window, cx| match cx.build_action(&name, None) {
+            })
+        }
+        Event::Key(keystroke) | Event::Hold(keystroke) => on(target, cx, |window, cx| {
+            window.dispatch_keystroke(keystroke, cx);
+            Ok(())
+        }),
+        Event::Release(keystroke) => on(target, cx, |window, cx| {
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            Ok(())
+        }),
+        Event::Text(text) => on(target, cx, |window, cx| {
+            type_text(&text, window, cx);
+            Ok(())
+        }),
+        Event::Action(name) => on(target, cx, |window, cx| {
+            match cx.build_action(&name, None) {
                 Ok(action) => {
                     window.dispatch_action(action, cx);
                     Ok(())
                 }
                 Err(_) => Err(format!("no action named {name}")),
-            }),
-            Event::Blur => window(cx, |window, cx| {
-                window.blur(cx);
-                Ok(())
-            }),
-            Event::Click(probe, clicks) => window(cx, |window, cx| {
-                let at = probe_centre(&probe, window, cx)?;
-                cx.global_mut::<Probes>().pressed.clear();
-                pointer(at, clicks, window, cx);
-                let pressed = &cx.global::<Probes>().pressed;
-                if !pressed.contains(&(probe.name.as_str(), probe.nth)) {
-                    return Err(format!("{probe} did not hear the press"));
-                }
-                Ok(())
-            }),
-            Event::Hover(probe) => window(cx, |window, cx| {
-                let at = probe_centre(&probe, window, cx)?;
-                pointer(at, 0, window, cx);
-                Ok(())
-            }),
-            Event::Scroll(probe, notches) => window(cx, |window, cx| {
-                let at = probe_centre(&probe, window, cx)?;
-                pointer(at, 0, window, cx);
-                INJECTING.with(|injecting| injecting.set(true));
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: at,
-                        delta: ScrollDelta::Lines(point(0., -notches * editor::LINES_PER_NOTCH)),
-                        ..ScrollEvent::default()
-                    }),
-                    cx,
-                );
-                INJECTING.with(|injecting| injecting.set(false));
-                Ok(())
-            }),
-            Event::Wait(probe) => wait_for(&probe, cx).await,
-            Event::Advance(by) => window(cx, |_, cx| {
+            }
+        }),
+        Event::Blur => on(target, cx, |window, cx| {
+            window.blur(cx);
+            Ok(())
+        }),
+        Event::Click(probe, clicks) => on(target, cx, |window, cx| {
+            let at = probe_centre(&probe, window, cx)?;
+            cx.global_mut::<Probes>().pressed.clear();
+            pointer(at, clicks, window, cx);
+            let pressed = &cx.global::<Probes>().pressed;
+            if !pressed.contains(&(probe.name.as_str(), probe.nth)) {
+                return Err(format!("{probe} did not hear the press"));
+            }
+            Ok(())
+        }),
+        Event::Hover(probe) => on(target, cx, |window, cx| {
+            let at = probe_centre(&probe, window, cx)?;
+            pointer(at, 0, window, cx);
+            Ok(())
+        }),
+        Event::Scroll(probe, notches) => on(target, cx, |window, cx| {
+            let at = probe_centre(&probe, window, cx)?;
+            pointer(at, 0, window, cx);
+            INJECTING.with(|injecting| injecting.set(true));
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: at,
+                    delta: ScrollDelta::Lines(point(0., -notches * editor::LINES_PER_NOTCH)),
+                    ..ScrollEvent::default()
+                }),
+                cx,
+            );
+            INJECTING.with(|injecting| injecting.set(false));
+            Ok(())
+        }),
+        Event::Wait(probe) => wait_for(target, &probe, cx).await,
+        Event::Advance(by) => {
+            cx.update(|cx| {
                 Clock::advance(by, cx);
                 cx.refresh_windows();
-                Ok(())
-            }),
-            Event::Stray(stray) => window(cx, |window, cx| {
-                let at = point(px(1.), px(1.));
-                let modifiers = Modifiers::default();
-                let event = match stray {
-                    Stray::Move => PlatformInput::MouseMove(MouseMoveEvent {
-                        position: at,
-                        pressed_button: None,
-                        modifiers,
-                    }),
-                    Stray::Exit => PlatformInput::MouseExited(MouseExitEvent {
-                        position: at,
-                        pressed_button: None,
-                        modifiers,
-                    }),
-                    Stray::Bounds => {
-                        window.bounds_changed(cx);
-                        return Ok(());
-                    }
-                };
-                window.dispatch_event(event, cx);
-                Ok(())
-            }),
-            Event::Quit => {
-                println!("replay step={ix} quit unix-ms={}", unix_ms());
-                let _ = cx.update(|_, cx| cx.quit());
-                return;
-            }
-        };
-        if let Err(reason) = ran {
-            eprintln!("replay step={ix} {name} failed: {reason}");
-            FAILED.store(true, Ordering::Relaxed);
-            let _ = cx.update(|_, cx| cx.quit());
-            return;
+            });
+            Ok(())
         }
-        println!("replay step={ix} {name} unix-ms={}", unix_ms());
+        Event::Stray(stray) => on(Target::Main, cx, |window, cx| {
+            let at = point(px(1.), px(1.));
+            let modifiers = Modifiers::default();
+            let event = match stray {
+                Stray::Move => PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                Stray::Exit => PlatformInput::MouseExited(MouseExitEvent {
+                    position: at,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                Stray::Bounds => {
+                    window.bounds_changed(cx);
+                    return Ok(());
+                }
+            };
+            window.dispatch_event(event, cx);
+            Ok(())
+        }),
+        Event::Close => on(Target::Main, cx, |window, _| {
+            if !platform::request_close(platform::Hwnd::of(window)) {
+                return Err("Windows refused WM_CLOSE".into());
+            }
+            Ok(())
+        }),
+        Event::Gone(target) => gone(target, cx).await,
+        Event::Os(event, expect_ignored) => cx.update(|cx| {
+            let handler = cx.try_global::<OsSteps>().cloned();
+            let Some(OsSteps(handler)) = handler else {
+                return Err("nothing takes os steps in this build".into());
+            };
+            match (handler(event, cx), expect_ignored) {
+                (OsOutcome::Handled, false) | (OsOutcome::Ignored(_), true) => Ok(()),
+                (OsOutcome::Ignored(why), false) => Err(format!("the app ignored it: {why}")),
+                (OsOutcome::Handled, true) => {
+                    Err("the app handled it, and the step expected it ignored".into())
+                }
+            }
+        }),
+        Event::Quit => {
+            cx.update(|cx| cx.quit());
+            Ok(())
+        }
     }
 }
 
-/// Runs `step` on the window, or fails when the window has closed.
-fn window(
-    cx: &mut AsyncWindowContext,
-    step: impl FnOnce(&mut Window, &mut App) -> Result<(), String>,
-) -> Result<(), String> {
-    cx.update(step)
-        .unwrap_or_else(|_| Err("the window closed".into()))
+/// Whether the window a step names is open, and shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shown {
+    NotOpen,
+    Hidden,
+    Shows,
+}
+
+fn shown(target: Target, cx: &mut AsyncApp) -> Shown {
+    let Some(handle) = cx.update(|cx| cx.global::<Probes>().windows.get(&target).copied()) else {
+        return Shown::NotOpen;
+    };
+    cx.update_window(handle, |_, window, _| {
+        if !platform::is_hidden(platform::Hwnd::of(window)) {
+            Shown::Shows
+        } else {
+            Shown::Hidden
+        }
+    })
+    .unwrap_or(Shown::NotOpen)
+}
+
+/// Runs `step` in the target window, or fails when it is not open or is
+/// hidden.
+fn on<R>(
+    target: Target,
+    cx: &mut AsyncApp,
+    step: impl FnOnce(&mut Window, &mut App) -> Result<R, String>,
+) -> Result<R, String> {
+    let not_open = || format!("the {target} window is not open");
+    let handle = cx
+        .update(|cx| cx.global::<Probes>().windows.get(&target).copied())
+        .ok_or_else(not_open)?;
+    cx.update_window(handle, |_, window, cx| {
+        if platform::is_hidden(platform::Hwnd::of(window)) {
+            return Err(format!("the {target} window is hidden"));
+        }
+        step(window, cx)
+    })
+    .unwrap_or_else(|_| Err(not_open()))
 }
 
 /// The open Space's editor once its first measuring pass has settled. A
@@ -569,7 +972,7 @@ fn window(
 /// to 2 seconds for an editor to appear, and as long as 10 for the pass.
 async fn open_editor(
     shell: &WeakEntity<Shell>,
-    cx: &mut AsyncWindowContext,
+    cx: &mut AsyncApp,
 ) -> Result<Entity<DocumentEditor>, String> {
     let started = Instant::now();
     loop {
@@ -579,7 +982,7 @@ async fn open_editor(
                     .open_editor(cx)
                     .map(|editor| (editor.read(cx).measured(), editor))
             })
-            .map_err(|_| "the window closed".to_owned())?;
+            .map_err(|_| "the main window is not open".to_owned())?;
         match editor {
             Some((true, editor)) => return Ok(editor),
             Some((false, _)) if started.elapsed() < Duration::from_secs(10) => {}
@@ -593,14 +996,15 @@ async fn open_editor(
     }
 }
 
-/// The centre of a probe's visible part, when nothing that blocks the
-/// mouse, such as a popup, covers it there.
+/// The centre of a probe's visible part in `window`, when nothing that
+/// blocks the mouse, such as a popup, covers it there.
 fn probe_centre(probe: &ProbeAt, window: &Window, cx: &App) -> Result<Point<Pixels>, String> {
     let probes = cx.global::<Probes>();
-    let painted = probes.find(probe).ok_or_else(|| {
+    let this = window.window_handle().window_id();
+    let painted = probes.find(this, probe).ok_or_else(|| {
         format!(
             "{probe} has not painted ({} {} probes painted)",
-            probes.count(&probe.name),
+            probes.count(this, &probe.name),
             probe.name
         )
     })?;
@@ -611,17 +1015,25 @@ fn probe_centre(probe: &ProbeAt, window: &Window, cx: &App) -> Result<Point<Pixe
     Ok(at)
 }
 
-async fn wait_for(probe: &ProbeAt, cx: &mut AsyncWindowContext) -> Result<(), String> {
+async fn wait_for(target: Target, probe: &ProbeAt, cx: &mut AsyncApp) -> Result<(), String> {
     let started = Instant::now();
     loop {
-        let painted = cx
-            .update(|_, cx| cx.global::<Probes>().find(probe).is_some())
-            .map_err(|_| "the window closed".to_owned())?;
-        if painted {
-            return Ok(());
-        }
+        let missing = match shown(target, cx) {
+            Shown::NotOpen => format!("the {target} window is not open after 2 seconds"),
+            Shown::Hidden => format!("the {target} window is hidden after 2 seconds"),
+            Shown::Shows => {
+                let painted = on(target, cx, |window, cx| {
+                    let this = window.window_handle().window_id();
+                    Ok(cx.global::<Probes>().find(this, probe).is_some())
+                });
+                if painted == Ok(true) {
+                    return Ok(());
+                }
+                format!("{probe} did not paint within 2 seconds")
+            }
+        };
         if started.elapsed() >= Duration::from_secs(2) {
-            return Err(format!("{probe} did not paint within 2 seconds"));
+            return Err(missing);
         }
         cx.background_executor()
             .timer(Duration::from_millis(8))
@@ -629,11 +1041,39 @@ async fn wait_for(probe: &ProbeAt, cx: &mut AsyncWindowContext) -> Result<(), St
     }
 }
 
+async fn gone(target: Target, cx: &mut AsyncApp) -> Result<(), String> {
+    let opened = cx.update(|cx| cx.global::<Probes>().opened.contains(&target));
+    let started = Instant::now();
+    loop {
+        if let Some(result) = gone_yet(opened, shown(target, cx), started.elapsed()) {
+            return result.map_err(|why| format!("the {target} window {why}"));
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(8))
+            .await;
+    }
+}
+
+/// Whether a `gone` step has its answer, `waited` after it began: `None`
+/// while the window still shows and there is time left. `opened` is whether
+/// the window was ever open in this run.
+fn gone_yet(opened: bool, shown: Shown, waited: Duration) -> Option<Result<(), &'static str>> {
+    match shown {
+        _ if !opened => Some(Err("was never open in this run")),
+        Shown::NotOpen | Shown::Hidden => Some(Ok(())),
+        Shown::Shows if waited >= Duration::from_secs(2) => {
+            Some(Err("still shows after 2 seconds"))
+        }
+        Shown::Shows => None,
+    }
+}
+
 /// Moves the mouse to `at`, then presses and releases the left button
 /// `clicks` times there.
 fn pointer(at: Point<Pixels>, clicks: usize, window: &mut Window, cx: &mut App) {
     INJECTING.with(|injecting| injecting.set(true));
-    REPLAY_AT.with(|replay_at| replay_at.set(at));
+    let this = window.window_handle().window_id();
+    cx.global_mut::<Probes>().pointers.insert(this, at);
     let modifiers = Modifiers::default();
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -682,6 +1122,7 @@ fn type_text(text: &str, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::TrayItem;
 
     fn events(text: &str) -> Vec<(u128, Event)> {
         parse(text)
@@ -754,7 +1195,8 @@ mod tests {
         assert_eq!(
             bad(r#"[{"at": 1}]"#),
             "step 0: no down, move, up, key, hold, release, text, action, wheel, touchpad, \
-             pinch, blur, compose, commit, click, hover, scroll, wait, advance, stray, or quit"
+             pinch, blur, compose, commit, click, hover, scroll, wait, advance, stray, close, \
+             gone, os, or quit"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "scroll": "linked-task"}]"#),
@@ -799,6 +1241,201 @@ mod tests {
         assert_eq!(
             bad(r#"[{"at": 0, "advance": "soon"}]"#),
             "step 0: \"soon\" is not a length such as 25m, 90s, 1500ms, 2h, or 3d"
+        );
+    }
+
+    #[test]
+    fn a_replay_file_reads_windows_closes_and_os_steps() {
+        let steps = parse(
+            r#"[
+                {"at": 0, "wait": "popup-field", "window": "popup"},
+                {"at": 1, "click": "icon", "window": "icon"},
+                {"at": 2, "key": "escape", "window": "main"},
+                {"at": 3, "text": "x"},
+                {"at": 4, "os": "hotkey"},
+                {"at": 5, "os": "tray-click", "expect": "ignored"},
+                {"at": 6, "os": "tray-menu", "item": "toggle"},
+                {"at": 7, "os": "tray-menu", "item": "capture"},
+                {"at": 8, "os": "tray-menu", "item": "open"},
+                {"at": 9, "os": "click-away"},
+                {"at": 10, "os": "drag-icon", "by": [-40, 120]},
+                {"at": 11, "os": "displays-changed"},
+                {"at": 12, "close": "main"},
+                {"at": 13, "gone": "popup"},
+                {"at": 14, "gone": "main"},
+                {"at": 15, "os": "tray-menu", "item": "quit"}
+            ]"#,
+        )
+        .unwrap();
+        let read: Vec<(Target, Event)> = steps.into_iter().map(|s| (s.window, s.event)).collect();
+        let os = |event| (Target::Main, Event::Os(event, false));
+        assert_eq!(
+            read,
+            vec![
+                (
+                    Target::Popup,
+                    Event::Wait(ProbeAt {
+                        name: "popup-field".into(),
+                        nth: 0
+                    })
+                ),
+                (
+                    Target::Icon,
+                    Event::Click(
+                        ProbeAt {
+                            name: "icon".into(),
+                            nth: 0
+                        },
+                        1
+                    )
+                ),
+                (
+                    Target::Main,
+                    Event::Key(Keystroke::parse("escape").unwrap())
+                ),
+                (Target::Main, Event::Text("x".into())),
+                os(OsEvent::Hotkey),
+                (Target::Main, Event::Os(OsEvent::TrayClick, true)),
+                os(OsEvent::TrayMenu(TrayItem::Toggle)),
+                os(OsEvent::TrayMenu(TrayItem::Capture)),
+                os(OsEvent::TrayMenu(TrayItem::Open)),
+                os(OsEvent::ClickAway),
+                os(OsEvent::DragIcon { dx: -40, dy: 120 }),
+                os(OsEvent::DisplaysChanged),
+                (Target::Main, Event::Close),
+                (Target::Main, Event::Gone(Target::Popup)),
+                (Target::Main, Event::Gone(Target::Main)),
+                os(OsEvent::TrayMenu(TrayItem::Quit)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_window_close_or_os_step_names_the_step() {
+        let bad = |text: &str| parse(text).unwrap_err();
+        assert_eq!(
+            bad(r#"[{"at": 0, "click": "icon", "window": "tray"}]"#),
+            "step 0: window must be main, icon, or popup"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "advance": "1s", "window": "popup"}]"#),
+            "step 0: advance takes no window"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "wheel": 1, "window": "popup"}]"#),
+            "step 0: wheel takes no window"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "tray-menu", "window": "icon", "item": "open"}]"#),
+            "step 0: os takes no window"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "shake"}]"#),
+            "step 0: os must be hotkey, tray-click, tray-menu, click-away, drag-icon, or \
+             displays-changed"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "tray-menu"}]"#),
+            "step 0: tray-menu needs an item: toggle, capture, open, or quit"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "tray-menu", "item": "exit"}]"#),
+            "step 0: tray-menu needs an item: toggle, capture, open, or quit"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "tray-menu", "item": "quit"}, {"at": 1, "gone": "main"}]"#),
+            "step 0: tray-menu quit must be the last step"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "hotkey", "expect": "handled"}]"#),
+            "step 0: expect must be ignored"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "key": "a", "expect": "ignored"}]"#),
+            "step 0: key takes no expect"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "drag-icon", "by": [3]}]"#),
+            "step 0: drag-icon needs by: [dx, dy] in whole pixels"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "drag-icon", "by": [3, 0.5]}]"#),
+            "step 0: drag-icon needs by: [dx, dy] in whole pixels"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "close": "popup"}]"#),
+            "step 0: close must be main"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "gone": "tray"}]"#),
+            "step 0: gone must be main, icon, or popup"
+        );
+    }
+
+    #[test]
+    fn a_step_with_a_key_its_kind_does_not_read_is_refused() {
+        let bad = |text: &str| parse(text).unwrap_err();
+        assert_eq!(
+            bad(r#"[{"at": 0, "text": "x", "windw": "popup"}]"#),
+            "step 0: text takes no windw"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "wait": "rail"}, {"at": 1, "hover": "rail", "clicks": 2}]"#),
+            "step 1: hover takes no clicks"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "key": "a", "text": "b"}]"#),
+            "step 0: key takes no text"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "hotkey", "item": "quit"}]"#),
+            "step 0: os takes no item"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "os": "tray-menu", "item": "open", "by": [1, 2]}]"#),
+            "step 0: os takes no by"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "move": {"page": 1, "x": 1, "y": 1}, "clicks": 2}]"#),
+            "step 0: move takes no clicks"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "touchpad": {"dx": 0, "dy": 4}, "shift": true}]"#),
+            "step 0: touchpad takes no shift"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "quit": true, "note": "done"}]"#),
+            "step 0: quit takes no note"
+        );
+        let every_key = r#"[
+            {"at": 0, "down": {"page": 1, "x": 1, "y": 1}, "clicks": 2, "button": "middle"},
+            {"at": 1, "up": {"page": 1, "x": 1, "y": 1}, "button": "middle"},
+            {"at": 2, "wheel": 1, "shift": true, "ctrl": true, "over": {"x": 1, "y": 2}},
+            {"at": 3, "touchpad": {"dx": 0, "dy": 4}, "ctrl": true, "over": {"x": 1, "y": 2}},
+            {"at": 4, "pinch": 1.5, "over": {"x": 1, "y": 2}},
+            {"at": 5, "compose": "a", "range": [0, 1], "selected": [0, 1]},
+            {"at": 6, "commit": "a", "range": [0, 1]},
+            {"at": 7, "click": "rail", "nth": 1, "clicks": 2, "window": "main"},
+            {"at": 8, "scroll": "rail", "nth": 1, "notches": 2, "window": "main"},
+            {"at": 9, "os": "tray-menu", "item": "open", "expect": "ignored"},
+            {"at": 10, "os": "drag-icon", "by": [1, 2], "expect": "ignored"}
+        ]"#;
+        assert_eq!(parse(every_key).map(|steps| steps.len()), Ok(11));
+    }
+
+    #[test]
+    fn gone_fails_for_a_window_that_was_never_open() {
+        let (soon, late) = (Duration::from_millis(500), Duration::from_secs(2));
+        assert_eq!(
+            gone_yet(false, Shown::NotOpen, soon),
+            Some(Err("was never open in this run"))
+        );
+        assert_eq!(gone_yet(true, Shown::NotOpen, soon), Some(Ok(())));
+        assert_eq!(gone_yet(true, Shown::Hidden, soon), Some(Ok(())));
+        assert_eq!(gone_yet(true, Shown::Shows, soon), None);
+        assert_eq!(
+            gone_yet(true, Shown::Shows, late),
+            Some(Err("still shows after 2 seconds"))
         );
     }
 }

@@ -28,7 +28,7 @@ function Check([bool]$ok, [string]$what) {
 }
 
 function Start-Focus {
-    $p = Start-Process -FilePath $exePath -ArgumentList @('--data-dir', "`"$Data`"") -PassThru
+    $p = Start-Process -FilePath $exePath -ArgumentList @('--no-companion', '--data-dir', "`"$Data`"") -PassThru
     $h = Wait-Window -ProcessId $p.Id
     Start-Sleep -Milliseconds 1500
     return $p, $h

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use focus_model::{BlockId, BlockKind, BoxId, Day, HeadingLevel, TasksView};
 use gpui::{App, Global};
 
+use crate::ticker::Ring;
+
 /// Present only under `--report-latency`.
 #[derive(Default)]
 pub struct Report {
@@ -1205,6 +1207,204 @@ impl FocusReport {
     }
 }
 
+/// What `--report-float` keeps of the floating companion until quit, with
+/// the wall clock in ms when each was first seen. A snapshot is kept when
+/// it differs from the one before. Events, captures, and foreground
+/// returns are kept each time.
+#[derive(Default)]
+pub struct FloatReport {
+    pub states: Vec<(u128, FloatSnapshot)>,
+    pub icon: Vec<(u128, IconSnapshot)>,
+    pub faces: Vec<(u128, FloatFace)>,
+    pub events: Vec<(u128, &'static str)>,
+    /// The outcome and the text of each capture the popup sent.
+    pub captures: Vec<(u128, &'static str, String)>,
+    /// What the companion did with the foreground as it closed, and whether
+    /// Windows agreed, `None` when it asked nothing of Windows.
+    pub foreground: Vec<(u128, &'static str, Option<bool>)>,
+    /// Each event the controller did nothing with, and why.
+    pub ignored: Vec<(u128, &'static str, &'static str)>,
+}
+
+/// The companion's windows, the tray, and the hotkey, after an event.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FloatSnapshot {
+    /// `shown` or `hidden`.
+    pub main: &'static str,
+    /// `shown`, `hidden`, or `off`.
+    pub icon: &'static str,
+    /// `closed`, `capture`, or `timer`.
+    pub popup: &'static str,
+    /// `on`, `off`, or `pretend`.
+    pub tray: &'static str,
+    /// The hotkey as the model writes it, `None` when it is off.
+    pub hotkey: Option<String>,
+    /// `active`, `taken`, `pretend`, or `off`.
+    pub hotkey_status: &'static str,
+}
+
+/// Where the icon is, in physical pixels on the virtual screen.
+#[derive(Clone, PartialEq, Debug)]
+pub struct IconSnapshot {
+    pub monitor: String,
+    /// Left, top, width, and height.
+    pub rect: (i32, i32, i32, i32),
+    pub dpi: u32,
+    /// The top-left corner from the monitor's, in logical pixels.
+    pub offset: (u16, u16),
+}
+
+/// The timer as the icon or the popup last drew it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FloatFace {
+    /// `icon` or `popup`.
+    pub place: &'static str,
+    pub state: &'static str,
+    pub shown: String,
+    /// The progress ring: `-` with none, `whole` for a stopwatch, and
+    /// otherwise how much of the interval has passed, from 0 to 1.
+    pub ring: Ring,
+}
+
+impl Global for FloatReport {}
+
+impl FloatReport {
+    pub fn observe(cx: &mut App, snapshot: FloatSnapshot) {
+        if cx.has_global::<FloatReport>() {
+            keep_changed(&mut cx.global_mut::<FloatReport>().states, snapshot);
+        }
+    }
+
+    pub fn observe_icon(cx: &mut App, snapshot: IconSnapshot) {
+        if cx.has_global::<FloatReport>() {
+            keep_changed(&mut cx.global_mut::<FloatReport>().icon, snapshot);
+        }
+    }
+
+    pub fn observe_face(cx: &mut App, face: FloatFace) {
+        if cx.has_global::<FloatReport>() {
+            keep_face(&mut cx.global_mut::<FloatReport>().faces, face);
+        }
+    }
+
+    /// An event the controller did nothing with, such as a click on the
+    /// icon while the popup cannot open.
+    pub fn ignored(cx: &mut App, kind: &'static str, why: &'static str) {
+        if cx.has_global::<FloatReport>() {
+            cx.global_mut::<FloatReport>()
+                .ignored
+                .push((unix_ms(), kind, why));
+        }
+    }
+
+    /// An event the companion handled, such as `hotkey` or `tray-click`.
+    pub fn event(cx: &mut App, kind: &'static str) {
+        if cx.has_global::<FloatReport>() {
+            cx.global_mut::<FloatReport>()
+                .events
+                .push((unix_ms(), kind));
+        }
+    }
+
+    /// `outcome` is `saved`, `blank`, or `kept-as-draft`.
+    pub fn capture(cx: &mut App, outcome: &'static str, text: &str) {
+        if cx.has_global::<FloatReport>() {
+            cx.global_mut::<FloatReport>()
+                .captures
+                .push((unix_ms(), outcome, text.to_owned()));
+        }
+    }
+
+    /// `action` is `returned`, `left`, or `none`.
+    pub fn foreground(cx: &mut App, action: &'static str, ok: Option<bool>) {
+        if cx.has_global::<FloatReport>() {
+            cx.global_mut::<FloatReport>()
+                .foreground
+                .push((unix_ms(), action, ok));
+        }
+    }
+}
+
+impl FloatReport {
+    /// One line per kept value, by family: `float`, `float-icon`,
+    /// `float-face`, `float-event`, `float-capture`, `float-foreground`,
+    /// `float-ignored`.
+    /// Snapshots count from 1, text is quoted as Rust quotes it, and `-` is
+    /// none.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![];
+        for (n, (at, s)) in self.states.iter().enumerate() {
+            lines.push(format!(
+                "float snapshot={} main={} icon={} popup={} tray={} hotkey={} hotkey-status={} \
+                 unix-ms={at}",
+                n + 1,
+                s.main,
+                s.icon,
+                s.popup,
+                s.tray,
+                s.hotkey.as_deref().unwrap_or("off"),
+                s.hotkey_status,
+            ));
+        }
+        for (n, (at, s)) in self.icon.iter().enumerate() {
+            let (x, y, w, h) = s.rect;
+            lines.push(format!(
+                "float-icon snapshot={} monitor={:?} rect={x},{y},{w},{h} dpi={} offset={},{} \
+                 unix-ms={at}",
+                n + 1,
+                s.monitor,
+                s.dpi,
+                s.offset.0,
+                s.offset.1,
+            ));
+        }
+        for (n, (at, s)) in self.faces.iter().enumerate() {
+            let ring = match s.ring {
+                Ring::Off => "-".to_owned(),
+                Ring::Whole => "whole".to_owned(),
+                Ring::Part(part) => format!("{part:.3}"),
+            };
+            lines.push(format!(
+                "float-face snapshot={} where={} state={} shown={} ring={ring} unix-ms={at}",
+                n + 1,
+                s.place,
+                s.state,
+                s.shown,
+            ));
+        }
+        for (at, kind) in &self.events {
+            lines.push(format!("float-event kind={kind} unix-ms={at}"));
+        }
+        for (at, outcome, text) in &self.captures {
+            lines.push(format!(
+                "float-capture outcome={outcome} text={text:?} unix-ms={at}"
+            ));
+        }
+        for (at, action, ok) in &self.foreground {
+            let ok = ok.map_or("-".to_owned(), |ok| ok.to_string());
+            lines.push(format!(
+                "float-foreground action={action} ok={ok} unix-ms={at}"
+            ));
+        }
+        for (at, kind, why) in &self.ignored {
+            lines.push(format!(
+                "float-ignored kind={kind} why={why:?} unix-ms={at}"
+            ));
+        }
+        lines
+    }
+}
+
+/// Keeps `face` with the time when it differs from the last one kept for
+/// the same place. The icon and the popup redraw in turn, so comparing with
+/// the last face of either would keep every redraw.
+fn keep_face(kept: &mut Vec<(u128, FloatFace)>, face: FloatFace) {
+    let last = kept.iter().rev().find(|(_, last)| last.place == face.place);
+    if last.map(|(_, last)| last) != Some(&face) {
+        kept.push((unix_ms(), face));
+    }
+}
+
 /// Keeps `snapshot` with the time when it differs from the last one kept.
 fn keep_changed<T: PartialEq>(kept: &mut Vec<(u128, T)>, snapshot: T) {
     if kept.last().map(|(_, last)| last) != Some(&snapshot) {
@@ -1844,6 +2044,131 @@ mod tests {
                 "sound verb=tick unix-ms=8000",
                 "sound verb=pause unix-ms=9000",
                 "toast verb=pause title=\"Focus interval done\" body=\"Time for a short break.\" unix-ms=9000",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_float_face_is_kept_when_its_own_place_changed() {
+        let face = |place, shown: &str| FloatFace {
+            place,
+            state: "running",
+            shown: shown.to_owned(),
+            ring: Ring::Off,
+        };
+        let mut kept = vec![];
+        for (place, shown) in [
+            ("icon", "24:13"),
+            ("popup", "24:13"),
+            ("icon", "24:13"),
+            ("popup", "24:13"),
+            ("icon", "24:12"),
+            ("popup", "24:13"),
+            ("popup", "24:12"),
+        ] {
+            keep_face(&mut kept, face(place, shown));
+        }
+        let kept: Vec<(&str, &str)> = kept
+            .iter()
+            .map(|(_, face)| (face.place, face.shown.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                ("icon", "24:13"),
+                ("popup", "24:13"),
+                ("icon", "24:12"),
+                ("popup", "24:12"),
+            ]
+        );
+    }
+
+    #[test]
+    fn float_lines_print_each_family_with_its_time() {
+        let state = |main, popup, hotkey: Option<&str>, status| FloatSnapshot {
+            main,
+            icon: "shown",
+            popup,
+            tray: "pretend",
+            hotkey: hotkey.map(str::to_owned),
+            hotkey_status: status,
+        };
+        let mut states = vec![];
+        for snapshot in [
+            state("shown", "closed", Some("Ctrl+Alt+N"), "pretend"),
+            state("shown", "closed", Some("Ctrl+Alt+N"), "pretend"),
+            state("hidden", "capture", None, "off"),
+        ] {
+            keep_changed(&mut states, snapshot);
+        }
+        let mut at = 1000;
+        for (time, _) in &mut states {
+            *time = at;
+            at += 1000;
+        }
+        let report = FloatReport {
+            states,
+            icon: vec![(
+                3000,
+                IconSnapshot {
+                    monitor: r"\\.\DISPLAY1".into(),
+                    rect: (-1856, 600, 70, 70),
+                    dpi: 120,
+                    offset: (1480, 504),
+                },
+            )],
+            faces: vec![
+                (
+                    4000,
+                    FloatFace {
+                        place: "popup",
+                        state: "running",
+                        shown: "24:13".into(),
+                        ring: Ring::Part(0.25),
+                    },
+                ),
+                (
+                    4010,
+                    FloatFace {
+                        place: "icon",
+                        state: "running",
+                        shown: "03:10".into(),
+                        ring: Ring::Whole,
+                    },
+                ),
+                (
+                    4020,
+                    FloatFace {
+                        place: "icon",
+                        state: "idle",
+                        shown: "00:00".into(),
+                        ring: Ring::Off,
+                    },
+                ),
+            ],
+            events: vec![(5000, "hotkey"), (5100, "tray-menu-quit")],
+            captures: vec![(6000, "saved", "Call \"Ann\"\nback".into())],
+            foreground: vec![(7000, "returned", Some(true)), (7100, "none", None)],
+            ignored: vec![(8000, "dismiss-escape", "the popup is closed")],
+        };
+        assert_eq!(
+            report.lines(),
+            [
+                "float snapshot=1 main=shown icon=shown popup=closed tray=pretend \
+                 hotkey=Ctrl+Alt+N hotkey-status=pretend unix-ms=1000",
+                "float snapshot=2 main=hidden icon=shown popup=capture tray=pretend hotkey=off \
+                 hotkey-status=off unix-ms=2000",
+                r#"float-icon snapshot=1 monitor="\\\\.\\DISPLAY1" rect=-1856,600,70,70 dpi=120 offset=1480,504 unix-ms=3000"#,
+                "float-face snapshot=1 where=popup state=running shown=24:13 ring=0.250 \
+                 unix-ms=4000",
+                "float-face snapshot=2 where=icon state=running shown=03:10 ring=whole unix-ms=4010",
+                "float-face snapshot=3 where=icon state=idle shown=00:00 ring=- unix-ms=4020",
+                "float-event kind=hotkey unix-ms=5000",
+                "float-event kind=tray-menu-quit unix-ms=5100",
+                r#"float-capture outcome=saved text="Call \"Ann\"\nback" unix-ms=6000"#,
+                "float-foreground action=returned ok=true unix-ms=7000",
+                "float-foreground action=none ok=- unix-ms=7100",
+                r#"float-ignored kind=dismiss-escape why="the popup is closed" unix-ms=8000"#,
             ]
         );
     }

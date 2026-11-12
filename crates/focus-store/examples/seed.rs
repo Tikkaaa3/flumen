@@ -49,8 +49,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use focus_model::{
-    BlockKind, Captured, Day, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
-    Library, MarkSet, Persist, Selected, Selection, SpaceId, TaskId, TextRange, Timestamp,
+    BlockKind, CaptureFrom, Captured, Day, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth,
+    InsertBy, Layout, Library, MarkSet, Persist, Selected, Selection, SpaceId, TaskId, TextRange,
+    Timestamp,
 };
 
 const STROKE_POINTS: usize = 12;
@@ -155,7 +156,7 @@ fn main() {
                 .collect();
             let at = Timestamp::from_millis(first + k as i64 * 1_000);
             assert_eq!(
-                library.capture(&text.join("\n"), at),
+                library.capture(&text.join("\n"), CaptureFrom::Draft, at),
                 Captured::Saved,
                 "the Inbox's document loads"
             );

@@ -29,6 +29,12 @@
 //! timer <mode> idle|running <phase> banked <ms>ms|paused ...|waiting <phase> cycle <n> picks <title>|- [<space> ...]
 //! prefs <focus>/<short>/<long> every <n> countdown <min> sound on|off notify on|off
 //!
+//! The companion follows when it differs from a new file's, then where the
+//! icon was dragged on each monitor, by monitor, the latest ending in `last`:
+//!
+//! companion on|off icon shown|hidden hotkey <hotkey>
+//! icon-place "<monitor>" <x>,<y> [last]
+//!
 //! The time each load took goes to stderr.
 //!
 //! cargo run --release -p focus-store --example dump -- <data-dir>
@@ -40,8 +46,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use focus_model::{
-    Block, BlockKind, Day, Document, Ending, HeadingLevel, InkAnchor, InkColor, InkWidth, Layout,
-    LinkFrom, Mark, Mode, Phase, Picks, Prefs, Snapshot, Space, SpaceId, State, Stroke,
+    Block, BlockKind, Companion, Day, Document, Ending, HeadingLevel, InkAnchor, InkColor,
+    InkWidth, Layout, LinkFrom, Mark, Mode, Phase, Picks, Prefs, Snapshot, Space, SpaceId, State,
+    Stroke,
 };
 
 use block_on::block_on;
@@ -330,6 +337,34 @@ fn print_focus(snapshot: &Snapshot) {
             prefs.countdown_min(),
             on(prefs.sound()),
             on(prefs.notify())
+        );
+    }
+    let companion = snapshot.companion;
+    if companion != Companion::DEFAULT {
+        println!(
+            "companion {} icon {} hotkey {}",
+            if companion.enabled() { "on" } else { "off" },
+            if companion.icon_shown() {
+                "shown"
+            } else {
+                "hidden"
+            },
+            companion.hotkey()
+        );
+    }
+    let latest = snapshot.icon_places.iter().map(|p| p.placed_at()).max();
+    for place in &snapshot.icon_places {
+        let at = place.offset();
+        let last = if Some(place.placed_at()) == latest {
+            " last"
+        } else {
+            ""
+        };
+        println!(
+            "icon-place \"{}\" {},{}{last}",
+            place.monitor().as_str(),
+            at.x(),
+            at.y()
         );
     }
 }

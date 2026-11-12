@@ -49,7 +49,9 @@ use ink::{
 use layout::{Affinity, BlockLayout, BlockStyle, Cache};
 use motion::{Dir, Unit};
 use pointer::Pointer;
-pub use replay::{EditorReplay, EditorStep, parse_step as parse_replay_step};
+pub use replay::{
+    EditorReplay, EditorStep, parse_step as parse_replay_step, step_kind as replay_step_kind,
+};
 use surface::{
     Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,

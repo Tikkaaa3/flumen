@@ -1452,11 +1452,15 @@ dependencies = [
 name = "focus"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "focus-model",
  "focus-store",
+ "global-hotkey",
  "gpui-pre",
  "gpui-pre-platform",
+ "raw-window-handle",
  "serde_json",
+ "tray-icon",
  "unicode-segmentation",
  "windows 0.62.2",
  "windows-registry",
