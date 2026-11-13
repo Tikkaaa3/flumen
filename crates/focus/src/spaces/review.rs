@@ -119,9 +119,9 @@ impl SpacesPage {
         }
     }
 
-    /// The Review button in the open Space's header, with how many cards a
-    /// review takes, or `None` when the document holds none. It also tells
-    /// `--report-focus` what the overlay shows.
+    /// The Study button in the open Space's header, which says how many
+    /// cards a review takes, or `None` when the document holds none. It also
+    /// tells `--report-focus` what the overlay shows.
     pub(super) fn review_button(
         &mut self,
         space: SpaceId,
@@ -145,12 +145,9 @@ impl SpacesPage {
             },
         );
         (cards > 0).then(|| {
-            button("review", "Review", theme)
+            button("review", study_label(cards), theme)
                 .relative()
-                .flex()
-                .gap(px(6.))
                 .when(self.reviewing.is_some(), |button| button.bg(theme.selected))
-                .child(div().text_color(theme.muted).child(cards.to_string()))
                 .child(probe("space-review", 0))
                 .on_click(
                     cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)),
@@ -406,4 +403,25 @@ fn close_button(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement
         .relative()
         .child(probe("review-close", 0))
         .on_click(cx.listener(|page, _, window, cx| page.close_review(window, cx)))
+}
+
+/// The Study button's words for a review of `cards` cards.
+fn study_label(cards: usize) -> String {
+    match cards {
+        1 => "Study 1 card".to_owned(),
+        n => format!("Study {n} cards"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::study_label;
+
+    #[test]
+    fn the_study_button_says_how_many_cards_it_studies() {
+        assert_eq!(
+            [1, 2, 10].map(study_label),
+            ["Study 1 card", "Study 2 cards", "Study 10 cards"]
+        );
+    }
 }

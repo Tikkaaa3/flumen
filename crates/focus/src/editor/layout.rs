@@ -22,13 +22,16 @@ pub struct BlockStyle {
     pub line_height: Pixels,
     pub weight: FontWeight,
     pub mono: bool,
-    /// Room left of the text for a list marker or checkbox.
+    /// Room left of the text for a list marker, a checkbox, or a card's
+    /// Q and A.
     pub inset: Pixels,
+    /// Room right of the text inside a code block's background or a card's
+    /// frame.
+    pub right: Pixels,
     /// Space above the block in a column.
     pub before: Pixels,
     /// Space inside the block above and below the text, for a code block's
-    /// background or a card's frame. A block with `pad` also keeps `inset`
-    /// right of its text.
+    /// background or a card's frame.
     pub pad: Pixels,
 }
 
@@ -40,6 +43,7 @@ impl BlockStyle {
             weight: FontWeight::NORMAL,
             mono: false,
             inset: px(0.),
+            right: px(0.),
             before: px(8.),
             pad: px(0.),
         };
@@ -54,7 +58,8 @@ impl BlockStyle {
             BlockKind::Paragraph => text,
             BlockKind::Card => BlockStyle {
                 line_height: px(30.),
-                inset: px(16.),
+                inset: px(30.),
+                right: px(16.),
                 before: px(12.),
                 pad: px(10.),
                 ..text
@@ -72,6 +77,7 @@ impl BlockStyle {
                 line_height: px(22.),
                 mono: true,
                 inset: px(12.),
+                right: px(12.),
                 pad: px(8.),
                 ..text
             },
@@ -559,12 +565,7 @@ pub fn estimate(block: &Block, width: Pixels) -> NonZeroUsize {
 }
 
 fn wrap_width(style: &BlockStyle, width: Pixels) -> Pixels {
-    let right = if style.pad > px(0.) {
-        style.inset
-    } else {
-        px(0.)
-    };
-    (width - style.inset - right).max(px(40.))
+    (width - style.inset - style.right).max(px(40.))
 }
 
 #[cfg(test)]

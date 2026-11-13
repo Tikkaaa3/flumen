@@ -295,8 +295,7 @@ pub struct PageReport {
 
 /// One piece of a card as the editor draws it. `top` and `bottom` say
 /// whether the piece holds the card's own edge, framed and rounded, or a
-/// page break's cut, left open. `question` and `answer` say which
-/// placeholder it paints.
+/// page break's cut, left open.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CardPieceLine {
     pub block: usize,
@@ -304,9 +303,18 @@ pub struct CardPieceLine {
     pub rows: Range<usize>,
     pub top: bool,
     pub bottom: bool,
-    pub divider: bool,
-    pub question: bool,
-    pub answer: bool,
+    pub question: PartShown,
+    pub answer: PartShown,
+}
+
+/// What a card piece paints of one part of its card. A piece that holds
+/// the part's first row paints its letter there, and its name too while
+/// the part is empty. The answer's first row also carries the divider.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PartShown {
+    Absent,
+    Letter,
+    Placeholder,
 }
 
 /// One placement with every block measured and none stale, so every break
@@ -372,23 +380,34 @@ impl PageReport {
             lines.push(format!("shapes-after-settle={}", last - first));
         }
         let edge = |own: bool| if own { "edge" } else { "cut" };
+        let named = |parts: [(bool, &str); 2]| {
+            let shown: Vec<&str> = parts
+                .into_iter()
+                .filter_map(|(shows, name)| shows.then_some(name))
+                .collect();
+            if shown.is_empty() {
+                "-".to_owned()
+            } else {
+                shown.join(",")
+            }
+        };
         for (k, pieces) in self.cards.iter().enumerate() {
             lines.push(format!("cards snapshot={k} pieces={}", pieces.len()));
             for piece in pieces {
-                let shown: Vec<&str> = [(piece.question, "question"), (piece.answer, "answer")]
-                    .into_iter()
-                    .filter_map(|(shows, name)| shows.then_some(name))
-                    .collect();
+                let (q, a) = (piece.question, piece.answer);
+                let placeholder = |part| part == PartShown::Placeholder;
+                let letter = |part| part != PartShown::Absent;
                 lines.push(format!(
-                    "card-piece block={} page={} rows={}..{} top={} bottom={} divider={} placeholder={}",
+                    "card-piece block={} page={} rows={}..{} top={} bottom={} divider={} placeholder={} letters={}",
                     piece.block,
                     piece.page + 1,
                     piece.rows.start,
                     piece.rows.end,
                     edge(piece.top),
                     edge(piece.bottom),
-                    piece.divider,
-                    if shown.is_empty() { "-".to_owned() } else { shown.join(",") },
+                    letter(a),
+                    named([(placeholder(q), "question"), (placeholder(a), "answer")]),
+                    named([(letter(q), "q"), (letter(a), "a")]),
                 ));
             }
         }
@@ -1795,6 +1814,104 @@ impl CodeReport {
     }
 }
 
+/// What `--report-toolbar` prints when the app quits: the editor's toolbar
+/// each time a frame drew it differently, and each tooltip it showed, in
+/// the order they happened.
+#[derive(Default)]
+pub struct ToolbarReport {
+    pub entries: Vec<ToolbarEntry>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ToolbarEntry {
+    Bar(ToolbarSnapshot),
+    /// A tooltip as its view drew it, with the note an inert button adds.
+    Tip {
+        text: &'static str,
+        note: Option<&'static str>,
+    },
+}
+
+/// Which row the bar showed, `text` or `draw`, and each of its buttons.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ToolbarSnapshot {
+    pub bar: &'static str,
+    pub items: Vec<ToolbarItemLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ToolbarItemLine {
+    pub id: &'static str,
+    pub lit: bool,
+    pub inert: bool,
+    pub tip: &'static str,
+}
+
+impl Global for ToolbarReport {}
+
+impl ToolbarReport {
+    pub fn observe(cx: &mut App, snapshot: impl FnOnce() -> ToolbarSnapshot) {
+        if cx.has_global::<ToolbarReport>() {
+            let snapshot = snapshot();
+            cx.global_mut::<ToolbarReport>().keep_bar(snapshot);
+        }
+    }
+
+    /// Called each time a tooltip draws, which is every frame while it
+    /// shows, so a tooltip is kept when it differs from the last one.
+    pub fn tip(cx: &mut App, text: &'static str, note: Option<&'static str>) {
+        if cx.has_global::<ToolbarReport>() {
+            cx.global_mut::<ToolbarReport>().keep_tip(text, note);
+        }
+    }
+
+    fn keep_bar(&mut self, snapshot: ToolbarSnapshot) {
+        let last = self.entries.iter().rev().find_map(|entry| match entry {
+            ToolbarEntry::Bar(bar) => Some(bar),
+            ToolbarEntry::Tip { .. } => None,
+        });
+        if last != Some(&snapshot) {
+            self.entries.push(ToolbarEntry::Bar(snapshot));
+        }
+    }
+
+    fn keep_tip(&mut self, text: &'static str, note: Option<&'static str>) {
+        let tip = ToolbarEntry::Tip { text, note };
+        let last = self
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| matches!(entry, ToolbarEntry::Tip { .. }));
+        if last != Some(&tip) {
+            self.entries.push(tip);
+        }
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![];
+        let mut snapshots = 0;
+        for entry in &self.entries {
+            match entry {
+                ToolbarEntry::Bar(bar) => {
+                    snapshots += 1;
+                    lines.push(format!("toolbar snapshot={snapshots} bar={}", bar.bar));
+                    for item in &bar.items {
+                        lines.push(format!(
+                            "toolbar-item id={} lit={} inert={} tip={:?}",
+                            item.id, item.lit, item.inert, item.tip
+                        ));
+                    }
+                }
+                ToolbarEntry::Tip { text, note } => lines.push(match note {
+                    Some(note) => format!("toolbar-tip text={text:?} note={note:?}"),
+                    None => format!("toolbar-tip text={text:?} note=-"),
+                }),
+            }
+        }
+        lines
+    }
+}
+
 /// Keeps `snapshot` with the time when it differs from the last one kept.
 fn keep_changed<T: PartialEq>(kept: &mut Vec<(u128, T)>, snapshot: T) {
     if kept.last().map(|(_, last)| last) != Some(&snapshot) {
@@ -1805,6 +1922,38 @@ fn keep_changed<T: PartialEq>(kept: &mut Vec<(u128, T)>, snapshot: T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_lines_print_each_changed_bar_and_each_tooltip_once_per_showing() {
+        let bar = |lit| ToolbarSnapshot {
+            bar: "text",
+            items: vec![ToolbarItemLine {
+                id: "bar-bold",
+                lit,
+                inert: false,
+                tip: "Bold (Ctrl+B)",
+            }],
+        };
+        let mut report = ToolbarReport::default();
+        report.keep_bar(bar(false));
+        report.keep_tip("Bold (Ctrl+B)", None);
+        report.keep_bar(bar(false));
+        report.keep_tip("Bold (Ctrl+B)", None);
+        report.keep_bar(bar(true));
+        report.keep_tip("Bold (Ctrl+B)", None);
+        report.keep_tip("Text", Some("Click in a text box first"));
+        assert_eq!(
+            report.lines(),
+            [
+                "toolbar snapshot=1 bar=text",
+                "toolbar-item id=bar-bold lit=false inert=false tip=\"Bold (Ctrl+B)\"",
+                "toolbar-tip text=\"Bold (Ctrl+B)\" note=-",
+                "toolbar snapshot=2 bar=text",
+                "toolbar-item id=bar-bold lit=true inert=false tip=\"Bold (Ctrl+B)\"",
+                "toolbar-tip text=\"Text\" note=\"Click in a text box first\"",
+            ]
+        );
+    }
 
     #[test]
     fn code_lines_print_each_changed_snapshot_with_its_blocks_and_picker() {
@@ -2018,9 +2167,8 @@ mod tests {
                     rows: 0..5,
                     top: true,
                     bottom: false,
-                    divider: true,
-                    question: false,
-                    answer: false,
+                    question: PartShown::Letter,
+                    answer: PartShown::Absent,
                 },
                 CardPieceLine {
                     block: 3,
@@ -2028,9 +2176,8 @@ mod tests {
                     rows: 5..6,
                     top: false,
                     bottom: true,
-                    divider: false,
-                    question: false,
-                    answer: true,
+                    question: PartShown::Absent,
+                    answer: PartShown::Placeholder,
                 },
             ]],
         };
@@ -2042,11 +2189,13 @@ mod tests {
                  3:120:02020202-0202-0202-0202-020202020202",
                 "shapes-after-settle=3",
                 "cards snapshot=0 pieces=2",
-                "card-piece block=3 page=1 rows=0..5 top=edge bottom=cut divider=true placeholder=-",
-                "card-piece block=3 page=2 rows=5..6 top=cut bottom=edge divider=false \
-                 placeholder=answer",
+                "card-piece block=3 page=1 rows=0..5 top=edge bottom=cut divider=false \
+                 placeholder=- letters=q",
+                "card-piece block=3 page=2 rows=5..6 top=cut bottom=edge divider=true \
+                 placeholder=answer letters=a",
             ],
-            "pages count from one and a cut is open"
+            "pages count from one, a cut is open, and the answer's first row carries \
+             its letter, its divider, and its name while it is empty"
         );
     }
 

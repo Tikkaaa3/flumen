@@ -26,6 +26,9 @@ use crate::titlebar::title_bar;
 
 pub type AppLibrary = Library<Writer>;
 
+/// The main window's smallest size in logical pixels, width by height.
+pub const MIN_WINDOW: (f32, f32) = (640., 420.);
+
 pub struct Startup {
     pub started: Instant,
     pub app_ready: Duration,
@@ -33,6 +36,8 @@ pub struct Startup {
     pub exit_after_first_frame: bool,
     /// Whether the window takes the foreground when it opens.
     pub activate: bool,
+    /// The main window's size in logical pixels, from `--window-size`.
+    pub window_size: Option<(f32, f32)>,
 }
 
 /// One action for every page.
@@ -99,7 +104,8 @@ pub fn open_main_window(
     launch: Launch,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
+    let (width, height) = startup.window_size.unwrap_or((1040., 680.));
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -108,7 +114,7 @@ pub fn open_main_window(
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_min_size: Some(size(px(640.), px(420.))),
+            window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             focus: startup.activate,
             ..Default::default()
         },

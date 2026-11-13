@@ -57,6 +57,7 @@ use surface::{
     Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
 };
+pub use toolbar::HEIGHT as TOOLBAR_HEIGHT;
 
 const CONTEXT: &str = "Editor";
 /// Shaping all 200 blocks of a 20-page document cold takes about 82 ms, so
@@ -1124,16 +1125,24 @@ impl DocumentEditor {
     }
 
     /// With a selection, toggles `mark` over it. With a caret, toggles it in
-    /// the marks the next typed text takes.
+    /// the marks the next typed text takes, except in code, which takes none.
     fn toggle_mark(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection else {
             return;
         };
         if selection.is_caret() {
+            let doc = self.document(cx);
+            if doc
+                .block(selection.head.block)
+                .is_some_and(|b| b.kind().is_code())
+            {
+                return;
+            }
             let marks = self
                 .typing_marks
                 .unwrap_or_else(|| self.document(cx).inherited_marks(selection.head));
             self.typing_marks = Some(marks.with(mark, !marks.contains(mark)));
+            cx.notify();
             return;
         }
         self.begin_input();
@@ -1147,6 +1156,49 @@ impl DocumentEditor {
             window,
             cx,
         );
+    }
+
+    /// A toolbar button's press. It acts at the caret or the selection, as
+    /// its shortcut does. A block or mark press during an IME composition
+    /// does nothing: GPUI can't end the platform's composition, so the IME's
+    /// next update would land a second copy of the composed text.
+    fn press(&mut self, does: toolbar::Does, window: &mut Window, cx: &mut Context<Self>) {
+        let composing = self.marked.is_some();
+        match does {
+            toolbar::Does::Shape(_) | toolbar::Does::Mark(_) if composing => {}
+            toolbar::Does::Shape(shape) => {
+                self.begin_input();
+                self.apply(
+                    |doc, at| {
+                        let range = doc.range(at.anchor, at.head)?;
+                        Some(Edit::SetKind {
+                            range,
+                            kind: shape.applied(doc, range),
+                        })
+                    },
+                    window,
+                    cx,
+                );
+            }
+            toolbar::Does::Mark(mark) => self.toggle_mark(mark, window, cx),
+            toolbar::Does::Draw | toolbar::Does::Done => self.toggle_draw(&ToggleDraw, window, cx),
+            toolbar::Does::Tool(tool) => self.choose(tool, cx),
+            toolbar::Does::Width(width) => self.set_width(width, cx),
+            toolbar::Does::Color(color) => self.set_color(color, cx),
+        }
+    }
+
+    fn bar_state(&self, cx: &App) -> toolbar::State {
+        match &self.draw {
+            Some(draw) => toolbar::State::Draw {
+                tool: draw.gesture.tool(),
+                style: self.style,
+            },
+            None => toolbar::State::Text(
+                self.selection
+                    .and_then(|at| toolbar::Target::read(self.document(cx), at, self.typing_marks)),
+            ),
+        }
     }
 
     fn toggle_done(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1925,29 +1977,23 @@ impl DocumentEditor {
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let toolbar = self
-            .draw
-            .as_ref()
-            .map(|draw| toolbar::toolbar(draw.gesture.tool(), self.style, &self.focus, &theme));
+        let bar = toolbar::bar(self.bar_state(cx), &theme, cx);
         let capture_status = self.capture_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
         // The popups sit outside the div that holds the key context, so a
         // key their field doesn't bind never reaches an editor action.
         // GPUI dispatches deferred content from where it was declared.
+        // A press on the toolbar focuses that div, so the keys stay with
+        // the editor.
         let keyed = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .relative()
             .size_full()
             .overflow_hidden()
-            // In draw mode the desk does nothing, and the sheets set their
-            // own cursor while they paint. A canvas has no caret to place.
-            .cursor(if self.draw.is_some() || self.canvas.is_some() {
-                CursorStyle::Arrow
-            } else {
-                CursorStyle::IBeam
-            })
+            .flex()
+            .flex_col()
             .on_action(
                 cx.listener(|e, _: &Left, _, cx| {
                     e.horizontal(Dir::Back, Unit::Grapheme, false, cx)
@@ -2055,17 +2101,37 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
-            .child(DocumentElement {
-                editor: cx.entity(),
-            })
-            .children(toolbar)
-            .children(capture_status);
-        div()
-            .relative()
-            .size_full()
-            .child(keyed)
-            .children(capture_menu)
-            .children(lang_menu)
+            .child(bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    // In draw mode the desk does nothing, and the sheets set
+                    // their own cursor while they paint. A canvas has no
+                    // caret to place.
+                    .cursor(if self.draw.is_some() || self.canvas.is_some() {
+                        CursorStyle::Arrow
+                    } else {
+                        CursorStyle::IBeam
+                    })
+                    .child(DocumentElement {
+                        editor: cx.entity(),
+                    })
+                    .children(capture_status),
+            );
+        // The popups place themselves from the document area's corner.
+        div().relative().size_full().child(keyed).child(
+            div()
+                .absolute()
+                .top(toolbar::HEIGHT)
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .children(capture_menu)
+                .children(lang_menu),
+        )
     }
 }
 

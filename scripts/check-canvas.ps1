@@ -251,8 +251,8 @@ $wrongHeight = @(foreach ($b in $boxes) {
     })
 Check ($wrongHeight.Count -eq 0) "each box is as tall as its rows, the space between its blocks, and its code padding ($($wrongHeight -join '; '))"
 $blocks = @($boxes | ForEach-Object { $b = $_; $b.Rows | ForEach-Object { [pscustomobject]@{ Box = $b; Row = $_ } } })
-$past = @($blocks | Where-Object { $_.Row.Widest -gt $_.Box.Width - $(if ($_.Row.Kind -like 'code:*') { 12 } else { 0 }) + 0.005 })
-Check ($past.Count -eq 0) "no row reaches past its box's width, or a code row past its right padding ($($past.Count) do)"
+$past = @($blocks | Where-Object { $_.Row.Widest -gt $_.Box.Width - $(if ($_.Row.Kind -like 'code:*') { 12 } elseif ($_.Row.Kind -eq 'card') { 16 } else { 0 }) + 0.005 })
+Check ($past.Count -eq 0) "no row reaches past its box's width, or a code or card row past its right padding ($($past.Count) do)"
 $wrapped = @($blocks | Where-Object { $_.Row.Rows -gt 1 })
 $short = @($wrapped | Where-Object { $_.Row.Widest -lt 0.6 * $_.Box.Width })
 Check ($wrapped.Count -ge 400 -and $short.Count -eq 0) "blocks wrap at their box's width: $($wrapped.Count) of $($blocks.Count) take more than one row, and each fills at least 60% of the width before wrapping"

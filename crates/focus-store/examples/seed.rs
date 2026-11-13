@@ -1032,15 +1032,14 @@ fn fill_pages<P: Persist>(
             }
         }
         let end = library.document(space).unwrap().end().unwrap();
-        if library
+        let current = library
             .document(space)
             .unwrap()
             .block(end.block)
             .unwrap()
-            .kind()
-            != kind
-        {
-            edit(library, &|range| Edit::SetKind { range, kind });
+            .kind();
+        if current != kind {
+            edit(library, &|range| sample::kind_edit(current, kind, range));
         }
         let text = vocabulary.block_text(rng, kind);
         edit(library, &|range| Edit::Insert {
@@ -1201,15 +1200,16 @@ fn fill_canvas<P: Persist>(
                 at = edit(library, &at, &|range| Edit::Break { range });
             }
             let caret = at.text().unwrap().head;
-            if library
+            let current = library
                 .document(space)
                 .unwrap()
                 .block(caret.block)
                 .unwrap()
-                .kind()
-                != kind
-            {
-                at = edit(library, &at, &|range| Edit::SetKind { range, kind });
+                .kind();
+            if current != kind {
+                at = edit(library, &at, &|range| {
+                    sample::kind_edit(current, kind, range)
+                });
             }
             let text = vocabulary.block_text(rng, kind);
             at = edit(library, &at, &|range| Edit::Insert {

@@ -1,19 +1,22 @@
 # Proves flashcards in the editor in the running app: `?? ` making a card
 # on Pages, Enter moving from the question to the answer and Enter on an
-# empty last answer line leaving the card, the Question and Answer
-# placeholders and the divider, undo turning the shortcut back into text,
-# a card long enough for a page break to cut it framed on each piece,
-# open at the cut, a card typed into a box on a canvas, and a restart
-# showing the same dump and the same card pieces.
+# empty last answer line leaving the card, the Q and A letters, the
+# Question and Answer placeholders and the divider, undo turning the
+# shortcut back into text, a card whose question is long enough for a page
+# break to cut it framed on each piece, open at the cut, with each letter
+# on the piece that holds its row, a card typed into a box on a canvas,
+# and a restart showing the same dump and the same card pieces.
 #   pwsh -File scripts/check-cards.ps1 [-Shots <folder>]
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
 # --replay. The card checks read --report-pages, whose card-piece lines
-# come from the same function the painter draws each piece's frame with.
+# come from the same function the painter draws each piece's frame and
+# letters with.
 # With -Shots it also saves PrintWindow captures of cards on Pages in the
 # light theme with an Answer placeholder and in the dark theme with a
 # Question placeholder, of a card cut by a page break, and of a card on a
-# canvas.
+# canvas. Card pieces are reported on Pages only, so the canvas card's
+# letters are seen in its capture.
 param(
     [string]$Exe = 'target\release\focus.exe',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-cards'),
@@ -112,14 +115,14 @@ Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
 $dir = Join-Path $Data 'cards'
 
-$long = (1..60 | ForEach-Object { "Line $_ of an answer long enough to wrap onto rows of its own." }) -join ' '
+$long = (1..40 | ForEach-Object { "Line $_ of a question long enough to wrap onto rows of its own." }) -join ' '
 $pages = @(
     Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
     Text 'Deck'; Pause 300; Key 'enter'; Pause 300
     Text '?? What is WAL?'; Key 'enter'; Text 'Write-ahead log'; Key 'enter'; Key 'enter'; Text 'After the card'
     Key 'enter'; Text '?? Second'; Key 'enter'; Pause 300; Key 'enter'
     Text '?? '; Pause 300; Key 'ctrl-z'; Pause 300
-    Key 'end'; Key 'enter'; Text '?? Long question'; Key 'enter'; Text $long; Pause 600
+    Key 'end'; Key 'enter'; Text "?? $long"; Key 'enter'; Text 'Short answer'; Pause 600
 )
 $first = Invoke-Focus $dir (Save-Replay 'pages' $pages)
 Check (Ran $first $pages) "the Pages replay ran all its steps and quit ($($first.Steps.Count) step lines)"
@@ -129,21 +132,21 @@ $expected = @(
     'p [] "After the card"'
     'card [] "Second"'
     'p [] "?? "'
-    "card [] `"Long question\n$long`""
+    "card [] `"$long\nShort answer`""
 )
 $dump = Get-Dump $dir
 $blocks = @(Space-Blocks $dump 'Deck')
 Check (($blocks -join "`n") -ceq ($expected -join "`n")) "typing makes a card then a paragraph, Enter on an empty answer line leaves a card, and undo turns ?? back into text ($($blocks.Count) blocks: $(($blocks | ForEach-Object { $_.Substring(0, [Math]::Min(40, $_.Length)) }) -join ' | '))"
 
 $seen = @($first.Cards | ForEach-Object { $_ })
-Check ($seen -ccontains 'block=0 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=-') 'the WAL card is one framed piece with its divider over the answer'
-Check ($seen -ccontains 'block=0 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=-') 'before the first Enter the card has no divider'
-Check (@($seen | Where-Object { $_ -cmatch '^block=2 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=answer$' }).Count -ge 1) 'an empty answer line under the divider shows the Answer placeholder'
-Check (@($seen | Where-Object { $_ -cmatch '^block=3 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=question$' }).Count -ge 1) '?? on its own makes an empty card that shows the Question placeholder'
+Check ($seen -ccontains 'block=0 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=- letters=q,a') 'the WAL card is one framed piece with its divider over the answer, Q by the question and A by the answer'
+Check ($seen -ccontains 'block=0 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=- letters=q') 'before the first Enter the card has no divider and no A'
+Check (@($seen | Where-Object { $_ -cmatch '^block=2 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=answer letters=q,a$' }).Count -ge 1) 'an empty answer line under the divider shows the Answer placeholder beside its A'
+Check (@($seen | Where-Object { $_ -cmatch '^block=3 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=question letters=q$' }).Count -ge 1) '?? on its own makes an empty card that shows the Question placeholder beside its Q'
 
 $last = $first.Cards[-1]
 $cut = @($last | Where-Object { $_ -like 'block=4 *' })
-Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=1 rows=0\.\.(\d+) top=edge bottom=cut divider=true placeholder=-$' -and $cut[1] -cmatch "^block=4 page=2 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=false placeholder=-$") "a page break cuts the long card into two framed pieces, open at the cut ($($cut -join ' / '))"
+Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=1 rows=0\.\.(\d+) top=edge bottom=cut divider=false placeholder=- letters=q$' -and $cut[1] -cmatch "^block=4 page=2 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=true placeholder=- letters=a$") "a page break cuts the long question into two framed pieces, open at the cut, with Q on the first piece and the divider and A on the second, by the answer's first row ($($cut -join ' / '))"
 Check ($last.Count -eq 4) "the last placement draws four card pieces ($($last.Count))"
 
 $again = Invoke-Focus $dir (Save-Replay 'reopen' @(Pause 1500))
@@ -169,7 +172,7 @@ if ($Shots) {
     foreach ($shot in @(
             , @('pages-light', 'deck', @(Pause 300; Key 'ctrl-home'; Key 'down'; Key 'down'; Key 'end'; Key 'enter'; Text '?? Third'; Key 'enter'), @('--theme', 'light'))
             , @('pages-dark', 'deck', @(Pause 300; Key 'ctrl-home'; Key 'down'; Key 'down'; Key 'end'; Key 'enter'; Text '?? '), @('--theme', 'dark'))
-            , @('page-break', 'deck', @(Pause 300; Key 'ctrl-end'; @{ wheel = -6 }), @('--theme', 'light'))
+            , @('page-break', 'deck', @(Pause 300; Key 'ctrl-end'; @{ wheel = -2 }), @('--theme', 'light'))
             , @('canvas', 'cards', @(Pause 300), @('--theme', 'light'))
         )) {
         $shotDir = Join-Path $Data "shot-$($shot[0])"

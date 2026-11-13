@@ -18,11 +18,11 @@ use gpui::{
     transparent_black,
 };
 
-use super::layout::{Affinity, BlockLayout, BlockStyle, label_ink};
+use super::layout::{Affinity, BlockLayout, BlockStyle, RowInk, label_ink};
 use super::painter::{self, Ink, Place};
 use crate::highlight::Span;
 use crate::platform::UI_FONT;
-use crate::report::CardPieceLine;
+use crate::report::{CardPieceLine, PartShown};
 use crate::theme::Theme;
 
 /// Screen pixels, so the caret stays visible on a shrunk page.
@@ -32,6 +32,9 @@ const CHECKBOX: Pixels = px(14.);
 /// line break or empty block shows.
 const BREAK_WIDTH: Pixels = px(6.);
 const PANEL_RADIUS: Pixels = px(6.);
+/// A card's Q and A, in the card's left inset.
+const CARD_LETTER_SIZE: Pixels = px(12.);
+const CARD_LETTER_X: Pixels = px(12.);
 /// The least desk that shows left and right of the sheet, in screen pixels.
 const DESK_SIDE: Pixels = px(16.);
 /// The zoom moves in steps of 1/40, so a resize drag rasterizes glyphs at a
@@ -424,17 +427,58 @@ struct CardPiece {
     frame: Bounds<Pixels>,
     top: bool,
     bottom: bool,
-    /// The divider's y, on the top edge of the answer's first row.
-    divider: Option<Pixels>,
-    /// Each empty part on this piece, with its row's top.
-    placeholders: Vec<(Placeholder, Pixels)>,
+    /// Each part of the card whose first row is on this piece.
+    parts: Vec<PartRow>,
 }
 
-/// The name an empty part of a card shows. It is painted, never stored.
+impl CardPiece {
+    /// The divider's y, on the top edge of the answer's first row.
+    fn divider(&self) -> Option<Pixels> {
+        self.parts
+            .iter()
+            .find(|row| row.part == Part::Answer)
+            .map(|row| row.top)
+    }
+
+    fn shown(&self, part: Part) -> PartShown {
+        match self.parts.iter().find(|row| row.part == part) {
+            None => PartShown::Absent,
+            Some(row) if row.blank => PartShown::Placeholder,
+            Some(_) => PartShown::Letter,
+        }
+    }
+}
+
+/// The first row of one part of a card, with its top. It shows the part's
+/// letter, and the part's name too while the part is empty. Both are
+/// painted, never stored.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct PartRow {
+    part: Part,
+    top: Pixels,
+    blank: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Placeholder {
+enum Part {
     Question,
     Answer,
+}
+
+impl Part {
+    fn letter(self) -> &'static str {
+        match self {
+            Part::Question => "Q",
+            Part::Answer => "A",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Part::Question => "Question",
+            Part::Answer => "Answer",
+        }
+    }
 }
 
 /// A measured row on a sheet: its piece, its block's layout, its index in
@@ -1745,30 +1789,31 @@ impl Frame {
         Some((bounds, first, last))
     }
 
-    /// A card's frame on one piece, its divider if the answer's first row
-    /// is on it, and the rows on it that show a placeholder.
+    /// A card's frame on one piece, and the first row of each of its parts
+    /// that is on it.
     fn card_piece(&self, piece: &Piece) -> Option<CardPiece> {
         let layout = self.blocks[piece.block].layout()?;
         let card = layout.card?;
         let (frame, top, bottom) = self.panel(piece)?;
-        let row_top =
-            |row: usize| piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32;
+        let question = (Part::Question, 0, card.blank_question);
         let answer = card
             .answer
-            .filter(|answer| piece.rows.contains(&answer.first));
-        let mut placeholders = vec![];
-        if card.blank_question && piece.rows.start == 0 {
-            placeholders.push((Placeholder::Question, row_top(0)));
-        }
-        if let Some(answer) = answer.filter(|answer| answer.blank) {
-            placeholders.push((Placeholder::Answer, row_top(answer.first)));
-        }
+            .map(|answer| (Part::Answer, answer.first, answer.blank));
+        let parts = [Some(question), answer]
+            .into_iter()
+            .flatten()
+            .filter(|(_, first, _)| piece.rows.contains(first))
+            .map(|(part, first, blank)| PartRow {
+                part,
+                top: piece.origin.y + layout.line_height() * (first - piece.rows.start) as f32,
+                blank,
+            })
+            .collect();
         Some(CardPiece {
             frame,
             top,
             bottom,
-            divider: answer.map(|answer| row_top(answer.first)),
-            placeholders,
+            parts,
         })
     }
 
@@ -1779,16 +1824,14 @@ impl Frame {
             .iter()
             .filter_map(|piece| {
                 let card = self.card_piece(piece)?;
-                let shows = |what| card.placeholders.iter().any(|(shown, _)| *shown == what);
                 Some(CardPieceLine {
                     block: piece.block,
                     page: piece.page,
                     rows: piece.rows.clone(),
                     top: card.top,
                     bottom: card.bottom,
-                    divider: card.divider.is_some(),
-                    question: shows(Placeholder::Question),
-                    answer: shows(Placeholder::Answer),
+                    question: card.shown(Part::Question),
+                    answer: card.shown(Part::Answer),
                 })
             })
             .collect()
@@ -2250,9 +2293,10 @@ fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, win
     );
 }
 
-/// A card's frame, open where a page break cuts it, its divider, and the
-/// muted names of its empty parts. The border and the divider are one
-/// screen pixel at any zoom.
+/// A card's frame, open where a page break cuts it, its divider, and in
+/// the left inset a muted letter on each part's first row, with the muted
+/// name of a part that is empty. The border and the divider are one screen
+/// pixel at any zoom.
 fn paint_card(
     card: &CardPiece,
     style: &BlockStyle,
@@ -2282,8 +2326,8 @@ fn paint_card(
             .border_color(theme.border),
     );
     let left = card.frame.left() + style.inset;
-    let right = card.frame.right() - style.inset;
-    if let Some(y) = card.divider {
+    let right = card.frame.right() - style.right;
+    if let Some(y) = card.divider() {
         let mut rule = view.rect(Bounds::from_corners(point(left, y), point(right, y)));
         rule.origin.y -= line / 2.;
         rule.size.height = line;
@@ -2292,20 +2336,49 @@ fn paint_card(
     if text == Text::Bars {
         return;
     }
-    for &(what, y) in &card.placeholders {
-        let name = match what {
-            Placeholder::Question => "Question",
-            Placeholder::Answer => "Answer",
-        };
-        let shaped = label(name.into(), style.font_size, window);
-        let place = Place {
-            origin: view.point(point(left, y)),
-            line_height: style.line_height,
-            zoom: view.zoom,
-            text_zoom: view.text_zoom,
-        };
-        paint_label(&shaped, style.font_size, place, theme.muted, window);
+    let place = |x: Pixels, y: Pixels| Place {
+        origin: view.point(point(x, y)),
+        line_height: style.line_height,
+        zoom: view.zoom,
+        text_zoom: view.text_zoom,
+    };
+    let muted = Ink {
+        text: theme.muted,
+        strike: theme.muted,
+        underline: None,
+        colors: &[],
+    };
+    for row in &card.parts {
+        let letter = label(row.part.letter().into(), CARD_LETTER_SIZE, window);
+        let at = place(card.frame.left() + CARD_LETTER_X, row.top);
+        painter::text(
+            &letter_ink(&letter, style),
+            CARD_LETTER_SIZE,
+            at,
+            &muted,
+            window,
+        );
+        if row.blank {
+            let name = label(row.part.placeholder().into(), style.font_size, window);
+            paint_label(
+                &name,
+                style.font_size,
+                place(left, row.top),
+                theme.muted,
+                window,
+            );
+        }
     }
+}
+
+/// A card letter's ink on the baseline its row's text sits on, which is
+/// lower in the line box than a smaller font's own.
+fn letter_ink(letter: &ShapedLine, style: &BlockStyle) -> RowInk {
+    let mut ink = label_ink(letter, style.line_height);
+    let scale = style.font_size / CARD_LETTER_SIZE;
+    let (ascent, descent) = (letter.ascent * scale, letter.descent * scale);
+    ink.baseline = (style.line_height - ascent - descent) / 2. + ascent;
+    ink
 }
 
 /// A picked box's outline, in screen pixels.
@@ -2930,7 +3003,7 @@ mod tests {
     fn a_card_cut_by_a_page_break_frames_each_piece_open_at_the_cut() {
         let frame = place(vec![paragraph(3), card(4, Some((2, false)), false)]);
         let lines = frame.card_pieces();
-        let shown: Vec<(usize, Range<usize>, bool, bool, bool)> = lines
+        let shown: Vec<(usize, Range<usize>, bool, bool, PartShown, PartShown)> = lines
             .iter()
             .map(|line| {
                 (
@@ -2938,17 +3011,21 @@ mod tests {
                     line.rows.clone(),
                     line.top,
                     line.bottom,
-                    line.divider,
+                    line.question,
+                    line.answer,
                 )
             })
             .collect();
         assert_eq!(
             shown,
-            vec![(0, 0..1, true, false, false), (1, 1..4, false, true, true)],
+            vec![
+                (0, 0..1, true, false, PartShown::Letter, PartShown::Absent),
+                (1, 1..4, false, true, PartShown::Absent, PartShown::Letter)
+            ],
             "a 30-unit row after 12 before and 10 pad fits under three paragraph rows; \
-             the divider is drawn on the piece that holds the answer's first row"
+             each letter is on the piece that holds its part's first row"
         );
-        let divider = frame.card_piece(&frame.pieces[2]).unwrap().divider;
+        let divider = frame.card_piece(&frame.pieces[2]).unwrap().divider();
         assert_eq!(
             divider,
             Some(frame.pieces[2].origin.y + px(30.)),
@@ -2957,23 +3034,36 @@ mod tests {
     }
 
     #[test]
-    fn a_card_shows_a_placeholder_for_each_empty_part_on_its_row() {
-        let frame = place(vec![card(2, Some((1, true)), true)]);
+    fn a_card_marks_the_first_row_of_each_part_and_names_an_empty_one() {
+        let frame = place(vec![card(3, Some((2, true)), false)]);
         let piece = frame.card_piece(&frame.pieces[0]).unwrap();
         let top = frame.pieces[0].origin.y;
         assert_eq!(
-            piece.placeholders,
+            piece.parts,
             vec![
-                (Placeholder::Question, top),
-                (Placeholder::Answer, top + px(30.))
-            ]
+                PartRow {
+                    part: Part::Question,
+                    top,
+                    blank: false
+                },
+                PartRow {
+                    part: Part::Answer,
+                    top: top + px(60.),
+                    blank: true
+                }
+            ],
+            "a question that wraps onto two rows, then an empty answer"
         );
-        let frame = place(vec![card(1, None, false)]);
+        let frame = place(vec![card(1, None, true)]);
         let piece = frame.card_piece(&frame.pieces[0]).unwrap();
         assert_eq!(
-            (piece.divider, piece.placeholders.len()),
-            (None, 0),
-            "a question with no answer yet has no divider"
+            (
+                piece.divider(),
+                piece.shown(Part::Question),
+                piece.shown(Part::Answer)
+            ),
+            (None, PartShown::Placeholder, PartShown::Absent),
+            "an empty question with no answer yet has no divider and no A"
         );
         let frame = place(vec![paragraph(1)]);
         assert!(

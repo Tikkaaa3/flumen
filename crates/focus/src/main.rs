@@ -35,6 +35,7 @@ use gpui_platform::application;
 use crate::clock::Clock;
 use crate::report::{
     CanvasReport, CodeReport, FloatReport, FocusReport, InkReport, PageReport, Report,
+    ToolbarReport,
 };
 use crate::shell::{Shell, Startup};
 use crate::theme::Theme;
@@ -49,6 +50,8 @@ struct Args {
     report_focus: bool,
     report_float: bool,
     report_code: bool,
+    report_toolbar: bool,
+    window_size: Option<(f32, f32)>,
     no_activate: bool,
     no_companion: bool,
     hotkey_taken: Vec<Hotkey>,
@@ -70,7 +73,11 @@ impl Args {
     /// the pointer is doing. `--report-focus` does it for the Tasks view
     /// and its rows. `--report-float` does it for the floating companion.
     /// `--report-code` does it for the code blocks in view and their
-    /// colours.
+    /// colours. `--report-toolbar` does it for the editor's toolbar, and
+    /// prints each tooltip it showed.
+    /// `--window-size <w>x<h>` opens the main window at that size in
+    /// logical pixels instead of 1040 by 680, so a check can keep a
+    /// viewport the size an older build's was.
     /// `--theme light|dark` replaces the Windows setting at launch, so
     /// scripts can capture both palettes. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
@@ -101,6 +108,8 @@ impl Args {
         let mut report_focus = false;
         let mut report_float = false;
         let mut report_code = false;
+        let mut report_toolbar = false;
+        let mut window_size = None;
         let mut no_activate = false;
         let mut no_companion = false;
         let mut hotkey_taken = Vec::new();
@@ -124,6 +133,11 @@ impl Args {
                 Some("--report-focus") => report_focus = true,
                 Some("--report-float") => report_float = true,
                 Some("--report-code") => report_code = true,
+                Some("--report-toolbar") => report_toolbar = true,
+                Some("--window-size") => {
+                    let size = args.next();
+                    window_size = Some(window_size_arg(size.as_ref().and_then(|a| a.to_str()))?);
+                }
                 Some("--no-activate") => no_activate = true,
                 Some("--no-companion") => no_companion = true,
                 Some("--hotkey-taken") => {
@@ -184,6 +198,8 @@ impl Args {
             report_focus,
             report_float,
             report_code,
+            report_toolbar,
+            window_size,
             no_activate,
             no_companion,
             hotkey_taken,
@@ -194,6 +210,22 @@ impl Args {
             clock_offset_ms,
         })
     }
+}
+
+/// `--window-size`'s value, `<w>x<h>` in logical pixels, each finite and
+/// at least the window's minimum.
+fn window_size_arg(arg: Option<&str>) -> Result<(f32, f32), String> {
+    let (min_w, min_h) = shell::MIN_WINDOW;
+    let at_least = |text: &str, min: f32| {
+        text.parse()
+            .ok()
+            .filter(|v: &f32| v.is_finite() && *v >= min)
+    };
+    arg.and_then(|a| a.split_once('x'))
+        .and_then(|(w, h)| Some((at_least(w, min_w)?, at_least(h, min_h)?)))
+        .ok_or_else(|| {
+            format!("--window-size needs a size such as 1040x716, at least {min_w}x{min_h}")
+        })
 }
 
 fn main() {
@@ -263,6 +295,9 @@ fn main() {
         if args.report_code {
             cx.set_global(CodeReport::default());
         }
+        if args.report_toolbar {
+            cx.set_global(ToolbarReport::default());
+        }
         if let Some(slow) = args.slow_loads {
             cx.set_global(loads::SlowLoads(slow));
         }
@@ -330,6 +365,11 @@ fn main() {
                     println!("{line}");
                 }
             }
+            if let Some(report) = cx.try_global::<ToolbarReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
             println!("clock-offset={}", Clock::offset_ms(cx));
             async {}
         })
@@ -354,6 +394,7 @@ fn main() {
                 storage_ready,
                 exit_after_first_frame: args.exit_after_first_frame,
                 activate: !args.no_activate,
+                window_size: args.window_size,
             },
             launch,
             cx,
@@ -361,5 +402,27 @@ fn main() {
     });
     if replay::failed() {
         std::process::exit(3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_size_arg;
+
+    #[test]
+    fn window_size_takes_only_finite_sizes_at_least_the_minimum() {
+        assert_eq!(window_size_arg(Some("1040x716")), Ok((1040., 716.)));
+        assert_eq!(
+            window_size_arg(Some("640x420")),
+            Ok((640., 420.)),
+            "the minimum"
+        );
+        for bad in [
+            "0x0", "-800x600", "800x-600", "639x420", "640x419", "NaNx600", "800xNaN", "infx600",
+            "800xinf", "1040", "x", "",
+        ] {
+            assert!(window_size_arg(Some(bad)).is_err(), "{bad} is refused");
+        }
+        assert!(window_size_arg(None).is_err(), "a missing size is refused");
     }
 }

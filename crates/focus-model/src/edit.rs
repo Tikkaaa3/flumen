@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::ops::Range;
 
 use crate::code_lang::CodeLang;
 use crate::document::{
@@ -472,6 +471,12 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let mut points = [at.anchor, at.head];
             for id in ids {
                 let ix = tx.ix(id);
+                if matches!(
+                    (*kind, tx.block(ix).kind()),
+                    (BlockKind::Check { .. }, BlockKind::Check { .. })
+                ) {
+                    continue;
+                }
                 set_kind(tx, ix, *kind, &mut points);
             }
             standalone(Selected::Text(Selection {
@@ -795,25 +800,8 @@ fn set_kind(tx: &mut Tx, ix: usize, kind: BlockKind, points: &mut [Point]) {
 }
 
 fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {
-    let first = tx.ix(range.start().block);
-    let last = tx.ix(range.end().block);
-    let segments: Vec<(usize, Range<u32>)> = (first..=last)
-        .filter(|ix| !tx.block(*ix).kind().is_code())
-        .map(|ix| {
-            let start = if ix == first { range.start().offset } else { 0 };
-            let end = if ix == last {
-                range.end().offset
-            } else {
-                tx.block(ix).len()
-            };
-            (ix, start..end)
-        })
-        .filter(|(_, bytes)| !bytes.is_empty())
-        .collect();
-    let on = !segments
-        .iter()
-        .all(|(ix, bytes)| tx.block(*ix).marks().covers(bytes.clone(), mark));
-    for (ix, bytes) in segments {
+    let on = !tx.document().marked(range, mark);
+    for (ix, bytes) in tx.document().mark_spans(range) {
         tx.set_mark(ix, bytes, mark, on);
     }
 }

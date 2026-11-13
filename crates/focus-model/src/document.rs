@@ -887,6 +887,40 @@ impl Document {
             .map_or(MarkSet::EMPTY, |block| block.marks.inherited_at(at.offset))
     }
 
+    /// The bytes of `range` a mark can cover, by block index: none in a
+    /// code block, and no empty span.
+    pub(crate) fn mark_spans(&self, range: TextRange) -> Vec<(usize, Range<u32>)> {
+        let (Some(first), Some(last)) = (
+            self.index_of(range.start.block),
+            self.index_of(range.end.block),
+        ) else {
+            return vec![];
+        };
+        (first..=last)
+            .filter(|ix| !self.slots[*ix].block.kind().is_code())
+            .map(|ix| {
+                let start = if ix == first { range.start.offset } else { 0 };
+                let end = if ix == last {
+                    range.end.offset
+                } else {
+                    self.slots[ix].block.len()
+                };
+                (ix, start..end)
+            })
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .collect()
+    }
+
+    /// Whether `range` has bytes a mark can cover and every one has
+    /// `mark`, which is when `Edit::ToggleMark` removes it.
+    pub fn marked(&self, range: TextRange, mark: Mark) -> bool {
+        let spans = self.mark_spans(range);
+        !spans.is_empty()
+            && spans
+                .into_iter()
+                .all(|(ix, bytes)| self.slots[ix].block.marks().covers(bytes, mark))
+    }
+
     /// One marker per block, in order. Each run of consecutive `Numbered`
     /// blocks counts from 1, and any other block or a new text box restarts
     /// the count.

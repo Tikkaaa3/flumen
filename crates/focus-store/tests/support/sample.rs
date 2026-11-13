@@ -1,6 +1,6 @@
 use focus_model::{
     BlockKind, Edit, HeadingLevel, InsertBy, Library, Mark, MarkSet, Persist, Point, Selection,
-    SpaceId, Timestamp,
+    SpaceId, TextRange, Timestamp,
 };
 
 const P: BlockKind = BlockKind::Paragraph;
@@ -126,6 +126,18 @@ impl<P: Persist> Writer<'_, P> {
 /// `Library::edit`, the way Enter, paste, and formatting would: every block
 /// kind, every mark, accented text, CJK, and emoji. The same input always
 /// writes the same text.
+/// The edit that turns the block where `range` starts from `current` into
+/// `kind`. `SetKind` leaves a checklist line a checklist as it is, so
+/// checking or unchecking one is `ToggleDone`, as a click on its box is.
+pub fn kind_edit(current: BlockKind, kind: BlockKind, range: TextRange) -> Edit {
+    match (current, kind) {
+        (BlockKind::Check { .. }, BlockKind::Check { .. }) => Edit::ToggleDone {
+            block: range.start().block,
+        },
+        _ => Edit::SetKind { range, kind },
+    }
+}
+
 pub fn write_document<P: Persist>(library: &mut Library<P>, space: SpaceId, pages: usize) {
     let mut rng = fastrand::Rng::with_seed(20);
     let mut writer = Writer {
@@ -155,7 +167,7 @@ pub fn write_document<P: Persist>(library: &mut Library<P>, space: SpaceId, page
             .unwrap()
             .kind();
         if kind != current {
-            writer.apply(start, start, |range| Edit::SetKind { range, kind });
+            writer.apply(start, start, |range| kind_edit(current, kind, range));
         }
         let text = if kind.is_code() {
             (0..5)

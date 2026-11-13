@@ -7,7 +7,7 @@
 # typing reach no editor, Esc gives the keys back to the editor, and
 # leaving the page ends the review. `+ Tag` opened and closed under the
 # review gives the keys back to the review, and a held Enter acts once.
-# Then a canvas Space: no Review button
+# Then a canvas Space: no Study button
 # while it holds no card, and a card typed into a box with `?? ` reviewed.
 #   pwsh -File scripts/check-review.ps1
 # It sends no input through Windows and never takes the foreground. Every
@@ -159,7 +159,7 @@ Check (Ran $run $steps) "the review replay ran all its steps and quit ($($run.St
 $rounds = @(Read-Passes $run.Reviews)
 Check ($rounds.Count -eq 3) "three reviews ran to their end screens ($($rounds.Count))"
 $first = $run.Reviews | Where-Object State -eq 'question' | Select-Object -First 1
-Check ($run.Reviews[0].State -eq 'closed' -and $run.Reviews[0].Cards -eq 10) "the open Space shows a Review button for 10 cards ($(Show-Review $run.Reviews[0]))"
+Check ($run.Reviews[0].State -eq 'closed' -and $run.Reviews[0].Cards -eq 10) "the open Space shows a Study button for 10 cards ($(Show-Review $run.Reviews[0]))"
 Check ($first -and $first.Left -eq 10 -and $first.Again -eq 0 -and $first.Total -eq 10) "the review starts with 10 left ($(Show-Review $first))"
 
 $one = $rounds[0].Questions
@@ -248,7 +248,7 @@ $run = Invoke-Focus $heldData (Save-Replay 'held' $steps)
 $states = @($run.Reviews | ForEach-Object State) -join ','
 Check ((Ran $run $steps) -and $states -ceq 'closed,question,answer' -and $run.Reviews[-1].Left -eq 10) "a held Enter shows the answer once, and its repeats and repeated 2 and 1 do nothing ($states; $(Show-Review $run.Reviews[-1]))"
 
-# A canvas with no card shows no Review button. A card typed into a new box
+# A canvas with no card shows no Study button. A card typed into a new box
 # with `?? ` shows one and reviews.
 $canvas = Seed 'canvas' @('--canvas', '0')
 $steps = @(
@@ -260,7 +260,7 @@ $steps = @(
 $run = Invoke-Focus $canvas (Save-Replay 'canvas' $steps)
 Check (Ran $run $steps) "the canvas replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
-Check ($run.Reviews[0].Cards -eq 0 -and $run.Reviews[0].State -eq 'closed') "a Space with no card shows no Review button ($(Show-Review $run.Reviews[0]))"
+Check ($run.Reviews[0].Cards -eq 0 -and $run.Reviews[0].State -eq 'closed') "a Space with no card shows no Study button ($(Show-Review $run.Reviews[0]))"
 $asked = $run.Reviews | Where-Object State -eq 'question' | Select-Object -First 1
 $answered = $run.Reviews | Where-Object State -eq 'answer' | Select-Object -First 1
 $done = $run.Reviews | Where-Object State -eq 'done' | Select-Object -First 1

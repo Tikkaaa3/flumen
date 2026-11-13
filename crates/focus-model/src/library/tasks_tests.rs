@@ -425,6 +425,30 @@ fn a_line_leaves_its_task_when_removed_turned_to_a_paragraph_or_backspaced_and_u
 }
 
 #[test]
+fn making_a_selection_a_checklist_keeps_a_done_line_and_its_task_done() {
+    let (mut lib, task_id) = promoted(&[(DONE, "milk"), (P, "eggs")], 1);
+    assert_eq!(tracked(&lib, task_id), (true, "milk", Some(NOW)));
+
+    let range = range(&lib, at(1, 0), at(2, 4));
+    apply_at(
+        &mut lib,
+        caret(at(1, 0)),
+        Edit::SetKind { range, kind: TODO },
+    );
+
+    assert_eq!(
+        blocks(&lib),
+        vec![(DONE, "milk".into()), (TODO, "eggs".into())]
+    );
+    assert_eq!(
+        tracked(&lib, task_id),
+        (true, "milk", Some(NOW)),
+        "the task stays done"
+    );
+    assert_eq!(task_changes(&recorded(&mut lib)), vec![]);
+}
+
+#[test]
 fn an_empty_promoted_line_leaves_its_task_untitled() {
     let (mut lib, task_id) = promoted(&[(P, "intro"), (TODO, "")], 2);
     assert_eq!(tracked(&lib, task_id), (true, "", None));

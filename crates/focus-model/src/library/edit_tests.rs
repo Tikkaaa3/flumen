@@ -428,6 +428,15 @@ fn toggle_mark_adds_unless_everything_has_it_and_skips_code() {
 }
 
 #[test]
+fn a_range_with_no_markable_text_is_not_marked() {
+    let lib = lib_with(&[(P, ""), (CODE, "x"), (P, ""), (P, "ab")]);
+    let marked = |a, b| doc(&lib).marked(range(&lib, a, b), Mark::Bold);
+
+    assert!(!marked(at(2, 0), at(2, 1)), "inside a code block");
+    assert!(!marked(at(1, 0), at(3, 0)), "over empty lines and code");
+}
+
+#[test]
 fn a_cross_block_delete_keeps_the_first_block() {
     let mut lib = lib_with(&[(P, "Hello"), (H1, "middle"), (BULLET, "world")]);
 

@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::clock::Clock;
-use crate::editor::{DocumentEditor, MoveCapture};
+use crate::editor::{DocumentEditor, MoveCapture, TOOLBAR_HEIGHT};
 use crate::focus_page::{minutes, mode_label};
 use crate::loads::{self, LoadQueue};
 use crate::platform::{
@@ -846,11 +846,13 @@ impl SpacesPage {
                     .child(body)
                     .when(open, |row| {
                         // It floats over the document, so opening it never
-                        // refits a Pages sheet to a narrower view.
+                        // refits a Pages sheet to a narrower view, and
+                        // starts below the editor's toolbar, which stays
+                        // whole.
                         row.child(
                             div()
                                 .absolute()
-                                .top_0()
+                                .top(TOOLBAR_HEIGHT)
                                 .bottom_0()
                                 .right_0()
                                 .flex()
@@ -1114,7 +1116,7 @@ pub fn new_space_buttons(page: Entity<SpacesPage>, theme: &Theme) -> impl IntoEl
         )
 }
 
-fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+fn button(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
     div()
         .id(id)
@@ -1127,7 +1129,7 @@ fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui
         .bg(theme.surface)
         .text_size(px(13.))
         .hover(move |s| s.bg(hover))
-        .child(label)
+        .child(label.into())
 }
 
 fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui::Div> {
