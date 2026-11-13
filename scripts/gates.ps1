@@ -1,0 +1,295 @@
+# Runs the standing gates a change needs, side by side.
+#   pwsh -File scripts/gates.ps1 [-All] [-Only <names>] [-List] [-Parallel <n>]
+# With no switch it picks the gates whose paths match the files changed
+# since the merge base with origin/main, uncommitted and untracked files
+# included. -List prints what would run and why, and runs nothing.
+#
+# check runs first and alone, because it builds the binaries the others
+# launch. The `beside` gates then run at most -Parallel at a time, and the
+# `alone` gates last, one at a time. A gate that fails beside others is
+# rerun once alone, and the summary names it if it passes then.
+param(
+    [switch]$All,
+    [string[]]$Only,
+    [switch]$List,
+    # Measured with all twelve gates: 265 s at 4 and 210 s at 6, every gate
+    # passing with no rerun. The longest gate bounds the run, so more buys
+    # little, and it costs: at 8 check-float took 188 s where it takes 135,
+    # and nine at once failed two timing checks that pass alone,
+    # check-focus's second (1071 ms, rule 990 to 1060) and check-canvas's
+    # fill-in (19 of 20 views).
+    [int]$Parallel = 6
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+# Paths that need no gate. check.ps1 reads no Markdown: no crate pulls a
+# .md file in with include_str!, so rustdoc tests never see one.
+$needNothing = @('docs/**', '**/*.md')
+
+# Paths that every gate depends on: the model, the store and its examples
+# the checks seed and dump with, the replay runner and the reports every
+# check reads, the shell, the app's startup, and the shared helpers.
+$everyGate = @(
+    'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'rust-toolchain*',
+    'crates/focus-model/**', 'crates/focus-store/src/**', 'crates/focus-store/migrations/**',
+    'crates/focus-store/examples/**', 'crates/focus-store/fixtures/**',
+    'crates/focus/src/main.rs', 'crates/focus/src/shell.rs', 'crates/focus/src/replay.rs',
+    'crates/focus/src/editor/replay.rs', 'crates/focus/src/report.rs', 'crates/focus/src/clock.rs',
+    'crates/focus/src/theme.rs', 'crates/focus/src/titlebar.rs', 'crates/focus/src/rows.rs',
+    'crates/focus/src/text_field.rs', 'crates/focus/src/loads.rs', 'crates/focus/src/error_window.rs',
+    'crates/focus/src/platform/mod.rs', 'crates/focus/src/platform/desk.rs',
+    'scripts/win.ps1', 'scripts/gates.ps1'
+)
+
+$editor = 'crates/focus/src/editor/**'
+$spaces = 'crates/focus/src/spaces.rs'
+$tasks = @('crates/focus/src/tasks.rs', 'crates/focus/src/tasks/**', 'crates/focus/src/picker.rs')
+$timer = @('crates/focus/src/focus_page.rs', 'crates/focus/src/ticker.rs', 'crates/focus/src/chime.rs')
+$float = @('crates/focus/src/float/**', 'crates/focus/src/platform/tray.rs', 'crates/focus/src/settings.rs')
+
+# The one list of standing gates. Run is one of:
+#   first   runs before everything, alone, and a failure stops the run
+#   beside  runs beside other gates
+#   alone   runs after the others, with nothing beside it
+#   session needs the real mouse and keyboard, so this script never runs it
+# check is selected by any change outside $needNothing. Its paths are code
+# only tests compile, and a file among them selects only the gates that
+# list it themselves, never through $everyGate.
+$gates = @(
+    @{ Name = 'check'; Run = 'first'; Args = @()
+        Paths = @('crates/*/tests/**', '**/*_tests.rs', 'crates/focus-model/src/timer/tests.rs',
+            'crates/focus-model/src/library/fixture.rs', 'spikes/**', 'scripts/check.ps1', '.gitignore', '.gitattributes') }
+    @{ Name = 'check-crash'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus-store/tests/crash.rs', 'crates/focus-store/tests/support/**', 'scripts/check-crash.ps1') }
+    @{ Name = 'check-ink'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-ink.ps1') }
+    @{ Name = 'check-canvas'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-canvas.ps1') }
+    @{ Name = 'check-tasks'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, $tasks, 'scripts/check-tasks.ps1') }
+    @{ Name = 'check-focus'; Run = 'beside'; Long = $true; Args = @()
+        Paths = @($timer, $tasks, $spaces, 'scripts/check-focus.ps1') }
+    @{ Name = 'check-slice'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, $tasks, $timer, 'crates/focus/src/home.rs', 'scripts/check-slice.ps1') }
+    @{ Name = 'check-home'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus/src/home.rs', 'crates/focus/src/capture.rs', $timer, $tasks, $spaces, 'scripts/check-home.ps1') }
+    @{ Name = 'check-inbox'; Run = 'beside'; Long = $true; Args = @()
+        Paths = @($editor, $spaces, $tasks, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-inbox.ps1') }
+    @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
+        Paths = @($float, $timer, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
+    @{ Name = 'check-replay'; Run = 'beside'; Args = @()
+        Paths = @($float, 'scripts/check-replay.ps1') }
+    @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')
+        Paths = @($editor, $spaces, 'scripts/compare-pages.ps1') }
+    @{ Name = 'check-pages'; Run = 'session'; Args = @()
+        Paths = @($editor, 'scripts/check-pages.ps1') }
+    @{ Name = 'check-paging'; Run = 'session'; Args = @()
+        Paths = @($editor, 'scripts/check-paging.ps1') }
+    @{ Name = 'check-fold'; Run = 'session'; Args = @()
+        Paths = @($spaces, 'crates/focus/src/shell.rs', 'scripts/check-fold.ps1') }
+    @{ Name = 'check-float-real'; Run = 'session'; Args = @()
+        Paths = @($float, 'crates/focus/src/platform/**', 'scripts/check-float-real.ps1') }
+    @{ Name = 'measure-typing'; Run = 'session'; Args = @()
+        Paths = @($editor, 'scripts/measure-typing.ps1') }
+    @{ Name = 'measure-ink'; Run = 'session'; Args = @()
+        Paths = @('crates/focus/src/editor/ink.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-ink.ps1') }
+    @{ Name = 'measure-canvas'; Run = 'session'; Args = @()
+        Paths = @('crates/focus/src/editor/canvas.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-canvas.ps1') }
+    @{ Name = 'measure-startup'; Run = 'session'; Args = @()
+        Paths = @('crates/focus/src/main.rs', 'scripts/measure-startup.ps1') }
+) | ForEach-Object {
+    $own = @($_.Paths | ForEach-Object { $_ })
+    $paths = if ($_.Run -in 'beside', 'alone') { $everyGate + $own } else { $own }
+    [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Long = [bool]$_.Long; Args = $_.Args; Own = $own; Paths = $paths; Script = "scripts\$($_.Name).ps1" }
+}
+$checkOnly = ($gates | Where-Object Name -eq 'check').Own
+
+function Test-Glob([string]$path, [string]$glob) {
+    $pattern = '^' + ([regex]::Escape($glob) -replace '\\\*\\\*/', '(.*/)?' -replace '\\\*\\\*', '.*' -replace '\\\*', '[^/]*' -replace '\\\?', '[^/]') + '$'
+    $path -match $pattern
+}
+function Find-Glob([string]$path, [string[]]$globs) {
+    foreach ($glob in $globs) { if (Test-Glob $path $glob) { return $glob } }
+    $null
+}
+
+function Get-ChangedFiles {
+    $base = git merge-base HEAD origin/main
+    if ($LASTEXITCODE -ne 0) { throw 'no merge base with origin/main' }
+    $files = @(git diff --name-only --no-renames $base) + @(git ls-files --others --exclude-standard)
+    @($files | Where-Object { $_ } | Sort-Object -Unique)
+}
+
+# Each gate maps to why it runs. A path no gate lists runs every gate.
+$why = [ordered]@{}
+$session = [ordered]@{}
+$runnable = @($gates | Where-Object Run -ne 'session')
+if ($All) {
+    foreach ($g in $runnable) { $why[$g.Name] = '-All' }
+} elseif ($Only) {
+    # pwsh -File passes `-Only a,b` as one string.
+    foreach ($name in $Only -split ',') {
+        $g = $gates | Where-Object { $_.Name -eq $name -or $_.Name -eq "check-$name" }
+        if (-not $g) { throw "no gate named $name. Gates: $(($runnable.Name) -join ', ')" }
+        if ($g.Run -eq 'session') { throw "$($g.Name) needs a session at the PC. Run it by hand." }
+        $why[$g.Name] = '-Only'
+    }
+} else {
+    $changed = Get-ChangedFiles
+    foreach ($file in $changed) {
+        if (Find-Glob $file $needNothing) { continue }
+        if (-not $why.Contains('check')) { $why['check'] = $file }
+        $hit = $false
+        $testOnly = [bool](Find-Glob $file $checkOnly)
+        foreach ($g in $runnable) {
+            $glob = Find-Glob $file $(if ($testOnly) { $g.Own } else { $g.Paths })
+            if (-not $glob) { continue }
+            $hit = $true
+            if (-not $why.Contains($g.Name)) { $why[$g.Name] = "$file ($glob)" }
+        }
+        foreach ($g in $gates | Where-Object Run -eq 'session') {
+            $glob = Find-Glob $file $g.Paths
+            if (-not $glob) { continue }
+            $hit = $true
+            if (-not $session.Contains($g.Name)) { $session[$g.Name] = "$file ($glob)" }
+        }
+        if (-not $hit) {
+            foreach ($g in $runnable) { if (-not $why.Contains($g.Name)) { $why[$g.Name] = "$file (listed by no gate)" } }
+        }
+    }
+    if (-not $changed) { 'No file differs from origin/main.' }
+    elseif (-not $why.Count) { "Only docs changed ($($changed.Count) files). check.ps1 checks no doc, so no gate runs." }
+}
+
+$selected = @($runnable | Where-Object { $why.Contains($_.Name) })
+if ($List) {
+    foreach ($g in $selected) { '{0,-14} {1,-7} {2}' -f $g.Name, $g.Run, $why[$g.Name] }
+    foreach ($name in $session.Keys) { '{0,-14} needs a session at the PC: {1}' -f $name, $session[$name] }
+    exit 0
+}
+if (-not $selected) { exit 0 }
+
+$logs = Join-Path ([IO.Path]::GetTempPath()) ("focus-gates-{0:yyyyMMdd-HHmmss}" -f (Get-Date))
+New-Item -ItemType Directory -Force $logs | Out-Null
+"Logs in $logs"
+
+$pwsh = (Get-Process -Id $PID).Path
+# Plain text in the logs, so a thrown error's message reads as one line.
+$env:NO_COLOR = '1'
+$running = [Collections.Generic.List[object]]::new()
+$results = [Collections.Generic.List[object]]::new()
+
+# The gates that take -Data get a folder of this run's own. Their default
+# is one fixed folder under %TEMP%, which two checkouts running the same
+# gate at once would share.
+$takesData = @{}
+foreach ($g in $gates) { $takesData[$g.Name] = (Get-Content $g.Script -TotalCount 60) -match '^\s*\[string\]\$Data' }
+$env:FOCUS_FLOAT_SHOTS = Join-Path $logs 'float-shots'
+
+function Start-Gate($gate, [string]$suffix) {
+    $log = Join-Path $logs "$($gate.Name)$suffix.log"
+    $data = if ($takesData[$gate.Name]) { @('-Data', (Join-Path $logs "data-$($gate.Name)$suffix")) } else { @() }
+    $p = Start-Process $pwsh -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
+        -ArgumentList (@('-NoProfile', '-File', $gate.Script) + $gate.Args + $data)
+    $run = [pscustomobject]@{ Gate = $gate; Process = $p; Log = $log; Clock = [Diagnostics.Stopwatch]::StartNew(); Beside = $false }
+    $script:running.Add($run)
+    if ($script:running.Count -gt 1) { foreach ($r in $script:running) { $r.Beside = $true } }
+}
+
+# Waits for one running gate to end, and returns its result.
+function Wait-Gate {
+    while ($true) {
+        foreach ($run in $script:running) {
+            if (-not $run.Process.HasExited) { continue }
+            $run.Process.WaitForExit()
+            $run.Clock.Stop()
+            $script:running.Remove($run) | Out-Null
+            $err = Get-Content "$($run.Log).err" -Raw -ErrorAction SilentlyContinue
+            if ($err) { Add-Content $run.Log "`n--- stderr ---`n$err" }
+            Remove-Item "$($run.Log).err" -ErrorAction SilentlyContinue
+            $result = [pscustomobject]@{
+                Name = $run.Gate.Name; Gate = $run.Gate; Passed = $run.Process.ExitCode -eq 0
+                Seconds = [math]::Round($run.Clock.Elapsed.TotalSeconds); Log = $run.Log; Beside = $run.Beside
+            }
+            Write-Host ('{0,-14} {1} {2,5} s' -f $result.Name, $(if ($result.Passed) { 'PASS' } else { 'FAIL' }), $result.Seconds)
+            return $result
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Show-Failure($result) {
+    "--- $($result.Name) failed. Full log: $($result.Log)"
+    # A script's own FAIL lines, check.ps1's failed step and cargo's errors,
+    # and a thrown error's message.
+    $lines = @(Get-Content $result.Log | Where-Object { $_ -match '^FAIL |failed|^error|^\s+--> |panicked|^Exception|^\s+\|\s+[^\s~]' })
+    $lines | Select-Object -First 40
+    if ($lines.Count -gt 40) { "... $($lines.Count - 40) more in the log" }
+}
+
+$wall = [Diagnostics.Stopwatch]::StartNew()
+try {
+    foreach ($g in @($selected | Where-Object Run -eq 'first')) {
+        Start-Gate $g ''
+        $r = Wait-Gate
+        $results.Add($r)
+        if (-not $r.Passed) { Show-Failure $r; "Stopped: $($g.Name) failed, so the gates after it have nothing to run."; exit 1 }
+    }
+    # The gates marked Long start first. One of them started last would end
+    # the run on its own, well after the others.
+    $beside = @($selected | Where-Object Run -eq 'beside')
+    $queue = [Collections.Generic.Queue[object]]::new([object[]]@(@($beside | Where-Object Long) + @($beside | Where-Object { -not $_.Long })))
+    while ($queue.Count -or $running.Count) {
+        while ($queue.Count -and $running.Count -lt [math]::Max(1, $Parallel)) { Start-Gate $queue.Dequeue() '' }
+        $results.Add((Wait-Gate))
+    }
+    foreach ($r in @($results | Where-Object { -not $_.Passed -and $_.Beside })) {
+        "Rerunning $($r.Name) alone, because it failed beside others."
+        Start-Gate $r.Gate '.alone'
+        $again = Wait-Gate
+        $r | Add-Member -NotePropertyMembers @{ Alone = $again }
+    }
+    foreach ($g in @($selected | Where-Object Run -eq 'alone')) {
+        Start-Gate $g ''
+        $results.Add((Wait-Gate))
+    }
+} finally {
+    foreach ($run in $running) { taskkill /T /F /PID $run.Process.Id 2>&1 | Out-Null }
+}
+$wall.Stop()
+
+''
+'{0,-14} {1,-7} {2,7}  {3}' -f 'Gate', 'Result', 'Seconds', 'Log'
+$failed = 0
+foreach ($r in $results) {
+    if ($r.Passed) {
+        '{0,-14} {1,-7} {2,7}  {3}' -f $r.Name, 'PASS', $r.Seconds, $r.Log
+    } elseif ($r.Alone -and $r.Alone.Passed) {
+        '{0,-14} {1,-7} {2,7}  {3}' -f $r.Name, 'FAIL', $r.Seconds, $r.Log
+        '{0,-14} {1,-7} {2,7}  {3}' -f '', 'PASS', $r.Alone.Seconds, $r.Alone.Log
+        "               PASSED ALONE AFTER FAILING BESIDE OTHERS"
+    } else {
+        $failed++
+        '{0,-14} {1,-7} {2,7}  {3}' -f $r.Name, 'FAIL', $r.Seconds, $r.Log
+        if ($r.Alone) { '{0,-14} {1,-7} {2,7}  {3}' -f '', 'FAIL', $r.Alone.Seconds, $r.Alone.Log }
+    }
+}
+$own = ($results | ForEach-Object { $_.Seconds + $(if ($_.Alone) { $_.Alone.Seconds } else { 0 }) } | Measure-Object -Sum).Sum
+"Wall time $([math]::Round($wall.Elapsed.TotalSeconds)) s. The gates' own seconds add up to $own s. -Parallel $Parallel."
+
+foreach ($r in $results | Where-Object { -not $_.Passed }) {
+    ''
+    Show-Failure $r
+    if ($r.Alone) {
+        if ($r.Alone.Passed) { "$($r.Name) passed alone: $($r.Alone.Log)" } else { Show-Failure $r.Alone }
+    }
+}
+# A passed gate's data is of no more use. A failed gate's stays beside its log.
+foreach ($r in $results) {
+    if ($r.Passed) { Remove-Item -Recurse -Force (Join-Path $logs "data-$($r.Name)") -ErrorAction SilentlyContinue }
+    if ($r.Alone -and $r.Alone.Passed) { Remove-Item -Recurse -Force (Join-Path $logs "data-$($r.Name).alone") -ErrorAction SilentlyContinue }
+}
+if ($failed) { "$failed of $($results.Count) gates failed."; exit 1 }
+"Every gate passed."

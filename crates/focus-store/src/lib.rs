@@ -7,6 +7,7 @@ mod rows;
 mod writer;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -66,6 +67,8 @@ pub fn start(db_path: PathBuf) -> Starting {
     let (inbox, messages) = mpsc::channel();
     let (event_sender, events) = async_channel::unbounded();
     let (ready_sender, ready) = mpsc::sync_channel(1);
+    let batches = Arc::new(Batches::default());
+    let counted = batches.clone();
     let thread = thread::Builder::new()
         .name("focus-store".into())
         .spawn(move || {
@@ -73,7 +76,7 @@ pub fn start(db_path: PathBuf) -> Starting {
             match open::open_and_load(&db_path) {
                 Ok((conn, snapshot)) => {
                     if ready_sender.send(Ok(snapshot)).is_ok() {
-                        writer::run(conn, messages, event_sender);
+                        writer::run(conn, messages, event_sender, counted);
                     }
                 }
                 Err(error) => {
@@ -89,6 +92,7 @@ pub fn start(db_path: PathBuf) -> Starting {
                 inbox: Some(inbox),
                 events,
                 thread: Some(thread),
+                batches,
             }),
         },
     }
@@ -124,6 +128,21 @@ struct Inner {
     inbox: Option<mpsc::Sender<Msg>>,
     events: async_channel::Receiver<StoreEvent>,
     thread: Option<JoinHandle<()>>,
+    batches: Arc<Batches>,
+}
+
+/// Shared by every handle and the storage thread.
+#[derive(Default)]
+pub(crate) struct Batches {
+    sent: AtomicU64,
+    committed: AtomicU64,
+}
+
+impl Batches {
+    /// Called after each commit ends, with how many batches it held.
+    pub(crate) fn committed(&self, count: u64) {
+        self.committed.fetch_add(count, Ordering::Release);
+    }
 }
 
 impl Writer {
@@ -165,6 +184,21 @@ impl Writer {
         }
     }
 
+    /// How many batches `persist` has sent through this writer and its
+    /// clones.
+    pub fn batches_sent(&self) -> u64 {
+        self.inner.batches.sent.load(Ordering::Acquire)
+    }
+
+    /// How many of the sent batches are in the file, counted in the order
+    /// the storage thread received them. A `persist` that returned before
+    /// `batches_sent` read `n` has its batch in the file, safe from a kill of
+    /// the process, once this reaches `n`. No event marks it, so reading it
+    /// wakes nothing.
+    pub fn batches_committed(&self) -> u64 {
+        self.inner.batches.committed.load(Ordering::Acquire)
+    }
+
     /// The next save-health event. Pends while saves succeed. `None` once the
     /// thread has ended and its events are drained.
     pub async fn next_event(&self) -> Option<StoreEvent> {
@@ -184,6 +218,7 @@ impl Persist for Writer {
     fn persist(&mut self, changes: Vec<Change>) {
         // A failed send means the thread stopped, which `StoreEvent::Stopped`
         // already reports.
+        self.inner.batches.sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.send(Msg::Changes(changes));
     }
 

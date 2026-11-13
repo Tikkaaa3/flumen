@@ -286,6 +286,8 @@ Writes are upserts with `INSERT ... ON CONFLICT(id) DO UPDATE`. Fixed columns su
 
 `Writer::next_event` yields `SaveFailing`, `SaveRecovered`, and `Stopped`. When the last `Writer` clone drops, the thread commits what is pending and closes the file before the drop returns.
 
+`Writer::batches_sent` counts the batches `persist` was handed, and `Writer::batches_committed` counts those a finished commit holds, in the order the thread received them. A batch counted as committed survives a kill of the process. Two atomics hold the counts, so reading them wakes nothing and no event marks a commit.
+
 ### The autosave window and commit now
 
 - `AUTOSAVE_WINDOW` is 100 ms. The first change into an empty batch sets a deadline of now plus the window. Later changes never move it, so steady typing cannot postpone a save.
@@ -772,8 +774,9 @@ Four examples in `crates/focus-store/examples/` support the checks. `seed` fills
 
 | Script | Covers | Input |
 |---|---|---|
+| `scripts/gates.ps1` | Runs the standing gates a change needs side by side, or every one with `-All`. See "Standing gates" | None |
 | `scripts/check.ps1` | `cargo fmt --check`, clippy with `-D warnings`, every test except the kill tests, and the release build | None |
-| `scripts/check-crash.ps1` | The five kill tests of the crash suite | None. Nothing else may build or run beside it |
+| `scripts/check-crash.ps1` | The five kill tests of the crash suite | None |
 | `scripts/check-ink.ps1` | The pen, anchoring, erasers, lasso, undo, a reopen, and a kill, on the seeded 20-page document | Replay |
 | `scripts/check-canvas.ps1` | Pan and zoom from every input, boxes, editing in a box, ink on a canvas, picks, moves, deletes, undo, a reopen, and a kill | Replay |
 | `scripts/check-tasks.ps1` | The Tasks page, links, the picker, promotion on both layouts, the mirror both ways, the Linked panel, and a restart | Replay |
@@ -800,32 +803,36 @@ Four examples in `crates/focus-store/examples/` support the checks. `seed` fills
 - The measure scripts in timing mode need a quiet PC and an active window.
 - `scripts/win.ps1` holds the shared helpers: window lookup, `PrintWindow` captures, guarded input, `Resize-Window`, and the monitors as Windows describes them. `[FocusWin]::WindowsOf` leaves out tool windows, such as the icon and the popup, so a lookup of the main window never returns one. `[FocusWin]::ToolWindowsOf` and `Wait-Window -Tool` find them.
 
-### The crash suite must run alone
+### The crash suite checks what the store committed
 
-`crates/focus-store/tests/crash.rs` runs five kill tests. Each spawns a child that works through `Library<Writer>` and reports each step, kills it 100 times, and checks the file after each kill. `integrity_check` must be `ok`, nothing may be half applied, and everything reported more than the autosave window plus 50 ms before the kill must be there. The children write Spaces, typed text, canvas boxes and ink, tasks with a running timer, and captures that are moved and deleted. For the first four, what is stored must be a prefix of what was reported. For captures, each must be whole, and a moved one must be in exactly one of the Inbox and its target. The capture test also requires that at least nine in ten of the captures made 10 to 50 ms before a kill are stored. That rule is the only test of `commit_now` under a kill.
+`crates/focus-store/tests/crash.rs` runs five kill tests. Each spawns a child that works through `Library<Writer>`, kills it 100 times, and checks the file after each kill. The children write Spaces, typed text, canvas boxes and ink, tasks with a running timer, and captures that are moved and deleted. A child reports each verb with the value of `Writer::batches_sent` when the verb returned. A thread in the child reports each rise of `Writer::batches_committed`.
 
-The timing rules are the reason for running it alone. Load on the PC delays a child's commit past the 50 ms margin, and the test then fails with nothing wrong. Inside the suite, the tasks test and the capture test take a write lock so each runs with no other kill test beside it. The five kill tests are marked `#[ignore]`, so `cargo test` and `scripts/check.ps1` skip them and can run beside other work. `scripts/check-crash.ps1` runs them, and it fails unless all five ran. Run it with no other build, test, or check running. The suite fails intermittently when anything else builds or runs beside it.
+The parent kills by the child's progress, not by its own clock. For three kills in four it draws N, from 1 to 50 verbs (2 to 100 for captures, two verbs each), waits until the child reports that the store committed its Nth verb, and then waits up to 150 ms more, longer than one autosave cycle. The kill then lands anywhere in the cycle: between a verb and its commit, during a commit, or between a commit and the child's report of it. The fourth kill waits for no verb and up to 50 ms, so it lands before the child's first commit. A slow child is killed as far into its work as a fast one. A child that gets nowhere in 30 seconds fails its test with a message saying it made no progress. The draws come from a fixed seed per test.
+
+After each kill, `integrity_check` must be `ok`, nothing may be half applied, and earlier commits must still be there. Every verb whose batch the store reported committed must be in the file. For the first four tests, what is stored must be a prefix of what was reported. For captures, each must be whole, and a moved one must be in exactly one of the Inbox and its target. None of these rules reads a clock. Each test also requires its children to do a minimum of work, which the kills' draws reach without counting the extra wait.
+
+The autosave window is checked as a statistic. The child's thread times each verb, on the child's own monotonic clock, from its return to the moment it sees the verb's batch committed. Over a test's 100 kills, the median wait must be within the window and the 95th percentile within twice the window. The capture test applies the same check to its captures alone, with bounds of 25 ms and 50 ms, and that is the test of `commit_now` under a kill. One late commit moves neither number. A deadline that steady typing moves, or a commit that never comes, leaves the children with no committed batches and fails the test.
+
+The five kill tests take about 30 seconds side by side, so they are marked `#[ignore]`, and `cargo test` and `scripts/check.ps1` skip them. `scripts/check-crash.ps1` runs them, prints each test's median, 95th percentile, and worst wait, and how many of its kills cut off verbs the store had not yet committed and how many came before the first commit. It fails unless all five ran. It can run beside other work.
 
 ### Standing gates
 
-Every change keeps these green. Run `scripts/check-crash.ps1` with nothing else running on the PC.
+Every change keeps the standing gates green.
 
-1. `scripts/check.ps1`
-2. `scripts/check-ink.ps1`
-3. `scripts/check-canvas.ps1`
-4. `scripts/check-tasks.ps1`
-5. `scripts/check-focus.ps1`
-6. `scripts/check-slice.ps1`
-7. `scripts/check-home.ps1`
-8. `scripts/check-inbox.ps1`
-9. `scripts/check-float.ps1`
-10. `scripts/check-replay.ps1`
-11. `scripts/compare-pages.ps1 -Baseline 6ecc983`
-12. `scripts/check-crash.ps1`
+`scripts/gates.ps1` runs them. The table at its top is the one list of standing gates, with each gate's script and arguments, the paths it covers, and how it runs.
+
+- With no switch, it runs the gates a change needs. Those are the gates whose paths match a file that differs from the merge base with `origin/main`, committed or not.
+- A path most of the app depends on selects every gate, and so does a path no gate lists. The model, the store, `main.rs`, `shell.rs`, `replay.rs`, the reports, and `scripts/win.ps1` are such paths.
+- `check.ps1` runs for any change outside `docs/` and the Markdown files. A change to those alone runs no gate, because no check reads Markdown.
+- `-List` prints the gates a change needs and the first path that picked each, and runs nothing. `-Only <names>` runs the named gates. `-All` runs every gate, for the lead's run at the end of a phase and after a change to the toolchain.
+
+`check.ps1` runs first and alone, because it builds the binaries the others launch, and a failure stops the run. The gates marked `beside` then run at most `-Parallel` at a time, 6 by default, the longest first. A replay gate takes no foreground and sends no input, and the runner gives each gate a data folder of this run's own, so gates run beside each other and two checkouts can run the same gate at once. The crash suite runs beside them too. A gate marked `alone` would run last, with nothing beside it, and no gate is marked so. Every gate that builds uses the same `cargo build` selection, `-p focus -p focus-store --bins --examples`, because another selection relinks `focus.exe` with other features and rewrites the executable the other gates run. Each gate's output goes to its own log in a temporary folder. For a failed gate the summary prints its `FAIL` lines and the path of its log.
+
+A gate that fails beside others runs once more, alone, after them. If it passes alone, the run still passes, and the summary says `PASSED ALONE AFTER FAILING BESIDE OTHERS` with both logs. That gate is load-sensitive, and its check needs a fix or the gate needs `alone`. A gate that fails alone fails the run.
 
 `6ecc983` is the commit Pages is compared against. The script builds it in a separate worktree, runs the same replay on both builds, and requires identical reports and dumps. Pass the commit explicitly. The script's default, `m4-prep`, is a branch name that a fresh clone has only as `origin/m4-prep`.
 
-`check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, `check-float-real.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard. Run them in a session at the PC after a change to the editor's input, layout, or painting, or for `check-float-real.ps1`, to the companion's input or foreground.
+`check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, `check-float-real.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard. `scripts/gates.ps1` never runs them, and `-List` names each one whose paths a change touches as needing a session at the PC. Run them in a session at the PC after a change to the editor's input, layout, or painting, or for `check-float-real.ps1`, to the companion's input or foreground.
 
 ## Performance baselines
 

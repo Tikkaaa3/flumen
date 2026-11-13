@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
-use crate::{AUTOSAVE_WINDOW, LoadError, StoreEvent};
+use crate::{AUTOSAVE_WINDOW, Batches, LoadError, StoreEvent};
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -151,6 +152,9 @@ enum Health {
 struct Storage {
     conn: Connection,
     pending: BTreeMap<Key, Change>,
+    /// How many batches `pending` holds.
+    pending_batches: u64,
+    batches: Arc<Batches>,
     /// Set by the first change into an empty batch and never moved later by
     /// further changes, so steady typing can't postpone a save. `None` while
     /// nothing is pending.
@@ -174,10 +178,13 @@ pub(crate) fn run(
     conn: Connection,
     inbox: Receiver<Msg>,
     events: async_channel::Sender<StoreEvent>,
+    batches: Arc<Batches>,
 ) {
     let mut storage = Storage {
         conn,
         pending: BTreeMap::new(),
+        pending_batches: 0,
+        batches,
         deadline: None,
         window: AUTOSAVE_WINDOW,
         checkpoint_at: None,
@@ -244,6 +251,7 @@ impl Storage {
                 if self.pending.is_empty() {
                     self.deadline = Some(Instant::now() + self.window);
                 }
+                self.pending_batches += 1;
                 for change in changes {
                     self.pending.insert(key(&change), change);
                 }
@@ -295,6 +303,8 @@ impl Storage {
         let began = Instant::now();
         match self.write() {
             Ok(()) => {
+                self.batches.committed(self.pending_batches);
+                self.pending_batches = 0;
                 #[cfg(test)]
                 if let Some(log) = &self.commit_log {
                     let _ = log.send(Committed {
@@ -407,8 +417,6 @@ mod tests {
     use super::*;
     use crate::Writer;
 
-    const SLACK: Duration = Duration::from_millis(50);
-
     struct Unpark(thread::Thread);
 
     impl Wake for Unpark {
@@ -469,35 +477,79 @@ mod tests {
     fn steady_changes_never_postpone_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
-        let commits = writer.observe_commits();
+        // Long beside scheduling noise. A deadline that each change moved
+        // would hold the first change for all six windows of edits.
+        let window = Duration::from_millis(500);
+        writer.set_window(window);
+        let observed = writer.observe_commits();
         let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
 
         let id = library.create_space(Layout::Pages, Timestamp::now());
         let mut sent = vec![Instant::now()];
         let began = Instant::now();
         let mut n = 0;
-        while began.elapsed() < Duration::from_secs(2) {
+        while began.elapsed() < window * 6 {
             thread::sleep(Duration::from_millis(20));
             n += 1;
             library.rename_space(id, &format!("Draft {n}"), Timestamp::now());
             sent.push(Instant::now());
         }
-        thread::sleep(AUTOSAVE_WINDOW + SLACK * 2);
-        let commits: Vec<Instant> = commits.try_iter().map(|c| c.at).collect();
+        let last = *sent.last().unwrap();
+        let mut commits: Vec<Instant> = vec![];
+        while commits.last().is_none_or(|at| *at < last) {
+            match observed.recv_timeout(Duration::from_secs(10)) {
+                Ok(commit) => commits.push(commit.at),
+                Err(_) => break,
+            }
+        }
 
         assert!(
-            commits.len() >= 10,
-            "2 s of edits commit repeatedly, got {} commits",
+            commits.len() >= 4,
+            "six windows of edits commit repeatedly, got {} commits",
             commits.len()
         );
         for (i, at) in sent.iter().enumerate() {
             let next = commits.iter().find(|c| *c >= at).copied();
             let waited = next.map(|c| c - *at);
             assert!(
-                waited.is_some_and(|w| w <= AUTOSAVE_WINDOW + SLACK),
-                "change {i} committed within the window plus slack, waited {waited:?}"
+                waited.is_some_and(|w| w <= window * 2),
+                "change {i} committed within two windows, waited {waited:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_committed_count_reaches_a_batch_once_its_commit_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
+        writer.set_window(Duration::from_secs(3600));
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let space = library.create_space(Layout::Pages, Timestamp::now());
+        let mut sink = writer.clone();
+        let mut put = |last: u8| {
+            sink.persist(vec![Change::Block(block(
+                space,
+                last,
+                BlockKind::Paragraph,
+                "text",
+                &[],
+            ))])
+        };
+        let counts = || (writer.batches_sent(), writer.batches_committed());
+
+        put(1);
+        put(2);
+        assert_eq!(counts(), (3, 0), "the three batches wait for the window");
+        writer.flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(counts(), (3, 3), "one commit holds all three");
+
+        writer.fail_next_commits(1);
+        put(3);
+        assert!(writer.flush(Duration::from_secs(5)).is_err());
+        assert_eq!(counts(), (4, 3), "a failed commit counts nothing");
+        writer.flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(counts(), (4, 4), "the retry counts the kept batch");
+        drop((library, writer));
     }
 
     fn block(space: SpaceId, last: u8, kind: BlockKind, text: &str, spans: &[MarkSpan]) -> Block {
@@ -1146,12 +1198,16 @@ b"
             first > 40 * 4_000,
             "a round writes more than its 40 texts into the WAL, wrote {first}"
         );
+        // A busy PC can delay one gap's checkpoint past the gap, which joins
+        // two rounds.
         assert!(
-            after_each_round.iter().all(|len| *len < 2 * first),
-            "twelve rounds with an idle gap after each leave the WAL the length of one, \
-             not of twelve: {after_each_round:?}"
+            after_each_round.iter().all(|len| *len < 3 * first),
+            "twelve rounds with an idle gap after each leave the WAL the length of one or \
+             two, not of twelve: {after_each_round:?}"
         );
 
+        // A pause in this thread can't checkpoint the WAL early.
+        writer.set_idle(Duration::from_secs(3_600));
         for n in 0..3_000 {
             write(n);
         }

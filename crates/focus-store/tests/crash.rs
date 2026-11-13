@@ -1,11 +1,12 @@
 #[path = "support/block_on.rs"]
 mod block_on;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,18 +26,266 @@ const TASKS_CHILD_DB: &str = "FOCUS_TASKS_CHILD_DB";
 const CAPTURE_CHILD_DB: &str = "FOCUS_CAPTURE_CHILD_DB";
 const KILLS: usize = 100;
 
-/// The tasks test's children write enough to delay another test's commits
-/// past the window its timing checks allow, so it runs alone, and so does
-/// the capture test, whose own check allows a capture half the window. The
-/// others ran side by side before those existed and still do.
-static KILLERS: RwLock<()> = RwLock::new(());
+/// How far a child gets before its kill: one kill in `EARLY` waits for none
+/// of its verbs, and the others for the store to commit the child's Nth
+/// verb, N drawn from `KILL_AFTER`. A child's own progress, not the
+/// parent's clock, so a starved child is killed as late in its work as a
+/// fast one, and each test's minimum of work holds: the 75 or so late kills
+/// commit about 1,900 verbs. The capture child reports two verbs a capture,
+/// so its test draws from twice the range.
+const EARLY: u32 = 4;
+const KILL_AFTER: RangeInclusive<usize> = 1..=50;
+const CAPTURE_KILL_AFTER: RangeInclusive<usize> = 2..=100;
+/// The kill then waits up to more than one autosave cycle, so it lands
+/// anywhere in it: between a verb and its commit, during a commit, or
+/// between a commit and the child's report of it.
+const KILL_SPREAD: Duration = Duration::from_millis(150);
+/// An early kill waits up to about as long as a child takes to open the
+/// file and report its first verbs, so it lands before the first commit.
+const EARLY_SPREAD: Duration = Duration::from_millis(50);
+/// A child that gets no further than this is broken, not slow.
+const NO_PROGRESS: Duration = Duration::from_secs(30);
 
-fn side_by_side() -> RwLockReadGuard<'static, ()> {
-    KILLERS.read().unwrap_or_else(|e| e.into_inner())
+/// A batch waits from the whole window, if it opened the pending set, to
+/// nearly nothing, so the median wait sits near half the window and the
+/// 95th percentile near the whole of it. Each bound is about twice that, and
+/// a window twice as long fails the median's.
+const WINDOW_MEDIAN: Duration = AUTOSAVE_WINDOW;
+const WINDOW_P95: Duration = AUTOSAVE_WINDOW.saturating_mul(2);
+/// `commit_now` commits a capture in a millisecond or two. Left to the
+/// window, captures would wait like any batch, half the window at the median.
+const CAPTURE_MEDIAN: Duration = Duration::from_millis(25);
+const CAPTURE_P95: Duration = Duration::from_millis(50);
+
+/// How a child tells its parent what the store has committed. Each verb's
+/// line ends with the number of batches `persist` had been handed when the
+/// verb returned. A thread of the child's own prints `committed <n>` when
+/// the writer's committed count rises, and `waited <batch> <µs>` for each
+/// verb whose batches it then counts, timed from the verb's return.
+struct Report {
+    writer: Writer,
+    returned: Arc<Mutex<VecDeque<(u64, Instant)>>>,
+    last: u64,
 }
 
-fn alone() -> RwLockWriteGuard<'static, ()> {
-    KILLERS.write().unwrap_or_else(|e| e.into_inner())
+impl Report {
+    fn start(writer: Writer) -> Report {
+        let returned: Arc<Mutex<VecDeque<(u64, Instant)>>> = Arc::default();
+        let (watched, waiting) = (writer.clone(), returned.clone());
+        thread::spawn(move || {
+            let mut committed = 0;
+            loop {
+                thread::sleep(Duration::from_millis(1));
+                let now = watched.batches_committed();
+                if now > committed {
+                    committed = now;
+                    say(&format!("committed {now}"));
+                }
+                // A verb can return after the count it waits for rose.
+                loop {
+                    let front = waiting.lock().unwrap().front().copied();
+                    match front {
+                        Some((batch, at)) if batch <= committed => {
+                            waiting.lock().unwrap().pop_front();
+                            say(&format!("waited {batch} {}", at.elapsed().as_micros()));
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        });
+        Report {
+            writer,
+            returned,
+            last: 0,
+        }
+    }
+
+    fn verb(&mut self, what: &str) {
+        let batch = self.writer.batches_sent();
+        if batch > self.last {
+            self.returned
+                .lock()
+                .unwrap()
+                .push_back((batch, Instant::now()));
+            self.last = batch;
+        }
+        say(&format!("{what} batch {batch}"));
+    }
+}
+
+fn say(line: &str) {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}").unwrap();
+    out.flush().unwrap();
+}
+
+/// What a child said before its kill.
+struct Heard<T> {
+    /// Each verb's report and the batch number it reached.
+    verbs: Vec<(u64, T)>,
+    /// How many batches the store had committed, as last reported.
+    committed: u64,
+    /// How long each counted verb's batches waited for their commit.
+    waits: Vec<(u64, Duration)>,
+}
+
+impl<T> Heard<T> {
+    /// Whether the kill cut off verbs the child reported and the store had
+    /// not yet said it committed: the case the durability rules are about.
+    fn cut_off(&self) -> bool {
+        self.verbs.iter().any(|(batch, _)| *batch > self.committed)
+    }
+
+    /// Whether the store has said it committed the `n`th reported verb.
+    fn reached(&self, n: usize) -> bool {
+        n == 0
+            || self
+                .verbs
+                .get(n - 1)
+                .is_some_and(|(batch, _)| *batch <= self.committed)
+    }
+
+    /// The verbs whose batches the store said it had committed.
+    fn committed(&self) -> impl Iterator<Item = &T> {
+        self.verbs
+            .iter()
+            .filter(|(batch, _)| *batch <= self.committed)
+            .map(|(_, what)| what)
+    }
+}
+
+/// Reads the child's reports as they arrive, kills it once it has got as
+/// far as one draw from `rng` says, and returns what it said.
+fn kill_midway<T: Send + 'static>(
+    mut child: Child,
+    parse: fn(&str) -> Option<T>,
+    after: RangeInclusive<usize>,
+    rng: &mut fastrand::Rng,
+    run: usize,
+) -> Heard<T> {
+    let stdout = child.stdout.take().unwrap();
+    // What the child has said, whether its output has ended, and a signal
+    // for each line.
+    let hearing = Arc::new((
+        Mutex::new((
+            Heard {
+                verbs: vec![],
+                committed: 0,
+                waits: vec![],
+            },
+            false,
+        )),
+        Condvar::new(),
+    ));
+    let shared = hearing.clone();
+    let reader = thread::spawn(move || {
+        let (state, said) = &*shared;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let heard = &mut state.lock().unwrap().0;
+            // The harness prints "test <name> ... " without a line break,
+            // so the first report shares its line.
+            if let Some((_, n)) = line.split_once("committed ") {
+                heard.committed = heard.committed.max(n.parse().unwrap());
+            } else if let Some((_, wait)) = line.split_once("waited ") {
+                let (batch, micros) = wait.split_once(' ').unwrap();
+                heard.waits.push((
+                    batch.parse().unwrap(),
+                    Duration::from_micros(micros.parse().unwrap()),
+                ));
+            } else if let Some((what, batch)) = line.rsplit_once(" batch ")
+                && let Some(what) = parse(what)
+            {
+                heard.verbs.push((batch.parse().unwrap(), what));
+            }
+            said.notify_all();
+        }
+        state.lock().unwrap().1 = true;
+        said.notify_all();
+    });
+
+    let verbs = if rng.u32(..EARLY) == 0 {
+        0
+    } else {
+        rng.usize(after)
+    };
+    let (state, said) = &*hearing;
+    let (got_there, heard_so_far, ended) = {
+        let (state, _) = said
+            .wait_timeout_while(state.lock().unwrap(), NO_PROGRESS, |(heard, ended)| {
+                !*ended && !heard.reached(verbs)
+            })
+            .unwrap();
+        (state.0.reached(verbs), state.0.verbs.len(), state.1)
+    };
+    if got_there {
+        let spread = if verbs == 0 {
+            EARLY_SPREAD
+        } else {
+            KILL_SPREAD
+        };
+        thread::sleep(Duration::from_micros(rng.u64(..=spread.as_micros() as u64)));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    reader.join().unwrap();
+    let (heard, _) = Arc::into_inner(hearing).unwrap().0.into_inner().unwrap();
+    assert!(
+        got_there,
+        "run {run}: the child made no progress {}: it was to get {verbs} verbs committed, \
+         reported {heard_so_far}, and the store said it committed {} batches",
+        if ended {
+            "before it exited".to_owned()
+        } else {
+            format!("in {NO_PROGRESS:?}")
+        },
+        heard.committed
+    );
+    heard
+}
+
+/// Where one test's kills landed.
+#[derive(Default)]
+struct Kills {
+    cut_off: usize,
+    before_first_commit: usize,
+}
+
+impl Kills {
+    fn add<T>(&mut self, heard: &Heard<T>) {
+        self.cut_off += heard.cut_off() as usize;
+        self.before_first_commit += (heard.committed == 0) as usize;
+    }
+
+    fn report(&self, test: &str) {
+        eprintln!(
+            "{test} kills: {KILLS}, {} with reported verbs not yet committed, {} before the first commit",
+            self.cut_off, self.before_first_commit
+        );
+    }
+}
+
+/// Checks the autosave window over every batch one test's children saw
+/// committed: the median wait and the 95th percentile within their bounds,
+/// and enough waits to mean something. One late commit on a busy PC moves
+/// neither.
+fn assert_waits(test: &str, mut waits: Vec<Duration>, median: Duration, p95: Duration) {
+    assert!(
+        waits.len() > KILLS * 10,
+        "{test}: the children saw {} batches committed",
+        waits.len()
+    );
+    waits.sort();
+    let at = |q: f64| waits[((waits.len() - 1) as f64 * q) as usize];
+    let (p50, p95_seen, max) = (at(0.5), at(0.95), at(1.0));
+    eprintln!(
+        "{test} waits for a commit: n={} median={p50:?} p95={p95_seen:?} max={max:?}",
+        waits.len()
+    );
+    assert!(
+        p50 <= median && p95_seen <= p95,
+        "{test}: the median wait {p50:?} is within {median:?} and the 95th percentile {p95_seen:?} within {p95:?}"
+    );
 }
 
 /// The child half. Without the variable it returns at once, so a normal test
@@ -47,53 +296,44 @@ fn crash_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer, Timestamp::now());
-    let mut out = std::io::stdout().lock();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let mut report = Report::start(writer);
     loop {
         let id = library.create_space(Layout::Pages, Timestamp::now());
-        writeln!(out, "created {id}").unwrap();
-        out.flush().unwrap();
+        report.verb(&format!("created {id}"));
         thread::sleep(Duration::from_millis(5));
     }
 }
 
 #[test]
-#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
+#[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_writers_keep_a_gap_free_prefix() {
-    let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
     let mut rng = fastrand::Rng::with_seed(23);
+    let mut kills = Kills::default();
     let mut stored_before: HashSet<String> = HashSet::new();
     let mut created_total = 0;
+    let mut waits = vec![];
 
     for run in 0..KILLS {
-        let mut child = Command::new(&exe)
+        let child = Command::new(&exe)
             .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(CHILD_DB, &path)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let reader = thread::spawn(move || {
-            BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|line| {
-                    // The harness prints "test crash_child ... " without a
-                    // line break, so the first report shares its line.
-                    let (_, id) = line.split_once("created ")?;
-                    Some((Instant::now(), id.to_owned()))
-                })
-                .collect::<Vec<_>>()
-        });
-        thread::sleep(Duration::from_millis(rng.u64(20..400)));
-        let killed_at = Instant::now();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let reported = reader.join().unwrap();
+        let heard = kill_midway(
+            child,
+            |line| Some(line.split_once("created ")?.1.to_owned()),
+            KILL_AFTER,
+            &mut rng,
+            run,
+        );
+        kills.add(&heard);
+        let reported = &heard.verbs;
 
         let conn = Connection::open(&path).unwrap();
         let integrity: String = conn
@@ -143,25 +383,23 @@ fn killed_writers_keep_a_gap_free_prefix() {
             added, prefix,
             "run {run}: the new Spaces are the first ones created"
         );
-        let must_survive = reported
-            .iter()
-            .filter(|(at, _)| {
-                killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
-            })
-            .count();
+        let must_survive = heard.committed().count();
         assert!(
             added.len() >= must_survive,
-            "run {run}: kept {} of the {must_survive} Spaces created more than the window before the kill",
+            "run {run}: kept {} of the {must_survive} Spaces the store said it had committed",
             added.len()
         );
 
         created_total += added.len();
         stored_before = stored;
+        waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
     }
+    kills.report("spaces");
     assert!(
         created_total > KILLS * 10,
         "the children did real work, stored {created_total} Spaces"
     );
+    assert_waits("spaces", waits, WINDOW_MEDIAN, WINDOW_P95);
 }
 
 /// The `n`th thing the typing child types: letters, with an Enter after
@@ -184,7 +422,7 @@ fn typing_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer, Timestamp::now());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = match library.ui().open_space() {
         Some(space) => space,
         None => library.create_space(Layout::Pages, Timestamp::now()),
@@ -199,7 +437,7 @@ fn typing_child() {
         .chars()
         .count();
     let mut strokes = document.strokes().len();
-    let mut out = std::io::stdout().lock();
+    let mut report = Report::start(writer);
     loop {
         let document = library.document(space).unwrap();
         let end = document.end().unwrap();
@@ -239,53 +477,40 @@ fn typing_child() {
                 .unwrap();
             strokes += 1;
         }
-        writeln!(out, "typed {count} {strokes}").unwrap();
-        out.flush().unwrap();
+        report.verb(&format!("typed {count} {strokes}"));
         thread::sleep(Duration::from_millis(5));
     }
 }
 
+/// The counts a typing child reports.
+fn typed_counts(line: &str) -> Option<(usize, usize)> {
+    let (_, counts) = line.split_once("typed ")?;
+    let (count, strokes) = counts.split_once(' ')?;
+    Some((count.parse().ok()?, strokes.parse().ok()?))
+}
+
 #[test]
-#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
+#[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_typing_keeps_a_prefix_of_what_was_typed() {
-    let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
     let mut rng = fastrand::Rng::with_seed(29);
+    let mut kills = Kills::default();
     let mut stored_before = 0;
     let mut strokes_before = 0;
-    let mut largest_loss = Duration::ZERO;
+    let mut waits = vec![];
 
     for run in 0..KILLS {
-        let mut child = Command::new(&exe)
+        let child = Command::new(&exe)
             .args(["typing_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(TYPING_CHILD_DB, &path)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let reader = thread::spawn(move || {
-            BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|line| {
-                    let (_, counts) = line.split_once("typed ")?;
-                    let (count, strokes) = counts.split_once(' ')?;
-                    Some((
-                        Instant::now(),
-                        count.parse::<usize>().ok()?,
-                        strokes.parse::<usize>().ok()?,
-                    ))
-                })
-                .collect::<Vec<_>>()
-        });
-        thread::sleep(Duration::from_millis(rng.u64(20..400)));
-        let killed_at = Instant::now();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let reported = reader.join().unwrap();
+        let heard = kill_midway(child, typed_counts, KILL_AFTER, &mut rng, run);
+        kills.add(&heard);
 
         let conn = Connection::open(&path).unwrap();
         let integrity: String = conn
@@ -360,27 +585,16 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
             stored_count >= stored_before,
             "run {run}: earlier commits are still there"
         );
-        let last_reported = reported.last().map_or(stored_before, |(_, n, _)| *n);
+        let last_reported = heard.verbs.last().map_or(stored_before, |(_, (n, _))| *n);
         assert!(
             stored_count <= last_reported + 1,
             "run {run}: {stored_count} stored but {last_reported} reported"
         );
-        let old_enough = |at: &Instant| {
-            killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
-        };
-        let must_survive = reported
-            .iter()
-            .filter(|(at, _, _)| old_enough(at))
-            .map(|(_, n, _)| *n)
-            .max()
-            .unwrap_or(0);
+        let must_survive = heard.committed().map(|(n, _)| *n).max().unwrap_or(0);
         assert!(
             stored_count >= must_survive,
-            "run {run}: kept {stored_count} of the {must_survive} characters typed more than the window before the kill"
+            "run {run}: kept {stored_count} of the {must_survive} characters the store said it had committed"
         );
-        if let Some((at, _, _)) = reported.iter().find(|(_, n, _)| *n > stored_count) {
-            largest_loss = largest_loss.max(killed_at.duration_since(*at));
-        }
 
         let numbers: Vec<usize> = strokes.iter().map(|(k, _, _)| *k).collect();
         assert_eq!(
@@ -399,23 +613,21 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
             strokes.len() >= strokes_before,
             "run {run}: earlier strokes are still there"
         );
-        let strokes_must_survive = reported
-            .iter()
-            .filter(|(at, _, _)| old_enough(at))
-            .map(|(_, _, strokes)| *strokes)
-            .max()
-            .unwrap_or(0);
+        let strokes_must_survive = heard.committed().map(|(_, k)| *k).max().unwrap_or(0);
         assert!(
             strokes.len() >= strokes_must_survive,
-            "run {run}: kept {} of the {strokes_must_survive} strokes drawn more than the window before the kill",
+            "run {run}: kept {} of the {strokes_must_survive} strokes the store said it had committed",
             strokes.len()
         );
         stored_before = stored_count;
         strokes_before = strokes.len();
+        waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
     }
     eprintln!(
-        "typing crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored, largest loss age {largest_loss:?}"
+        "typing crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored"
     );
+    kills.report("typing");
+    assert_waits("typing", waits, WINDOW_MEDIAN, WINDOW_P95);
     assert!(
         stored_before > KILLS * 10,
         "the children did real typing, stored {stored_before} characters"
@@ -445,7 +657,7 @@ fn tasks_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer, Timestamp::now());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = match library.ui().open_space() {
         Some(space) => space,
         None => library.create_space(Layout::Pages, Timestamp::now()),
@@ -456,7 +668,7 @@ fn tasks_child() {
         .chain(library.tasks_done().iter())
         .filter(|task| task.title().starts_with("task "))
         .count();
-    let mut out = std::io::stdout().lock();
+    let mut report = Report::start(writer);
     loop {
         let now = Timestamp::now();
         let task = library
@@ -506,8 +718,7 @@ fn tasks_child() {
         {
             library.set_task_done(newest.0, !newest.1, now).unwrap();
         }
-        writeln!(out, "added {count}").unwrap();
-        out.flush().unwrap();
+        report.verb(&format!("added {count}"));
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -559,41 +770,35 @@ const BROKEN: &[(&str, &str)] = &[
 ];
 
 #[test]
-#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
+#[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
-    let _turn = alone();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
     let mut rng = fastrand::Rng::with_seed(37);
+    let mut kills = Kills::default();
     let mut stored_before = 0;
     let mut seen = [0usize; 4];
     let mut unlinked_seen = 0;
+    let mut waits = vec![];
 
     for run in 0..KILLS {
-        let mut child = Command::new(&exe)
+        let child = Command::new(&exe)
             .args(["tasks_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(TASKS_CHILD_DB, &path)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let reader = thread::spawn(move || {
-            BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|line| {
-                    let (_, count) = line.split_once("added ")?;
-                    Some((Instant::now(), count.parse::<usize>().ok()?))
-                })
-                .collect::<Vec<_>>()
-        });
-        thread::sleep(Duration::from_millis(rng.u64(20..400)));
-        let killed_at = Instant::now();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let reported = reader.join().unwrap();
+        let heard: Heard<usize> = kill_midway(
+            child,
+            |line| line.split_once("added ")?.1.parse().ok(),
+            KILL_AFTER,
+            &mut rng,
+            run,
+        );
+        kills.add(&heard);
+        waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
 
         let conn = Connection::open(&path).unwrap();
         let integrity: String = conn
@@ -665,22 +870,15 @@ fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
             stored >= stored_before,
             "run {run}: earlier commits are still there"
         );
-        let last_reported = reported.last().map_or(stored_before, |(_, n)| *n);
+        let last_reported = heard.verbs.last().map_or(stored_before, |(_, n)| *n);
         assert!(
             stored <= last_reported + 1,
             "run {run}: {stored} stored but {last_reported} reported"
         );
-        let must_survive = reported
-            .iter()
-            .filter(|(at, _)| {
-                killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
-            })
-            .map(|(_, n)| *n)
-            .max()
-            .unwrap_or(0);
+        let must_survive = heard.committed().copied().max().unwrap_or(0);
         assert!(
             stored >= must_survive,
-            "run {run}: kept {stored} of the {must_survive} tasks added more than the window before the kill"
+            "run {run}: kept {stored} of the {must_survive} tasks the store said it had committed"
         );
         stored_before = stored;
     }
@@ -692,6 +890,8 @@ fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
         stored_before > KILLS * 10,
         "the children did real work, stored {stored_before} tasks"
     );
+    kills.report("tasks");
+    assert_waits("tasks", waits, WINDOW_MEDIAN, WINDOW_P95);
     assert!(
         seen.iter().all(|n| *n > 0),
         "sessions stopped and stayed open, and lines were tracked and checked: {seen:?}"
@@ -740,7 +940,7 @@ fn canvas_child() {
         return;
     };
     let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
-    let mut library = Library::open(snapshot, writer, Timestamp::now());
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let space = match library.ui().open_space() {
         Some(space) => space,
         None => library.create_space(Layout::Canvas, Timestamp::now()),
@@ -754,7 +954,7 @@ fn canvas_child() {
     });
     let mut count = canvas_text(blocks).chars().count();
     let mut strokes = document.strokes().len();
-    let mut out = std::io::stdout().lock();
+    let mut report = Report::start(writer);
     loop {
         let document = library.document(space).unwrap();
         let c = typed(count);
@@ -800,52 +1000,33 @@ fn canvas_child() {
                 .unwrap();
             strokes += 1;
         }
-        writeln!(out, "typed {count} {strokes}").unwrap();
-        out.flush().unwrap();
+        report.verb(&format!("typed {count} {strokes}"));
         thread::sleep(Duration::from_millis(5));
     }
 }
 
 #[test]
-#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
+#[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
-    let _turn = side_by_side();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
     let mut rng = fastrand::Rng::with_seed(31);
+    let mut kills = Kills::default();
     let mut stored_before = 0;
     let mut strokes_before = 0;
+    let mut waits = vec![];
 
     for run in 0..KILLS {
-        let mut child = Command::new(&exe)
+        let child = Command::new(&exe)
             .args(["canvas_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(CANVAS_CHILD_DB, &path)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let reader = thread::spawn(move || {
-            BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|line| {
-                    let (_, counts) = line.split_once("typed ")?;
-                    let (count, strokes) = counts.split_once(' ')?;
-                    Some((
-                        Instant::now(),
-                        count.parse::<usize>().ok()?,
-                        strokes.parse::<usize>().ok()?,
-                    ))
-                })
-                .collect::<Vec<_>>()
-        });
-        thread::sleep(Duration::from_millis(rng.u64(20..400)));
-        let killed_at = Instant::now();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let reported = reader.join().unwrap();
+        let heard = kill_midway(child, typed_counts, KILL_AFTER, &mut rng, run);
+        kills.add(&heard);
 
         let conn = Connection::open(&path).unwrap();
         let integrity: String = conn
@@ -904,37 +1085,25 @@ fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
             stored_count >= stored_before,
             "run {run}: earlier commits are still there"
         );
-        let old_enough = |at: &Instant| {
-            killed_at.duration_since(*at) > AUTOSAVE_WINDOW + Duration::from_millis(50)
-        };
-        let must_survive = reported
-            .iter()
-            .filter(|(at, _, _)| old_enough(at))
-            .map(|(_, n, _)| *n)
-            .max()
-            .unwrap_or(0);
+        let must_survive = heard.committed().map(|(n, _)| *n).max().unwrap_or(0);
         assert!(
             stored_count >= must_survive,
-            "run {run}: kept {stored_count} of the {must_survive} characters typed more than the window before the kill"
+            "run {run}: kept {stored_count} of the {must_survive} characters the store said it had committed"
         );
         assert_eq!(
             strokes,
             (0..strokes.len()).collect::<Vec<_>>(),
             "run {run}: the stored strokes are the first ones drawn"
         );
-        let strokes_must_survive = reported
-            .iter()
-            .filter(|(at, _, _)| old_enough(at))
-            .map(|(_, _, strokes)| *strokes)
-            .max()
-            .unwrap_or(0);
+        let strokes_must_survive = heard.committed().map(|(_, k)| *k).max().unwrap_or(0);
         assert!(
             strokes.len() >= strokes_must_survive.max(strokes_before),
-            "run {run}: kept {} strokes, {strokes_before} before and {strokes_must_survive} drawn more than the window before the kill",
+            "run {run}: kept {} strokes, {strokes_before} before and {strokes_must_survive} the store said it had committed",
             strokes.len()
         );
         stored_before = stored_count;
         strokes_before = strokes.len();
+        waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
     }
     eprintln!(
         "canvas crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored"
@@ -943,6 +1112,8 @@ fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
         stored_before > KILLS * 10,
         "the children did real typing, stored {stored_before} characters"
     );
+    kills.report("canvas");
+    assert_waits("canvas", waits, WINDOW_MEDIAN, WINDOW_P95);
     let (_, snapshot) = start(path).wait().expect("the killed file opens");
     let document = snapshot.open_document.expect("the canvas is prefetched");
     assert_eq!(
@@ -1061,28 +1232,20 @@ fn capture_child() {
         settle(&mut library, newest);
     }
     let mut n = newest.map_or(0, |newest| newest + 1);
-    let mut out = std::io::stdout().lock();
+    let mut report = Report::start(writer.clone());
     loop {
         let text = format!("cap {n} a\ncap {n} b\ncap {n} c");
         assert_eq!(
             library.capture(&text, CaptureFrom::Draft, capture_time(n)),
             Captured::Saved
         );
-        writeln!(out, "captured {n}").unwrap();
-        out.flush().unwrap();
+        report.verb(&format!("captured {n}"));
         settle(&mut library, n);
-        writeln!(out, "settled {n}").unwrap();
-        out.flush().unwrap();
+        report.verb(&format!("settled {n}"));
         n += 1;
         thread::sleep(Duration::from_millis(5));
     }
 }
-
-/// How long before a kill a capture counts as fresh: made inside the
-/// window, so only a commit that didn't wait for it stores the capture,
-/// and long enough before the kill for that commit to have ended.
-const FRESH_FROM: Duration = Duration::from_millis(10);
-const FRESH_TO: Duration = Duration::from_millis(50);
 
 /// Where a whole capture is stored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1159,19 +1322,19 @@ fn stored_captures(conn: &Connection, run: usize) -> BTreeMap<usize, Vec<Place>>
 }
 
 #[test]
-#[ignore = "timing rules need a quiet PC, so scripts/check-crash.ps1 runs it alone"]
+#[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
-    let _turn = alone();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
     let exe = std::env::current_exe().unwrap();
     let mut rng = fastrand::Rng::with_seed(41);
+    let mut kills = Kills::default();
     let mut newest_before = None;
-    let mut fresh = [0usize; 2];
+    let mut capture_waits = vec![];
     let mut seen = [0usize; 3];
 
     for run in 0..KILLS {
-        let mut child = Command::new(&exe)
+        let child = Command::new(&exe)
             .args([
                 "capture_child",
                 "--exact",
@@ -1183,25 +1346,33 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let reader = thread::spawn(move || {
-            BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|line| {
-                    let settled = line.contains("settled ");
-                    let (_, n) = line
-                        .split_once("captured ")
-                        .or(line.split_once("settled "))?;
-                    Some((Instant::now(), settled, n.parse::<usize>().ok()?))
-                })
-                .collect::<Vec<_>>()
-        });
-        thread::sleep(Duration::from_millis(rng.u64(20..400)));
-        let killed_at = Instant::now();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let reported = reader.join().unwrap();
+        let heard = kill_midway(
+            child,
+            |line| {
+                let settled = line.contains("settled ");
+                let (_, n) = line
+                    .split_once("captured ")
+                    .or(line.split_once("settled "))?;
+                Some((settled, n.parse::<usize>().ok()?))
+            },
+            CAPTURE_KILL_AFTER,
+            &mut rng,
+            run,
+        );
+        kills.add(&heard);
+        let captures_by_batch: HashSet<u64> = heard
+            .verbs
+            .iter()
+            .filter(|(_, (settled, _))| !settled)
+            .map(|(batch, _)| *batch)
+            .collect();
+        capture_waits.extend(
+            heard
+                .waits
+                .iter()
+                .filter(|(batch, _)| captures_by_batch.contains(batch))
+                .map(|(_, wait)| *wait),
+        );
 
         let conn = Connection::open(&path).unwrap();
         let integrity: String = conn
@@ -1284,10 +1455,9 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
             "run {run}: each capture on the canvas has its own box, in a row"
         );
 
-        for (at, settled, n) in &reported {
-            let age = killed_at.duration_since(*at);
+        for (settled, n) in heard.committed() {
             let place = captures.get(n).map(Vec::as_slice);
-            if *settled && age > AUTOSAVE_WINDOW + Duration::from_millis(50) {
+            if *settled {
                 let expected = match fate(*n) {
                     Fate::Keep => Some(Place::Inbox),
                     Fate::ToPages => Some(Place::Pages),
@@ -1297,18 +1467,13 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
                 assert_eq!(
                     place,
                     expected.as_ref().map(std::slice::from_ref),
-                    "run {run}: capture {n} met its fate more than the window before the kill"
+                    "run {run}: capture {n} met its fate, which the store said it had committed"
                 );
-            }
-            if !*settled && fate(*n) != Fate::Delete {
-                if age > AUTOSAVE_WINDOW + Duration::from_millis(50) {
-                    assert!(
-                        place.is_some(),
-                        "run {run}: capture {n} was made {age:?} before the kill and is stored"
-                    );
-                } else if (FRESH_FROM..FRESH_TO).contains(&age) {
-                    fresh[usize::from(place.is_some())] += 1;
-                }
+            } else if fate(*n) != Fate::Delete {
+                assert!(
+                    place.is_some(),
+                    "run {run}: capture {n}, which the store said it had committed, is stored"
+                );
             }
         }
         for places in captures.values() {
@@ -1316,22 +1481,17 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
         }
         newest_before = newest;
     }
+    kills.report("captures");
     let newest = newest_before.expect("the children captured");
     eprintln!(
-        "capture crash: {KILLS} kills, newest capture {newest}; over all runs {} seen in the Inbox, {} in the Pages Space, {} on the canvas; of the captures made {FRESH_FROM:?} to {FRESH_TO:?} before a kill, {} stored and {} lost",
-        seen[0], seen[1], seen[2], fresh[1], fresh[0]
+        "capture crash: {KILLS} kills, newest capture {newest}; over all runs {} seen in the Inbox, {} in the Pages Space, {} on the canvas",
+        seen[0], seen[1], seen[2]
     );
     assert!(
         newest > KILLS * 5,
         "the children did real work, reached capture {newest}"
     );
-    // Saved by the window alone, about a third of these would be stored.
-    assert!(
-        fresh[1] > KILLS && fresh[1] >= 9 * fresh[0],
-        "captures made well inside the window before a kill are stored: {} of {}",
-        fresh[1],
-        fresh[0] + fresh[1]
-    );
+    assert_waits("captures", capture_waits, CAPTURE_MEDIAN, CAPTURE_P95);
 
     let (writer, snapshot) = start(path).wait().expect("the killed file opens");
     let layouts: Vec<(SpaceId, Layout)> = snapshot

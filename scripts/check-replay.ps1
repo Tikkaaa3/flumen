@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 . "$PSScriptRoot\win.ps1"
 
-cargo build --release -q -p focus
+cargo build --release -q -p focus -p focus-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $utf8 = [Text.UTF8Encoding]::new($false)
