@@ -9,6 +9,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --damage-inbox
 //! cargo run --release -p focus-store --example seed -- <data-dir> --forget-times
 //! cargo run --release -p focus-store --example seed -- <data-dir> --library <spaces>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --cards <n>
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -50,6 +51,11 @@
 //! writes the same text. It prints the tag the most active Spaces carry,
 //! and how many do.
 //!
+//! `--cards` adds a Pages Space titled "Cards" and opens it. It holds a
+//! heading, then `n` cards, "Question k" with the answer "Answer k", with a
+//! paragraph before every third, then one code block in each language,
+//! holding a few lines of it.
+//!
 //! `--damage-inbox` gives every stored block of the Inbox marks that reach
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
@@ -63,9 +69,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use focus_model::{
-    BlockId, BlockKind, CaptureFrom, Captured, Day, Edit, HeadingLevel, InkAnchor, InkColor,
-    InkWidth, InsertBy, Layout, Library, MarkSet, Persist, Selected, Selection, SpaceId, TagName,
-    TaskId, TextRange, Timestamp,
+    BlockId, BlockKind, CaptureFrom, Captured, CodeLang, Day, Edit, HeadingLevel, InkAnchor,
+    InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Persist, Selected, Selection, SpaceId,
+    TagName, TaskId, TextRange, Timestamp,
 };
 
 const STROKE_POINTS: usize = 12;
@@ -81,7 +87,7 @@ const BOX_KINDS: [BlockKind; 8] = [
     BlockKind::Bulleted,
     BlockKind::Numbered,
     BlockKind::Check { done: false },
-    BlockKind::Code,
+    BlockKind::Code(focus_model::CodeLang::Plain),
     BlockKind::Paragraph,
     BlockKind::Check { done: true },
 ];
@@ -96,7 +102,8 @@ fn usage() -> ! {
         "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>\n       seed <data-dir> --inbox <n>
        seed <data-dir> --damage-inbox
        seed <data-dir> --forget-times
-       seed <data-dir> --library <spaces>"
+       seed <data-dir> --library <spaces>
+       seed <data-dir> --cards <n>"
     );
     std::process::exit(2);
 }
@@ -260,6 +267,30 @@ fn main() {
         return;
     }
 
+    if what == "--cards" {
+        let n = number(args.next());
+        let id = library.create_space(Layout::Pages, Timestamp::now());
+        library.rename_space(id, "Cards", Timestamp::now());
+        seed_cards(&mut library, id, n);
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("save the cards");
+        let document = library.document(id).expect("a Pages Space has a document");
+        let count = |kind: fn(BlockKind) -> bool| {
+            document
+                .iter()
+                .filter(|(block, _)| kind(block.kind()))
+                .count()
+        };
+        println!(
+            "seeded {} cards and {} code blocks in {} blocks",
+            count(|k| k == BlockKind::Card),
+            count(BlockKind::is_code),
+            document.iter().len()
+        );
+        return;
+    }
+
     if what == "--document" {
         let pages: usize = args
             .next()
@@ -369,11 +400,11 @@ fn write_canvas<P: Persist>(library: &mut Library<P>, space: SpaceId, boxes: usi
         at = library
             .edit(space, at, Edit::ResizeBox { id, width }, Timestamp::now())
             .expect("a resize of the new box");
-        let mut previous = None;
+        let mut previous: Option<BlockKind> = None;
         for b in 0..1 + k % 4 {
             let kind = BOX_KINDS[(k + b) % BOX_KINDS.len()];
             if let Some(previous) = previous {
-                let enters = if previous == BlockKind::Code { 2 } else { 1 };
+                let enters = if previous.is_code() { 2 } else { 1 };
                 for _ in 0..enters {
                     at = edit(library, &at, &|range| Edit::Break { range });
                 }
@@ -796,7 +827,7 @@ const LIBRARY_KINDS: [BlockKind; 9] = [
     BlockKind::Numbered,
     BlockKind::Check { done: false },
     BlockKind::Check { done: true },
-    BlockKind::Code,
+    BlockKind::Code(focus_model::CodeLang::Plain),
 ];
 
 struct Vocabulary {
@@ -851,7 +882,7 @@ impl Vocabulary {
                 let count = rng.usize(2..=8);
                 self.text(rng, count)
             }
-            BlockKind::Code => {
+            BlockKind::Code(_) => {
                 let lines = rng.usize(1..=4);
                 (0..lines)
                     .map(|_| {
@@ -995,7 +1026,7 @@ fn fill_pages<P: Persist>(
     for _ in 0..rng.usize(20..=40) {
         let kind = LIBRARY_KINDS[rng.usize(0..LIBRARY_KINDS.len())];
         if let Some((_, previous)) = blocks.last() {
-            let enters = if *previous == BlockKind::Code { 2 } else { 1 };
+            let enters = if previous.is_code() { 2 } else { 1 };
             for _ in 0..enters {
                 edit(library, &|range| Edit::Break { range });
             }
@@ -1022,6 +1053,104 @@ fn fill_pages<P: Persist>(
         blocks.push((end.block, kind));
     }
     blocks
+}
+
+/// The blocks `--cards` writes, each added as Enter, a kind, and a paste
+/// would. A card or a code block is left with a second Enter on its empty
+/// last line.
+fn seed_cards<P: Persist>(library: &mut Library<P>, space: SpaceId, n: usize) {
+    let now = Timestamp::now();
+    let mut blocks = vec![(
+        BlockKind::Heading(HeadingLevel::One),
+        "Flashcards".to_owned(),
+    )];
+    for k in 1..=n {
+        if k % 3 == 1 {
+            blocks.push((BlockKind::Paragraph, format!("Notes before question {k}.")));
+        }
+        blocks.push((BlockKind::Card, format!("Question {k}\nAnswer {k}")));
+    }
+    for (lang, _, _) in CodeLang::ALL {
+        blocks.push((BlockKind::Code(lang), code_sample(lang).to_owned()));
+    }
+    let edit = |library: &mut Library<P>, make: &dyn Fn(TextRange) -> Edit| {
+        let end = library.document(space).unwrap().end().unwrap();
+        let range = library.document(space).unwrap().range(end, end).unwrap();
+        library
+            .edit(space, Selection::caret(end).into(), make(range), now)
+            .expect("each step changes the document");
+    };
+    let mut previous: Option<BlockKind> = None;
+    for (kind, text) in blocks {
+        if let Some(previous) = previous {
+            let enters = if previous.is_multiline() { 2 } else { 1 };
+            for _ in 0..enters {
+                edit(library, &|range| Edit::Break { range });
+            }
+        }
+        let end = library.document(space).unwrap().end().unwrap();
+        let current = library.document(space).unwrap().block(end.block).unwrap();
+        if current.kind() != kind {
+            edit(library, &|range| Edit::SetKind { range, kind });
+        }
+        edit(library, &|range| Edit::Insert {
+            range,
+            text: text.clone(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        });
+        previous = Some(kind);
+    }
+}
+
+/// A few lines of `lang` that hold its keywords, strings, comments, and
+/// most of its other token classes, for `--cards`.
+fn code_sample(lang: CodeLang) -> &'static str {
+    match lang {
+        CodeLang::Plain => "Plain text keeps\nits one colour.",
+        CodeLang::Rust => {
+            "// Greets the reader.\nfn main() {\n    let name = \"Ada\";\n    println!(\"Hello, {name}! {}\", 42);\n}"
+        }
+        CodeLang::Python => {
+            "# Count the words.\ndef count(text, limit=10):\n    words = text.split()\n    return min(len(words), limit)\n\nprint(count(\"one two\"))"
+        }
+        CodeLang::JavaScript => {
+            "// Doubles each number.\nconst double = (xs) => xs.map((x) => x * 2);\nfunction greet(name) {\n  return \"Hello, \" + name;\n}"
+        }
+        CodeLang::TypeScript => {
+            "// A point on the plane.\ninterface Point {\n  x: number;\n  y: number;\n}\nconst origin: Point = { x: 0, y: 0 };\nconst label: string = \"origin\";"
+        }
+        CodeLang::C => {
+            "#include <stdio.h>\n/* Print a greeting. */\nint main(void) {\n    printf(\"Hello, %d\\n\", 42);\n    return 0;\n}"
+        }
+        CodeLang::Cpp => {
+            "#include <string>\n// A named thing.\nclass Thing {\npublic:\n    std::string name = \"box\";\n    int size() const { return 3; }\n};"
+        }
+        CodeLang::CSharp => {
+            "// Say hello.\npublic class Greeter {\n    private int count = 0;\n    public string Greet(string name) {\n        return \"Hello, \" + name;\n    }\n}"
+        }
+        CodeLang::Go => {
+            "package main\n\nimport \"fmt\"\n\n// Sum adds the numbers.\nfunc Sum(xs []int) int {\n\ttotal := 0\n\tfor _, x := range xs {\n\t\ttotal += x\n\t}\n\treturn total\n}"
+        }
+        CodeLang::Java => {
+            "// A counter that starts at zero.\npublic class Counter {\n    private int count = 0;\n    public String show() {\n        return \"count \" + String.valueOf(count);\n    }\n}"
+        }
+        CodeLang::Json => {
+            "{\n  \"name\": \"focus\",\n  \"version\": 10,\n  \"private\": true,\n  \"tags\": [\"notes\", null]\n}"
+        }
+        CodeLang::Sql => {
+            "-- Recent open tasks.\nSELECT title, COUNT(*) AS n\nFROM task\nWHERE done = 0 AND title LIKE 'call%'\nGROUP BY title;"
+        }
+        CodeLang::Shell => {
+            "# Back up the notes.\nfor f in *.md; do\n  cp \"$f\" \"backup/$f\"\ndone\necho \"copied\" && exit 0"
+        }
+        CodeLang::Html => {
+            "<!-- The page's header. -->\n<header class=\"top\">\n  <h1 id=\"title\">Focus</h1>\n</header>"
+        }
+        CodeLang::Css => {
+            "/* Cards stack on narrow screens. */\n@media (max-width: 600px) {\n  .card { margin: 0 auto; color: #333; }\n}\nh1 { font-family: \"Inter\", sans-serif; }"
+        }
+    }
 }
 
 /// 6 to 12 boxes of one to four blocks of mixed kinds, at random places in
@@ -1067,7 +1196,7 @@ fn fill_canvas<P: Persist>(
         blocks.push((at.text().unwrap().head.block, previous));
         for _ in 1..rng.usize(1..=4) {
             let kind = LIBRARY_KINDS[rng.usize(0..LIBRARY_KINDS.len())];
-            let enters = if previous == BlockKind::Code { 2 } else { 1 };
+            let enters = if previous.is_code() { 2 } else { 1 };
             for _ in 0..enters {
                 at = edit(library, &at, &|range| Edit::Break { range });
             }

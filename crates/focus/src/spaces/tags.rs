@@ -663,7 +663,7 @@ impl SpacesPage {
                 }
                 PickKey::Tag(tag) => page.library.read(cx).tag(tag).map(|tag| tag.name().clone()),
                 PickKey::NewTag => TagName::parse(picker.read(cx).query(cx)).ok(),
-                PickKey::Space(_) | PickKey::Task(_) => None,
+                PickKey::Space(_) | PickKey::Task(_) | PickKey::Lang(_) => None,
             };
             if let Some(name) = name {
                 page.edit(cx, |library, now| {
@@ -721,14 +721,14 @@ impl SpacesPage {
                 Some(Control::Filter(*tag))
             }
         };
-        let editor = self.open_editor(cx).map(|editor| editor.focus_handle(cx));
+        let home = self.keys_home(cx);
         if by_key {
-            match (back, editor) {
+            match (back, home) {
                 (Some(Control::RowMore(space)), _) if !self.row_shows(space, cx) => {
                     window.focus(&self.list_focus, cx)
                 }
                 (Some(control), _) => self.controls.focus(control, window, cx),
-                (None, Some(editor)) => window.focus(&editor, cx),
+                (None, Some(home)) => window.focus(&home, cx),
                 (None, None) => {}
             }
             return;
@@ -751,7 +751,7 @@ impl SpacesPage {
                     .is_some_and(Control::in_popover);
             // The same press may have opened another, which took the keys.
             if lost && page.popover.is_none() {
-                window.focus(editor.as_ref().unwrap_or(&list), cx);
+                window.focus(home.as_ref().unwrap_or(&list), cx);
             }
         });
     }
@@ -759,8 +759,8 @@ impl SpacesPage {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popover.is_some() {
             self.close_popover(true, window, cx);
-        } else if let Some(editor) = self.open_editor(cx) {
-            window.focus(&editor.focus_handle(cx), cx);
+        } else if let Some(home) = self.keys_home(cx) {
+            window.focus(&home, cx);
         }
     }
 

@@ -377,7 +377,7 @@ pub(super) fn random_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected,
         BlockKind::Bulleted,
         BlockKind::Numbered,
         BlockKind::Check { done: true },
-        BlockKind::Code,
+        BlockKind::Code(crate::CodeLang::Plain),
     ];
     let add = |rng: &mut fastrand::Rng| Edit::AddStroke {
         anchor: random_anchor(rng, doc),
@@ -850,7 +850,7 @@ fn random_canvas_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edi
         BlockKind::Paragraph,
         BlockKind::Bulleted,
         BlockKind::Check { done: true },
-        BlockKind::Code,
+        BlockKind::Code(crate::CodeLang::Plain),
     ];
     let inked = |id: BoxId| -> Vec<StrokeId> { doc.strokes_in_box(id).map(Stroke::id).collect() };
     let edit = match rng.u8(0..16) {

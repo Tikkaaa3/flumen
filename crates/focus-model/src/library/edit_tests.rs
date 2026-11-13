@@ -164,6 +164,7 @@ fn enter_on_an_empty_item_or_heading_makes_it_a_paragraph() {
         BlockKind::Numbered,
         BlockKind::Check { done: true },
         H1,
+        BlockKind::Card,
     ] {
         let mut lib = lib_with(&[(kind, "")]);
 
@@ -546,6 +547,7 @@ fn every_markdown_prefix_converts_a_paragraph() {
         ("[]", " ", BlockKind::Check { done: false }),
         ("[ ]", " ", BlockKind::Check { done: false }),
         ("``", "`", CODE),
+        ("??", " ", BlockKind::Card),
     ];
     for (before, typed, kind) in cases {
         let mut lib = lib_with(&[(P, &format!("{before}rest"))]);

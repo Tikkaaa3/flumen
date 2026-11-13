@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
 
-use focus_model::{Block, BlockId, BlockKind, HeadingLevel, Mark, Rev};
+use focus_model::{Block, BlockId, BlockKind, CardParts, HeadingLevel, Mark, Rev};
 use gpui::{
     FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, TextRun, Window,
     WrapBoundary, black, font, px, underline_y_offset,
@@ -27,7 +27,8 @@ pub struct BlockStyle {
     /// Space above the block in a column.
     pub before: Pixels,
     /// Space inside the block above and below the text, for a code block's
-    /// background.
+    /// background or a card's frame. A block with `pad` also keeps `inset`
+    /// right of its text.
     pub pad: Pixels,
 }
 
@@ -51,6 +52,13 @@ impl BlockStyle {
         };
         match kind {
             BlockKind::Paragraph => text,
+            BlockKind::Card => BlockStyle {
+                line_height: px(30.),
+                inset: px(16.),
+                before: px(12.),
+                pad: px(10.),
+                ..text
+            },
             BlockKind::Heading(HeadingLevel::One) => heading(28., 38., 20., FontWeight::BOLD),
             BlockKind::Heading(HeadingLevel::Two) => heading(22., 32., 16., FontWeight::BOLD),
             BlockKind::Heading(HeadingLevel::Three) => heading(18., 28., 12., FontWeight::SEMIBOLD),
@@ -59,7 +67,7 @@ impl BlockStyle {
                 before: px(4.),
                 ..text
             },
-            BlockKind::Code => BlockStyle {
+            BlockKind::Code(_) => BlockStyle {
                 font_size: px(14.),
                 line_height: px(22.),
                 mono: true,
@@ -94,6 +102,9 @@ pub struct GlyphInk {
     /// The glyph's own offset from the baseline.
     pub rise: Pixels,
     pub emoji: bool,
+    /// The byte in the block's text the glyph comes from, which picks its
+    /// colour in a code block.
+    pub byte: u32,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -110,6 +121,39 @@ pub struct BlockLayout {
     ink: Vec<RowInk>,
     muted: bool,
     pub style: BlockStyle,
+    /// Set only for a card.
+    pub card: Option<CardRows>,
+}
+
+/// Where a card's answer starts among its rows, and which of its parts is
+/// empty and shows a placeholder.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CardRows {
+    pub blank_question: bool,
+    /// `None` until the text holds a `'\n'`, so there is no divider yet.
+    pub answer: Option<AnswerRows>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct AnswerRows {
+    /// The answer's first row. The divider runs along its top.
+    pub first: usize,
+    pub blank: bool,
+}
+
+impl CardRows {
+    fn of(text: &str, rows: &[Row]) -> CardRows {
+        let parts = CardParts::of(text);
+        CardRows {
+            blank_question: parts.question.is_empty(),
+            answer: parts.answer.and_then(|answer| {
+                Some(AnswerRows {
+                    first: rows.iter().position(|row| row.line > 0)?,
+                    blank: answer.is_empty(),
+                })
+            }),
+        }
+    }
 }
 
 impl BlockLayout {
@@ -122,6 +166,7 @@ impl BlockLayout {
             rows,
             muted: false,
             style,
+            card: None,
         }
     }
 
@@ -200,11 +245,13 @@ pub fn shape(block: &Block, width: Pixels, window: &Window) -> BlockLayout {
         });
         ink.push(RowInk::default());
     }
+    let card = (block.kind() == BlockKind::Card).then(|| CardRows::of(block.text(), &rows));
     BlockLayout {
         rows,
         ink,
         muted,
         style,
+        card,
     }
 }
 
@@ -324,6 +371,7 @@ fn line_ink(
                 advance,
                 rise: glyph.position.y,
                 emoji: glyph.is_emoji,
+                byte: start + glyph.index as u32,
             });
         }
     }
@@ -511,7 +559,11 @@ pub fn estimate(block: &Block, width: Pixels) -> NonZeroUsize {
 }
 
 fn wrap_width(style: &BlockStyle, width: Pixels) -> Pixels {
-    let right = if style.mono { style.inset } else { px(0.) };
+    let right = if style.pad > px(0.) {
+        style.inset
+    } else {
+        px(0.)
+    };
     (width - style.inset - right).max(px(40.))
 }
 
@@ -547,7 +599,11 @@ mod tests {
             "an empty block is one row"
         );
         assert_eq!(
-            estimate(&block(BlockKind::Code, "a\n\nb"), px(320.)).get(),
+            estimate(
+                &block(BlockKind::Code(focus_model::CodeLang::Plain), "a\n\nb"),
+                px(320.)
+            )
+            .get(),
             3,
             "each code line is a row"
         );
@@ -569,8 +625,41 @@ mod tests {
                 row(0, &[(3, 0.), (4, 10.), (5, 20.)]),
                 row(1, &[(6, 0.), (7, 10.)]),
             ],
-            BlockStyle::of(BlockKind::Code),
+            BlockStyle::of(BlockKind::Code(focus_model::CodeLang::Plain)),
         )
+    }
+
+    #[test]
+    fn a_card_answer_starts_on_the_first_row_of_its_second_line() {
+        let rows = layout().rows;
+        assert_eq!(
+            CardRows::of("ab cd\nx", &rows),
+            CardRows {
+                blank_question: false,
+                answer: Some(AnswerRows {
+                    first: 2,
+                    blank: false
+                }),
+            },
+            "the wrapped question takes rows 0 and 1"
+        );
+        let one = [row(0, &[(0, 0.)])];
+        assert_eq!(
+            CardRows::of("", &one),
+            CardRows {
+                blank_question: true,
+                answer: None
+            }
+        );
+        let two = [row(0, &[(0, 0.), (1, 10.)]), row(1, &[(2, 0.)])];
+        assert_eq!(
+            CardRows::of("q\n", &two).answer,
+            Some(AnswerRows {
+                first: 1,
+                blank: true
+            }),
+            "an empty answer line under the divider"
+        );
     }
 
     #[test]
@@ -689,6 +778,20 @@ mod tests {
             .map(|row| row.bytes.clone())
             .collect();
         assert_eq!(stops, vec![7..10, 10..13], "rows from a line at byte 7");
+    }
+
+    #[test]
+    fn each_glyph_knows_the_byte_of_the_block_it_comes_from() {
+        let (layout, wraps) = line();
+        let bytes: Vec<Vec<u32>> = line_ink(&layout, &wraps, 7, px(26.), &[], false, &|_| px(8.))
+            .iter()
+            .map(|row| row.glyphs.iter().map(|g| g.byte).collect())
+            .collect();
+        assert_eq!(
+            bytes,
+            vec![vec![7, 8, 9], vec![10, 11, 12]],
+            "a line that starts at byte 7, wrapped before its fourth glyph"
+        );
     }
 
     #[test]

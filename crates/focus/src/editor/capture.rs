@@ -14,9 +14,9 @@ use gpui::{
     div, prelude::*, px,
 };
 
+use super::DocumentEditor;
 use super::layout::Affinity;
 use super::line_control::{Control, LineControl, LineControls};
-use super::{DocumentEditor, ToggleDone, ToggleDraw, TrackLine};
 use crate::clock::Clock;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
@@ -227,7 +227,7 @@ impl DocumentEditor {
         let anchor = shown
             .controls
             .iter()
-            .find(|control| control.pinned)
+            .find(|control| control.pinned && control.kind == Control::Capture)
             .map(|control| Bounds::new(control.bounds.origin - origin, control.bounds.size));
         if anchor == Some(menu.anchor) {
             return;
@@ -447,11 +447,6 @@ impl DocumentEditor {
                 .absolute()
                 .left(menu.anchor.right())
                 .top(top)
-                // The picker's field has the keys, and these would act on
-                // the caret's line behind it.
-                .on_action(|_: &ToggleDraw, _, _| {})
-                .on_action(|_: &ToggleDone, _, _| {})
-                .on_action(|_: &TrackLine, _, _| {})
                 .child(popup_frame(
                     body,
                     corner,

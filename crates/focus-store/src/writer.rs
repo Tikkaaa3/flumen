@@ -677,7 +677,7 @@ mod tests {
             Change::Block(block(
                 space,
                 3,
-                BlockKind::Code,
+                BlockKind::Code(focus_model::CodeLang::Plain),
                 "a
 b",
                 &[],

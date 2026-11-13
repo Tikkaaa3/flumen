@@ -27,11 +27,25 @@ pub struct Place {
 }
 
 /// How a row's text looks.
-pub struct Ink {
+pub struct Ink<'a> {
     pub text: Hsla,
     pub strike: Hsla,
     /// The IME composition's x range on this row.
     pub underline: Option<Range<Pixels>>,
+    /// Colours by byte of the block's text, sorted and disjoint. A glyph
+    /// outside them, or from a byte past a range left over from older
+    /// text, takes `text`.
+    pub colors: &'a [(Range<u32>, Hsla)],
+}
+
+impl Ink<'_> {
+    fn color_at(&self, byte: u32) -> Hsla {
+        let ix = self.colors.partition_point(|(bytes, _)| bytes.end <= byte);
+        match self.colors.get(ix) {
+            Some((bytes, color)) if bytes.start <= byte => *color,
+            _ => self.text,
+        }
+    }
 }
 
 pub fn backgrounds(row: &RowInk, at: Place, color: Hsla, window: &mut Window) {
@@ -166,7 +180,13 @@ fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Wi
         let _ = if glyph.emoji {
             window.paint_emoji(origin, glyph.font, glyph.id, font_size)
         } else {
-            window.paint_glyph(origin, glyph.font, glyph.id, font_size, ink.text)
+            window.paint_glyph(
+                origin,
+                glyph.font,
+                glyph.id,
+                font_size,
+                ink.color_at(glyph.byte),
+            )
         };
     }
     if let Some(stroke) = &row.strike {
@@ -213,6 +233,7 @@ mod tests {
                     advance: px(8.),
                     rise: px(0.),
                     emoji: false,
+                    byte: id,
                 })
                 .collect(),
             ..RowInk::default()
@@ -255,5 +276,27 @@ mod tests {
             may_paint(&row(&[5]), px(20.)),
             "outside a frame every row paints"
         );
+    }
+
+    #[test]
+    fn a_glyph_takes_the_colour_of_the_range_holding_its_byte() {
+        let [text, red, blue] = [gpui::black(), gpui::red(), gpui::blue()];
+        let colors = [(2..4, red), (4..5, blue), (8..20, red)];
+        let ink = Ink {
+            text,
+            strike: text,
+            underline: None,
+            colors: &colors,
+        };
+        let at: Vec<Hsla> = [0, 1, 2, 3, 4, 5, 7, 8, 19, 20, 99]
+            .map(|byte| ink.color_at(byte))
+            .into();
+        assert_eq!(
+            at,
+            [text, text, red, red, blue, text, text, red, red, text, text],
+            "ranges are half open, and a byte past every range keeps the text colour"
+        );
+        let plain = Ink { colors: &[], ..ink };
+        assert_eq!(plain.color_at(3), text);
     }
 }

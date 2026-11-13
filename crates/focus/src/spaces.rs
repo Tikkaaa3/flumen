@@ -30,11 +30,16 @@ use crate::text_field::{Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::mode_key;
 
+mod review;
 mod row_menu;
 mod tags;
 
-pub use tags::bind_keys;
 use tags::{Carried, Control, Controls, Dismiss, FocusNext, FocusPrev, PickerFrom, Popover};
+
+pub fn bind_keys(cx: &mut App) {
+    tags::bind_keys(cx);
+    review::bind_keys(cx);
+}
 
 const ROW_HEIGHT: f32 = 52.;
 /// The back button's width, which the tag row is indented by.
@@ -88,6 +93,9 @@ pub struct SpacesPage {
     linked_open: HashSet<SpaceId>,
     /// Where the caret goes once this Space's editor is open.
     landing: Option<(SpaceId, Landing)>,
+    /// The open Space's card review, while its overlay shows.
+    reviewing: Option<review::Reviewing>,
+    review_focus: FocusHandle,
     /// The list's tab and picked tags, for the session.
     filter: SpaceFilter,
     popover: Option<Popover>,
@@ -132,13 +140,8 @@ impl SpacesPage {
     ) -> Self {
         let title = cx.new(|cx| TextField::new("Untitled", cx));
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
-            let open = page.library.read(cx).ui().open_space();
-            if let Some(editor) = page
-                .editor
-                .as_ref()
-                .filter(|editor| Some(editor.read(cx).space()) == open)
-            {
-                window.focus(&editor.focus_handle(cx), cx);
+            if let Some(home) = page.keys_home(cx) {
+                window.focus(&home, cx);
             }
         })
         .detach();
@@ -167,6 +170,8 @@ impl SpacesPage {
             tasks,
             linked_open: HashSet::new(),
             landing: None,
+            reviewing: None,
+            review_focus: cx.focus_handle(),
             filter: SpaceFilter::default(),
             popover: None,
             drawn: Vec::new(),
@@ -183,6 +188,15 @@ impl SpacesPage {
     pub fn save_view(&self, cx: &mut App) {
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| editor.save_view(cx));
+        }
+    }
+
+    /// Where the keys go back to when the header lets them go: the review
+    /// while one is open, else the open Space's editor.
+    fn keys_home(&self, cx: &App) -> Option<FocusHandle> {
+        match self.reviewing {
+            Some(_) => Some(self.review_focus.clone()),
+            None => self.open_editor(cx).map(|editor| editor.focus_handle(cx)),
         }
     }
 
@@ -215,6 +229,7 @@ impl SpacesPage {
         if changed || !shown {
             self.popover = None;
             self.notice = None;
+            self.reviewing = None;
         }
         if changed {
             self.save_view(cx);
@@ -239,6 +254,7 @@ impl SpacesPage {
     /// not in memory loads first, as opening the Space loads it.
     pub fn open_at(&mut self, space: SpaceId, landing: Landing, cx: &mut Context<Self>) {
         self.landing = Some((space, landing));
+        self.reviewing = None;
         self.edit(cx, |library, now| library.open_space(space, now));
     }
 
@@ -734,6 +750,8 @@ impl SpacesPage {
         };
         let taggable = !space.is_inbox();
         let star = taggable.then(|| self.star(space, theme, cx));
+        let review = self.review_button(id, display_title(space).to_string(), theme, cx);
+        let overlay = self.review_overlay(theme, cx);
         let tag_row = taggable.then(|| {
             div()
                 .pl(px(BACK_WIDTH + 12.))
@@ -777,6 +795,7 @@ impl SpacesPage {
                         div().flex_1().min_w_0().child(self.title.clone())
                     })
                     .children(star)
+                    .children(review)
                     .when(count > 0, |header| {
                         header.child(
                             button("linked", "Linked", theme)
@@ -839,7 +858,8 @@ impl SpacesPage {
                                 .p(px(8.))
                                 .child(self.linked_panel(id, linked, sessions, theme, cx)),
                         )
-                    }),
+                    })
+                    .children(overlay),
             )
             .into_any_element()
     }

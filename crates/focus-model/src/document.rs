@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use crate::code_lang::CodeLang;
 use crate::id::{BlockId, BoxId, SpaceId, StrokeId};
 use crate::ink::{InkAnchor, Stroke, check_origin};
 use crate::marks::{Mark, MarkSet, Marks};
@@ -31,11 +32,53 @@ pub enum BlockKind {
     Check {
         done: bool,
     },
-    Code,
+    Code(CodeLang),
+    /// A flashcard. Its text is the question, then optionally `'\n'` and
+    /// the answer, see `CardParts`.
+    Card,
 }
 
-/// One row of a document. Only a `Code` block's text contains `'\n'`, a
-/// `Code` block has no marks, and `marks` tiles `text` on char boundaries.
+impl BlockKind {
+    pub fn is_code(self) -> bool {
+        matches!(self, BlockKind::Code(_))
+    }
+
+    /// Only these kinds hold `'\n'` in their text. Text with `'\n'` that
+    /// enters any other kind starts new blocks.
+    pub fn is_multiline(self) -> bool {
+        matches!(self, BlockKind::Code(_) | BlockKind::Card)
+    }
+}
+
+/// A card's text split into its question and its answer, as byte ranges.
+/// The question runs to the first `'\n'`. The answer is everything after
+/// it, so it may be empty and may hold `'\n'`. Text with no `'\n'` has no
+/// answer yet.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CardParts {
+    pub question: Range<u32>,
+    pub answer: Option<Range<u32>>,
+}
+
+impl CardParts {
+    pub fn of(text: &str) -> CardParts {
+        let len = text.len() as u32;
+        match text.find('\n') {
+            Some(at) => CardParts {
+                question: 0..at as u32,
+                answer: Some(at as u32 + 1..len),
+            },
+            None => CardParts {
+                question: 0..len,
+                answer: None,
+            },
+        }
+    }
+}
+
+/// One row of a document. Only a `Code` or `Card` block's text contains
+/// `'\n'`, a `Code` block has no marks, and `marks` tiles `text` on char
+/// boundaries.
 /// `id`, `space`, and `textbox` never change, so ink anchored to a block
 /// survives edits. On a canvas every block belongs to a text box, and on
 /// Pages none does.
@@ -57,7 +100,7 @@ pub struct Block {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum BlockError {
-    NewlineOutsideCode,
+    NewlineInOneLineKind,
     MarksInCode,
     MarksDontTileText,
 }
@@ -75,10 +118,10 @@ impl Block {
         marks: Marks,
         created_at: Option<Timestamp>,
     ) -> Result<Block, BlockError> {
-        if kind != BlockKind::Code && text.contains('\n') {
-            return Err(BlockError::NewlineOutsideCode);
+        if !kind.is_multiline() && text.contains('\n') {
+            return Err(BlockError::NewlineInOneLineKind);
         }
-        if kind == BlockKind::Code && marks.runs().any(|(_, set)| !set.is_empty()) {
+        if kind.is_code() && marks.runs().any(|(_, set)| !set.is_empty()) {
             return Err(BlockError::MarksInCode);
         }
         if marks.len() as usize != text.len()
@@ -169,10 +212,10 @@ impl Block {
     /// Text inserted into a code block gets no marks.
     fn insert(&mut self, at: u32, text: &str, set: MarkSet) {
         debug_assert!(
-            self.kind == BlockKind::Code || !text.contains('\n'),
-            "only code holds a line break"
+            self.kind.is_multiline() || !text.contains('\n'),
+            "only code and cards hold a line break"
         );
-        let set = if self.kind == BlockKind::Code {
+        let set = if self.kind.is_code() {
             MarkSet::EMPTY
         } else {
             set
@@ -194,7 +237,7 @@ impl Block {
 
     /// Text appended to a code block loses its marks.
     fn append(&mut self, text: String, marks: Marks) {
-        let marks = if self.kind == BlockKind::Code {
+        let marks = if self.kind.is_code() {
             Marks::plain(text.len() as u32)
         } else {
             marks
@@ -206,10 +249,10 @@ impl Block {
     /// Becoming a code block clears the marks.
     fn set_kind(&mut self, kind: BlockKind) {
         debug_assert!(
-            kind == BlockKind::Code || !self.text.contains('\n'),
-            "split a code block's lines before changing its kind"
+            kind.is_multiline() || !self.text.contains('\n'),
+            "split a block's lines before giving it a one-line kind"
         );
-        if kind == BlockKind::Code {
+        if kind.is_code() {
             self.marks = Marks::plain(self.len());
         }
         self.kind = kind;
@@ -217,7 +260,7 @@ impl Block {
 
     /// A code block takes no marks.
     fn set_mark(&mut self, range: Range<u32>, mark: Mark, on: bool) {
-        if self.kind != BlockKind::Code {
+        if !self.kind.is_code() {
             self.marks.set(range, mark, on);
         }
     }
@@ -1153,16 +1196,20 @@ mod tests {
         };
         assert_eq!(
             make(BlockKind::Paragraph, "a\nb", Marks::plain(3)),
-            Err(BlockError::NewlineOutsideCode),
+            Err(BlockError::NewlineInOneLineKind),
             "a line break outside code"
         );
         assert_eq!(
-            make(BlockKind::Code, "a\nb", Marks::plain(3)),
+            make(
+                BlockKind::Code(crate::CodeLang::Plain),
+                "a\nb",
+                Marks::plain(3)
+            ),
             Ok("a\nb".into()),
             "a line break in code"
         );
         assert_eq!(
-            make(BlockKind::Code, "ab", bold(2)),
+            make(BlockKind::Code(crate::CodeLang::Plain), "ab", bold(2)),
             Err(BlockError::MarksInCode),
             "marks in code"
         );
@@ -1665,7 +1712,7 @@ mod tests {
                 block(1, &[0x10], BlockKind::Paragraph, "ab"),
                 block(2, &[0x20], BlockKind::Paragraph, "é漢"),
                 block(3, &[0x30], BlockKind::Paragraph, "😀x"),
-                block(4, &[0x40], BlockKind::Code, "a\nb"),
+                block(4, &[0x40], BlockKind::Code(crate::CodeLang::Plain), "a\nb"),
             ],
             vec![],
         )

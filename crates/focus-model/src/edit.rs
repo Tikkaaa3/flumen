@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::code_lang::CodeLang;
 use crate::document::{
     BlockKind, Cut, Document, HeadingLevel, Point, Selected, Selection, TextRange, Tx,
 };
@@ -14,8 +15,8 @@ use crate::textbox::TextBox;
 /// explicit ranges. What an intent does to blocks is decided here.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Edit {
-    /// Replaces `range` with `text`. Outside a code block each `'\n'` starts
-    /// a new block.
+    /// Replaces `range` with `text`. Outside a code block or a card each
+    /// `'\n'` starts a new block.
     Insert {
         range: TextRange,
         text: String,
@@ -620,7 +621,9 @@ fn continued(kind: BlockKind) -> BlockKind {
     match kind {
         BlockKind::Bulleted | BlockKind::Numbered => kind,
         BlockKind::Check { .. } => BlockKind::Check { done: false },
-        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Code => BlockKind::Paragraph,
+        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Code(_) | BlockKind::Card => {
+            BlockKind::Paragraph
+        }
     }
 }
 
@@ -659,7 +662,7 @@ fn merge(tx: &mut Tx, ix: usize) -> Point {
         block: tx.block(ix).id(),
         offset: tx.block(ix).len(),
     };
-    if tx.block(ix).kind() == BlockKind::Code {
+    if tx.block(ix).kind().is_multiline() {
         tx.append(ix, next);
     } else {
         append_lines(tx, ix, next);
@@ -681,10 +684,10 @@ fn split(tx: &mut Tx, at: Point, kind: BlockKind) -> Point {
 }
 
 /// Appends `cut` to the end of `ix`. Each line after the first starts a new
-/// block with the kind Enter would give it, so a code block's lines become
-/// blocks outside code. When the first line moved its time into a blank
-/// block, the later lines take that time too, so text that was one block
-/// stays one capture.
+/// block with the kind Enter would give it, so a code block's or a card's
+/// lines become blocks of their own. When the first line moved its time
+/// into a blank block, the later lines take that time too, so text that
+/// was one block stays one capture.
 fn append_lines(tx: &mut Tx, ix: usize, cut: Cut) {
     let mut ix = ix;
     let mut moved_in = None;
@@ -701,15 +704,15 @@ fn append_lines(tx: &mut Tx, ix: usize, cut: Cut) {
     }
 }
 
-/// Inserts text at `at` and returns its end. Outside a code block each
-/// `'\n'` starts a new block with the kind Enter would give it.
+/// Inserts text at `at` and returns its end. Outside a code block or a card
+/// each `'\n'` starts a new block with the kind Enter would give it.
 fn place_text(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Point {
     if text.is_empty() {
         return at;
     }
     let ix = tx.ix(at.block);
-    if tx.block(ix).kind() == BlockKind::Code {
-        tx.insert_text(ix, at.offset, text, MarkSet::EMPTY);
+    if tx.block(ix).kind().is_multiline() {
+        tx.insert_text(ix, at.offset, text, marks);
         return Point {
             block: at.block,
             offset: at.offset + text.len() as u32,
@@ -736,7 +739,7 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     let (kind, len) = (block.kind(), block.len());
     let on_empty_last_line = caret.offset == len && block.text().ends_with('\n');
     match kind {
-        BlockKind::Code if on_empty_last_line => {
+        BlockKind::Code(_) | BlockKind::Card if on_empty_last_line => {
             tx.remove_text(ix, len - 1..len);
             let new = tx.insert_after(ix, BlockKind::Paragraph);
             Point {
@@ -744,7 +747,10 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
                 offset: 0,
             }
         }
-        BlockKind::Code => {
+        // An empty card falls through to become a paragraph, as an empty
+        // list item does, and Enter at a card's start inserts a block
+        // before it, as in every kind but code.
+        BlockKind::Code(_) | BlockKind::Card if kind.is_code() || caret.offset > 0 => {
             tx.insert_text(ix, caret.offset, "\n", MarkSet::EMPTY);
             Point {
                 block: caret.block,
@@ -763,12 +769,13 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     }
 }
 
-/// Changes one block's kind. A code block's lines become blocks through
-/// `append_lines`, and `points` inside it move to the block of their line.
+/// Changes one block's kind. Going from a code block or a card to a one-line
+/// kind, its lines become blocks through `append_lines`, and `points` inside
+/// it move to the block of their line.
 fn set_kind(tx: &mut Tx, ix: usize, kind: BlockKind, points: &mut [Point]) {
     let block = tx.block(ix);
     let id = block.id();
-    if block.kind() != BlockKind::Code || kind == BlockKind::Code || !block.text().contains('\n') {
+    if !block.kind().is_multiline() || kind.is_multiline() || !block.text().contains('\n') {
         tx.set_kind(ix, kind);
         return;
     }
@@ -791,7 +798,7 @@ fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {
     let first = tx.ix(range.start().block);
     let last = tx.ix(range.end().block);
     let segments: Vec<(usize, Range<u32>)> = (first..=last)
-        .filter(|ix| tx.block(*ix).kind() != BlockKind::Code)
+        .filter(|ix| !tx.block(*ix).kind().is_code())
         .map(|ix| {
             let start = if ix == first { range.start().offset } else { 0 };
             let end = if ix == last {
@@ -834,7 +841,8 @@ pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Bloc
         "- " => BlockKind::Bulleted,
         "1. " => BlockKind::Numbered,
         "[] " | "[ ] " => BlockKind::Check { done: false },
-        "```" => BlockKind::Code,
+        "```" => BlockKind::Code(CodeLang::Plain),
+        "?? " => BlockKind::Card,
         _ => return None,
     })
 }

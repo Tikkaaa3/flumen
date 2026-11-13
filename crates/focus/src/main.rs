@@ -7,6 +7,7 @@ mod editor;
 mod error_window;
 mod float;
 mod focus_page;
+mod highlight;
 mod home;
 mod loads;
 mod picker;
@@ -32,7 +33,9 @@ use gpui::{App, AppContext, WindowAppearance};
 use gpui_platform::application;
 
 use crate::clock::Clock;
-use crate::report::{CanvasReport, FloatReport, FocusReport, InkReport, PageReport, Report};
+use crate::report::{
+    CanvasReport, CodeReport, FloatReport, FocusReport, InkReport, PageReport, Report,
+};
 use crate::shell::{Shell, Startup};
 use crate::theme::Theme;
 
@@ -45,6 +48,7 @@ struct Args {
     report_canvas: bool,
     report_focus: bool,
     report_float: bool,
+    report_code: bool,
     no_activate: bool,
     no_companion: bool,
     hotkey_taken: Vec<Hotkey>,
@@ -65,6 +69,8 @@ impl Args {
     /// `--report-canvas` does it for a canvas's boxes, its view, and what
     /// the pointer is doing. `--report-focus` does it for the Tasks view
     /// and its rows. `--report-float` does it for the floating companion.
+    /// `--report-code` does it for the code blocks in view and their
+    /// colours.
     /// `--theme light|dark` replaces the Windows setting at launch, so
     /// scripts can capture both palettes. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
@@ -94,6 +100,7 @@ impl Args {
         let mut report_canvas = false;
         let mut report_focus = false;
         let mut report_float = false;
+        let mut report_code = false;
         let mut no_activate = false;
         let mut no_companion = false;
         let mut hotkey_taken = Vec::new();
@@ -116,6 +123,7 @@ impl Args {
                 Some("--report-canvas") => report_canvas = true,
                 Some("--report-focus") => report_focus = true,
                 Some("--report-float") => report_float = true,
+                Some("--report-code") => report_code = true,
                 Some("--no-activate") => no_activate = true,
                 Some("--no-companion") => no_companion = true,
                 Some("--hotkey-taken") => {
@@ -175,6 +183,7 @@ impl Args {
             report_canvas,
             report_focus,
             report_float,
+            report_code,
             no_activate,
             no_companion,
             hotkey_taken,
@@ -251,6 +260,9 @@ fn main() {
         if args.report_float {
             cx.set_global(FloatReport::default());
         }
+        if args.report_code {
+            cx.set_global(CodeReport::default());
+        }
         if let Some(slow) = args.slow_loads {
             cx.set_global(loads::SlowLoads(slow));
         }
@@ -309,6 +321,11 @@ fn main() {
                 }
             }
             if let Some(report) = cx.try_global::<CanvasReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
+            if let Some(report) = cx.try_global::<CodeReport>() {
                 for line in report.lines() {
                     println!("{line}");
                 }

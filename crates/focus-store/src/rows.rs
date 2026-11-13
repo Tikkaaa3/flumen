@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, Change, Companion, Day, Document, Ending, FocusSession,
-    HeadingLevel, IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout,
-    Lifecycle, Line, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
-    Page, Phase, Picks, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke, StrokeId, Tag,
-    TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
+    Block, BlockId, BlockKind, BoxId, Change, CodeLang, Companion, Day, Document, Ending,
+    FocusSession, HeadingLevel, IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval,
+    Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey,
+    OrderKey, Page, Phase, Picks, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke,
+    StrokeId, Tag, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Title,
+    UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -27,30 +28,33 @@ fn layout_from_key(key: &str) -> Option<Layout> {
         .find(|layout| layout_key(*layout) == key)
 }
 
-/// The stored `kind` and `done` columns.
-fn kind_key(kind: BlockKind) -> (&'static str, bool) {
+/// The stored `kind`, `lang`, and `done` columns.
+fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
     match kind {
-        BlockKind::Paragraph => ("p", false),
-        BlockKind::Heading(HeadingLevel::One) => ("h1", false),
-        BlockKind::Heading(HeadingLevel::Two) => ("h2", false),
-        BlockKind::Heading(HeadingLevel::Three) => ("h3", false),
-        BlockKind::Bulleted => ("bullet", false),
-        BlockKind::Numbered => ("number", false),
-        BlockKind::Check { done } => ("check", done),
-        BlockKind::Code => ("code", false),
+        BlockKind::Paragraph => ("p", None, false),
+        BlockKind::Heading(HeadingLevel::One) => ("h1", None, false),
+        BlockKind::Heading(HeadingLevel::Two) => ("h2", None, false),
+        BlockKind::Heading(HeadingLevel::Three) => ("h3", None, false),
+        BlockKind::Bulleted => ("bullet", None, false),
+        BlockKind::Numbered => ("number", None, false),
+        BlockKind::Check { done } => ("check", None, done),
+        BlockKind::Code(lang) => ("code", Some(lang.key()), false),
+        BlockKind::Card => ("card", None, false),
     }
 }
 
-fn kind_from_key(key: &str, done: bool) -> Option<BlockKind> {
-    let kind = match key {
-        "p" => BlockKind::Paragraph,
-        "h1" => BlockKind::Heading(HeadingLevel::One),
-        "h2" => BlockKind::Heading(HeadingLevel::Two),
-        "h3" => BlockKind::Heading(HeadingLevel::Three),
-        "bullet" => BlockKind::Bulleted,
-        "number" => BlockKind::Numbered,
-        "check" => return Some(BlockKind::Check { done }),
-        "code" => BlockKind::Code,
+/// Parses what `kind_key` writes. `None` for anything else.
+fn kind_from_key(key: &str, lang: Option<&str>, done: bool) -> Option<BlockKind> {
+    let kind = match (key, lang) {
+        ("p", None) => BlockKind::Paragraph,
+        ("h1", None) => BlockKind::Heading(HeadingLevel::One),
+        ("h2", None) => BlockKind::Heading(HeadingLevel::Two),
+        ("h3", None) => BlockKind::Heading(HeadingLevel::Three),
+        ("bullet", None) => BlockKind::Bulleted,
+        ("number", None) => BlockKind::Numbered,
+        ("check", None) => return Some(BlockKind::Check { done }),
+        ("code", Some(lang)) => BlockKind::Code(CodeLang::parse(lang)?),
+        ("card", None) => BlockKind::Card,
         _ => return None,
     };
     (!done).then_some(kind)
@@ -308,11 +312,12 @@ commit_statements! {
                      page = excluded.page,
                      open_space = excluded.open_space,
                      tasks_view = excluded.tasks_view";
-    BLOCK_UPSERT = "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    BLOCK_UPSERT = "INSERT INTO block (id, space, ord, kind, lang, done, text, marks, textbox, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET
                      ord = excluded.ord,
                      kind = excluded.kind,
+                     lang = excluded.lang,
                      done = excluded.done,
                      text = excluded.text,
                      marks = excluded.marks,
@@ -452,12 +457,13 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::Block(block) => {
-            let (kind, done) = kind_key(block.kind());
+            let (kind, lang, done) = kind_key(block.kind());
             conn.prepare_cached(BLOCK_UPSERT)?.execute(params![
                 block.id().to_bytes(),
                 block.space().to_bytes(),
                 block.order().as_bytes(),
                 kind,
+                lang,
                 done,
                 block.text(),
                 marks_text(block.marks()),
@@ -1119,7 +1125,7 @@ pub(crate) fn load_document(
     let sql = |e: rusqlite::Error| format!("block: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, ord, kind, done, text, marks, textbox, created_at FROM block
+            "SELECT id, ord, kind, lang, done, text, marks, textbox, created_at FROM block
              WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -1213,26 +1219,30 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     let order = OrderKey::from_bytes(row.get(1).map_err(column)?)
         .ok_or_else(|| bad("ord is empty or ends in a zero byte".into()))?;
     let key: String = row.get(2).map_err(column)?;
-    let done = match row.get::<_, i64>(3).map_err(column)? {
+    let lang: Option<String> = row.get(3).map_err(column)?;
+    let done = match row.get::<_, i64>(4).map_err(column)? {
         0 => false,
         1 => true,
         other => return Err(bad(format!("done is {other}"))),
     };
-    let kind = kind_from_key(&key, done)
-        .ok_or_else(|| bad(format!("unknown kind {key:?} with done {done}")))?;
-    let text: String = row.get(4).map_err(column)?;
-    let marks: String = row.get(5).map_err(column)?;
+    let kind = kind_from_key(&key, lang.as_deref(), done).ok_or_else(|| {
+        bad(format!(
+            "unknown kind {key:?} with lang {lang:?} and done {done}"
+        ))
+    })?;
+    let text: String = row.get(5).map_err(column)?;
+    let marks: String = row.get(6).map_err(column)?;
     let spans =
         spans_from_text(&marks).ok_or_else(|| bad(format!("marks {marks:?} don't parse")))?;
     let marks = Marks::from_spans(&text, &spans).map_err(|e| bad(format!("marks: {e:?}")))?;
-    let textbox = match row.get::<_, Option<Vec<u8>>>(6).map_err(column)? {
+    let textbox = match row.get::<_, Option<Vec<u8>>>(7).map_err(column)? {
         None => None,
         Some(raw) => Some(
             BoxId::from_bytes(&raw)
                 .ok_or_else(|| bad(format!("textbox {raw:02x?} is not 16 bytes")))?,
         ),
     };
-    let created_at: Option<i64> = row.get(7).map_err(column)?;
+    let created_at: Option<i64> = row.get(8).map_err(column)?;
     Block::from_stored(
         id,
         space,

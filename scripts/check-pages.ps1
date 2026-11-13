@@ -170,7 +170,7 @@ $expected = @(
     'number [] "second"',
     'check [] "task open"',
     'check [] "task done"',
-    'code [] "let x = 1;"',
+    'code:plain [] "let x = 1;"',
     'p [b6-10 i11-17 c18-22] "plain bold italic code"'
 )
 $first = Get-Dump

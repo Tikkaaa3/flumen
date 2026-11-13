@@ -586,7 +586,7 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
         ),
         (
             "PRAGMA ignore_check_constraints = ON; UPDATE block SET kind = 'quote'",
-            format!("block {id}: unknown kind \"quote\" with done false"),
+            format!("block {id}: unknown kind \"quote\" with lang None and done false"),
         ),
     ];
     for (damage, reason) in cases {

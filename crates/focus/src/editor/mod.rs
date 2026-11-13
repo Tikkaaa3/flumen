@@ -4,6 +4,7 @@
 
 mod canvas;
 mod capture;
+mod code;
 mod element;
 mod ink;
 mod input;
@@ -260,6 +261,8 @@ pub struct DocumentEditor {
     /// exactly when the Space is the Inbox, the only Space whose lines are
     /// captures.
     captures: Option<Captures>,
+    /// Code blocks' colours and the language picker.
+    code: code::Code,
     /// The last placement, for hit-testing and IME bounds.
     frame: Option<Rc<Frame>>,
     view: ViewMap,
@@ -342,6 +345,7 @@ impl DocumentEditor {
             surface: Surface::a4(),
             canvas,
             captures,
+            code: code::Code::default(),
             frame: None,
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
@@ -751,7 +755,7 @@ impl DocumentEditor {
             anchor: (anchor.block, anchor.offset),
             head: (head.block, head.offset),
         };
-        PageReport::observe(cx, snapshot, self.layouts.shapes());
+        PageReport::observe(cx, snapshot, frame.card_pieces(), self.layouts.shapes());
     }
 
     /// Every stroke where a settled frame puts it, for `--report-ink`.
@@ -996,6 +1000,7 @@ impl DocumentEditor {
             composition,
             tint: self.pinned_capture(cx),
             marks: self.canvas_marks(frame, cx),
+            code: HashMap::new(),
         }
     }
 
@@ -1926,7 +1931,11 @@ impl Render for DocumentEditor {
             .map(|draw| toolbar::toolbar(draw.gesture.tool(), self.style, &self.focus, &theme));
         let capture_status = self.capture_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
-        div()
+        let lang_menu = self.lang_menu(&theme, window, cx);
+        // The popups sit outside the div that holds the key context, so a
+        // key their field doesn't bind never reaches an editor action.
+        // GPUI dispatches deferred content from where it was declared.
+        let keyed = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .relative()
@@ -2050,8 +2059,13 @@ impl Render for DocumentEditor {
                 editor: cx.entity(),
             })
             .children(toolbar)
-            .children(capture_status)
+            .children(capture_status);
+        div()
+            .relative()
+            .size_full()
+            .child(keyed)
             .children(capture_menu)
+            .children(lang_menu)
     }
 }
 

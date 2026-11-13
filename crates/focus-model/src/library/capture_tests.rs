@@ -51,7 +51,7 @@ fn bid(n: u8) -> BlockId {
 }
 
 const P: BlockKind = BlockKind::Paragraph;
-const CODE: BlockKind = BlockKind::Code;
+const CODE: BlockKind = BlockKind::Code(crate::CodeLang::Plain);
 const BULLET: BlockKind = BlockKind::Bulleted;
 const CHECK: BlockKind = BlockKind::Check { done: false };
 const DONE: BlockKind = BlockKind::Check { done: true };
@@ -171,7 +171,8 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Numbered => "number",
         BlockKind::Check { done: false } => "check",
         BlockKind::Check { done: true } => "done",
-        BlockKind::Code => "code",
+        BlockKind::Code(_) => "code",
+        BlockKind::Card => "card",
     }
 }
 

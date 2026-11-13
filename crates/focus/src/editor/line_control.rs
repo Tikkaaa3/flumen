@@ -5,7 +5,9 @@
 //! capture has a button in that slot, on its last line, which opens its
 //! menu, and a checklist line's own control sits one slot further right.
 
-use focus_model::{Block, BlockId, BlockKind, Point as Caret, Selected, Selection, TaskId};
+use focus_model::{
+    Block, BlockId, BlockKind, CodeLang, Point as Caret, Selected, Selection, TaskId,
+};
 use gpui::{Action, App, Bounds, Context, Pixels, Point, Window};
 
 use super::DocumentEditor;
@@ -25,6 +27,9 @@ pub enum Control {
     Mark(TaskId),
     /// The button of a capture in the Inbox, which opens its menu.
     Capture,
+    /// A code block's label, at its top right, naming its language. It
+    /// opens the picker of languages.
+    Lang(CodeLang),
 }
 
 impl Control {
@@ -34,6 +39,7 @@ impl Control {
             Control::Track => "line-button",
             Control::Mark(_) => "line-mark",
             Control::Capture => "capture-button",
+            Control::Lang(_) => "code-label",
         }
     }
 }
@@ -190,9 +196,9 @@ impl DocumentEditor {
     /// Follows the window's pointer, `None` once it has left the window,
     /// and draws again when it moves onto or off a line or a button.
     pub(super) fn track_pointer(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let before = self.pointer_line();
+        let before = (self.pointer_line(), self.label_at_pointer());
         self.pointer = at;
-        if self.pointer_line() != before {
+        if (self.pointer_line(), self.label_at_pointer()) != before {
             cx.notify();
         }
     }
@@ -210,6 +216,7 @@ impl DocumentEditor {
             Control::Mark(task) => window.dispatch_action(ShowTask(task).boxed_clone(), cx),
             Control::Track => self.set_tracked(control.id, true, cx),
             Control::Capture => self.press_capture_button(control, cx),
+            Control::Lang(lang) => self.press_code_label(control, lang, window, cx),
         }
     }
 
@@ -302,7 +309,7 @@ impl DocumentEditor {
         self.centre = true;
     }
 
-    fn place_caret(&mut self, head: Caret, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn place_caret(&mut self, head: Caret, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.is_some() {
             self.cancel_canvas_gesture();
             self.drag = None;

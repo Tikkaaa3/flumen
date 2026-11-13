@@ -1,12 +1,14 @@
 //! Numbers `--report-latency`, `--report-pages`, `--report-ink`,
-//! `--report-canvas`, and `--report-focus` print when the app quits.
+//! `--report-canvas`, `--report-focus`, and `--report-code` print when the
+//! app quits.
 
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use focus_model::{BlockId, BlockKind, BoxId, Day, HeadingLevel, TasksView};
+use focus_model::{BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, TasksView};
 use gpui::{App, Global};
 
+use crate::highlight::Token;
 use crate::ticker::Ring;
 
 /// Present only under `--report-latency`.
@@ -59,6 +61,8 @@ pub struct Report {
     /// The zoom each of `view_changes` moved to, in the same order.
     pub view_zooms: Vec<f32>,
     pub canvas_frames: Vec<(Instant, bool)>,
+    /// Per code block highlighted, the time its spans took.
+    pub highlights: Vec<Duration>,
 }
 
 /// How long a canvas view must stay before it counts as settled, and the
@@ -176,6 +180,7 @@ impl Report {
             ("prepare-ms", &self.prepares[..]),
             ("ink-ms", &self.inks[..]),
             ("paint-ms", &self.paints[..]),
+            ("highlight-ms", &self.highlights[..]),
         ] {
             if samples.is_empty() {
                 continue;
@@ -283,6 +288,25 @@ pub struct PageReport {
     pub snapshots: Vec<PageSnapshot>,
     /// The shape count at the first settled placement, and the latest one.
     pub shapes: Option<(u64, u64)>,
+    /// Each settled placement's card pieces that differ from the ones
+    /// before them, in order. Empty while the document has no card.
+    pub cards: Vec<Vec<CardPieceLine>>,
+}
+
+/// One piece of a card as the editor draws it. `top` and `bottom` say
+/// whether the piece holds the card's own edge, framed and rounded, or a
+/// page break's cut, left open. `question` and `answer` say which
+/// placeholder it paints.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CardPieceLine {
+    pub block: usize,
+    pub page: usize,
+    pub rows: Range<usize>,
+    pub top: bool,
+    pub bottom: bool,
+    pub divider: bool,
+    pub question: bool,
+    pub answer: bool,
 }
 
 /// One placement with every block measured and none stale, so every break
@@ -303,13 +327,17 @@ pub struct PageSnapshot {
 impl Global for PageReport {}
 
 impl PageReport {
-    pub fn observe(cx: &mut App, snapshot: PageSnapshot, shapes: u64) {
+    pub fn observe(cx: &mut App, snapshot: PageSnapshot, cards: Vec<CardPieceLine>, shapes: u64) {
         if !cx.has_global::<PageReport>() {
             return;
         }
         let report = cx.global_mut::<PageReport>();
         if report.snapshots.last() != Some(&snapshot) {
             report.snapshots.push(snapshot);
+        }
+        let last = report.cards.last().map_or(&[][..], |last| &last[..]);
+        if last != &cards[..] {
+            report.cards.push(cards);
         }
         let first = report.shapes.map_or(shapes, |(first, _)| first);
         report.shapes = Some((first, shapes));
@@ -342,6 +370,27 @@ impl PageReport {
             .collect();
         if let Some((first, last)) = self.shapes {
             lines.push(format!("shapes-after-settle={}", last - first));
+        }
+        let edge = |own: bool| if own { "edge" } else { "cut" };
+        for (k, pieces) in self.cards.iter().enumerate() {
+            lines.push(format!("cards snapshot={k} pieces={}", pieces.len()));
+            for piece in pieces {
+                let shown: Vec<&str> = [(piece.question, "question"), (piece.answer, "answer")]
+                    .into_iter()
+                    .filter_map(|(shows, name)| shows.then_some(name))
+                    .collect();
+                lines.push(format!(
+                    "card-piece block={} page={} rows={}..{} top={} bottom={} divider={} placeholder={}",
+                    piece.block,
+                    piece.page + 1,
+                    piece.rows.start,
+                    piece.rows.end,
+                    edge(piece.top),
+                    edge(piece.bottom),
+                    piece.divider,
+                    if shown.is_empty() { "-".to_owned() } else { shown.join(",") },
+                ));
+            }
         }
         lines
     }
@@ -663,8 +712,8 @@ fn box_lines(boxes: &[BoxLine]) -> Vec<String> {
         .collect()
 }
 
-fn kind_name(kind: BlockKind) -> &'static str {
-    match kind {
+fn kind_name(kind: BlockKind) -> String {
+    let name = match kind {
         BlockKind::Paragraph => "p",
         BlockKind::Heading(HeadingLevel::One) => "h1",
         BlockKind::Heading(HeadingLevel::Two) => "h2",
@@ -673,8 +722,10 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Numbered => "number",
         BlockKind::Check { done: false } => "check",
         BlockKind::Check { done: true } => "done",
-        BlockKind::Code => "code",
-    }
+        BlockKind::Card => "card",
+        BlockKind::Code(lang) => return format!("code:{}", lang.key()),
+    };
+    name.to_owned()
 }
 
 /// Present only under `--report-focus`. Like `CanvasReport`, it keeps each
@@ -689,6 +740,7 @@ pub struct FocusReport {
     pub spaces: Vec<(u128, SpacesSnapshot)>,
     pub inbox: Vec<(u128, InboxSnapshot)>,
     pub linked: Vec<(u128, LinkedSnapshot)>,
+    pub review: Vec<(u128, ReviewSnapshot)>,
     pub space_tags: Vec<(u128, SpaceTagsSnapshot)>,
     pub timer: Vec<(u128, TimerSnapshot)>,
     pub faces: Vec<(u128, FaceSnapshot)>,
@@ -883,6 +935,31 @@ pub struct LinkedSessionLine {
     pub task: Option<String>,
 }
 
+/// The open Space's Review button and what the review overlay shows.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReviewSnapshot {
+    pub space: String,
+    /// What the Review button counts, 0 while it is hidden.
+    pub cards: usize,
+    pub shows: ReviewShows,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ReviewShows {
+    Closed,
+    Question(ReviewProgress),
+    Answer(ReviewProgress),
+    Done { total: u32, needed_again: u32 },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReviewProgress {
+    pub question: String,
+    pub left: u32,
+    pub again: u32,
+    pub total: u32,
+}
+
 /// The Home page as one frame drew it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct HomeSnapshot {
@@ -1008,6 +1085,12 @@ impl FocusReport {
     pub fn observe_linked(cx: &mut App, snapshot: LinkedSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().linked, snapshot);
+        }
+    }
+
+    pub fn observe_review(cx: &mut App, snapshot: ReviewSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().review, snapshot);
         }
     }
 
@@ -1272,6 +1355,27 @@ impl FocusReport {
                     capture.text
                 ));
             }
+        }
+        for (n, (at, s)) in self.review.iter().enumerate() {
+            let (state, question, left, again, total) = match &s.shows {
+                ReviewShows::Closed => ("closed", None, 0, 0, 0),
+                ReviewShows::Question(p) => {
+                    ("question", Some(&p.question), p.left, p.again, p.total)
+                }
+                ReviewShows::Answer(p) => ("answer", Some(&p.question), p.left, p.again, p.total),
+                ReviewShows::Done {
+                    total,
+                    needed_again,
+                } => ("done", None, 0, *needed_again, *total),
+            };
+            lines.push(format!(
+                "review snapshot={} space={:?} cards={} state={state} question={} left={left} \
+                 again={again} total={total} unix-ms={at}",
+                n + 1,
+                s.space,
+                s.cards,
+                question.map_or("-".to_owned(), |q| format!("{q:?}")),
+            ));
         }
         for (n, (at, s)) in self.linked.iter().enumerate() {
             lines.push(format!(
@@ -1611,6 +1715,86 @@ fn keep_face(kept: &mut Vec<(u128, FloatFace)>, face: FloatFace) {
     }
 }
 
+/// Present only under `--report-code`. Like `PageReport`, it keeps each
+/// state of the code blocks in view that differs from the one before, in
+/// memory until quit.
+#[derive(Default)]
+pub struct CodeReport {
+    pub snapshots: Vec<CodeSnapshot>,
+    /// The frame, counted from its Space's first, at which the first editor
+    /// painted every code block in view with current colours.
+    pub colored: Option<u32>,
+}
+
+/// The code blocks in view and the language picker, as one frame drew
+/// them.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CodeSnapshot {
+    pub blocks: Vec<CodeLine>,
+    /// The picker's block, what is typed in it, and the names it lists.
+    pub picker: Option<(usize, String, Vec<String>)>,
+}
+
+/// One code block in view: its index, its language, and how many bytes
+/// each token class painted.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CodeLine {
+    pub block: usize,
+    pub lang: CodeLang,
+    pub classes: Vec<(Token, u32)>,
+}
+
+impl Global for CodeReport {}
+
+impl CodeReport {
+    pub fn observe(cx: &mut App, snapshot: CodeSnapshot, colored_at: Option<u32>) {
+        if cx.has_global::<CodeReport>() {
+            cx.global_mut::<CodeReport>().keep(snapshot, colored_at);
+        }
+    }
+
+    fn keep(&mut self, snapshot: CodeSnapshot, colored_at: Option<u32>) {
+        if self.snapshots.last() != Some(&snapshot) {
+            self.snapshots.push(snapshot);
+        }
+        self.colored = self.colored.or(colored_at);
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![];
+        for (n, s) in self.snapshots.iter().enumerate() {
+            lines.push(format!("code snapshot={} blocks={}", n + 1, s.blocks.len()));
+            for block in &s.blocks {
+                let classes: Vec<String> = block
+                    .classes
+                    .iter()
+                    .map(|(token, bytes)| format!("{}:{bytes}", token.name()))
+                    .collect();
+                lines.push(format!(
+                    "code-block block={} lang={} classes={}",
+                    block.block,
+                    block.lang.key(),
+                    if classes.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        classes.join(",")
+                    }
+                ));
+            }
+            if let Some((block, query, rows)) = &s.picker {
+                lines.push(format!(
+                    "code-picker block={block} query={query:?} rows={}",
+                    rows.join(",")
+                ));
+            }
+        }
+        if let Some(frames) = self.colored {
+            lines.push(format!("code-colored frames={frames}"));
+        }
+        lines
+    }
+}
+
 /// Keeps `snapshot` with the time when it differs from the last one kept.
 fn keep_changed<T: PartialEq>(kept: &mut Vec<(u128, T)>, snapshot: T) {
     if kept.last().map(|(_, last)| last) != Some(&snapshot) {
@@ -1623,6 +1807,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn code_lines_print_each_changed_snapshot_with_its_blocks_and_picker() {
+        let rust = |classes: Vec<(Token, u32)>| CodeLine {
+            block: 5,
+            lang: CodeLang::Rust,
+            classes,
+        };
+        let plain = CodeLine {
+            block: 4,
+            lang: CodeLang::Plain,
+            classes: vec![],
+        };
+        let mut report = CodeReport::default();
+        let snapshot = |blocks: Vec<CodeLine>, picker| CodeSnapshot { blocks, picker };
+        for (s, colored) in [
+            (snapshot(vec![plain.clone(), rust(vec![])], None), None),
+            (snapshot(vec![plain.clone(), rust(vec![])], None), None),
+            (
+                snapshot(
+                    vec![
+                        plain.clone(),
+                        rust(vec![(Token::Keyword, 5), (Token::String, 7)]),
+                    ],
+                    None,
+                ),
+                Some(3),
+            ),
+            (
+                snapshot(vec![plain], Some((4, "py".into(), vec!["Python".into()]))),
+                Some(9),
+            ),
+        ] {
+            report.keep(s, colored);
+        }
+        assert_eq!(
+            report.lines(),
+            [
+                "code snapshot=1 blocks=2",
+                "code-block block=4 lang=plain classes=-",
+                "code-block block=5 lang=rust classes=-",
+                "code snapshot=2 blocks=2",
+                "code-block block=4 lang=plain classes=-",
+                "code-block block=5 lang=rust classes=keyword:5,string:7",
+                "code snapshot=3 blocks=1",
+                "code-block block=4 lang=plain classes=-",
+                "code-picker block=4 query=\"py\" rows=Python",
+                "code-colored frames=3",
+            ]
+        );
+    }
+
+    #[test]
     fn canvas_lines_print_boxes_and_strokes_only_when_they_change() {
         let line = |height: f32| BoxLine {
             seq: 3,
@@ -1633,7 +1868,7 @@ mod tests {
             blocks: 4..6,
             rows: vec![
                 (BlockKind::Paragraph, 2, 301.256),
-                (BlockKind::Code, 1, 90.),
+                (BlockKind::Code(focus_model::CodeLang::Plain), 1, 90.),
             ],
         };
         let snapshot = |x: f32, pointer, height| CanvasSnapshot {
@@ -1688,7 +1923,7 @@ mod tests {
         let boxes = |height| {
             format!(
                 "canvas-box seq=3 id=07070707-0707-0707-0707-070707070707 origin=-12.50,300.00 \
-                 width=320.00 height={height} blocks=4..6 rows=p:2:301.26,code:1:90.00"
+                 width=320.00 height={height} blocks=4..6 rows=p:2:301.26,code:plain:1:90.00"
             )
         };
         let text_stroke = "canvas-stroke seq=0 anchor=text block=4 at=7 origin=57.50,300.00 \
@@ -1776,6 +2011,28 @@ mod tests {
                 head: (3, 130),
             }],
             shapes: Some((200, 203)),
+            cards: vec![vec![
+                CardPieceLine {
+                    block: 3,
+                    page: 0,
+                    rows: 0..5,
+                    top: true,
+                    bottom: false,
+                    divider: true,
+                    question: false,
+                    answer: false,
+                },
+                CardPieceLine {
+                    block: 3,
+                    page: 1,
+                    rows: 5..6,
+                    top: false,
+                    bottom: true,
+                    divider: false,
+                    question: false,
+                    answer: true,
+                },
+            ]],
         };
         assert_eq!(
             report.lines(),
@@ -1784,7 +2041,12 @@ mod tests {
                  starts=0:0:01010101-0101-0101-0101-010101010101 \
                  3:120:02020202-0202-0202-0202-020202020202",
                 "shapes-after-settle=3",
-            ]
+                "cards snapshot=0 pieces=2",
+                "card-piece block=3 page=1 rows=0..5 top=edge bottom=cut divider=true placeholder=-",
+                "card-piece block=3 page=2 rows=5..6 top=cut bottom=edge divider=false \
+                 placeholder=answer",
+            ],
+            "pages count from one and a cut is open"
         );
     }
 
@@ -2249,6 +2511,47 @@ mod tests {
                 "linked-session ix=0 when=\"Today 14:05\" focused=\"25 min\" mode=pomodoro task=\"Buy \\\"bread\\\"\"",
                 "linked-session ix=1 when=\"Wednesday 4 November 09:30\" focused=\"<1 min\" mode=stopwatch task=-",
                 "linked snapshot=2 space=\"Board\" count=0 open=false unix-ms=3100",
+            ]
+        );
+    }
+
+    #[test]
+    fn review_lines_print_what_the_overlay_shows() {
+        let mut report = FocusReport::default();
+        let progress = |question: &str, left| ReviewProgress {
+            question: question.into(),
+            left,
+            again: 1,
+            total: 3,
+        };
+        for (at, shows) in [
+            (1_000, ReviewShows::Closed),
+            (1_100, ReviewShows::Question(progress("Say \"hi\"", 3))),
+            (1_200, ReviewShows::Answer(progress("Say \"hi\"", 3))),
+            (
+                1_300,
+                ReviewShows::Done {
+                    total: 3,
+                    needed_again: 1,
+                },
+            ),
+        ] {
+            report.review.push((
+                at,
+                ReviewSnapshot {
+                    space: "Deck".into(),
+                    cards: 3,
+                    shows,
+                },
+            ));
+        }
+        assert_eq!(
+            report.lines(),
+            vec![
+                "review snapshot=1 space=\"Deck\" cards=3 state=closed question=- left=0 again=0 total=0 unix-ms=1000",
+                "review snapshot=2 space=\"Deck\" cards=3 state=question question=\"Say \\\"hi\\\"\" left=3 again=1 total=3 unix-ms=1100",
+                "review snapshot=3 space=\"Deck\" cards=3 state=answer question=\"Say \\\"hi\\\"\" left=3 again=1 total=3 unix-ms=1200",
+                "review snapshot=4 space=\"Deck\" cards=3 state=done question=- left=0 again=1 total=3 unix-ms=1300",
             ]
         );
     }

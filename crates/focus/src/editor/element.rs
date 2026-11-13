@@ -15,6 +15,7 @@ use gpui::{
     transparent_black,
 };
 
+use super::code::label_line;
 use super::line_control::{Control, LineControl, LineControls};
 use super::painter;
 use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
@@ -109,13 +110,20 @@ impl Element for DocumentElement {
             let wheeled = editor.time_frame(started, cx);
             let theme = *cx.global::<Theme>();
             let (ink, selection) = editor.placed_ink(&frame, &theme, window, cx);
-            let lines = editor.line_controls(&frame, focused, cx);
+            let mut lines = editor.line_controls(&frame, focused, cx);
+            lines
+                .controls
+                .extend(editor.code_labels(&frame, window, cx));
             editor.pin_capture_menu(&lines, bounds.origin, window, cx);
+            editor.pin_lang_picker(&lines, bounds.origin, window, cx);
             editor.observe_lines(&frame, &lines, cx);
             editor.observe_captures(&lines, cx);
             Prepaint {
                 prepared,
-                overlay: editor.overlay(&frame, focused, cx),
+                overlay: Overlay {
+                    code: editor.color_code(&frame, window, cx),
+                    ..editor.overlay(&frame, focused, cx)
+                },
                 ink,
                 selection,
                 lines,
@@ -380,10 +388,12 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         (Control::Track | Control::Capture, false) | (Control::Mark(_), true) => Some(theme.hover),
         (Control::Track | Control::Capture, true) => Some(theme.selected),
         (Control::Mark(_), false) => None,
+        (Control::Lang(lang), _) => return paint_label(lang, bounds, pressed, theme, window, cx),
     };
     let glyph = match control.kind {
         Control::Track | Control::Mark(_) => GLYPH_LINE,
         Control::Capture => GLYPH_MORE,
+        Control::Lang(_) => return,
     };
     if let Some(tint) = tint {
         window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
@@ -393,7 +403,7 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         font: font(CAPTION_FONT),
         color: match control.kind {
             Control::Mark(_) => theme.accent,
-            Control::Track | Control::Capture => theme.muted,
+            Control::Track | Control::Capture | Control::Lang(_) => theme.muted,
         },
         background_color: None,
         underline: None,
@@ -408,6 +418,37 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         bounds.top(),
     );
     let _ = glyph.paint(
+        origin,
+        bounds.size.height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+/// A code block's language, muted, on the panel's own colour so it reads
+/// over a first line long enough to run under it, and on a tint under the
+/// pointer or while its picker is open.
+fn paint_label(
+    lang: focus_model::CodeLang,
+    bounds: Bounds<Pixels>,
+    pressed: bool,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let radius = bounds.size.height / 4.;
+    window.paint_quad(fill(bounds, theme.chrome).corner_radii(radius));
+    if pressed {
+        window.paint_quad(fill(bounds, theme.selected).corner_radii(radius));
+    }
+    let line = label_line(lang, theme.muted, window);
+    let origin = point(
+        bounds.left() + (bounds.size.width - line.width) / 2.,
+        bounds.top(),
+    );
+    let _ = line.paint(
         origin,
         bounds.size.height,
         TextAlign::Left,

@@ -659,6 +659,8 @@ mod canvas_tests;
 #[cfg(test)]
 mod capture_tests;
 #[cfg(test)]
+mod card_tests;
+#[cfg(test)]
 mod companion_tests;
 #[cfg(test)]
 mod edit_tests;
@@ -670,6 +672,8 @@ mod focus_tests;
 mod history_tests;
 #[cfg(test)]
 mod ink_tests;
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod tags_tests;
 #[cfg(test)]

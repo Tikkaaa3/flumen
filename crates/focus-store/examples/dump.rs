@@ -53,8 +53,8 @@ use focus_model::{
 
 use block_on::block_on;
 
-fn kind(kind: BlockKind) -> &'static str {
-    match kind {
+fn kind(kind: BlockKind) -> String {
+    let name = match kind {
         BlockKind::Paragraph => "p",
         BlockKind::Heading(HeadingLevel::One) => "h1",
         BlockKind::Heading(HeadingLevel::Two) => "h2",
@@ -63,8 +63,10 @@ fn kind(kind: BlockKind) -> &'static str {
         BlockKind::Numbered => "number",
         BlockKind::Check { done: false } => "check",
         BlockKind::Check { done: true } => "done",
-        BlockKind::Code => "code",
-    }
+        BlockKind::Card => "card",
+        BlockKind::Code(lang) => return format!("code:{}", lang.key()),
+    };
+    name.to_owned()
 }
 
 fn line(block: &Block) -> String {

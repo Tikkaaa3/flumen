@@ -15,6 +15,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_companion.sql"),
     include_str!("../migrations/0008_tags.sql"),
     include_str!("../migrations/0009_search.sql"),
+    include_str!("../migrations/0010_cards.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -56,10 +57,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use focus_model::{
-        BlockKind, Companion, Day, Document, Ending, FocusSession, HeadingLevel, IconOffset,
-        IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link,
-        LinkFrom, Mark, MarkSpan, Mode, MonitorKey, Page, Picks, Prefs, Snapshot, Space, SpaceId,
-        State, Tag, TagName, Task, TasksView, Timer, Timestamp, Title, UiState,
+        BlockKind, CodeLang, Companion, Day, Document, Ending, FocusSession, HeadingLevel,
+        IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line,
+        Link, LinkFrom, Mark, MarkSpan, Mode, MonitorKey, Page, Picks, Prefs, Snapshot, Space,
+        SpaceId, State, Tag, TagName, Task, TasksView, Timer, Timestamp, Title, UiState,
     };
 
     use super::*;
@@ -232,7 +233,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            3..=9 => vec![
+            3..=10 => vec![
                 (
                     1,
                     "text",
@@ -283,7 +284,7 @@ mod tests {
                     None,
                 ),
                 (
-                    BlockKind::Code,
+                    BlockKind::Code(CodeLang::Plain),
                     "fn main() {
 }"
                     .into(),
@@ -291,6 +292,22 @@ mod tests {
                     None,
                 ),
             ]),
+            10 => {
+                let mut rows = expected_document(9).unwrap();
+                rows.push((
+                    BlockKind::Card,
+                    "Capital of France?\nParis".into(),
+                    vec![span(Mark::Bold, 10, 24)],
+                    None,
+                ));
+                rows.push((
+                    BlockKind::Code(CodeLang::Rust),
+                    "let answer = 42;".into(),
+                    vec![],
+                    None,
+                ));
+                Some(rows)
+            }
             _ => panic!("add the expected document for fixture v{version}"),
         }
     }
@@ -300,7 +317,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=9 => vec![
+            6..=10 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -487,8 +504,8 @@ mod tests {
                     ..expected(6)
                 }
             }
-            // Migration 9 adds the search indexes and no rows.
-            8 | 9 => {
+            // Migration 9 adds the search indexes and no rows, and migration 10 none.
+            8..=10 => {
                 let mut snapshot = expected(7);
                 let starred = |space: &Space, tags: &[u8]| {
                     Space::from_stored(
@@ -524,9 +541,10 @@ mod tests {
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                 .collect();
         found.sort();
-        let wanted: Vec<String> = (1..=MIGRATIONS.len())
+        let mut wanted: Vec<String> = (1..=MIGRATIONS.len())
             .map(|v| format!("v{v}.sql"))
             .collect();
+        wanted.sort();
         assert_eq!(
             found, wanted,
             "fixtures/ holds exactly v1 to the latest version"
@@ -1200,7 +1218,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 9
+                supported: 10
             }),
             "a newer version is refused"
         );

@@ -79,10 +79,16 @@ $gates = @(
         Paths = @($editor, $spaces, $tasks, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-inbox.ps1') }
     @{ Name = 'check-tags'; Run = 'beside'; Args = @()
         Paths = @($spaces, $editor, 'crates/focus/src/picker.rs', 'scripts/check-tags.ps1') }
+    @{ Name = 'check-cards'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-cards.ps1') }
+    @{ Name = 'check-review'; Run = 'beside'; Args = @()
+        Paths = @($spaces, $editor, 'scripts/check-review.ps1') }
     @{ Name = 'check-search'; Run = 'beside'; Args = @()
         Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'crates/focus/src/home.rs', 'scripts/check-search.ps1') }
     @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
         Paths = @($float, $timer, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
+    @{ Name = 'check-code'; Run = 'beside'; Args = @()
+        Paths = @($editor, 'crates/focus/src/highlight.rs', 'crates/focus/src/picker.rs', 'scripts/check-code.ps1') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
     @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')

@@ -12,7 +12,7 @@ pub(super) const NOW: Timestamp = Timestamp::from_millis(1000);
 pub(super) const P: BlockKind = BlockKind::Paragraph;
 pub(super) const H1: BlockKind = BlockKind::Heading(HeadingLevel::One);
 pub(super) const BULLET: BlockKind = BlockKind::Bulleted;
-pub(super) const CODE: BlockKind = BlockKind::Code;
+pub(super) const CODE: BlockKind = BlockKind::Code(crate::CodeLang::Plain);
 
 pub(super) fn space_id() -> SpaceId {
     SpaceId::from_bytes(&[0xaa; 16]).unwrap()

@@ -1,5 +1,6 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
+mod code_lang;
 mod companion;
 mod day;
 mod document;
@@ -12,6 +13,7 @@ mod link;
 mod marks;
 mod order;
 mod prefs;
+mod review;
 mod session;
 mod space;
 mod tag;
@@ -22,13 +24,14 @@ mod timer;
 mod ui;
 mod viewport;
 
+pub use code_lang::CodeLang;
 pub use companion::{
     Companion, Hotkey, HotkeyKey, IconOffset, IconPlace, KeyKind, Mods, MonitorKey,
 };
 pub use day::{Day, Weekday};
 pub use document::{
-    Block, BlockError, BlockKind, Document, DocumentError, HeadingLevel, Marker, Point, Rev,
-    Selected, Selection, TextRange,
+    Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel, Marker, Point,
+    Rev, Selected, Selection, TextRange,
 };
 pub use edit::{DeleteBy, Edit, InsertBy, StrokeCut, StrokeOrigin, StrokePlacement};
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
@@ -41,6 +44,7 @@ pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;
 pub use prefs::Prefs;
+pub use review::{Face, Grade, Review, Side};
 pub use session::{Ending, FocusSession, Mode};
 pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagKey, TagName, TagNameError};

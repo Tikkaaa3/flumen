@@ -26,7 +26,7 @@ const KINDS: [BlockKind; 20] = [
     BlockKind::Check { done: true },
     TODO,
     P,
-    BlockKind::Code,
+    BlockKind::Code(focus_model::CodeLang::Plain),
     BlockKind::Heading(HeadingLevel::Three),
     P,
     P,
@@ -136,7 +136,7 @@ pub fn write_document<P: Persist>(library: &mut Library<P>, space: SpaceId, page
     for n in 0..pages * 10 {
         let kind = KINDS[n % KINDS.len()];
         if n > 0 {
-            let enters = if KINDS[(n - 1) % KINDS.len()] == BlockKind::Code {
+            let enters = if KINDS[(n - 1) % KINDS.len()].is_code() {
                 2
             } else {
                 1
@@ -157,7 +157,7 @@ pub fn write_document<P: Persist>(library: &mut Library<P>, space: SpaceId, page
         if kind != current {
             writer.apply(start, start, |range| Edit::SetKind { range, kind });
         }
-        let text = if kind == BlockKind::Code {
+        let text = if kind.is_code() {
             (0..5)
                 .map(|_| CODE[rng.usize(0..CODE.len())])
                 .collect::<Vec<_>>()
@@ -171,7 +171,7 @@ pub fn write_document<P: Persist>(library: &mut Library<P>, space: SpaceId, page
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         });
-        if kind == BlockKind::Code {
+        if kind.is_code() {
             continue;
         }
         let end = writer.end();

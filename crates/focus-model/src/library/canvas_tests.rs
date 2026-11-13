@@ -20,7 +20,7 @@ fn new_blocks_join_the_box_of_the_block_they_split_from() {
     apply_at(&mut lib, caret(at(2, 2)), edit);
     let edit = Edit::SetKind {
         range: range(&lib, at(1, 0), at(1, 0)),
-        kind: BlockKind::Code,
+        kind: BlockKind::Code(crate::CodeLang::Plain),
     };
     apply_at(&mut lib, caret(at(1, 0)), edit);
 

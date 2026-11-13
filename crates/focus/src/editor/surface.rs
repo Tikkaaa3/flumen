@@ -13,14 +13,16 @@ use std::time::{Duration, Instant};
 
 use focus_model::{BlockId, BlockKind, BoxId, Marker, TextBox, Viewport};
 use gpui::{
-    BorderStyle, Bounds, ContentMask, Corners, Hsla, Path, PathVertex, Pixels, Point, ShapedLine,
-    SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
+    BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels, Point,
+    ShapedLine, SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
     transparent_black,
 };
 
 use super::layout::{Affinity, BlockLayout, BlockStyle, label_ink};
 use super::painter::{self, Ink, Place};
+use crate::highlight::Span;
 use crate::platform::UI_FONT;
+use crate::report::CardPieceLine;
 use crate::theme::Theme;
 
 /// Screen pixels, so the caret stays visible on a shrunk page.
@@ -415,6 +417,26 @@ pub struct CanvasMarks {
     pub pending: Option<PagePoint>,
 }
 
+/// A card's frame on one piece, in page units. `top` and `bottom` say
+/// whether the piece holds the card's real top or bottom edge, rather than
+/// a page break's cut.
+struct CardPiece {
+    frame: Bounds<Pixels>,
+    top: bool,
+    bottom: bool,
+    /// The divider's y, on the top edge of the answer's first row.
+    divider: Option<Pixels>,
+    /// Each empty part on this piece, with its row's top.
+    placeholders: Vec<(Placeholder, Pixels)>,
+}
+
+/// The name an empty part of a card shows. It is painted, never stored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Placeholder {
+    Question,
+    Answer,
+}
+
 /// A measured row on a sheet: its piece, its block's layout, its index in
 /// that layout, and its line box from the text's left edge to the row's
 /// end.
@@ -788,6 +810,16 @@ impl ControlLine {
     }
 }
 
+/// A code block's background on one piece in view, by block index.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CodePanel {
+    pub block: usize,
+    pub bounds: PageRect,
+    /// The piece holds the block's first row, so the panel's top is the
+    /// block's own.
+    pub first: bool,
+}
+
 /// What the frame paints on top of the text.
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
@@ -799,6 +831,9 @@ pub struct Overlay {
     pub tint: Option<Range<usize>>,
     /// Grips, handles, outlines, and the marquee, on a canvas.
     pub marks: CanvasMarks,
+    /// Each code block's syntax spans, by block index, coloured at paint
+    /// time.
+    pub code: HashMap<usize, Rc<[Span]>>,
 }
 
 impl Frame {
@@ -1088,6 +1123,36 @@ impl Frame {
             }
         }
         lines
+    }
+
+    /// The code panels of the settled, measured pieces `view` shows, in
+    /// flow order on Pages and in paint order on a canvas.
+    pub fn code_panels(&self, view: &ViewMap) -> Vec<CodePanel> {
+        let pieces: Vec<&Piece> = match &self.ground {
+            Ground::Sheets(_) => self.visible(view.top, view.top + view.height()).collect(),
+            Ground::Canvas(columns) => self
+                .boxes_in(view)
+                .into_iter()
+                .flat_map(|ix| &self.pieces[columns[ix].blocks.clone()])
+                .collect(),
+        };
+        pieces
+            .into_iter()
+            .filter(|piece| self.settled_block(piece.block))
+            .filter(|piece| {
+                self.blocks[piece.block]
+                    .layout()
+                    .is_some_and(|layout| layout.style.mono)
+            })
+            .filter_map(|piece| {
+                let (bounds, first, _) = self.panel(piece)?;
+                Some(CodePanel {
+                    block: piece.block,
+                    bounds: PageRect(bounds),
+                    first,
+                })
+            })
+            .collect()
     }
 
     /// The pieces a point can hit: every piece on Pages, and the pieces of
@@ -1656,9 +1721,10 @@ impl Frame {
         })
     }
 
-    /// A code block's background on one piece: padded and rounded at the
-    /// block's real ends, square and flush where a page break cuts it.
-    fn code_panel(&self, piece: &Piece) -> Option<(Bounds<Pixels>, bool, bool)> {
+    /// A code block's background or a card's frame on one piece: padded
+    /// and rounded at the block's real ends, square and flush where a page
+    /// break cuts it.
+    fn panel(&self, piece: &Piece) -> Option<(Bounds<Pixels>, bool, bool)> {
         let layout = self.blocks[piece.block].layout()?;
         let pad = layout.style.pad;
         if pad <= px(0.) {
@@ -1677,6 +1743,55 @@ impl Frame {
             size(width, above + self.piece_height(piece) + below),
         );
         Some((bounds, first, last))
+    }
+
+    /// A card's frame on one piece, its divider if the answer's first row
+    /// is on it, and the rows on it that show a placeholder.
+    fn card_piece(&self, piece: &Piece) -> Option<CardPiece> {
+        let layout = self.blocks[piece.block].layout()?;
+        let card = layout.card?;
+        let (frame, top, bottom) = self.panel(piece)?;
+        let row_top =
+            |row: usize| piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32;
+        let answer = card
+            .answer
+            .filter(|answer| piece.rows.contains(&answer.first));
+        let mut placeholders = vec![];
+        if card.blank_question && piece.rows.start == 0 {
+            placeholders.push((Placeholder::Question, row_top(0)));
+        }
+        if let Some(answer) = answer.filter(|answer| answer.blank) {
+            placeholders.push((Placeholder::Answer, row_top(answer.first)));
+        }
+        Some(CardPiece {
+            frame,
+            top,
+            bottom,
+            divider: answer.map(|answer| row_top(answer.first)),
+            placeholders,
+        })
+    }
+
+    /// Each card piece in flow order, as the painter draws it, for
+    /// `--report-pages`.
+    pub fn card_pieces(&self) -> Vec<CardPieceLine> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| {
+                let card = self.card_piece(piece)?;
+                let shows = |what| card.placeholders.iter().any(|(shown, _)| *shown == what);
+                Some(CardPieceLine {
+                    block: piece.block,
+                    page: piece.page,
+                    rows: piece.rows.clone(),
+                    top: card.top,
+                    bottom: card.bottom,
+                    divider: card.divider.is_some(),
+                    question: shows(Placeholder::Question),
+                    answer: shows(Placeholder::Answer),
+                })
+            })
+            .collect()
     }
 
     /// Paints the desk, the sheets in view, and on each sheet its code
@@ -1906,7 +2021,10 @@ impl Frame {
     ) {
         let radius = PANEL_RADIUS * view.zoom;
         for piece in pieces {
-            if let Some((bounds, first, last)) = self.code_panel(piece) {
+            if let Some(card) = self.card_piece(piece) {
+                let style = self.blocks[piece.block].style();
+                paint_card(&card, style, text, view, theme, window);
+            } else if let Some((bounds, first, last)) = self.panel(piece) {
                 let round = |yes: bool| if yes { radius } else { px(0.) };
                 let corners = Corners {
                     top_left: round(first),
@@ -1966,6 +2084,13 @@ impl Frame {
                 });
                 continue;
             }
+            let colors: Vec<(Range<u32>, Hsla)> =
+                overlay.code.get(&piece.block).map_or(vec![], |spans| {
+                    spans
+                        .iter()
+                        .map(|span| (span.bytes.clone(), theme.token(span.token)))
+                        .collect()
+                });
             self.paint_rows(piece, view, window, |row, layout, at, window| {
                 let bytes = &layout.rows()[row].bytes;
                 let underline = composition.and_then(|(_, range)| {
@@ -1977,6 +2102,7 @@ impl Frame {
                     text: color,
                     strike: theme.muted,
                     underline,
+                    colors: &colors,
                 };
                 painter::text(layout.ink(row), layout.style.font_size, at, &ink, window);
             });
@@ -2113,6 +2239,7 @@ fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, win
         text: color,
         strike: color,
         underline: None,
+        colors: &[],
     };
     painter::text(
         &label_ink(line, at.line_height),
@@ -2121,6 +2248,64 @@ fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, win
         &ink,
         window,
     );
+}
+
+/// A card's frame, open where a page break cuts it, its divider, and the
+/// muted names of its empty parts. The border and the divider are one
+/// screen pixel at any zoom.
+fn paint_card(
+    card: &CardPiece,
+    style: &BlockStyle,
+    text: Text,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let radius = PANEL_RADIUS * view.zoom;
+    let round = |yes: bool| if yes { radius } else { px(0.) };
+    let line = px(1.);
+    let edge = |yes: bool| if yes { line } else { px(0.) };
+    window.paint_quad(
+        fill(view.rect(card.frame), theme.card)
+            .corner_radii(Corners {
+                top_left: round(card.top),
+                top_right: round(card.top),
+                bottom_right: round(card.bottom),
+                bottom_left: round(card.bottom),
+            })
+            .border_widths(Edges {
+                top: edge(card.top),
+                right: line,
+                bottom: edge(card.bottom),
+                left: line,
+            })
+            .border_color(theme.border),
+    );
+    let left = card.frame.left() + style.inset;
+    let right = card.frame.right() - style.inset;
+    if let Some(y) = card.divider {
+        let mut rule = view.rect(Bounds::from_corners(point(left, y), point(right, y)));
+        rule.origin.y -= line / 2.;
+        rule.size.height = line;
+        window.paint_quad(fill(rule, theme.border));
+    }
+    if text == Text::Bars {
+        return;
+    }
+    for &(what, y) in &card.placeholders {
+        let name = match what {
+            Placeholder::Question => "Question",
+            Placeholder::Answer => "Answer",
+        };
+        let shaped = label(name.into(), style.font_size, window);
+        let place = Place {
+            origin: view.point(point(left, y)),
+            line_height: style.line_height,
+            zoom: view.zoom,
+            text_zoom: view.text_zoom,
+        };
+        paint_label(&shaped, style.font_size, place, theme.muted, window);
+    }
 }
 
 /// A picked box's outline, in screen pixels.
@@ -2527,7 +2712,7 @@ impl CanvasView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::layout::Row;
+    use crate::editor::layout::{AnswerRows, CardRows, Row};
     use focus_model::BlockKind;
 
     fn id(n: u8) -> BlockId {
@@ -2693,7 +2878,10 @@ mod tests {
     fn a_code_block_pads_and_rounds_only_its_real_ends() {
         let frame = place(vec![
             paragraph(4),
-            (layout(BlockKind::Code, 5), Marker::None),
+            (
+                layout(BlockKind::Code(focus_model::CodeLang::Plain), 5),
+                Marker::None,
+            ),
         ]);
         assert_eq!(
             pieces(&frame),
@@ -2703,7 +2891,7 @@ mod tests {
         let panels: Vec<(f32, f32, f32, bool, bool)> = frame
             .pieces
             .iter()
-            .filter_map(|piece| frame.code_panel(piece))
+            .filter_map(|piece| frame.panel(piece))
             .map(|(b, first, last)| {
                 (
                     b.top().into(),
@@ -2721,6 +2909,76 @@ mod tests {
                 (236., 96., 260., false, true)
             ],
             "pad above the first row and below the last, none at the cut"
+        );
+    }
+
+    /// A card of `rows` rows whose answer starts on `answer`, as `layout`
+    /// makes rows, with each part blank or not.
+    fn card(rows: u32, answer: Option<(usize, bool)>, blank_question: bool) -> (Metrics, Marker) {
+        let Metrics::Measured(shaped) = layout(BlockKind::Card, rows) else {
+            unreachable!()
+        };
+        let mut shaped = Rc::try_unwrap(shaped).ok().unwrap();
+        shaped.card = Some(CardRows {
+            blank_question,
+            answer: answer.map(|(first, blank)| AnswerRows { first, blank }),
+        });
+        (Metrics::Measured(Rc::new(shaped)), Marker::None)
+    }
+
+    #[test]
+    fn a_card_cut_by_a_page_break_frames_each_piece_open_at_the_cut() {
+        let frame = place(vec![paragraph(3), card(4, Some((2, false)), false)]);
+        let lines = frame.card_pieces();
+        let shown: Vec<(usize, Range<usize>, bool, bool, bool)> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line.page,
+                    line.rows.clone(),
+                    line.top,
+                    line.bottom,
+                    line.divider,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![(0, 0..1, true, false, false), (1, 1..4, false, true, true)],
+            "a 30-unit row after 12 before and 10 pad fits under three paragraph rows; \
+             the divider is drawn on the piece that holds the answer's first row"
+        );
+        let divider = frame.card_piece(&frame.pieces[2]).unwrap().divider;
+        assert_eq!(
+            divider,
+            Some(frame.pieces[2].origin.y + px(30.)),
+            "along the top of the answer's first row"
+        );
+    }
+
+    #[test]
+    fn a_card_shows_a_placeholder_for_each_empty_part_on_its_row() {
+        let frame = place(vec![card(2, Some((1, true)), true)]);
+        let piece = frame.card_piece(&frame.pieces[0]).unwrap();
+        let top = frame.pieces[0].origin.y;
+        assert_eq!(
+            piece.placeholders,
+            vec![
+                (Placeholder::Question, top),
+                (Placeholder::Answer, top + px(30.))
+            ]
+        );
+        let frame = place(vec![card(1, None, false)]);
+        let piece = frame.card_piece(&frame.pieces[0]).unwrap();
+        assert_eq!(
+            (piece.divider, piece.placeholders.len()),
+            (None, 0),
+            "a question with no answer yet has no divider"
+        );
+        let frame = place(vec![paragraph(1)]);
+        assert!(
+            frame.card_piece(&frame.pieces[0]).is_none(),
+            "a paragraph has no frame"
         );
     }
 
@@ -2762,7 +3020,7 @@ mod tests {
             BlockKind::Bulleted,
             BlockKind::Numbered,
             BlockKind::Check { done: false },
-            BlockKind::Code,
+            BlockKind::Code(focus_model::CodeLang::Plain),
         ] {
             let style = BlockStyle::of(kind);
             assert!(
@@ -3426,7 +3684,10 @@ mod tests {
         place_canvas(
             placed(vec![
                 paragraph(2),
-                (layout(BlockKind::Code, 3), Marker::None),
+                (
+                    layout(BlockKind::Code(focus_model::CodeLang::Plain), 3),
+                    Marker::None,
+                ),
                 paragraph(1),
             ]),
             vec![((&a).into(), 0..2), ((&b).into(), 2..3)],
@@ -3481,7 +3742,7 @@ mod tests {
             vec![[100., -50., 320., 142.], [-400., 300., 200., 26.]],
             "three code rows of 22 and 8 pad below end the first box at 92"
         );
-        let (panel, first, last) = frame.code_panel(&frame.pieces[1]).unwrap();
+        let (panel, first, last) = frame.panel(&frame.pieces[1]).unwrap();
         assert_eq!(
             (
                 [panel.top(), panel.size.width, panel.size.height].map(f32::from),

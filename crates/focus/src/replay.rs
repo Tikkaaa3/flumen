@@ -17,6 +17,7 @@
 //!   {"at": 200, "text": "Hello"},
 //!   {"at": 250, "action": "editor::SelectEraser"},
 //!   {"at": 350, "hold": "space"},
+//!   {"at": 360, "repeat": "space"},
 //!   {"at": 370, "release": "space"},
 //!   {"at": 380, "blur": true},
 //!   {"at": 390, "advance": "25m"},
@@ -47,7 +48,9 @@
 //!
 //! Keys go through GPUI's keystroke dispatch, so bindings fire, and text
 //! goes through the input handler one character at a time, like typing.
-//! `hold` presses a key without releasing it, and `release` lets it go. An
+//! `hold` presses a key without releasing it, and `release` lets it go.
+//! `repeat` sends the key down again as Windows does while a key is held,
+//! with GPUI's `is_held` set. An
 //! action is dispatched by its name to the focused element, as a toolbar
 //! button does. `blur` takes focus from whatever has it. `advance` moves
 //! the app's clock on by a length such as `25m`, `90s`, or `1500ms`, or
@@ -61,7 +64,7 @@
 //! pointer's position from Windows. GPUI's pointer goes back then too.
 //!
 //! Three windows take steps: `main`, the floating `icon`, and the `popup`.
-//! `click`, `hover`, `scroll`, `wait`, `key`, `hold`, `release`, `text`,
+//! `click`, `hover`, `scroll`, `wait`, `key`, `hold`, `repeat`, `release`, `text`,
 //! `action`, and `blur` take `"window": "main" | "icon" | "popup"`, and go
 //! to the main window without it. A step that carries a key its kind does
 //! not read, such as a misspelt `"windw"`, is refused when the file is
@@ -103,10 +106,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, DispatchPhase, Entity, Global,
-    Hitbox, HitboxBehavior, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInput, Point, ScrollDelta, ScrollEvent, Styled, WeakEntity, Window, WindowId, canvas,
-    point, px,
+    Hitbox, HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
+    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Styled, WeakEntity, Window, WindowId,
+    canvas, point, px,
 };
 use serde_json::Value;
 
@@ -195,6 +198,7 @@ enum Event {
     Editor(EditorStep),
     Key(Keystroke),
     Hold(Keystroke),
+    Repeat(Keystroke),
     Release(Keystroke),
     Text(String),
     Action(String),
@@ -244,6 +248,7 @@ impl Event {
             Event::Editor(step) => step.name(),
             Event::Key(_) => "key",
             Event::Hold(_) => "hold",
+            Event::Repeat(_) => "repeat",
             Event::Release(_) => "release",
             Event::Text(_) => "text",
             Event::Action(_) => "action",
@@ -272,6 +277,7 @@ impl Event {
             }
             Event::Key(_)
             | Event::Hold(_)
+            | Event::Repeat(_)
             | Event::Release(_)
             | Event::Text(_)
             | Event::Action(_)
@@ -344,6 +350,8 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Key(keystroke(key)?)
     } else if let Some(key) = step.get("hold") {
         Event::Hold(keystroke(key)?)
+    } else if let Some(key) = step.get("repeat") {
+        Event::Repeat(keystroke(key)?)
     } else if let Some(key) = step.get("release") {
         Event::Release(keystroke(key)?)
     } else if let Some(text) = step.get("text") {
@@ -401,7 +409,7 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Quit
     } else {
         return Err(
-            "no down, move, up, key, hold, release, text, action, wheel, touchpad, pinch, \
+            "no down, move, up, key, hold, repeat, release, text, action, wheel, touchpad, pinch, \
              blur, compose, commit, click, hover, scroll, wait, advance, stray, close, gone, \
              os, or quit"
                 .into(),
@@ -824,6 +832,15 @@ async fn one_step(
             window.dispatch_keystroke(keystroke, cx);
             Ok(())
         }),
+        Event::Repeat(keystroke) => on(target, cx, |window, cx| {
+            let held = KeyDownEvent {
+                keystroke,
+                is_held: true,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(PlatformInput::KeyDown(held), cx);
+            Ok(())
+        }),
         Event::Release(keystroke) => on(target, cx, |window, cx| {
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
             Ok(())
@@ -1158,6 +1175,7 @@ mod tests {
                 {"at": 10, "text": "hé"},
                 {"at": 11, "action": "editor::SelectLasso"},
                 {"at": 18, "hold": "space"},
+                {"at": 18, "repeat": "space"},
                 {"at": 19, "release": "space"},
                 {"at": 19, "blur": true},
                 {"at": 20, "wait": "tasks-add"},
@@ -1184,6 +1202,7 @@ mod tests {
                 (10, Some(Event::Text("hé".into()))),
                 (11, Some(Event::Action("editor::SelectLasso".into()))),
                 (18, Some(Event::Hold(key("space")))),
+                (18, Some(Event::Repeat(key("space")))),
                 (19, Some(Event::Release(key("space")))),
                 (19, Some(Event::Blur)),
                 (20, Some(Event::Wait(probe("tasks-add", 0)))),
@@ -1205,7 +1224,7 @@ mod tests {
                 (30, Some(Event::Quit)),
             ]
         );
-        assert!(matches!(read[15].1, Event::Editor(_)));
+        assert!(matches!(read[16].1, Event::Editor(_)));
     }
 
     #[test]
@@ -1213,8 +1232,8 @@ mod tests {
         let bad = |text: &str| parse(text).unwrap_err();
         assert_eq!(
             bad(r#"[{"at": 1}]"#),
-            "step 0: no down, move, up, key, hold, release, text, action, wheel, touchpad, \
-             pinch, blur, compose, commit, click, hover, scroll, wait, advance, stray, close, \
+            "step 0: no down, move, up, key, hold, repeat, release, text, action, wheel, \
+             touchpad, pinch, blur, compose, commit, click, hover, scroll, wait, advance, stray, close, \
              gone, os, or quit"
         );
         assert_eq!(

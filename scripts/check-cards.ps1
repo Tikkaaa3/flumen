@@ -1,0 +1,190 @@
+# Proves flashcards in the editor in the running app: `?? ` making a card
+# on Pages, Enter moving from the question to the answer and Enter on an
+# empty last answer line leaving the card, the Question and Answer
+# placeholders and the divider, undo turning the shortcut back into text,
+# a card long enough for a page break to cut it framed on each piece,
+# open at the cut, a card typed into a box on a canvas, and a restart
+# showing the same dump and the same card pieces.
+#   pwsh -File scripts/check-cards.ps1 [-Shots <folder>]
+# It sends no input through Windows and never takes the foreground. Every
+# launch passes --no-activate and --no-companion and drives the window with
+# --replay. The card checks read --report-pages, whose card-piece lines
+# come from the same function the painter draws each piece's frame with.
+# With -Shots it also saves PrintWindow captures of cards on Pages in the
+# light theme with an Answer placeholder and in the dark theme with a
+# Question placeholder, of a card cut by a page break, and of a card on a
+# canvas.
+param(
+    [string]$Exe = 'target\release\focus.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-cards'),
+    [string]$Shots
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+cargo build --release -q -p focus -p focus-store --bins --examples
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+$exePath = (Resolve-Path $Exe).Path
+$examples = Join-Path (Split-Path $exePath -Parent) 'examples'
+$utf8 = [Text.UTF8Encoding]::new($false)
+
+$script:failures = 0
+$script:passes = 0
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
+}
+
+function Get-Dump([string]$dir) {
+    $dump = & "$examples\dump.exe" $dir 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "dump failed on $dir" }
+    @($dump)
+}
+
+# Each snapshot of card pieces, as one string per piece.
+function Read-Report([string[]]$lines) {
+    $cards = [Collections.Generic.List[object]]::new()
+    foreach ($line in $lines) {
+        if ($line -match '^cards snapshot=\d+ pieces=\d+$') {
+            $cards.Add([Collections.Generic.List[string]]::new())
+        } elseif ($line -match '^card-piece (.*)$') {
+            $cards[$cards.Count - 1].Add($Matches[1])
+        }
+    }
+    [pscustomobject]@{
+        Cards = $cards.ToArray()
+        Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
+    }
+}
+
+function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$quitAfter = 600) {
+    $t = 0
+    $timed = foreach ($s in $steps) {
+        if ($s.Contains('pause')) { $t += $s.pause; continue }
+        $s.at = $t; $t += $gap; $s
+    }
+    $timed = @($timed) + @{ at = $t - $gap + $quitAfter; quit = $true }
+    $path = Join-Path $Data "$name.json"
+    [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    $path
+}
+
+function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.UseShellExecute = $false
+    [Diagnostics.Process]::Start($psi)
+}
+
+function Invoke-Focus([string]$dir, [string]$replay) {
+    $p = Start-Focus $dir $replay @('--report-pages')
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
+    try {
+        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+    } finally {
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+}
+
+function Click([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth; clicks = 1 } }
+function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
+function Key([string]$key) { @{ key = $key } }
+function Text([string]$text) { @{ text = $text } }
+function Pause([int]$ms) { @{ pause = $ms } }
+function Press([double]$x, [double]$y) { @{ down = @{ x = $x; y = $y }; clicks = 1 }; @{ up = @{ x = $x; y = $y } } }
+function Ran($run, $steps) { $run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1 }
+function Space-Blocks($dump, [string]$title) {
+    $in = $false
+    foreach ($line in $dump) {
+        if ($line -like 'space *') { $in = $line -like "space `"$title`"*"; continue }
+        if ($in -and $line -match '^(card|p|box) ') { $line }
+    }
+}
+
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $Data | Out-Null
+$dir = Join-Path $Data 'cards'
+
+$long = (1..60 | ForEach-Object { "Line $_ of an answer long enough to wrap onto rows of its own." }) -join ' '
+$pages = @(
+    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
+    Text 'Deck'; Pause 300; Key 'enter'; Pause 300
+    Text '?? What is WAL?'; Key 'enter'; Text 'Write-ahead log'; Key 'enter'; Key 'enter'; Text 'After the card'
+    Key 'enter'; Text '?? Second'; Key 'enter'; Pause 300; Key 'enter'
+    Text '?? '; Pause 300; Key 'ctrl-z'; Pause 300
+    Key 'end'; Key 'enter'; Text '?? Long question'; Key 'enter'; Text $long; Pause 600
+)
+$first = Invoke-Focus $dir (Save-Replay 'pages' $pages)
+Check (Ran $first $pages) "the Pages replay ran all its steps and quit ($($first.Steps.Count) step lines)"
+
+$expected = @(
+    'card [] "What is WAL?\nWrite-ahead log"'
+    'p [] "After the card"'
+    'card [] "Second"'
+    'p [] "?? "'
+    "card [] `"Long question\n$long`""
+)
+$dump = Get-Dump $dir
+$blocks = @(Space-Blocks $dump 'Deck')
+Check (($blocks -join "`n") -ceq ($expected -join "`n")) "typing makes a card then a paragraph, Enter on an empty answer line leaves a card, and undo turns ?? back into text ($($blocks.Count) blocks: $(($blocks | ForEach-Object { $_.Substring(0, [Math]::Min(40, $_.Length)) }) -join ' | '))"
+
+$seen = @($first.Cards | ForEach-Object { $_ })
+Check ($seen -ccontains 'block=0 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=-') 'the WAL card is one framed piece with its divider over the answer'
+Check ($seen -ccontains 'block=0 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=-') 'before the first Enter the card has no divider'
+Check (@($seen | Where-Object { $_ -cmatch '^block=2 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=answer$' }).Count -ge 1) 'an empty answer line under the divider shows the Answer placeholder'
+Check (@($seen | Where-Object { $_ -cmatch '^block=3 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=question$' }).Count -ge 1) '?? on its own makes an empty card that shows the Question placeholder'
+
+$last = $first.Cards[-1]
+$cut = @($last | Where-Object { $_ -like 'block=4 *' })
+Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=1 rows=0\.\.(\d+) top=edge bottom=cut divider=true placeholder=-$' -and $cut[1] -cmatch "^block=4 page=2 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=false placeholder=-$") "a page break cuts the long card into two framed pieces, open at the cut ($($cut -join ' / '))"
+Check ($last.Count -eq 4) "the last placement draws four card pieces ($($last.Count))"
+
+$again = Invoke-Focus $dir (Save-Replay 'reopen' @(Pause 1500))
+Check ((Get-Dump $dir) -join "`n" -ceq ($dump -join "`n")) 'a restart shows the same dump'
+Check ($again.Cards.Count -ge 1 -and ($again.Cards[-1] -join "`n") -ceq ($last -join "`n")) "a restart draws the same card pieces ($(if ($again.Cards.Count) { $again.Cards[-1] -join ' / ' }))"
+
+Copy-Item -Recurse $dir (Join-Path $Data 'deck')
+$canvas = @(
+    Key 'ctrl-2'; Key 'ctrl-2'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'space-trash'
+    Text 'Board'; Pause 300; Key 'enter'; Pause 300
+    Press 200 160; Text '?? Canvas question'; Key 'enter'; Text 'Canvas answer'; Pause 300; Key 'escape'
+)
+$run = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)
+Check (Ran $run $canvas) "the canvas replay ran all its steps and quit ($($run.Steps.Count) step lines)"
+$board = @(Space-Blocks (Get-Dump $dir) 'Board')
+Check ($board.Count -eq 2 -and $board[0] -like 'box *' -and $board[1] -ceq 'card [] "Canvas question\nCanvas answer"') "a card typed on a canvas is in a box ($($board -join ' | '))"
+$db = & "$examples\check_db.exe" $dir
+Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"
+
+if ($Shots) {
+    . "$PSScriptRoot\win.ps1"
+    New-Item -ItemType Directory -Force $Shots | Out-Null
+    foreach ($shot in @(
+            , @('pages-light', 'deck', @(Pause 300; Key 'ctrl-home'; Key 'down'; Key 'down'; Key 'end'; Key 'enter'; Text '?? Third'; Key 'enter'), @('--theme', 'light'))
+            , @('pages-dark', 'deck', @(Pause 300; Key 'ctrl-home'; Key 'down'; Key 'down'; Key 'end'; Key 'enter'; Text '?? '), @('--theme', 'dark'))
+            , @('page-break', 'deck', @(Pause 300; Key 'ctrl-end'; @{ wheel = -6 }), @('--theme', 'light'))
+            , @('canvas', 'cards', @(Pause 300), @('--theme', 'light'))
+        )) {
+        $shotDir = Join-Path $Data "shot-$($shot[0])"
+        Copy-Item -Recurse (Join-Path $Data $shot[1]) $shotDir
+        $p = Start-Focus $shotDir (Save-Replay "shot-$($shot[0])" $shot[2] -quitAfter 9000) $shot[3]
+        try {
+            $h = Wait-Window -ProcessId $p.Id
+            Start-Sleep -Milliseconds 4000
+            Save-WindowShot $h (Join-Path $Shots "cards-$($shot[0]).png")
+        } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+        }
+    }
+    "screenshots: $Shots"
+}
+
+if ($script:failures -gt 0) { "check-cards failed: $script:failures of $($script:passes + $script:failures) checks"; exit 1 }
+"check-cards passed: $script:passes checks"

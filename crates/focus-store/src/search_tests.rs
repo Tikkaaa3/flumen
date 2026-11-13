@@ -92,7 +92,11 @@ fn append(library: &mut Library<Writer>, space: SpaceId, kind: BlockKind, text: 
         library.document(space).unwrap().end().unwrap()
     };
     if !empty {
-        at = apply(library, at, &|range| Edit::Break { range });
+        let multiline = document.block(end.block).unwrap().kind().is_multiline();
+        // The first Enter in a code block or a card only adds a line.
+        for _ in 0..if multiline { 2 } else { 1 } {
+            at = apply(library, at, &|range| Edit::Break { range });
+        }
     }
     if library
         .document(space)
@@ -232,15 +236,19 @@ fn every_block_kind_is_found() {
         (BlockKind::Bulleted, "charlie bullet"),
         (BlockKind::Numbered, "delta number"),
         (BlockKind::Check { done: true }, "echo checklist"),
-        (BlockKind::Code, "let foxtrot = 1;\nfoxtrot += golf;"),
+        (
+            BlockKind::Code(focus_model::CodeLang::Rust),
+            "let foxtrot = 1;\nfoxtrot += golf;",
+        ),
+        (BlockKind::Card, "hotel question\nindia answer"),
     ];
     for (kind, text) in kinds {
         let block = append(&mut library, space, kind, text);
-        let word = text.split(' ').next().unwrap();
-        let word = if kind == BlockKind::Code {
-            "golf"
-        } else {
-            word
+        // A word past the line break proves the later lines are indexed.
+        let word = match kind {
+            BlockKind::Code(_) => "golf",
+            BlockKind::Card => "india",
+            _ => text.split(' ').next().unwrap(),
         };
         assert_eq!(
             seen(&writer, word),

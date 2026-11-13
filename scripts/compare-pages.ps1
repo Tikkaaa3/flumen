@@ -102,6 +102,9 @@ foreach ($name in $builds.Keys) {
     $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir $flags
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }
+    # The baseline is from before code languages, so it prints a plain code
+    # block as `code`.
+    if ($name -eq 'head') { $dump = @($dump | ForEach-Object { $_ -replace '^(\s*)code:plain ', '$1code ' }) }
     $runs[$name] = [pscustomobject]@{
         Seeded = $seeded; Steps = @($lines | Where-Object { $_ -like 'replay step=*' }).Count
         Report = Get-Kept $lines; Dump = @($dump)

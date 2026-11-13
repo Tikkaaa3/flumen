@@ -325,13 +325,14 @@ $run = Invoke-Focus $outside (Save-Replay 'outside' $steps)
 $typed = @(Get-Section (Get-Dump $outside) 'space "Inbox" inbox captures=10' | Where-Object { $_ -like '*q*' })
 Check ((Ran $run $steps) -and $run.Inbox[-1].Menu -eq '-' -and ($typed -join ' / ') -cmatch '^p \[\] "qolder thought" captured \d+$') "a press outside the picker closes it, and a letter typed then, with no click in the page, is in the Inbox's file ($($typed -join ' / '))"
 
-# The picker has the keys: Ctrl+D, Ctrl+Enter, and Ctrl+Shift+T don't reach
-# the checklist line the caret is on behind it.
+# The picker has the keys: Ctrl+D, Ctrl+Enter, Ctrl+Shift+T, Ctrl+Z, and
+# Ctrl+Backspace don't reach the checklist line the caret is on behind it,
+# which was typed in this run, so a Ctrl+Z that reached it would undo it.
 $keys = New-Data 'keys' 'base'
 $steps = @(
     Open-Inbox; Key 'ctrl-end'; Key 'enter'; Text '[] call the bank'; Pause 200
     Open-Menu 14 14; Click 'capture-move'; Wait 'picker-item' 1; Pause 200
-    Key 'ctrl-enter'; Key 'ctrl-shift-t'; Pause 200; Key 'ctrl-d'; Pause 200; Key 'escape'; Pause 300
+    Key 'ctrl-enter'; Key 'ctrl-shift-t'; Key 'ctrl-z'; Key 'ctrl-backspace'; Pause 200; Key 'ctrl-d'; Pause 200; Key 'escape'; Pause 300
 )
 $run = Invoke-Focus $keys (Save-Replay 'keys' $steps)
 $picking = @($run.Inbox | Where-Object { $_.Picker })
@@ -340,7 +341,7 @@ $said = @($after | ForEach-Object { "$($_.Button)/$($_.Menu)/$($_.Picker)" } | S
 Check ((Ran $run $steps) -and $said.Count -eq 2 -and $said[0] -eq '14/14/True' -and $said[1] -like '*14/-/False') "Ctrl+D in the picker leaves it open and draw mode off, so the caret's capture shows its button once Escape closes the picker ($($said -join ' '))"
 $dump = Get-Dump $keys
 $line = @($dump | Where-Object { $_ -like '*call the bank*' })
-Check (($line -join ' / ') -cmatch '^check \[\] "call the bank" captured \d+$') "Ctrl+Enter and Ctrl+Shift+T in the picker leave the caret's line unchecked and untracked ($($line -join ' / '))"
+Check (($line -join ' / ') -cmatch '^check \[\] "call the bank" captured \d+$') "Ctrl+Enter, Ctrl+Shift+T, Ctrl+Z, and Ctrl+Backspace in the picker leave the caret's line as typed, unchecked, and untracked ($($line -join ' / '))"
 
 # A one-line and a three-line capture moved to a Pages Space. Undo in the
 # Inbox brings one back and leaves the copy, and undo in the target does

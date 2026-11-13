@@ -50,7 +50,7 @@ function Near([double]$a, [double]$b, [double]$by = 0.011) { [Math]::Abs($a - $b
 # that places boxes.
 $styles = @{
     p = @(26, 8, 0); h1 = @(38, 20, 0); h2 = @(32, 16, 0); h3 = @(28, 12, 0)
-    bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 8)
+    bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 8); card = @(30, 12, 10)
 }
 
 function Get-Dump([string]$dir) {
@@ -94,7 +94,9 @@ function Read-Report([string[]]$lines) {
         } elseif ($line -match "^canvas-box seq=(\d+) id=\S+ origin=$n,$n width=$n height=$n blocks=(\d+)\.\.(\d+) rows=(.*)$") {
             $s = $snapshots[$snapshots.Count - 1]
             if ($null -eq $s.Boxes) { $s.Boxes = [Collections.Generic.List[object]]::new(); $sets.Add($s.Boxes) }
-            $rows = @($Matches[8] -split ',' | ForEach-Object { $f = $_ -split ':'; [pscustomobject]@{ Kind = $f[0]; Rows = [int]$f[1]; Widest = Read-Number $f[2] } })
+            # A code row's kind holds its language, as in code:rust, so the
+            # count and the width are read from the right.
+            $rows = @($Matches[8] -split ',' | ForEach-Object { $f = $_ -split ':'; $last = $f.Count - 1; [pscustomobject]@{ Kind = $f[0..($last - 2)] -join ':'; Rows = [int]$f[$last - 1]; Widest = Read-Number $f[$last] } })
             $s.Boxes.Add([pscustomobject]@{
                     Seq = [int]$Matches[1]; X = Read-Number $Matches[2]; Y = Read-Number $Matches[3]
                     Width = Read-Number $Matches[4]; Height = Read-Number $Matches[5]
@@ -244,12 +246,12 @@ $runs = for ($i = 0; $i -lt $boxes.Count; $i++) { $boxes[$i].From -eq $(if ($i) 
 Check (-not ($runs -contains $false) -and $boxes[-1].To -eq 500) 'the boxes hold blocks 0 to 500 in contiguous runs'
 $wrongHeight = @(foreach ($b in $boxes) {
         $h = 0; $i = 0
-        foreach ($r in $b.Rows) { $s = $styles[$r.Kind]; $h += $r.Rows * $s[0] + 2 * $s[2] + $(if ($i) { $s[1] } else { 0 }); $i++ }
+        foreach ($r in $b.Rows) { $s = $styles[($r.Kind -split ':')[0]]; $h += $r.Rows * $s[0] + 2 * $s[2] + $(if ($i) { $s[1] } else { 0 }); $i++ }
         if (-not (Near $b.Height $h)) { "seq $($b.Seq): $($b.Height), not $h" }
     })
 Check ($wrongHeight.Count -eq 0) "each box is as tall as its rows, the space between its blocks, and its code padding ($($wrongHeight -join '; '))"
 $blocks = @($boxes | ForEach-Object { $b = $_; $b.Rows | ForEach-Object { [pscustomobject]@{ Box = $b; Row = $_ } } })
-$past = @($blocks | Where-Object { $_.Row.Widest -gt $_.Box.Width - $(if ($_.Row.Kind -eq 'code') { 12 } else { 0 }) + 0.005 })
+$past = @($blocks | Where-Object { $_.Row.Widest -gt $_.Box.Width - $(if ($_.Row.Kind -like 'code:*') { 12 } else { 0 }) + 0.005 })
 Check ($past.Count -eq 0) "no row reaches past its box's width, or a code row past its right padding ($($past.Count) do)"
 $wrapped = @($blocks | Where-Object { $_.Row.Rows -gt 1 })
 $short = @($wrapped | Where-Object { $_.Row.Widest -lt 0.6 * $_.Box.Width })

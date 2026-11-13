@@ -10,7 +10,7 @@ Focus is a desktop notes app for Windows, written in Rust on GPUI. This document
 |---|---|---|
 | `crates/focus-model` | The pure domain: every record type, the edit rules, undo, the timer, and `Library`, the single owner of app state | `uuid` |
 | `crates/focus-store` | The SQLite file: migrations, loading, and the one writer thread | `focus-model`, `rusqlite` (bundled SQLite), `async-channel` |
-| `crates/focus` | The GPUI binary: the main window, the four pages, the editor, the floating companion, and the check levers | both crates above, `gpui`, `async-channel`, `global-hotkey`, `raw-window-handle`, `serde_json`, `tray-icon`, `unicode-segmentation`, `windows`, `windows-registry` |
+| `crates/focus` | The GPUI binary: the main window, the four pages, the editor, the floating companion, and the check levers | both crates above, `gpui`, `async-channel`, `global-hotkey`, `raw-window-handle`, `serde_json`, `tray-icon`, `tree-sitter` with `tree-sitter-highlight` and one grammar crate per language, `unicode-segmentation`, `windows`, `windows-registry` |
 
 The crate boundaries enforce the layering. `focus-model` has no GPUI and no SQLite, so its tests run every rule against `Library<Vec<Vec<Change>>>` with no window and no file. No `rusqlite` type crosses the boundary of `focus-store`, so the app cannot open a connection. Every module of `focus-model` and `focus-store` is private, and each `lib.rs` re-exports the public names.
 
@@ -61,11 +61,16 @@ A document is an ordered list of blocks. A `Block` has an id, its Space, an `Ord
 | `Heading(One, Two, Three)` | `Enter` in a heading starts a paragraph |
 | `Bulleted`, `Numbered` | Flat lists. Numbers are derived by `Document::markers`, never stored |
 | `Check { done }` | A checklist line. It can be tracked as a task |
-| `Code` | The only kind whose text holds `'\n'`. It has no marks |
+| `Code(CodeLang)` | Its text may hold `'\n'`. It has no marks. `CodeLang` is `Plain` or one of 14 languages |
+| `Card` | A flashcard. Its text may hold `'\n'`, and marks may span it |
+
+- `CodeLang::ALL` is the one table of languages, each with its stored key and its display name. Three backticks make `Code(Plain)`. `SetKind(Code(lang))` on a code block changes only its language, as one undo step.
+- A card's question is its text before the first `'\n'`, and its answer is everything after it, which may be empty or hold more lines. Every text is a valid card. `CardParts::of` is the one function that splits it.
+- `BlockKind::is_code` and `is_multiline` answer the questions callers ask. Nothing compares a kind against one language.
 
 - `Mark` is `Bold`, `Italic`, or `Code`. `Marks` holds runs of `(length, MarkSet)` that tile the text, with boundaries on char boundaries. Every mutator ends in `normalize()`. The stored form is readable tokens such as `b0-5 i3-9 c12-15`, with byte offsets.
 - `OrderKey` is a fractional key compared byte by byte, as SQLite compares BLOBs. An insert between two blocks writes one row. Keys are never empty and never end in `0x00`.
-- Block ids are stable through edits, because ink anchors and tracked tasks name blocks. A split keeps the id on the first part. `Enter` at offset 0 of a non-empty block inserts the new block before it. A merge or a delete across blocks keeps the first block's id and kind.
+- Block ids are stable through edits, because ink anchors and tracked tasks name blocks. A split keeps the id on the first part. `Enter` at offset 0 of a non-empty block inserts the new block before it, a card's included. In a code block it adds a line there. A merge or a delete across blocks keeps the first block's id and kind.
 - `created_at` is when the block's text began. A block that goes from empty to holding text takes the time of that edit. A blank block that takes the text of a block merged into it takes that block's time. Nothing else changes it. A block stored before the column existed has `None`. Empty means no text once trimmed (`Block::has_text`).
 - `Rev` is a counter per document that changes whenever a block's content changes, undo included. The editor's layout cache compares it.
 
@@ -214,8 +219,9 @@ Each verb changes memory and hands every changed record to the sink as one `Vec<
 - The view turns geometry, graphemes, and words into explicit ranges. The model decides what an intent does to blocks.
 - `Tx` in `document/tx.rs` is the only way to change a document. It records each block, stroke, and box the first time it is touched, and `Tx::finish` keeps only the records that really changed. A record cannot change without being persisted and undoable.
 - `Tx::finish` panics in every build when a transaction breaks a box's run of blocks or leaves a Pages document with no block.
-- Text that contains `'\n'` enters a non-code block through one rule. Each `'\n'` starts a new block that continues the kind as `Enter` would. Paste, a merge of a code block's text, and `SetKind` away from `Code` all use it.
-- A Markdown shortcut fires after one typed character in a `Paragraph` when the text before the caret is exactly `# `, `## `, `### `, `- `, `1. `, `[] `, `[ ] `, or three backticks. It is a second batch and a second undo step. Paste and IME composition never fire one.
+- Text that contains `'\n'` enters a one-line block through one rule. Each `'\n'` starts a new block that continues the kind as `Enter` would. Paste, a merge of a code block's or a card's text, and `SetKind` from `Code` or `Card` to a one-line kind all use it. Between `Code` and `Card` the text moves whole.
+- `Enter` in a code block or a card inserts `'\n'`. On an empty last line that follows a `'\n'` it removes that line and starts a paragraph after the block, so on a card's question `Enter` starts the answer and on an empty answer line it leaves the card. `Enter` in a card with no text makes it a paragraph, as in an empty list item.
+- A Markdown shortcut fires after one typed character in a `Paragraph` when the text before the caret is exactly `# `, `## `, `### `, `- `, `1. `, `[] `, `[ ] `, `?? `, or three backticks. It is a second batch and a second undo step. Paste and IME composition never fire one.
 - For edits that depend on layout, the view supplies every resolved place and the model checks that the list names exactly the strokes that need one. `RemoveObjects` takes a `StrokeOrigin` for each unpicked stroke on a removed box. `MoveObjects` takes a `StrokePlacement` for each picked stroke on text that stays. A missing, extra, or repeated entry rejects the edit.
 - `changes()` in `library.rs` is the one place document records become a batch. It also runs the tracked-line mirror for every changed block, so the task rows are in the same batch.
 
@@ -263,7 +269,7 @@ The database is `focus.db` in `%APPDATA%\Focus`. `--data-dir` replaces the folde
 | `tag`, `space_tag` | One row per tag, and one per tag a Space carries. A Space's `space_tag` rows are rewritten with the Space. Triggers keep the Inbox untagged. `tag.name` has no unique index, because one batch can rename a tag and make another with its old name |
 | `block_fts`, `task_fts`, `space_fts` | FTS5 indexes over `block.text`, `task.title`, and `space.title`. See "Search" |
 | `ui_state` | One row: page, open Space, Tasks view, capture draft |
-| `block` | One row per block, indexed by `(space, ord)`. Triggers fix `space` and `textbox` |
+| `block` | One row per block, indexed by `(space, ord)`. `lang` holds a code block's language key, and no other kind has one. Triggers fix `space` and `textbox` |
 | `stroke` | One row per stroke. Points are little-endian `f32` pairs in a BLOB |
 | `textbox`, `canvas_view` | A canvas's boxes and its saved viewport |
 | `task`, `session`, `link` | Tasks, focus sessions, and links, with partial unique indexes |
@@ -284,6 +290,7 @@ Writes are upserts with `INSERT ... ON CONFLICT(id) DO UPDATE`. Fixed columns su
 - `crates/focus-store/fixtures/v{N}.sql` is a frozen file of version `N` with data in it. The tests check that each fixture's schema equals what `MIGRATIONS[..N]` builds, so editing a shipped migration fails the tests. They then open every fixture, migrate it to the latest version, and compare the snapshot with an expected one written in the test.
 - To change the schema, add `000N_name.sql`, add `fixtures/vN.sql`, and add the expected snapshot for it in `migrate.rs`. `.gitattributes` keeps `.sql` files on LF line endings, because the fixture check compares schema text.
 - To rebuild a table, rename the old table away and create the new one under its real name, as migration 4 does for `stroke`. Renaming a new table into place stores a quoted `CREATE TABLE "name"` in the schema, which fails the fixture's check of the schema text.
+- With foreign keys on, renaming a parent table rewrites its children's references to the old name. So migration 10, which adds `card` and the `lang` column to `block`, rebuilds `block` and `stroke` together. It renames both away, creates both, copies the rows with each block's rowid kept for `block_fts`, drops the old tables, recreates every index and trigger, and rebuilds `block_fts`. Old code blocks get `lang = 'plain'`.
 
 ### The single writer thread
 
@@ -371,7 +378,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 
 ### Startup and quit
 
-`main` parses the arguments, claims the data folder for this process, starts the storage thread, and runs GPUI. A launch that finds another Focus on the same folder exits before it opens the file, and wakes that Focus unless the launch is a check's (see "The main window and the second launch"). Inside the run callback `main` sets the theme and the `Clock`, waits for the snapshot, binds keys, builds `Library::open(snapshot, writer, now)`, and opens the main window. `Shell` builds the companion's controller in that window, and the companion appears after the window's first frame.
+`main` parses the arguments, claims the data folder for this process, starts the storage thread, and runs GPUI. A launch that finds another Focus on the same folder exits before it opens the file, and wakes that Focus unless the launch is a check's (see "The main window and the second launch"). Inside the run callback `main` sets the theme and the `Clock`, waits for the snapshot, binds keys, builds `Library::open(snapshot, writer, now)`, and opens the main window. `Shell` builds the companion's controller in that window, and the companion appears after the window's first frame. No syntax grammar is built at startup.
 
 - The main window is 1040 by 680 at first and 640 by 420 at least.
 - `on_window_closed` quits once no `Shell` window remains. GPUI's Windows backend keeps running after the last window closes, and the companion's windows alone do not keep the app open.
@@ -384,7 +391,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 | Page | File | What it shows |
 |---|---|---|
 | Home | `home.rs` | The capture box, a status line with the Open Inbox link and Start Focus, up to six recent Spaces, and up to eight of today's tasks |
-| Spaces | `spaces.rs`, `spaces/` | The filter row (All, Recent, and Favorites tabs, a chip per tag an active Space carries, and the `...` tag list), the Inbox's pinned row, the list of Spaces with their tags and stars, and the Trash. An open Space takes the list's place, with its tag row, star, editor, and the Linked panel |
+| Spaces | `spaces.rs`, `spaces/` | The filter row (All, Recent, and Favorites tabs, a chip per tag an active Space carries, and the `...` tag list), the Inbox's pinned row, the list of Spaces with their tags and stars, and the Trash. An open Space takes the list's place, with its tag row, star, editor, and the Linked panel, and a Review button while its document holds a card with text |
 | Focus | `focus_page.rs` | The time, the mode, the buttons, "Working on", the settings menu, and the session history |
 | Tasks | `tasks.rs` | The Today, Upcoming, and All views, the add field, and each task's row |
 
@@ -397,12 +404,23 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 - `picker.rs` is the one popup picker. It lists eight rows at a time and typing narrows it.
 - The Linked panel floats over the right side of an open Space, 280 px wide. It lists the live tasks that link to the Space and its ended sessions.
 
+### Reviewing cards
+
+`Review` in `focus-model/src/review.rs` is one study run over a document's cards. It reads no clock and no randomness, and it writes nothing, so it is not a `Library` verb.
+
+- `Review::cards` is the one place that says which blocks are reviewed: every `Card` with text, in block order. The Review button's count comes from it too.
+- `Review::start(doc, seed)` shuffles the card ids with splitmix64 and Fisher-Yates. The app passes the `Clock` time as the seed.
+- While a card is up, the review shows its question or its answer. `flip` shows the answer, and `grade` takes `Got it` or `Again` while the answer shows. Again puts the card at the back of the queue, and Got it removes it. When the queue is empty the review is `Finished { total, needed_again }`, where `needed_again` counts distinct cards.
+- It holds only ids and reads each card's text from the document when it shows. A card whose block is gone or no longer a card when it comes up is skipped, and its Again no longer counts. A `flip` or `grade` for a card that vanished does nothing, so a key never acts on the next card. It still returns `true`, because the card showing changed, and the overlay redraws on `true`.
+
+`spaces/review.rs` draws the overlay over the editor. `Space` or `Enter` or a click flips, `1` is Again, `2` or `Enter` is Got it, and the end screen offers Review again and Close. A key held down repeats, and the review ignores the repeats, so a held `Enter` acts once. Card text shows plain, without marks.
+
 ### Tags, the star, and filters
 
 - `+ Tag` under an open Space's title opens the picker. Typing lists the matching tags the Space doesn't carry first, then the ones it carries, checked, then "Create tag" for the typed name. Enter takes the first row, so it adds a matching tag before it makes a new one. Picking a carried tag removes it.
 - The filter row's tab and picked tags live in the page's view and reset on restart. A picked tag that loses its last active carrier is unpicked. The list builds rows only for the range in view.
 - Rename and delete open from a filter chip's right-click menu, `F2` or `Delete` on a focused chip, or the `...` tag list, which counts carriers in the Trash too. Rename is an inline field that says when it merged two tags. The delete confirm opens with the keys on Cancel.
-- A click on a star, an x, or `+ Tag` leaves the keys with the editor. `Esc` closes a popover and gives the keys back to the control that opened it, or to the editor.
+- A click on a star, an x, or `+ Tag` leaves the keys with the editor. `Esc` closes a popover and gives the keys back to the control that opened it, or to the page's keys home.
 - Each active Space's row in the list has a menu, opened by a right-click or by its `...`, which shows on hover and on keyboard focus. Its items are Rename (an inline field on the row), Star or Unstar, Tags... (the `+ Tag` picker, anchored to the row), and Move to Trash. The Inbox's row and the Trash's rows have none. `row_menu.rs` holds the items as one table, which the menu and the report both read.
 - A row's popover closes, and the keys go to the list, when its row stops drawing: scrolled out of view, filtered out, unstarred in Favorites, or trashed. `close_popover` is the one place that decides where the keys go.
 
@@ -425,6 +443,8 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 - On the Tasks page a rename ends on `Enter`, on a press outside its field, or on a blur. Only `Enter` and `Escape` give the focus back to the page.
 - A single-line field leaves `Up` and `Down` to whatever holds it, which the picker needs.
 - While the settings popover is open, it sees each keystroke in the main window before any key binding. With the recorder idle it takes only `Escape`, which closes it. While the recorder listens it takes every key, so `Ctrl+1` becomes a hotkey and not a page change.
+- While the review overlay is open it has the keys, so no editor binding or typing reaches the document. `Esc`, Close, or a search landing in the Space ends it and gives the keys back to the editor. Leaving the page ends it too, and the page that shows takes the keys.
+- `SpacesPage::keys_home` is the one place that says where the keys go back to when the header lets them go: a popover closing, `Enter` or `Esc` in the title, or `Esc` with nothing open. It is the review while one is open, and the open Space's editor otherwise.
 - The companion's windows open without the keyboard focus. The icon never takes the foreground. The popup takes it through `Effect::Foreground`, and its capture view puts the caret in its field. Its timer view gives the focus to the popup's root, where `Escape` still closes it.
 
 ### The editor
@@ -438,7 +458,11 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 - Movement is by grapheme, by UAX-29 word with `Ctrl`, and by visual row for `Up`, `Down`, `Home`, and `End`. Rows are read in flow order, so motion crosses page breaks with no special case.
 - Copy writes the selected blocks' text joined by `'\n'`, with no list markers. Paste is plain text.
 
-**Layout.** Each block is shaped once with GPUI's `shape_text` at zoom 1. `compile_rows` copies each visual row's glyphs, advances, and decorations into a `RowInk`. `editor/painter.rs` paints the glyphs itself at the font size times the zoom. Breaks, glyph positions, and caret stops all come from that one shaping, so a zoom or a resize never changes where a line wraps. `layout::Cache` keys a shaped block by its `Rev` and its wrap width. The theme and the IME underline are applied at paint time, so neither reshapes.
+**Layout.** Each block is shaped once with GPUI's `shape_text` at zoom 1. `compile_rows` copies each visual row's glyphs, advances, and decorations into a `RowInk`. `editor/painter.rs` paints the glyphs itself at the font size times the zoom. Breaks, glyph positions, and caret stops all come from that one shaping, so a zoom or a resize never changes where a line wraps. `layout::Cache` keys a shaped block by its `Rev` and its wrap width. The theme, the IME underline, and a code block's syntax colours are applied at paint time, so none reshapes. Each glyph keeps the byte it came from, and the painter colours it by the span that holds that byte.
+
+**Cards.** A card is a framed block with a faint fill, 16 units of side padding, and 30-unit rows. A divider runs along the top of the answer's first row, in the row's leading, because every query maps a row to y as the piece's origin plus the line height times the row, and a gap would change them all. With no `'\n'` there is no divider. An empty question or answer line shows a muted "Question" or "Answer", painted and never stored. A card cut by a page break gets a frame on each piece, open at the cut, through the same `panel` geometry a code block's background uses.
+
+**Syntax colours.** `highlight.rs` maps a language and a text to byte ranges of seven classes: keyword, string, comment, number, type, function, and constant. One table maps tree-sitter capture names to them by dotted prefix. Each language's grammar and query are built once, on the background executor, the first time one of its blocks shows, never at startup, and every window redraws when one is ready. Until then the block paints plain. `editor/code.rs` caches each block's spans by its `Rev` and language. A block whose text changed keeps painting its old spans until new ones are ready, with spans past the text's end ignored, so typing never flashes plain. Two grammars are edited as they load: Go's catch-all identifier pattern and SQL's `@spell` capture are removed, because each hid other captures. Punctuation, operators, and variables keep the code block's normal colour. A block over `highlight::MAX_BYTES`, 12 KiB, paints plain and is never parsed. Highlighting is linear, about 0.55 to 0.7 ms a KiB in a release build, and Python, the slowest measured, crosses 8 ms at about 12.6 KiB, so the cap keeps one block's parse within a frame's share.
 
 **Measuring is lazy.** Shaping the whole seeded 20-page document cold takes about 82 ms, so each frame shapes what the view needs and then spends a budget on the rest. A block is `Measured`, `Stale` (shaped before, text changed since), or `Estimated` (never shaped, row count guessed from its length).
 
@@ -448,6 +472,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 | `CHASE_BUDGET` | 8 ms a frame | Shaping toward a view the user asked for that is not measured yet, such as a cold `Ctrl+End` |
 | `TESSELLATE_BUDGET` | 1 ms a frame | Making new stroke paths, at least one a frame |
 | `RASTER_BUDGET` | 1 ms a frame | Rows whose glyphs were never painted at this size, at least one row a frame. A row past it paints as a bar |
+| `HIGHLIGHT_BUDGET` | 2 ms a frame | Highlighting code blocks in view whose text or language changed, at least one a frame. A block past it keeps its old colours |
 
 A budget is checked between items, so one block or one row can overshoot it. A frame that deferred work asks for the next frame.
 
@@ -491,7 +516,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 - The viewport saves through `Library::set_view` 500 ms after panning or zooming stops, and when the Space closes, the window closes, or the app quits. It is not an undo step and does not move the Space's `updated_at`.
 - A frame is reused while the document's revision, the count of shaped layouts, and any move or resize in progress are unchanged. A pan or zoom frame then only maps the view and culls.
 - A canvas has no frontier. Every block of every box in view is shaped before the frame paints. A box out of view is placed at its estimated height until the background pass measures it.
-- Below 40% zoom, text paints as bars, one per row.
+- Below 40% zoom, text paints as bars, one per row. A card keeps its frame and divider and shows no placeholder. A code block shows no label and no colours.
 - A capture moved to a canvas lands in a new box 48 units right of the rightmost box or canvas stroke, level with the topmost. Nothing already there moves.
 
 ### Ink
@@ -511,18 +536,19 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 
 ### Line controls and the capture menu
 
-`editor/line_control.rs` draws small controls in the margin past a line's text column. They are painted by the editor's own element, 20 px square, 8 px past the column, centred on the line's last row.
+`editor/line_control.rs` draws small controls in the margin past a line's text column. They are painted by the editor's own element, 20 px square, 8 px past the column, centred on the line's last row. A code block's language label is the one control inside the text column, at the top right of the block's background, sized to its name.
 
 | Control | Shown | Does |
 |---|---|---|
 | `Track` | On a checklist line under the pointer or the caret | Promotes the line to a task. `Ctrl+Shift+T` does the same for the caret's line |
 | `Mark(task)` | On a tracked line, always | Goes to the task on the Tasks page. `Ctrl+Shift+T` there stops tracking, which deletes the task |
 | `Capture` | In the Inbox only, on a capture under the pointer or the caret | Opens the capture menu |
+| `Lang` | On the first piece of each code block in view, above bar zoom | Opens the picker of languages. Typing narrows it by name or key, and a pick is `SetKind(Code(lang))` through the editor's edit path. On Pages a pick moves the caret to the block's start when it was elsewhere, so the view doesn't jump to the old caret |
 
 - `line_controls` is the one place that tells the Inbox from another Space. In the Inbox a checklist line's own control sits one slot further right.
 - Draw mode shows no buttons. The marks stay and have no hitbox.
 - The capture menu, in `editor/capture.rs`, shows the capture's time and three actions: move it to a Space, make it a task, or delete it. While the menu or its picker is open, the button is pinned to the block that was clicked and the capture's rows are tinted.
-- While the menu's picker has the focus, the menu swallows `Ctrl+D`, `Ctrl+Enter`, and `Ctrl+Shift+T`. Without that, each would bubble to the editor and act on the caret's line behind the menu. A new editor binding that acts on the caret's line needs the same treatment.
+- The capture menu and the language picker are children of the editor's root but not of the div that holds its key context and actions. GPUI dispatches deferred content from where it was declared, so inside that div an editor binding the picker's field doesn't bind, such as `Ctrl+Z` or `Ctrl+Backspace`, would act on the document behind the menu. A new popup the editor draws goes beside them.
 - Move calls `move_capture` through the load queue. Make a task and Delete call their verbs directly. Each looks the capture up again by its block id.
 - A moved capture keeps its kinds, text, marks, done flags, and times. On Pages it goes after the last block. When the document ends in an empty paragraph and the capture starts with a paragraph, the first block fills that paragraph and keeps its id. Every other block gets a new id.
 - `Tx::append_blocks` must never fill the empty paragraph with another kind. A checklist line that took the paragraph's id would rejoin a task that once tracked that block.
@@ -717,7 +743,7 @@ A reviewer can check a change against this list.
 3. `focus-model` reads no clock, no time zone, and no file. Time and today's date are arguments. No `focus-model` code calls `Timestamp::now`. Only the app's `Clock` and the store's examples and tests call it.
 4. A Space's layout never changes. A block's Space and text box never change.
 5. `ui.open_space` names an active Space or is `None`.
-6. A Pages document always has at least one block. Only a `Code` block's text contains `'\n'`, and a `Code` block has no marks.
+6. A Pages document always has at least one block. Only a `Code` or `Card` block's text contains `'\n'`, and a `Code` block has no marks.
 7. On a canvas each box's blocks are one contiguous, non-empty run. In a Pages document no block has a box.
 8. Every `Text` and `Margin` anchor names a block that exists. No edit path leaves a stroke on a removed block.
 9. A `Margin` anchor appears only on Pages and a `Canvas` anchor only on a canvas.
@@ -759,7 +785,7 @@ Run every command from the repository root on Windows, in PowerShell 7.
 | Step | Runs in | Does |
 |---|---|---|
 | `key`, `text` | A window | A keystroke through GPUI's dispatch, or text through the input handler one character at a time |
-| `hold`, `release` | A window | Press a key without releasing it, and let it go |
+| `hold`, `repeat`, `release` | A window | Press a key without releasing it, send it again as Windows does while a key is held, with GPUI's `is_held` set, and let it go |
 | `action` | A window | Dispatch an action by name, such as `editor::SelectEraser` |
 | `click`, `hover`, `scroll`, `wait` | A window | Act on a probe by name and `nth`. `click` takes `clicks`, and `scroll` takes `notches`. `wait` waits up to 2 s for the probe, and for its window to open and show |
 | `blur` | A window | Take the focus from whatever has it |
@@ -798,12 +824,13 @@ Each flag keeps values in memory and prints when the app quits. A snapshot is ke
 
 | Flag | Lines |
 |---|---|
-| `--report-pages` | `pages count= zoom= caret-page= view-page= anchor= head= starts=` per settled placement, then `shapes-after-settle=` |
+| `--report-pages` | `pages count= zoom= caret-page= view-page= anchor= head= starts=` per settled placement, then `shapes-after-settle=`. While the Space holds a card, also `cards snapshot= pieces=` and a `card-piece block= page= rows= top= bottom= divider= placeholder=` line per card piece, each time they change |
 | `--report-ink` | `ink snapshot= strokes=`, an `ink-stroke seq= anchor= block= at= sheet= origin= bounds=` line per stroke, then `ink-paint frames= deferred= first= last=`. On a canvas also `canvas-paint` per run of frames drawn the same way |
 | `--report-canvas` | `canvas snapshot= view= zoom= size= pointer= boxes= caret= picked= picked-strokes= ime= marked=`, with `canvas-box` and `canvas-stroke` lines when they change |
-| `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `home` has `home-recent` and `home-task`. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` has `spaces-tag`, `spaces-row`, and `spaces-pick`. `space-tags` has `tag-pick`. `search` has `search-row` or `search-tag`, and a `search-latency-ms` line follows each answer. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` stands alone. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
+| `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `home` has `home-recent` and `home-task`. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` has `spaces-tag`, `spaces-row`, and `spaces-pick`. `space-tags` has `tag-pick`. `search` has `search-row` or `search-tag`, and a `search-latency-ms` line follows each answer. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` and `review` stand alone. `review` gives the open Space's card count and what the overlay shows: `closed`, `question`, `answer`, or `done`, with the question, the cards left, the Again count, and the total. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
 | `--report-float` | `float snapshot= main= icon= popup= tray= hotkey= hotkey-status=` after each event's effects ran, read from Windows, so a line cannot disagree with the screen. `float-icon snapshot= monitor= rect= dpi= offset=` for each place of the icon. `float-face snapshot= where= state= shown= ring=` for each change of what the icon or the popup drew. Then a `float-event kind=` line per handled event, a `float-capture outcome= text=` line per text the popup kept, with `saved`, `blank`, or `kept-as-draft`, a `float-foreground action= ok=` line per close of the popup before quit, with `returned`, `left`, or `none`, and a `float-ignored kind= why=` line per ignored event. Every line carries `unix-ms` |
-| `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines |
+| `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`, `highlight-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines |
+| `--report-code` | `code snapshot= blocks=` each time the code blocks in view or their colours change, with a `code-block block= lang= classes=` line per block giving the bytes each class covers, and `code-picker block= query= rows=` while the language picker is open. Then `code-colored frames=`, the frames from opening the Space to every code block in view coloured |
 
 `edit-latency` runs from an input reaching the editor to the start of the frame after the one that drew it. `editor-frame-ms` is the editor's prepaint and paint, CPU only. The `-gap-ms` lines are intervals between consecutive frames, so they span scene submission, the GPU, and presentation. Frame-time rules are judged on the gap lines.
 
@@ -814,7 +841,7 @@ Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme
 - `--hotkey-taken <hotkey>`, such as `Ctrl+Alt+N`, makes the pretended hotkey registration refuse that hotkey as taken, as Windows does when another app holds it. It can be given more than once.
 - Under `--replay` and `--exit-after-first-frame` the tray icon and the hotkey are recorded and never registered with Windows.
 
-Four examples in `crates/focus-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration.
+Four examples in `crates/focus-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox, and `seed --cards <n>` makes a Pages Space with n cards among paragraphs and one code block with real lines of each language. `dump` and the reports print a card as `card` and a code block as `code:<key>`. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration.
 
 ### The check scripts
 
@@ -832,6 +859,9 @@ Four examples in `crates/focus-store/examples/` support the checks. `seed` fills
 | `scripts/check-inbox.ps1` | The Inbox row, the capture button and menu, moves to Pages and to a canvas, make a task, delete, undo, and the load queue | Replay |
 | `scripts/check-tags.ps1` | Tags from an open Space and the picker, the star from the Space and the list, each tab and its empty text, the 14-day cutoff, AND across tags, rename, a merge, delete with its confirm, the Trash, the Inbox without a tag row, each row menu item by mouse and keys, a row scrolled out with its menu open, and restarts compared with the file | Replay |
 | `scripts/check-search.ps1` | `Ctrl+K` from Home, Tasks, and the editor, narrowing, the keys, where a Pages, canvas, title, task, and Inbox hit lands, a trashed Space left out, the recent list, the companion ignoring `Ctrl+K`, and `#tag` suggestions, completion, quoted names, AND, an unknown tag, and a tag listing all its carriers. Then the latency on the 1,000-Space library, printed per query class, failing only past 400 ms at p95 | Replay, plus a library `seed --library 1000` generates |
+| `scripts/check-cards.ps1` | `?? ` cards, `Enter` between question and answer and out of the card, undo of the shortcut, a card cut by a page break and framed on each piece, a card in a canvas box, and a restart | Replay |
+| `scripts/check-review.ps1` | Ten seeded cards reviewed to the end with three Again by keys and clicks, every Again card coming back after the rest, the end screen's totals, Review again giving a new order, the editor's keys blocked while it is open and given back after `Esc`, the keys back with the review after `+ Tag` closes, a held `Enter` acting once, leaving the page ending it, no button without cards, a card on a canvas, and an unchanged dump | Replay, plus `seed --cards 10` |
+| `scripts/check-code.ps1` | Each language's colours on `seed --cards 2`, a language picked by a click and by typing, undo of a pick, a restart, the label on a canvas code block, and `Ctrl+Z` and `Ctrl+Backspace` in the picker leaving the document alone | Replay |
 | `scripts/check-float.ps1` | The companion. The icon window's styles and default place, the tray's show and hide, Close to the tray, a second launch, the tray's Open and Quit, `--no-companion`, data from before the companion, and a taken hotkey. The popup's captures on every way it closes, across a kill, and with the Inbox missing or damaged, and the compact timer against the Focus page. The settings popover and the recorder. Places per monitor, a settled drop, and the ring | Replay, plus one real second launch. Each `scripts/float/*.ps1` file is one section, run in name order, and `-Only <name>` runs one. A check that needs a second monitor prints NOT RUN on a PC with one, and `-TwoMonitors` makes that a failure |
 | `scripts/check-replay.ps1` | The replay steps that reach past one window: `close` then `gone main`, a step left after the main window is gone, `os` with and without `expect`, a window that is not open or is hidden, `gone` on a window never open, and a key a step does not read | Replay |
 | `scripts/check-float-real.ps1` | The companion under real input: the real hotkey, a click on the tray icon, a click and a drag of the icon, and the foreground going back to the app the user was in | Real keyboard and mouse |
@@ -919,6 +949,10 @@ Later work is compared against these numbers. All were measured on one PC with r
 | `#tag` search on 1,000 Spaces, send to reply | p50 and p95: one tag 0.18 and 0.35 ms (every carrier, 62 on average), a tag and a word 5.27 and 7.01 ms, two tags 0.18 and 0.36 ms | n/a | `search_latency`, 50 to 100 rounds |
 | The Spaces page on 1,000 Spaces, one render | Median 344 µs | A | A temporary timer around `SpacesPage::render`, 96 frames, 5 runs |
 | SQLite, 10,000 strokes in one transaction | Save 50.4 ms, load 10.7 ms, 6.7 MB | n/a | `target/release/f-storage.exe`, median of 5 rounds |
+| App `main` to first frame, M9a against M8, same day | Empty data: medians 227, 223, and 260 ms against 242, 235, and 238 ms. The 20-page document: 273, 235, and 259 ms against 242, 265, and 256 ms. No difference beyond the order of the rounds. Both builds were slower than the rows above that day | A | `measure-startup.ps1` with `--no-activate`, 7 launches a build a round, 3 alternating rounds |
+| Working set with code highlighted | 82.6 MB private with the seeded Space of 14 code blocks open, against 82.0 MB on empty data and 94.4 MB with the 20-page document | A | `measure-startup.ps1` after 15 s idle, 3 runs, M9a's build |
+| `focus.exe` size | 44.5 MB, against 17.1 MB before the tree-sitter grammars | n/a | The release build |
+| Highlighting one code block | p50 0.24 ms, worst 0.43 ms, per seeded block warm. A block costs 0.55 to 0.7 ms per KiB, and Python, the slowest, crosses 8 ms at about 12.6 KiB, which sets the 12 KiB cap | n/a | `highlight-ms` under `--report-latency`, and a release timing of `highlight::spans` from 4 to 256 KB, median of 7 |
 
 - The seeded 20-page document (`seed --document 20`, 200 blocks, about 61,000 characters) fills 32 A4 sheets.
 - Typing latency and the frame intervals sit on the display's refresh. They show that frames kept up, and the `-frame-ms` lines show how much time was spare.
@@ -939,7 +973,7 @@ Later work is compared against these numbers. All were measured on one PC with r
 
 **Editor**
 
-- Text formatting is the eight block kinds and three marks. Lists are flat.
+- Text formatting is the nine block kinds and three marks. Lists are flat.
 - The model works on char boundaries. A selection can split a grapheme, though the arrow keys and `Backspace` move by grapheme.
 - One huge block is unbounded. It is cloned per undo step, reshaped per keystroke, and shaped in one go, which can take more than a frame.
 - A big paste above the view pulls the view up to the first pasted block until it is measured.
@@ -947,6 +981,15 @@ Later work is compared against these numbers. All were measured on one PC with r
 - At the minimum window the Pages zoom is 0.45, which draws body text at 7.2 px.
 - One editor per Space at a time. Two views that edit one Space are undefined.
 - Undo history is lost on restart.
+
+**Cards and code**
+
+- A review shows card text plain, without its marks, and keeps no history. Spaced repetition is out of scope.
+- HTML's `<script>` and `<style>` contents are not highlighted, because no injections are loaded.
+- The language label paints over the end of a code block's first line when that line reaches it.
+- Rust's grammar calls numbers constants, so they take the constant colour.
+- A code block over 12 KiB paints plain.
+- The tree-sitter grammars add about 27 MiB to `focus.exe`, mostly parse tables that load only when a language is used.
 
 **Ink**
 

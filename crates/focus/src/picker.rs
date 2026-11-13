@@ -3,7 +3,7 @@
 //! move the pick, `Enter` or a click picks a row, and `Escape` dismisses
 //! it. The page that opens it frames it and decides what a pick does.
 
-use focus_model::{Day, Space, SpaceId, TagId, TaskId};
+use focus_model::{CodeLang, Day, Space, SpaceId, TagId, TaskId};
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, SharedString,
     Window, actions, anchored, deferred, div, prelude::*, px,
@@ -38,6 +38,7 @@ pub enum PickKey {
     Tag(TagId),
     /// Make a tag of the text in the field.
     NewTag,
+    Lang(CodeLang),
 }
 
 pub struct PickRow {
