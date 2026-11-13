@@ -1,0 +1,334 @@
+//! A row's menu on the Spaces list, which renames, stars, tags, or trashes
+//! an active Space without opening it. A right-click on the row opens it,
+//! and so do the row's `...`, by a click, `Enter`, or `Shift+F10`. The
+//! `...` shows while the pointer is over the row and while it has the keys.
+
+use focus_model::{Space, SpaceId};
+use gpui::{
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
+    MouseButton, SharedString, Window, div, prelude::*, px,
+};
+
+use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
+use super::{SpacesPage, listed};
+use crate::clock::Clock;
+use crate::picker::popup_frame;
+use crate::platform::{CAPTION_FONT, GLYPH_MORE};
+use crate::replay::probe;
+use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::theme::Theme;
+
+/// The group each row of the list is, so its `...` shows on its hover.
+pub(super) const ROW_GROUP: &str = "space-row";
+
+/// An item of a row's menu.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum RowItem {
+    Rename,
+    Star,
+    Tags,
+    Trash,
+}
+
+impl RowItem {
+    /// The items in the order the menu lists them.
+    pub(super) const ALL: [RowItem; 4] = [
+        RowItem::Rename,
+        RowItem::Star,
+        RowItem::Tags,
+        RowItem::Trash,
+    ];
+
+    fn label(self, starred: bool) -> &'static str {
+        match self {
+            RowItem::Rename => "Rename",
+            RowItem::Star if starred => "Unstar",
+            RowItem::Star => "Star",
+            RowItem::Tags => "Tags\u{2026}",
+            RowItem::Trash => "Move to Trash",
+        }
+    }
+
+    /// How the report names it.
+    pub(super) fn key(self, starred: bool) -> &'static str {
+        match self {
+            RowItem::Rename => "rename",
+            RowItem::Star if starred => "unstar",
+            RowItem::Star => "star",
+            RowItem::Tags => "tags",
+            RowItem::Trash => "trash",
+        }
+    }
+
+    fn probe(self) -> &'static str {
+        match self {
+            RowItem::Rename => "row-menu-rename",
+            RowItem::Star => "row-menu-star",
+            RowItem::Tags => "row-menu-tags",
+            RowItem::Trash => "row-menu-trash",
+        }
+    }
+}
+
+impl SpacesPage {
+    /// The field standing in for row `id`'s title while it is renamed.
+    pub(super) fn row_rename_field(&self, id: SpaceId) -> Option<Entity<TextField>> {
+        match &self.popover {
+            Some(Popover::RowRename { space, field, .. }) if *space == id => Some(field.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether row `space` drew in the last frame and is still listed, so
+    /// that its `...` can take the keys.
+    pub(super) fn row_shows(&self, space: SpaceId, cx: &App) -> bool {
+        let library = self.library.read(cx);
+        self.drawn.contains(&space)
+            && listed(self.showing_trash, &self.filter, library, Clock::now(cx)).contains(&space)
+    }
+
+    /// Hands the keys to the list when a row's popover or `...` holds
+    /// them and the row didn't draw, as when it scrolled out of view or
+    /// left the list.
+    pub(super) fn leave_undrawn_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.popover.as_ref().and_then(Popover::row) {
+            if !self.drawn.contains(&row) {
+                self.close_popover(true, window, cx);
+            }
+        } else if let Some(Control::RowMore(row)) = self.controls.focused(window)
+            && !self.drawn.contains(&row)
+        {
+            window.focus(&self.list_focus, cx);
+        }
+    }
+
+    /// The `...` at the end of row `ix`, with the row's menu or tag picker
+    /// under it while one is open.
+    pub(super) fn row_more(
+        &mut self,
+        ix: usize,
+        id: SpaceId,
+        starred: bool,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let handle = self.controls.handle(Control::RowMore(id), cx);
+        let keys = handle.is_focused(window);
+        let open = self.popover.as_ref().and_then(Popover::row) == Some(id);
+        let picker = self
+            .popover
+            .as_ref()
+            .and_then(Popover::row_picker)
+            .filter(|_| open)
+            .cloned();
+        let typed = picker.as_ref().map(|picker| typed_probe(picker, cx));
+        let body = match (&self.popover, picker) {
+            (_, Some(picker)) => Some(picker.into_any_element()),
+            (Some(Popover::RowMenu(at)), None) if *at == id => {
+                Some(self.row_menu(id, starred, theme, cx))
+            }
+            _ => None,
+        };
+        let popup = body.map(|body| {
+            div().absolute().top_full().right_0().child(popup_frame(
+                body,
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
+        let (hover, accent, muted) = (theme.hover, theme.accent, theme.muted);
+        let more =
+            div()
+                .id(SharedString::from(format!("row-more-{id}")))
+                .track_focus(&handle)
+                .key_context(ROW_MORE)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(28.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .font_family(CAPTION_FONT)
+                .text_size(px(14.))
+                .text_color(gpui::transparent_black())
+                .hover(move |s| s.bg(hover))
+                .group_hover(ROW_GROUP, move |s| s.text_color(muted))
+                .focus_visible(move |s| s.border_color(accent).text_color(muted))
+                .when(open, |more| more.bg(theme.selected).text_color(muted))
+                .child(GLYPH_MORE)
+                .child(probe("row-more", ix))
+                .when(keys, |more| more.child(probe("row-more-keys", ix)))
+                .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
+                    page.pressed_open = page.popover.as_ref().and_then(Popover::row) == Some(id);
+                }))
+                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if page.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
+                        return;
+                    }
+                    page.open_row_menu(id, window, cx);
+                }))
+                .on_action(cx.listener(move |page, _: &RowMenu, window, cx| {
+                    page.open_row_menu(id, window, cx)
+                }));
+        div()
+            .relative()
+            .flex_none()
+            .child(more)
+            .children(typed)
+            .children(popup)
+            .into_any_element()
+    }
+
+    pub(super) fn open_row_menu(
+        &mut self,
+        id: SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.popover = Some(Popover::RowMenu(id));
+        self.notice = None;
+        self.controls
+            .focus(Control::RowItem(RowItem::Rename), window, cx);
+        cx.notify();
+    }
+
+    fn row_menu(
+        &mut self,
+        id: SpaceId,
+        starred: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let items: Vec<AnyElement> = RowItem::ALL
+            .into_iter()
+            .map(|item| {
+                let handle = self.controls.handle(Control::RowItem(item), cx);
+                menu_item(item.probe(), item.label(starred), &handle, theme)
+                    .child(probe(item.probe(), 0))
+                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        let by_key = matches!(event, ClickEvent::Keyboard(_));
+                        page.pick_row_item(id, item, by_key, window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .w(px(160.))
+            .gap(px(2.))
+            .children(items)
+            .into_any_element()
+    }
+
+    fn pick_row_item(
+        &mut self,
+        id: SpaceId,
+        item: RowItem,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            RowItem::Rename => self.start_row_rename(id, window, cx),
+            RowItem::Star => {
+                let starred = self
+                    .library
+                    .read(cx)
+                    .space(id)
+                    .is_some_and(Space::is_favorite);
+                self.edit(cx, |library, _| {
+                    let _ = library.set_favorite(id, !starred);
+                });
+                self.close_popover(by_key, window, cx);
+            }
+            RowItem::Tags => {
+                self.popover = None;
+                self.open_tag_picker(id, PickerFrom::Row, window, cx);
+            }
+            RowItem::Trash => {
+                self.edit(cx, |library, now| library.trash_space(id, now));
+                self.close_popover(by_key, window, cx);
+            }
+        }
+    }
+
+    /// Puts a field in place of the row's title, holding the title, all
+    /// of it selected so typing replaces it.
+    fn start_row_rename(&mut self, space: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.library.read(cx).space(space).map(|space| {
+            space
+                .title()
+                .map_or(String::new(), |t| t.as_str().to_owned())
+        }) else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextField::new("Untitled", cx).compact();
+            field.set_text(&title, cx);
+            field
+        });
+        field.update(cx, |field, cx| {
+            let all = title.encode_utf16().count();
+            field.set_selected_text_range(0..all, window, cx);
+        });
+        cx.subscribe_in(
+            &field,
+            window,
+            move |page, field, _: &Submitted, window, cx| {
+                let text = field.read(cx).text().to_owned();
+                page.edit(cx, |library, now| library.rename_space(space, &text, now));
+                page.close_popover(true, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
+            page.close_popover(true, window, cx);
+        })
+        .detach();
+        let _blur = cx.on_blur(&field.focus_handle(cx), window, move |page, window, cx| {
+            if matches!(page.popover, Some(Popover::RowRename { space: at, .. }) if at == space) {
+                page.popover = None;
+                cx.notify();
+                if window.focused(cx).is_none() {
+                    window.focus(&page.list_focus, cx);
+                }
+            }
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.notice = None;
+        self.popover = Some(Popover::RowRename {
+            space,
+            field,
+            _blur,
+        });
+        cx.notify();
+    }
+
+    /// The rename field in a row's title column, which a press anywhere
+    /// else cancels.
+    pub(super) fn row_rename(
+        &self,
+        field: Entity<TextField>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .w_full()
+            .max_w(px(360.))
+            .child(field)
+            .child(probe("row-rename-field", 0))
+            // Or the row would open its menu over the typed title.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(
+                cx.listener(|page, _, window, cx| page.close_popover(false, window, cx)),
+            )
+            .into_any_element()
+    }
+}

@@ -7,10 +7,10 @@ use uuid::Uuid;
 
 use crate::document::Block;
 use crate::ink::Stroke;
-use crate::later::Tag;
 use crate::link::Link;
 use crate::session::FocusSession;
 use crate::space::Space;
+use crate::tag::Tag;
 use crate::task::Task;
 use crate::textbox::TextBox;
 

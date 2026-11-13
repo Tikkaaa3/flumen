@@ -46,6 +46,9 @@ pub const GLYPH_DOWN: &str = "\u{E70D}";
 pub const GLYPH_PLAY: &str = "\u{E768}";
 pub const GLYPH_INBOX: &str = "\u{E896}";
 pub const GLYPH_MORE: &str = "\u{E712}";
+pub const GLYPH_ADD: &str = "\u{E710}";
+pub const GLYPH_STAR: &str = "\u{E734}";
+pub const GLYPH_STAR_FILLED: &str = "\u{E735}";
 /// The mark of a task joined to a checklist line.
 pub const GLYPH_LINE: &str = "\u{E9D5}";
 

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     BlockKind, BoxId, DeleteBy, HeadingLevel, InkAnchor, InkColor, InkWidth, InsertBy, Lifecycle,
@@ -29,6 +31,8 @@ pub(super) fn space_at(updated: i64) -> Space {
         Timestamp::from_millis(0),
         Timestamp::from_millis(updated),
         None,
+        false,
+        BTreeSet::new(),
     )
     .unwrap()
 }
@@ -248,6 +252,8 @@ pub(super) fn canvas_at(updated: i64) -> Space {
         Timestamp::from_millis(0),
         Timestamp::from_millis(updated),
         None,
+        false,
+        BTreeSet::new(),
     )
     .unwrap()
 }

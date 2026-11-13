@@ -6,7 +6,7 @@ use rusqlite::{Connection, ErrorCode};
 
 use crate::OpenError;
 use crate::migrate::{MIGRATIONS, migrate};
-use crate::rows::{load, load_document};
+use crate::rows::{load, load_document, warm};
 
 pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenError> {
     let mut conn = open(path)?;
@@ -41,6 +41,7 @@ pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenE
     // that are each killed early would only add to it. Here, before the
     // first change can arrive, no save waits behind it.
     checkpoint(&conn).map_err(sql_error)?;
+    warm(&conn).map_err(sql_error)?;
     Ok((conn, snapshot))
 }
 
@@ -55,6 +56,18 @@ pub(crate) fn checkpoint(conn: &Connection) -> rusqlite::Result<()> {
     conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
     conn.pragma_update(None, "user_version", MIGRATIONS.len() as u32)
 }
+
+/// The WAL size, in pages, past which a commit checkpoints it. The search
+/// index writes about 7 pages on each keystroke commit, where the rows alone
+/// wrote about 1, so SQLite's default of 1,000 pages put a checkpoint of a
+/// few milliseconds in about 2% of keystroke commits and past the 1 ms p99
+/// budget. At 4,000 pages a checkpoint lands about as often as it did before
+/// the index, and the WAL stays under 16 MB.
+pub(crate) const WAL_AUTOCHECKPOINT_PAGES: u32 = 4_000;
+
+/// Room for every statement the writer runs: the commit's, the document
+/// load's, and the search's.
+const STATEMENT_CACHE: usize = 64;
 
 /// Opens the file with the production pragmas. With exclusive locking, a
 /// second Focus process fails its first read with `SQLITE_BUSY`, so two
@@ -81,8 +94,17 @@ pub(crate) fn open(path: &Path) -> Result<Connection, OpenError> {
     }
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(sql_error)?;
+    conn.pragma_update(None, "wal_autocheckpoint", WAL_AUTOCHECKPOINT_PAGES)
+        .map_err(sql_error)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(sql_error)?;
+    // A REPLACE that deletes a row fires its delete triggers only with this
+    // on, and the search triggers need that to drop the old row's words.
+    conn.pragma_update(None, "recursive_triggers", "ON")
+        .map_err(sql_error)?;
+    // rusqlite's default of 16 is fewer than the statements one commit path
+    // runs, so it would compile some again on every save.
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     Ok(conn)
 }
 

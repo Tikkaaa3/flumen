@@ -1,10 +1,11 @@
 use std::time::{Duration, Instant};
 
 use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
-use focus_store::{StoreEvent, Writer};
+use focus_store::{HitAt, StoreEvent, Writer};
 use gpui::{
-    Action, Anchor, App, Bounds, ClickEvent, Context, Entity, KeyBinding, Pixels, Point,
-    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    Action, Anchor, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    Pixels, Point, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, size,
 };
 
 use crate::editor::DocumentEditor;
@@ -14,8 +15,10 @@ use crate::home::HomePage;
 use crate::picker::{Dismissed, popup_frame};
 use crate::platform::{CAPTION_FONT, UI_FONT};
 use crate::replay;
+use crate::report::{FocusReport, SearchSnapshot};
+use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
 use crate::settings::SettingsPanel;
-use crate::spaces::SpacesPage;
+use crate::spaces::{Landing, SpacesPage};
 use crate::tasks::TasksPage;
 use crate::theme::Theme;
 use crate::ticker::Ticker;
@@ -80,10 +83,13 @@ pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
 }
 
 /// For the root of a window that is not the main window. `Ctrl+1` to
-/// `Ctrl+4` belong to the main window, so they stop here before the
-/// app-level handler changes its page out of sight.
+/// `Ctrl+4` and `Ctrl+K` belong to the main window, so they stop here
+/// before the app-level handlers change its page or open its search out of
+/// sight.
 pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
-    element.on_action(|_: &Navigate, _, _| {})
+    element
+        .on_action(|_: &Navigate, _, _| {})
+        .on_action(|_: &ToggleSearch, _, _| {})
 }
 
 pub fn open_main_window(
@@ -165,6 +171,9 @@ pub struct Shell {
     /// down. When that press was on the gear, its click must not open the
     /// popover again.
     settings_closed_at: Option<Point<Pixels>>,
+    /// The `Ctrl+K` search, while it is open.
+    search: Option<Entity<SearchOverlay>>,
+    store: Writer,
     save: SaveHealth,
 }
 
@@ -210,7 +219,9 @@ impl Shell {
         });
         let opening = spaces.downgrade();
         App::on_action(cx, move |line: &OpenLine, cx| {
-            let _ = opening.update(cx, |page, cx| page.open_line(line.space, line.block, cx));
+            let _ = opening.update(cx, |page, cx| {
+                page.open_at(line.space, Landing::LineEnd(line.block), cx)
+            });
         });
         let float = cx.new(|cx| {
             Float::new(
@@ -222,6 +233,19 @@ impl Shell {
                 cx,
             )
         });
+        // App-level, so it works wherever the keys are in this window, and
+        // the companion's roots can stop it. The key's dispatch holds this
+        // window, so the search opens once that dispatch is over.
+        let (shell, main) = (cx.weak_entity(), window.window_handle());
+        App::on_action(cx, move |_: &ToggleSearch, cx| {
+            let shell = shell.clone();
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| shell.toggle_search(window, cx))
+                });
+            });
+        });
+        let store = writer.clone();
         let closing = spaces.clone();
         let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
@@ -256,7 +280,58 @@ impl Shell {
             float,
             settings: None,
             settings_closed_at: None,
+            search: None,
+            store,
             save: SaveHealth::Saving,
+        }
+    }
+
+    /// Opens the search with the keys in its field, or closes it and gives
+    /// the keys back to what had them.
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.search.take() {
+            Some(search) => restore_focus(search.read(cx).restore(), window, cx),
+            None => {
+                let (library, store) = (self.library.clone(), self.store.clone());
+                let restore = window.focused(cx);
+                let search = cx.new(|cx| SearchOverlay::new(library, store, restore, window, cx));
+                cx.subscribe_in(&search, window, Self::search_event)
+                    .detach();
+                self.search = Some(search);
+            }
+        }
+        cx.notify();
+    }
+
+    fn search_event(
+        &mut self,
+        search: &Entity<SearchOverlay>,
+        event: &SearchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search.as_ref() != Some(search) {
+            return;
+        }
+        self.search = None;
+        cx.notify();
+        match event {
+            SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
+            SearchEvent::Open(Target::Task(task), _) => {
+                self.tasks.update(cx, |page, cx| page.show_task(*task, cx));
+                window.focus(&self.tasks.focus_handle(cx), cx);
+            }
+            SearchEvent::Open(Target::Space { space, at }, query) => {
+                let landing = match at {
+                    HitAt::Title => Landing::Open,
+                    HitAt::Block(block) => Landing::Match {
+                        block: *block,
+                        query: query.clone(),
+                    },
+                };
+                self.spaces
+                    .update(cx, |page, cx| page.open_at(*space, landing, cx));
+            }
         }
     }
 
@@ -406,7 +481,11 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let page = self.library.read(cx).ui().page();
+        if self.search.is_none() {
+            FocusReport::observe_search(cx, SearchSnapshot::default());
+        }
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -429,5 +508,13 @@ impl Render for Shell {
                         Page::Tasks => self.tasks.clone().into_any_element(),
                     }),
             )
+            .children(self.search.clone())
+    }
+}
+
+fn restore_focus(to: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
+    match to {
+        Some(handle) => window.focus(&handle, cx),
+        None => window.blur(cx),
     }
 }

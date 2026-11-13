@@ -262,10 +262,47 @@ impl DocumentEditor {
         else {
             return;
         };
-        let head = Caret {
-            block,
-            offset: end as u32,
+        self.place_caret(
+            Caret {
+                block,
+                offset: end as u32,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Puts the caret at byte `offset` of `block`, as `caret_at_line_end`
+    /// does, and centres it in the view on Pages, or centres its box on a
+    /// canvas at the canvas's zoom. An offset past the text or inside a
+    /// character puts it at the block's start.
+    pub fn jump_to(
+        &mut self,
+        block: BlockId,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = self.document(cx).block(block).map(Block::text) else {
+            return;
         };
+        let offset = if text.is_char_boundary(offset) {
+            offset
+        } else {
+            0
+        };
+        self.place_caret(
+            Caret {
+                block,
+                offset: offset as u32,
+            },
+            window,
+            cx,
+        );
+        self.centre = true;
+    }
+
+    fn place_caret(&mut self, head: Caret, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.is_some() {
             self.cancel_canvas_gesture();
             self.drag = None;

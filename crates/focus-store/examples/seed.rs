@@ -8,6 +8,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --inbox <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --damage-inbox
 //! cargo run --release -p focus-store --example seed -- <data-dir> --forget-times
+//! cargo run --release -p focus-store --example seed -- <data-dir> --library <spaces>
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -37,6 +38,18 @@
 //! `--inbox` adds `n` captures to the Inbox a second apart, the last a
 //! second before now, every fifth with three lines.
 //!
+//! `--library` adds `spaces` Spaces of varied text for search, every third
+//! a Canvas. A Pages Space holds 20 to 40 blocks of mixed kinds, and a
+//! Canvas 6 to 12 boxes of one to four. Words come from a vocabulary of
+//! 3,000, drawn so a few are common and most are rare, as in notes, with
+//! accented ones among the common. Titles are one to four words, and every
+//! fifteenth Space has none. Each Space carries up to three of 24 tags,
+//! every ninth is starred, and every fortieth is trashed. Then come
+//! `2 * spaces` tasks: one in ten promoted from a checklist line, the rest
+//! typed, and every thirtieth typed task deleted. The same input always
+//! writes the same text. It prints the tag the most active Spaces carry,
+//! and how many do.
+//!
 //! `--damage-inbox` gives every stored block of the Inbox marks that reach
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
@@ -44,14 +57,15 @@
 #[path = "../tests/support/sample.rs"]
 mod sample;
 
+use std::collections::HashSet;
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use focus_model::{
-    BlockKind, CaptureFrom, Captured, Day, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth,
-    InsertBy, Layout, Library, MarkSet, Persist, Selected, Selection, SpaceId, TaskId, TextRange,
-    Timestamp,
+    BlockId, BlockKind, CaptureFrom, Captured, Day, Edit, HeadingLevel, InkAnchor, InkColor,
+    InkWidth, InsertBy, Layout, Library, MarkSet, Persist, Selected, Selection, SpaceId, TagName,
+    TaskId, TextRange, Timestamp,
 };
 
 const STROKE_POINTS: usize = 12;
@@ -81,7 +95,8 @@ fn usage() -> ! {
     eprintln!(
         "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>\n       seed <data-dir> --inbox <n>
        seed <data-dir> --damage-inbox
-       seed <data-dir> --forget-times"
+       seed <data-dir> --forget-times
+       seed <data-dir> --library <spaces>"
     );
     std::process::exit(2);
 }
@@ -176,6 +191,41 @@ fn main() {
     }
 
     let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+
+    if what == "--library" {
+        let n = number(args.next());
+        let seeded = seed_library(&mut library, n);
+        writer
+            .flush(Duration::from_secs(60))
+            .expect("save the library");
+        println!(
+            "seeded {n} Spaces ({} canvas, {} trashed, {} starred, {} untitled) holding {} \
+             blocks of {} distinct words, {} tags, and {} tasks ({} promoted lines, {} deleted)",
+            seeded.canvases,
+            seeded.trashed,
+            seeded.starred,
+            seeded.untitled,
+            seeded.blocks,
+            seeded.words,
+            library.tags().count(),
+            seeded.tasks,
+            seeded.promoted,
+            seeded.deleted,
+        );
+        let (most, carriers) = library
+            .tags()
+            .map(|tag| {
+                let carriers = library
+                    .active()
+                    .filter(|space| space.tags().contains(&tag.id()))
+                    .count();
+                (tag.name().as_str().to_owned(), carriers)
+            })
+            .max_by_key(|(_, carriers)| *carriers)
+            .expect("the library has tags");
+        println!("the most carried tag, {most}, is on {carriers} active Spaces");
+        return;
+    }
 
     if what == "--canvas" || what == "--canvas-dense" {
         let n = number(args.next());
@@ -589,4 +639,459 @@ fn seed_tasks<P: Persist>(library: &mut Library<P>, n: usize, first: Timestamp) 
         }
     }
     seeded
+}
+
+/// Common words first, so the skewed draw in `Vocabulary::word` picks them
+/// most.
+const COMMON: &[&str] = &[
+    "the",
+    "and",
+    "a",
+    "to",
+    "of",
+    "in",
+    "for",
+    "on",
+    "with",
+    "notes",
+    "plan",
+    "week",
+    "meeting",
+    "draft",
+    "ideas",
+    "project",
+    "review",
+    "call",
+    "email",
+    "budget",
+    "report",
+    "garden",
+    "groceries",
+    "travel",
+    "book",
+    "reading",
+    "list",
+    "café",
+    "naïve",
+    "über",
+    "señor",
+    "Ålesund",
+    "résumé",
+    "crème",
+    "façade",
+    "jalapeño",
+    "Zürich",
+    "focus",
+    "paper",
+    "margin",
+    "thought",
+    "design",
+    "sketch",
+    "launch",
+    "team",
+    "client",
+    "invoice",
+    "recipe",
+    "workout",
+    "morning",
+    "evening",
+    "summary",
+    "question",
+    "answer",
+    "follow",
+    "up",
+    "next",
+    "steps",
+    "goals",
+    "quarter",
+    "release",
+    "bug",
+    "fix",
+    "test",
+    "deploy",
+    "server",
+    "music",
+    "film",
+    "photo",
+    "holiday",
+    "birthday",
+    "gift",
+    "house",
+    "kitchen",
+    "school",
+    "class",
+    "lecture",
+    "chapter",
+    "essay",
+    "outline",
+    "research",
+    "data",
+    "chart",
+    "metric",
+    "sprint",
+    "retro",
+    "standup",
+    "interview",
+    "hiring",
+    "contract",
+    "lease",
+    "doctor",
+    "dentist",
+    "pharmacy",
+    "bank",
+    "taxes",
+    "insurance",
+    "car",
+    "bike",
+    "train",
+    "flight",
+    "hotel",
+    "museum",
+    "park",
+    "漢字",
+    "日本語",
+    "中文",
+    "😀",
+];
+
+const SYLLABLES: &[&str] = &[
+    "ka", "lo", "mi", "ne", "ru", "sa", "ti", "vo", "pe", "dra", "gle", "mon", "tar", "ber", "fin",
+    "gor", "hal", "jen", "kis", "lum", "nor", "pra", "quil", "ros", "sel", "tun", "ver", "wex",
+    "yal", "zin",
+];
+
+const TAGS: &[&str] = &[
+    "Work",
+    "Home",
+    "Reading",
+    "Études",
+    "Ideas",
+    "Travel",
+    "Health",
+    "Money",
+    "Family",
+    "Garden",
+    "Music",
+    "Writing",
+    "Research",
+    "Client",
+    "Archive",
+    "Someday",
+    "Urgent",
+    "Learn",
+    "Recipes",
+    "Fitness",
+    "Side project",
+    "Q3",
+    "Q4",
+    "Café",
+];
+
+const LIBRARY_KINDS: [BlockKind; 9] = [
+    BlockKind::Paragraph,
+    BlockKind::Paragraph,
+    BlockKind::Heading(HeadingLevel::Two),
+    BlockKind::Heading(HeadingLevel::Three),
+    BlockKind::Bulleted,
+    BlockKind::Numbered,
+    BlockKind::Check { done: false },
+    BlockKind::Check { done: true },
+    BlockKind::Code,
+];
+
+struct Vocabulary {
+    words: Vec<String>,
+}
+
+impl Vocabulary {
+    /// The common words, then made-up words of two or three syllables until
+    /// there are `size`.
+    fn new(rng: &mut fastrand::Rng, size: usize) -> Vocabulary {
+        let mut words: Vec<String> = COMMON.iter().map(|w| w.to_string()).collect();
+        let mut seen: HashSet<String> = words.iter().cloned().collect();
+        while words.len() < size {
+            let word: String = (0..rng.usize(2..=3))
+                .map(|_| SYLLABLES[rng.usize(0..SYLLABLES.len())])
+                .collect();
+            if seen.insert(word.clone()) {
+                words.push(word);
+            }
+        }
+        Vocabulary { words }
+    }
+
+    /// Word `k` with weight falling off about as `1 / k`, so the first few
+    /// dozen fill most of the text and the rest appear a few times each.
+    fn word(&self, rng: &mut fastrand::Rng) -> &str {
+        let k = (self.words.len() as f64).powf(rng.f64()) as usize - 1;
+        &self.words[k.min(self.words.len() - 1)]
+    }
+
+    fn text(&self, rng: &mut fastrand::Rng, words: usize) -> String {
+        (0..words)
+            .map(|_| self.word(rng))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn title(&self, rng: &mut fastrand::Rng) -> String {
+        let count = rng.usize(1..=4);
+        let text = self.text(rng, count);
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => text,
+        }
+    }
+
+    fn block_text(&self, rng: &mut fastrand::Rng, kind: BlockKind) -> String {
+        match kind {
+            BlockKind::Heading(_) => self.title(rng),
+            BlockKind::Check { .. } => {
+                let count = rng.usize(2..=8);
+                self.text(rng, count)
+            }
+            BlockKind::Code => {
+                let lines = rng.usize(1..=4);
+                (0..lines)
+                    .map(|_| {
+                        let name = self.word(rng).to_owned();
+                        let call = self.word(rng).to_owned();
+                        format!("let {name} = {call}({});", rng.u32(0..100))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            _ => {
+                let count = rng.usize(4..=40);
+                self.text(rng, count)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SeededLibrary {
+    canvases: usize,
+    trashed: usize,
+    starred: usize,
+    untitled: usize,
+    blocks: usize,
+    words: usize,
+    tasks: usize,
+    promoted: usize,
+    deleted: usize,
+}
+
+/// See `--library` in the module comment.
+fn seed_library<P: Persist>(library: &mut Library<P>, n: usize) -> SeededLibrary {
+    let mut rng = fastrand::Rng::with_seed(9);
+    let vocabulary = Vocabulary::new(&mut rng, 3_000);
+    let tags: Vec<TagName> = TAGS.iter().map(|t| TagName::parse(t).unwrap()).collect();
+    let start = Timestamp::now().as_millis() - 4 * n as i64 * 60_000;
+    let at = |k: usize| Timestamp::from_millis(start + k as i64 * 60_000);
+    let mut seeded = SeededLibrary::default();
+    let mut lines: Vec<(SpaceId, BlockId)> = vec![];
+    let mut spaces = vec![];
+    for k in 0..n {
+        let now = at(k);
+        let layout = if k % 3 == 2 {
+            seeded.canvases += 1;
+            Layout::Canvas
+        } else {
+            Layout::Pages
+        };
+        let space = library.create_space(layout, now);
+        spaces.push(space);
+        if k % 15 == 14 {
+            seeded.untitled += 1;
+        } else {
+            let title = vocabulary.title(&mut rng);
+            library.rename_space(space, &title, now);
+        }
+        let blocks = match layout {
+            Layout::Pages => fill_pages(library, space, &vocabulary, &mut rng, now),
+            Layout::Canvas => fill_canvas(library, space, &vocabulary, &mut rng, now),
+        };
+        lines.extend(
+            blocks
+                .iter()
+                .filter(|(_, kind)| matches!(kind, BlockKind::Check { .. }))
+                .map(|(block, _)| (space, *block)),
+        );
+        seeded.blocks += blocks.len();
+        for _ in 0..rng.usize(0..=3) {
+            let tag = &tags[rng.usize(0..tags.len())];
+            library
+                .tag_space(space, tag, now)
+                .expect("a Space takes tags");
+        }
+        if k % 9 == 0 {
+            library
+                .set_favorite(space, true)
+                .expect("a Space takes a star");
+            seeded.starred += 1;
+        }
+    }
+    let mut words = HashSet::new();
+    for document in spaces.iter().filter_map(|s| library.document(*s)) {
+        for (block, _) in document.iter() {
+            words.extend(
+                block
+                    .text()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_lowercase),
+            );
+        }
+    }
+    seeded.words = words.len();
+
+    let promote = (2 * n / 10).min(lines.len());
+    let step = (lines.len() / promote.max(1)).max(1);
+    for (k, (space, block)) in lines.iter().step_by(step).take(promote).enumerate() {
+        library
+            .promote_line(*space, *block, at(n + k))
+            .expect("a checklist line");
+        seeded.promoted += 1;
+    }
+    for k in seeded.promoted..2 * n {
+        let now = at(n + k);
+        let count = rng.usize(2..=6);
+        let title = vocabulary.text(&mut rng, count);
+        let task = library.add_task(&title, None, now).expect("a title");
+        if k % 30 == 0 {
+            library.delete_task(task, now);
+            seeded.deleted += 1;
+        }
+    }
+    seeded.tasks = 2 * n;
+    for (k, space) in spaces.iter().enumerate() {
+        if k % 40 == 39 {
+            library.trash_space(*space, at(3 * n + k));
+            seeded.trashed += 1;
+        }
+    }
+    seeded
+}
+
+/// 20 to 40 blocks of mixed kinds in a Pages document, each added as Enter,
+/// a kind, and a paste would.
+fn fill_pages<P: Persist>(
+    library: &mut Library<P>,
+    space: SpaceId,
+    vocabulary: &Vocabulary,
+    rng: &mut fastrand::Rng,
+    now: Timestamp,
+) -> Vec<(BlockId, BlockKind)> {
+    let edit = |library: &mut Library<P>, make: &dyn Fn(TextRange) -> Edit| {
+        let end = library.document(space).unwrap().end().unwrap();
+        let range = library.document(space).unwrap().range(end, end).unwrap();
+        library
+            .edit(space, Selection::caret(end).into(), make(range), now)
+            .expect("each step changes the document");
+    };
+    let mut blocks: Vec<(BlockId, BlockKind)> = vec![];
+    for _ in 0..rng.usize(20..=40) {
+        let kind = LIBRARY_KINDS[rng.usize(0..LIBRARY_KINDS.len())];
+        if let Some((_, previous)) = blocks.last() {
+            let enters = if *previous == BlockKind::Code { 2 } else { 1 };
+            for _ in 0..enters {
+                edit(library, &|range| Edit::Break { range });
+            }
+        }
+        let end = library.document(space).unwrap().end().unwrap();
+        if library
+            .document(space)
+            .unwrap()
+            .block(end.block)
+            .unwrap()
+            .kind()
+            != kind
+        {
+            edit(library, &|range| Edit::SetKind { range, kind });
+        }
+        let text = vocabulary.block_text(rng, kind);
+        edit(library, &|range| Edit::Insert {
+            range,
+            text: text.clone(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        });
+        let end = library.document(space).unwrap().end().unwrap();
+        blocks.push((end.block, kind));
+    }
+    blocks
+}
+
+/// 6 to 12 boxes of one to four blocks of mixed kinds, at random places in
+/// `CANVAS_AREA`.
+fn fill_canvas<P: Persist>(
+    library: &mut Library<P>,
+    space: SpaceId,
+    vocabulary: &Vocabulary,
+    rng: &mut fastrand::Rng,
+    now: Timestamp,
+) -> Vec<(BlockId, BlockKind)> {
+    let edit = |library: &mut Library<P>, at: &Selected, make: &dyn Fn(TextRange) -> Edit| {
+        let caret = at.text().expect("typing leaves a caret").head;
+        let range = library
+            .document(space)
+            .and_then(|doc| doc.range(caret, caret))
+            .expect("the caret is in the canvas");
+        library
+            .edit(space, at.clone(), make(range), now)
+            .expect("each step changes the canvas")
+    };
+    let mut blocks: Vec<(BlockId, BlockKind)> = vec![];
+    for _ in 0..rng.usize(6..=12) {
+        let origin = [
+            (rng.f32() * (CANVAS_AREA[0] - 400.)).round(),
+            (rng.f32() * CANVAS_AREA[1]).round(),
+        ];
+        let count = rng.usize(4..=20);
+        let mut at = library
+            .edit(
+                space,
+                Selected::Nothing,
+                Edit::AddBox {
+                    origin,
+                    text: vocabulary.text(rng, count),
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Paste,
+                },
+                now,
+            )
+            .expect("a box with its first text");
+        let mut previous = BlockKind::Paragraph;
+        blocks.push((at.text().unwrap().head.block, previous));
+        for _ in 1..rng.usize(1..=4) {
+            let kind = LIBRARY_KINDS[rng.usize(0..LIBRARY_KINDS.len())];
+            let enters = if previous == BlockKind::Code { 2 } else { 1 };
+            for _ in 0..enters {
+                at = edit(library, &at, &|range| Edit::Break { range });
+            }
+            let caret = at.text().unwrap().head;
+            if library
+                .document(space)
+                .unwrap()
+                .block(caret.block)
+                .unwrap()
+                .kind()
+                != kind
+            {
+                at = edit(library, &at, &|range| Edit::SetKind { range, kind });
+            }
+            let text = vocabulary.block_text(rng, kind);
+            at = edit(library, &at, &|range| Edit::Insert {
+                range,
+                text: text.clone(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            });
+            blocks.push((at.text().unwrap().head.block, kind));
+            previous = kind;
+        }
+    }
+    blocks
 }

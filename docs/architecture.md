@@ -33,12 +33,23 @@ All record types are in `focus-model`. Their fields are private. Each type that 
 
 ### Spaces
 
-A `Space` has a `Layout` (`Pages` or `Canvas`), an optional `Title`, a `Lifecycle` (`Active` or `Trashed { at }`), and three times: created, updated, and last opened.
+A `Space` has a `Layout` (`Pages` or `Canvas`), an optional `Title`, a `Lifecycle` (`Active` or `Trashed { at }`), three times (created, updated, and last opened), a star, and a set of tag ids.
 
 - The layout is a constructor argument with no setter. A database trigger also refuses a layout change. See [decision 0003](decisions/0003-space-layout-fixed-at-creation.md).
 - A `Title` is trimmed, non-empty, and one line. An untitled Space stores no title. The app shows "Untitled" without storing that word.
 - A Space is never deleted. Trashing sets `Trashed`, and restoring clears it.
 - `last_used` is the later of the opened and updated times. `Library::recent` orders by it.
+- Starring, tagging, and untagging don't change `updated_at`, so they don't move a Space in Recent.
+
+### Tags
+
+A `Tag` has an id, a `TagName`, and a creation time. A Space's record holds its whole set of tags, so a `Change::Space` carries them.
+
+- A `TagName` is trimmed, one line, and 1 to 40 characters, kept as typed. Two names with the same `TagKey`, the name in lower case, name one tag.
+- The `Library` holds every tag. Each tag id on a Space names a held tag, no two tags share a key, and every held tag is on at least one Space, trashed ones included. A verb that takes a tag's last carrier away removes the tag in the same batch, and `Library::open` removes any tag a file holds with no carrier.
+- The Inbox carries no tag and no star. Tagging and starring also refuse a trashed Space. A verb that refuses returns `Refused` and persists nothing.
+- Renaming a tag to the key of another tag merges them. Every Space with either carries the other tag, which keeps its id and takes the name as typed. `rename_tag` returns `Renamed::Merged { into }`.
+- `Library::spaces(&SpaceFilter, now)` lists active Spaces for the Spaces page. `SpacesView::All` orders by creation, newest first. `Recent` keeps Spaces with `last_used` within `RECENT_WINDOW_MS`, 14 days, and `Favorites` keeps starred ones, both ordered by `last_used`. The filter's tags combine with AND.
 
 ### Blocks and marks
 
@@ -182,6 +193,7 @@ Each verb changes memory and hands every changed record to the sink as one `Vec<
 | Group | Verbs |
 |---|---|
 | Spaces and navigation | `create_space`, `rename_space`, `trash_space`, `restore_space`, `open_space`, `navigate`, `set_tasks_view` |
+| Tags and the star | `tag_space`, `untag_space`, `rename_tag`, `delete_tag`, `set_favorite` |
 | Documents | `attach_document`, `edit`, `undo`, `redo`, `set_view` |
 | Tasks | `add_task`, `rename_task`, `set_task_done`, `set_due`, `delete_task`, `restore_task`, `promote_line`, `link_task`, `unlink_task` |
 | Timer | `start_timer`, `pause_timer`, `resume_timer`, `stop_timer`, `reset_timer`, `start_next`, `tick`, `set_timer_mode`, `set_picks`, `focus_on_task`, `set_prefs` |
@@ -243,11 +255,13 @@ Undo restores records. It does not invert operations. A step holds the before-st
 
 The database is `focus.db` in `%APPDATA%\Focus`. `--data-dir` replaces the folder. See [decision 0001](decisions/0001-sqlite-wal-one-writer-thread.md).
 
-`open` sets, in order: a zero busy timeout, `locking_mode=EXCLUSIVE`, `journal_mode=WAL`, `synchronous=NORMAL`, and `foreign_keys=ON`. With exclusive locking a second Focus process fails its first read, which maps to `OpenError::InUse`. The app's single-instance claim stops a second launch on the same folder before it opens the file, so the app meets `InUse` only when that claim failed.
+`open` sets, in order: a zero busy timeout, `locking_mode=EXCLUSIVE`, `journal_mode=WAL`, `synchronous=NORMAL`, `wal_autocheckpoint` of 4,000 pages, `foreign_keys=ON`, and `recursive_triggers=ON`. The last makes a `REPLACE` conflict fire delete triggers, so a replaced row's words leave the search index. With exclusive locking a second Focus process fails its first read, which maps to `OpenError::InUse`. The app's single-instance claim stops a second launch on the same folder before it opens the file, so the app meets `InUse` only when that claim failed.
 
 | Table | Holds |
 |---|---|
-| `space` | One row per Space. Triggers fix `layout` and protect the Inbox row |
+| `space` | One row per Space, with `favorite`. Triggers fix `layout`, protect the Inbox row, and keep the Inbox unstarred |
+| `tag`, `space_tag` | One row per tag, and one per tag a Space carries. A Space's `space_tag` rows are rewritten with the Space. Triggers keep the Inbox untagged. `tag.name` has no unique index, because one batch can rename a tag and make another with its old name |
+| `block_fts`, `task_fts`, `space_fts` | FTS5 indexes over `block.text`, `task.title`, and `space.title`. See "Search" |
 | `ui_state` | One row: page, open Space, Tasks view, capture draft |
 | `block` | One row per block, indexed by `(space, ord)`. Triggers fix `space` and `textbox` |
 | `stroke` | One row per stroke. Points are little-endian `f32` pairs in a BLOB |
@@ -283,6 +297,7 @@ Writes are upserts with `INSERT ... ON CONFLICT(id) DO UPDATE`. Fixed columns su
 | `CommitNow` | Commit what is pending at once. Nobody waits for the result |
 | `Flush(reply)` | Commit everything sent before it, then reply. Only the quit path calls it |
 | `Load { space, layout, reply }` | Read one Space's document. Served in channel order, so it sees every batch sent before it |
+| `Search { query, limit, reply }` | Commit what is pending, then search. Skipped when its reply's receiver is gone. See "Search" |
 
 `Writer::next_event` yields `SaveFailing`, `SaveRecovered`, and `Stopped`. When the last `Writer` clone drops, the thread commits what is pending and closes the file before the drop returns.
 
@@ -306,9 +321,9 @@ Unique indexes check each statement at once, unlike the deferred foreign keys. S
 | 0 | `LinkRemoved`, `SessionRemoved` | A removed link frees its `(task, space)` or `(session, space)` pair for a replacement with another id. A removed session frees the open slot for `session_one_open` |
 | 1 | A `Task` that is deleted or has no line, and a closed `Session` | They release a line for `task_line_once` and the open slot for `session_one_open` |
 | 2 | `Timer`, and an open `Session` | The next session claims the open slot after the last one closed |
-| 3 | Everything else, the `Companion` record and icon places included | In key order: `Ui`, Spaces, text boxes, blocks, strokes, views, tasks, links, prefs, the draft, the companion, icon places. The two companion tables have no unique index besides their keys |
+| 3 | Everything else, the `Companion` record, icon places, and tags included | In key order: `Ui`, Spaces, text boxes, blocks, strokes, views, tasks, links, prefs, the draft, the companion, icon places, tags. The companion and tag tables have no unique index besides their keys |
 
-In tier 3 a text box sorts before the blocks that name it, which the same-Space trigger on `block.textbox` needs. `order_tests.rs` covers each pair with ids in both orders.
+In tier 3 a text box sorts before the blocks that name it, which the same-Space trigger on `block.textbox` needs. A tag's rows may apply before or after the Spaces that carry it, because the foreign keys are deferred and no pending Space carries a tag the same commit removes. `order_tests.rs` covers each pair with ids in both orders.
 
 ### WAL checkpoints
 
@@ -316,7 +331,7 @@ The WAL is copied into the database file in four places:
 
 1. As the file opens, in `open_and_load`, after the load and before the first change can arrive. A run that was killed leaves its WAL behind, and this keeps runs that are each killed early from growing it.
 2. When the writer has been idle for 1 s after a commit (`IDLE`), with `wal_checkpoint(PASSIVE)`. No save waits behind this one.
-3. By SQLite's own automatic checkpoint, after the commit that takes the WAL past 1,000 pages. This bounds the WAL when the writer never idles, and it runs inside that commit.
+3. By SQLite's own automatic checkpoint, after the commit that takes the WAL past 4,000 pages, about 16 MB. This bounds the WAL when the writer never idles, and it runs inside that commit. The search triggers make a keystroke's commit write about 7 pages instead of 1, and at 1,000 pages a checkpoint landed in about 2% of keystroke commits, which broke their 1 ms budget at p99.
 4. When the connection closes.
 
 The first two are each followed by one small write, a rewrite of `user_version`. The first write after a checkpoint starts the WAL over and syncs its header, and this keeps that cost out of the next save.
@@ -333,7 +348,19 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 
 ### Corrupt and damaged data
 
-- At startup `load` parses every Space, task, session, link, and icon place, the timer, the prefs, `ui_state`, and the `companion` row. A row that does not parse is `OpenError::Corrupt` with its table and id in the reason. So is a missing Inbox, timer, prefs, `ui_state`, or `companion` row, and a hotkey whose text is not canonical.
+- At startup `load` parses every Space, task, session, link, tag, and icon place, the timer, the prefs, `ui_state`, and the `companion` row. A row that does not parse is `OpenError::Corrupt` with its table and id in the reason. So is a missing Inbox, timer, prefs, `ui_state`, or `companion` row, a hotkey whose text is not canonical, two tags with one `TagKey`, and a `space_tag` row that names a missing tag or Space.
+- A search index found corrupt by a commit or a search is rebuilt once from its table with FTS5's `rebuild`, and the commit or search runs again. Damage that SQLite reports as something other than corruption, such as a broken structure record, is not caught, and every commit then fails as any failing commit does.
+
+### Search
+
+Migration 9 adds three FTS5 tables with external content: `block_fts` over `block.text`, `task_fts` over `task.title`, and `space_fts` over `space.title`. They use `unicode61` with diacritics removed and a prefix index for 2 and 3 characters. Triggers on each table write the index inside the statement that writes the row, so a kill cannot split a row from its index. The index points at rowids, so nothing may run `VACUUM`, and a migration that rebuilds one of the three tables must rebuild its index too.
+
+- `Writer::search(query, limit)` parses the query on the caller's thread and returns a future, like `load_document`. Words split where the tokenizer splits, words with no letter or digit are dropped, and each remaining word becomes a quoted prefix term, so typed text never reaches `MATCH` unquoted. A query with no words returns nothing without a message.
+- On the writer thread a search commits what is pending first, so it sees every batch sent before it. While saves are failing it searches the file as last committed and leaves the retry alone.
+- A Space matches when every word is in its title or in any of its blocks. Titles that hold every word rank first, then by relevance. A Space appears once, as a `Hit::Space` at its title or at the block that holds the most words, ties broken by bm25. A task matches when its title holds every word. Trashed Spaces and deleted tasks are left out, and the Inbox's captures are in.
+- One tokenizer reads a query for the store and for the overlay's suggestions. `#name` and `#"name"` become tag keys, made in Rust because SQLite's `lower()` folds only ASCII, and every level keeps only Spaces that carry every tag, through `space_tag`. A query with tags and no words lists every active carrier by `last_used`, as title hits with empty snippets, past the limit. A tag in the query hides tasks.
+- The search tries the cheapest level first and stops when the list is full: titles that hold every word, then blocks that hold every word, then a pass over each Space's blocks for words spread across them.
+- A `Snippet` is up to 12 words as runs marked matched or not, with line breaks turned into spaces.
 - An `OpenError` opens a small window that states the problem and the data folder. It writes nothing.
 - Documents are parsed when they load. The open Space's document loads at startup, and a bad one is `Corrupt`. Any other Space with a bad document fails only when it is opened, with `LoadError::Corrupt`.
 - The Inbox's document is read on every launch. When its rows do not parse, the launch continues without it, `Snapshot::inbox_document` is `None`, and `capture` returns `NoInbox`. Home then tries the load once more and, if that fails, keeps the text in the box as the draft and shows the store's reason.
@@ -357,7 +384,7 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 | Page | File | What it shows |
 |---|---|---|
 | Home | `home.rs` | The capture box, a status line with the Open Inbox link and Start Focus, up to six recent Spaces, and up to eight of today's tasks |
-| Spaces | `spaces.rs` | The Inbox's pinned row, the list of Spaces, and the Trash. An open Space takes the list's place, with its editor and the Linked panel |
+| Spaces | `spaces.rs`, `spaces/` | The filter row (All, Recent, and Favorites tabs, a chip per tag an active Space carries, and the `...` tag list), the Inbox's pinned row, the list of Spaces with their tags and stars, and the Trash. An open Space takes the list's place, with its tag row, star, editor, and the Linked panel |
 | Focus | `focus_page.rs` | The time, the mode, the buttons, "Working on", the settings menu, and the session history |
 | Tasks | `tasks.rs` | The Today, Upcoming, and All views, the add field, and each task's row |
 
@@ -369,6 +396,25 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 - `text_field.rs` is the one text field, single-line or multi-line. Both modes lay text out as rows through `rows.rs`, which the editor's blocks also use. The multi-line keys bind in a second key context, `TextArea`.
 - `picker.rs` is the one popup picker. It lists eight rows at a time and typing narrows it.
 - The Linked panel floats over the right side of an open Space, 280 px wide. It lists the live tasks that link to the Space and its ended sessions.
+
+### Tags, the star, and filters
+
+- `+ Tag` under an open Space's title opens the picker. Typing lists the matching tags the Space doesn't carry first, then the ones it carries, checked, then "Create tag" for the typed name. Enter takes the first row, so it adds a matching tag before it makes a new one. Picking a carried tag removes it.
+- The filter row's tab and picked tags live in the page's view and reset on restart. A picked tag that loses its last active carrier is unpicked. The list builds rows only for the range in view.
+- Rename and delete open from a filter chip's right-click menu, `F2` or `Delete` on a focused chip, or the `...` tag list, which counts carriers in the Trash too. Rename is an inline field that says when it merged two tags. The delete confirm opens with the keys on Cancel.
+- A click on a star, an x, or `+ Tag` leaves the keys with the editor. `Esc` closes a popover and gives the keys back to the control that opened it, or to the editor.
+- Each active Space's row in the list has a menu, opened by a right-click or by its `...`, which shows on hover and on keyboard focus. Its items are Rename (an inline field on the row), Star or Unstar, Tags... (the `+ Tag` picker, anchored to the row), and Move to Trash. The Inbox's row and the Trash's rows have none. `row_menu.rs` holds the items as one table, which the menu and the report both read.
+- A row's popover closes, and the keys go to the list, when its row stops drawing: scrolled out of view, filtered out, unstarred in Favorites, or trashed. `close_popover` is the one place that decides where the keys go.
+
+### The Ctrl+K search
+
+`search.rs` holds the overlay that `Shell` draws over any page of the main window. `Ctrl+K` is an app-level binding, so it works wherever the keys are, the editor included. The icon's and the popup's roots stop it as they stop `Navigate`. The handler opens the overlay in `cx.defer`, because the key's dispatch still holds the main window when the action runs.
+
+- Each edit of the field sends `Writer::search` with the next number, 20 hits at most. Only the reply to the newest number is shown, and the UI thread never waits for one. An empty field lists the recent Spaces at once.
+- `Enter` opens the selected row. While the newest search is still out, `Enter` waits for its answer and opens that answer's first row, so a pasted query and a quick `Enter` never open an older list's row.
+- A Space hit opens the Space through `SpacesPage::open_at` with a `Landing`. A block hit on Pages puts the caret at the first word a query word begins, without regard to case or accents, and centres that line. A block hit on a canvas pans so its box is centred, at the same zoom. A title hit opens the Space as it opens from the list, and a capture opens the Inbox at the capture. `OpenLine` uses the same path with `Landing::LineEnd`. A task hit shows the task on the Tasks page.
+- `Ctrl+K` again or `Esc` closes the overlay and gives the keys back to what had them.
+- `#name` in the query filters by tag, and `#"name"` writes a name with spaces or quotes, a quote doubled inside. While the last token starts with `#`, the rows give way to the tags whose key starts with or holds what follows, and `Tab` or `Enter` completes it. The first `Esc` closes the suggestions. A name no tag has shows "No tag is named …", from `SearchError::UnknownTag`. The field keeps the keys whenever `Enter` opens nothing.
 
 ### Focus rules
 
@@ -755,7 +801,7 @@ Each flag keeps values in memory and prints when the app quits. A snapshot is ke
 | `--report-pages` | `pages count= zoom= caret-page= view-page= anchor= head= starts=` per settled placement, then `shapes-after-settle=` |
 | `--report-ink` | `ink snapshot= strokes=`, an `ink-stroke seq= anchor= block= at= sheet= origin= bounds=` line per stroke, then `ink-paint frames= deferred= first= last=`. On a canvas also `canvas-paint` per run of frames drawn the same way |
 | `--report-canvas` | `canvas snapshot= view= zoom= size= pointer= boxes= caret= picked= picked-strokes= ime= marked=`, with `canvas-box` and `canvas-stroke` lines when they change |
-| `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `home` has `home-recent` and `home-task`. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` stands alone. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` stands alone. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
+| `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `home` has `home-recent` and `home-task`. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` has `spaces-tag`, `spaces-row`, and `spaces-pick`. `space-tags` has `tag-pick`. `search` has `search-row` or `search-tag`, and a `search-latency-ms` line follows each answer. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` stands alone. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
 | `--report-float` | `float snapshot= main= icon= popup= tray= hotkey= hotkey-status=` after each event's effects ran, read from Windows, so a line cannot disagree with the screen. `float-icon snapshot= monitor= rect= dpi= offset=` for each place of the icon. `float-face snapshot= where= state= shown= ring=` for each change of what the icon or the popup drew. Then a `float-event kind=` line per handled event, a `float-capture outcome= text=` line per text the popup kept, with `saved`, `blank`, or `kept-as-draft`, a `float-foreground action= ok=` line per close of the popup before quit, with `returned`, `left`, or `none`, and a `float-ignored kind= why=` line per ignored event. Every line carries `unix-ms` |
 | `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines |
 
@@ -784,6 +830,8 @@ Four examples in `crates/focus-store/examples/` support the checks. `seed` fills
 | `scripts/check-slice.ps1` | One path from an empty folder: write, draw, track a line, link a task, run a Pomodoro, restart | Replay |
 | `scripts/check-home.ps1` | Home, the capture box, the draft, the kill check for a capture, recent Spaces, Today, and a damaged Inbox | Replay |
 | `scripts/check-inbox.ps1` | The Inbox row, the capture button and menu, moves to Pages and to a canvas, make a task, delete, undo, and the load queue | Replay |
+| `scripts/check-tags.ps1` | Tags from an open Space and the picker, the star from the Space and the list, each tab and its empty text, the 14-day cutoff, AND across tags, rename, a merge, delete with its confirm, the Trash, the Inbox without a tag row, each row menu item by mouse and keys, a row scrolled out with its menu open, and restarts compared with the file | Replay |
+| `scripts/check-search.ps1` | `Ctrl+K` from Home, Tasks, and the editor, narrowing, the keys, where a Pages, canvas, title, task, and Inbox hit lands, a trashed Space left out, the recent list, the companion ignoring `Ctrl+K`, and `#tag` suggestions, completion, quoted names, AND, an unknown tag, and a tag listing all its carriers. Then the latency on the 1,000-Space library, printed per query class, failing only past 400 ms at p95 | Replay, plus a library `seed --library 1000` generates |
 | `scripts/check-float.ps1` | The companion. The icon window's styles and default place, the tray's show and hide, Close to the tray, a second launch, the tray's Open and Quit, `--no-companion`, data from before the companion, and a taken hotkey. The popup's captures on every way it closes, across a kill, and with the Inbox missing or damaged, and the compact timer against the Focus page. The settings popover and the recorder. Places per monitor, a settled drop, and the ring | Replay, plus one real second launch. Each `scripts/float/*.ps1` file is one section, run in name order, and `-Only <name>` runs one. A check that needs a second monitor prints NOT RUN on a PC with one, and `-TwoMonitors` makes that a failure |
 | `scripts/check-replay.ps1` | The replay steps that reach past one window: `close` then `gone main`, a step left after the main window is gone, `os` with and without `expect`, a window that is not open or is hidden, `gone` on a window never open, and a key a step does not read | Replay |
 | `scripts/check-float-real.ps1` | The companion under real input: the real hotkey, a click on the tray icon, a click and a drag of the icon, and the foreground going back to the app the user was in | Real keyboard and mouse |
@@ -865,6 +913,11 @@ Later work is compared against these numbers. All were measured on one PC with r
 | A canvas view filling in after a zoom step | Slowest 57.31 ms sparse, 123.39 ms dense. The rule is 250 ms | A | `measure-canvas.ps1 -Runs 5`, `fill-ms` |
 | Loading 10,000 tasks, 10,000 sessions, and 20,000 links | Median 20.6 to 23.8 ms, against 3.7 to 4.0 ms for an empty file. `Library::open` then takes 7.6 to 14.0 ms | n/a | A store test, 7 opens, 3 invocations |
 | Loading an Inbox of 1,000 captures | Median 5.8 and 5.9 ms, against 3.4 and 3.5 ms empty | n/a | A temporary test timing `start(..).wait()`, 21 opens a folder |
+| The first capture after the file opens, to committed | 0.12 to 0.30 ms, against 0.34 to 0.42 ms on M7's code | n/a | A temporary store test, 5 fresh files |
+| `Writer::search` on 1,000 Spaces, send to reply | p50 and p95: 1 character 0.94 and 1.76 ms, 2 characters 0.50 and 6.27 ms, 3 characters 2.86 and 6.14 ms, 5 or more 4.46 and 6.64 ms, two words 4.79 and 7.11 ms | n/a | `seed --library 1000`, then the `search_latency` example, 100 rounds |
+| `Ctrl+K`, keystroke to the frame after its results are drawn, 1,000 Spaces | p50 39.9 to 45.3 ms, p95 42.8 to 54.8 ms, worst 57.5 ms across the query classes. The store's reply is 2.1 to 8.8 ms of it at p50. The rest is frame waits at the 30 frames a second a window without the foreground draws | A | `check-search.ps1`, `search-latency-ms`, with `--no-activate`, 24 to 36 queries a class |
+| `#tag` search on 1,000 Spaces, send to reply | p50 and p95: one tag 0.18 and 0.35 ms (every carrier, 62 on average), a tag and a word 5.27 and 7.01 ms, two tags 0.18 and 0.36 ms | n/a | `search_latency`, 50 to 100 rounds |
+| The Spaces page on 1,000 Spaces, one render | Median 344 µs | A | A temporary timer around `SpacesPage::render`, 96 frames, 5 runs |
 | SQLite, 10,000 strokes in one transaction | Save 50.4 ms, load 10.7 ms, 6.7 MB | n/a | `target/release/f-storage.exe`, median of 5 rounds |
 
 - The seeded 20-page document (`seed --document 20`, 200 blocks, about 61,000 characters) fills 32 A4 sheets.
@@ -947,6 +1000,12 @@ Later work is compared against these numbers. All were measured on one PC with r
 **Storage**
 
 - A Space cannot be deleted for good, and the Trash cannot be emptied.
-- A writer that never idles waits for SQLite's automatic checkpoint inside a commit, which has taken up to 145 ms in bursts of 500 captures with no idle second between them.
+- A writer that never idles waits for SQLite's automatic checkpoint inside a commit. In bursts of 500 captures with no idle second between them, the worst commit over five runs took 52 to 206 ms, against up to 145 ms before the search index, and the WAL reached 16.5 MB.
+
+**Tags and search**
+
+- `unicode61` keeps a run of Chinese or Japanese text as one token, so a word in the middle of such a sentence is not found.
+- `TagKey` lowercases without full case folding or normalization, so "Straße" and "STRASSE" are two tags.
+- A tracked checklist line can show twice in search, as its task and as its block.
 - There is no backup, export, or import.
 - Power loss was not tested.

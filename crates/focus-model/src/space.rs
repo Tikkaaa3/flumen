@@ -1,4 +1,6 @@
-use crate::id::SpaceId;
+use std::collections::BTreeSet;
+
+use crate::id::{SpaceId, TagId};
 use crate::time::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,11 +61,14 @@ pub struct Space {
     /// When a person last opened it. Restoring the open Space at launch
     /// doesn't count.
     opened_at: Option<Timestamp>,
+    favorite: bool,
+    tags: BTreeSet<TagId>,
 }
 
 impl Space {
     /// Rebuilds a stored Space. `None` when a time comes before `created_at`,
-    /// or for an Inbox that is trashed or a canvas.
+    /// or for an Inbox that is trashed, a canvas, starred, or tagged.
+    #[expect(clippy::too_many_arguments, reason = "one argument per stored column")]
     pub fn from_stored(
         id: SpaceId,
         layout: Layout,
@@ -72,13 +77,18 @@ impl Space {
         created_at: Timestamp,
         updated_at: Timestamp,
         opened_at: Option<Timestamp>,
+        favorite: bool,
+        tags: BTreeSet<TagId>,
     ) -> Option<Space> {
         let trashed_in_order = match lifecycle {
             Lifecycle::Active => true,
             Lifecycle::Trashed { at } => at >= created_at,
         };
-        let inbox_fits =
-            id != SpaceId::INBOX || (layout == Layout::Pages && lifecycle == Lifecycle::Active);
+        let inbox_fits = id != SpaceId::INBOX
+            || (layout == Layout::Pages
+                && lifecycle == Lifecycle::Active
+                && !favorite
+                && tags.is_empty());
         (updated_at >= created_at && trashed_in_order && inbox_fits).then_some(Space {
             id,
             layout,
@@ -87,6 +97,8 @@ impl Space {
             created_at,
             updated_at,
             opened_at,
+            favorite,
+            tags,
         })
     }
 
@@ -127,6 +139,15 @@ impl Space {
         self.opened_at
     }
 
+    /// Starred, so it shows under Favorites.
+    pub fn is_favorite(&self) -> bool {
+        self.favorite
+    }
+
+    pub fn tags(&self) -> &BTreeSet<TagId> {
+        &self.tags
+    }
+
     /// The later of its last change and its last opening, so a Space that
     /// was only read counts as used.
     pub fn last_used(&self) -> Timestamp {
@@ -143,7 +164,25 @@ impl Space {
             created_at: now,
             updated_at: now,
             opened_at: None,
+            favorite: false,
+            tags: BTreeSet::new(),
         }
+    }
+
+    /// True when it changed. Neither this nor the tag setters move
+    /// `updated_at`, so starring or tagging doesn't move a Space in Recent.
+    pub(crate) fn set_favorite(&mut self, favorite: bool) -> bool {
+        std::mem::replace(&mut self.favorite, favorite) != favorite
+    }
+
+    /// True when it changed.
+    pub(crate) fn add_tag(&mut self, tag: TagId) -> bool {
+        self.tags.insert(tag)
+    }
+
+    /// True when it changed.
+    pub(crate) fn remove_tag(&mut self, tag: TagId) -> bool {
+        self.tags.remove(&tag)
     }
 
     pub(crate) fn open(&mut self, now: Timestamp) {
@@ -212,6 +251,8 @@ mod tests {
                 t(created),
                 t(updated),
                 None,
+                false,
+                BTreeSet::new(),
             )
         };
         assert!(
@@ -232,8 +273,18 @@ mod tests {
     fn from_stored_takes_the_inbox_only_as_an_active_pages_space() {
         let t = Timestamp::from_millis;
         let inbox = |layout, lifecycle| {
-            Space::from_stored(SpaceId::INBOX, layout, None, lifecycle, t(0), t(5), None)
-                .map(|space| space.is_inbox())
+            Space::from_stored(
+                SpaceId::INBOX,
+                layout,
+                None,
+                lifecycle,
+                t(0),
+                t(5),
+                None,
+                false,
+                BTreeSet::new(),
+            )
+            .map(|space| space.is_inbox())
         };
         assert_eq!(inbox(Layout::Pages, Lifecycle::Active), Some(true));
         assert_eq!(inbox(Layout::Canvas, Lifecycle::Active), None, "a canvas");
@@ -250,8 +301,36 @@ mod tests {
             t(0),
             t(5),
             None,
+            false,
+            BTreeSet::new(),
         );
         assert_eq!(other.map(|space| space.is_inbox()), Some(false));
+    }
+
+    #[test]
+    fn from_stored_takes_no_star_or_tag_on_the_inbox() {
+        let t = Timestamp::from_millis;
+        let stored = |id, favorite, tags: &[u8]| {
+            Space::from_stored(
+                id,
+                Layout::Pages,
+                None,
+                Lifecycle::Active,
+                t(0),
+                t(0),
+                None,
+                favorite,
+                tags.iter()
+                    .map(|n| TagId::from_bytes(&[*n; 16]).unwrap())
+                    .collect(),
+            )
+            .is_some()
+        };
+        let other = SpaceId::from_bytes(&[1; 16]).unwrap();
+        assert!(!stored(SpaceId::INBOX, true, &[]), "a starred Inbox");
+        assert!(!stored(SpaceId::INBOX, false, &[7]), "a tagged Inbox");
+        assert!(stored(SpaceId::INBOX, false, &[]), "the plain Inbox");
+        assert!(stored(other, true, &[7, 8]), "any other Space takes both");
     }
 
     #[test]
@@ -266,6 +345,8 @@ mod tests {
                 t(10),
                 t(updated),
                 opened.map(t),
+                false,
+                BTreeSet::new(),
             )
             .unwrap()
             .last_used()

@@ -1,13 +1,13 @@
 //! The one place where SQL rows meet domain types, in both directions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use focus_model::{
     Block, BlockId, BlockKind, BoxId, Change, Companion, Day, Document, Ending, FocusSession,
     HeadingLevel, IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout,
     Lifecycle, Line, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
-    Page, Phase, Picks, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke, StrokeId, Task,
-    TaskId, TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
+    Page, Phase, Picks, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke, StrokeId, Tag,
+    TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -271,9 +271,153 @@ fn timer_columns(state: State) -> TimerColumns {
     }
 }
 
-/// Writes one full record. A Space's `layout` and `created_at`, a block's
-/// `space` and `textbox`, and a box's `space` are in the insert and never in
-/// the update. A block's `created_at` is in both, since a block that goes
+/// Names each statement `apply` runs and lists them all in
+/// `COMMIT_STATEMENTS`, so `warm` can't miss one.
+macro_rules! commit_statements {
+    ($($name:ident = $sql:literal;)*) => {
+        $(const $name: &str = $sql;)*
+        const COMMIT_STATEMENTS: &[&str] = &[$($name),*];
+    };
+}
+
+/// Compiles every statement a commit runs into the connection's cache, so
+/// the first save after the file opens doesn't pay for it. The search
+/// triggers compile into the block, task, and Space writes, which made a
+/// cold first capture slower than a kill a millisecond after `Enter`.
+pub(crate) fn warm(conn: &Connection) -> rusqlite::Result<()> {
+    for sql in COMMIT_STATEMENTS {
+        conn.prepare_cached(sql)?;
+    }
+    Ok(())
+}
+
+commit_statements! {
+    SPACE_UPSERT = "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at,
+                                    favorite)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (id) DO UPDATE SET
+                     title = excluded.title,
+                     updated_at = excluded.updated_at,
+                     trashed_at = excluded.trashed_at,
+                     opened_at = excluded.opened_at,
+                     favorite = excluded.favorite";
+    SPACE_TAGS_CLEAR = "DELETE FROM space_tag WHERE space = ?1";
+    SPACE_TAG_INSERT = "INSERT INTO space_tag (space, tag) VALUES (?1, ?2)";
+    UI_UPSERT = "INSERT INTO ui_state (id, page, open_space, tasks_view) VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET
+                     page = excluded.page,
+                     open_space = excluded.open_space,
+                     tasks_view = excluded.tasks_view";
+    BLOCK_UPSERT = "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (id) DO UPDATE SET
+                     ord = excluded.ord,
+                     kind = excluded.kind,
+                     done = excluded.done,
+                     text = excluded.text,
+                     marks = excluded.marks,
+                     created_at = excluded.created_at";
+    BLOCK_DELETE = "DELETE FROM block WHERE id = ?1";
+    STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT (id) DO UPDATE SET
+                     block = excluded.block,
+                     anchor = excluded.anchor,
+                     at = excluded.at,
+                     x = excluded.x,
+                     y = excluded.y,
+                     width = excluded.width,
+                     color = excluded.color,
+                     seq = excluded.seq,
+                     points = excluded.points";
+    STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
+    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET
+                     x = excluded.x,
+                     y = excluded.y,
+                     width = excluded.width,
+                     seq = excluded.seq";
+    TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
+    VIEW_UPSERT = "INSERT INTO canvas_view (space, x, y, zoom) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (space) DO UPDATE SET
+                     x = excluded.x,
+                     y = excluded.y,
+                     zoom = excluded.zoom";
+    TASK_UPSERT = "INSERT INTO task (id, title, done_at, due, line_space, line_block, joined,
+                                   created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (id) DO UPDATE SET
+                     title = excluded.title,
+                     done_at = excluded.done_at,
+                     due = excluded.due,
+                     line_space = excluded.line_space,
+                     line_block = excluded.line_block,
+                     joined = excluded.joined,
+                     updated_at = excluded.updated_at,
+                     deleted_at = excluded.deleted_at";
+    SESSION_UPSERT = "INSERT INTO session (id, mode, task, started_at, ended_at, worked_ms, ending)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET
+                     mode = excluded.mode,
+                     task = excluded.task,
+                     started_at = excluded.started_at,
+                     ended_at = excluded.ended_at,
+                     worked_ms = excluded.worked_ms,
+                     ending = excluded.ending";
+    SESSION_DELETE = "DELETE FROM session WHERE id = ?1";
+    LINK_UPSERT = "INSERT INTO link (id, task, session, space) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET
+                     task = excluded.task,
+                     session = excluded.session,
+                     space = excluded.space";
+    LINK_DELETE = "DELETE FROM link WHERE id = ?1";
+    TIMER_UPSERT = "INSERT INTO timer (id, state, mode, phase, session, since, banked_ms, length_ms,
+                                    pick_task, done_in_cycle, high_water)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (id) DO UPDATE SET
+                     state = excluded.state,
+                     mode = excluded.mode,
+                     phase = excluded.phase,
+                     session = excluded.session,
+                     since = excluded.since,
+                     banked_ms = excluded.banked_ms,
+                     length_ms = excluded.length_ms,
+                     pick_task = excluded.pick_task,
+                     done_in_cycle = excluded.done_in_cycle,
+                     high_water = excluded.high_water";
+    TIMER_PICKS_CLEAR = "DELETE FROM timer_pick";
+    TIMER_PICK_INSERT = "INSERT INTO timer_pick (space) VALUES (?1)";
+    PREFS_UPSERT = "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
+                                    sound, notify)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET
+                     focus_min = excluded.focus_min,
+                     short_min = excluded.short_min,
+                     long_min = excluded.long_min,
+                     long_every = excluded.long_every,
+                     countdown_min = excluded.countdown_min,
+                     sound = excluded.sound,
+                     notify = excluded.notify";
+    DRAFT_UPDATE = "UPDATE ui_state SET capture_draft = ?1 WHERE id = 1";
+    COMPANION_UPSERT = "INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET
+                     enabled = excluded.enabled,
+                     icon_shown = excluded.icon_shown,
+                     hotkey = excluded.hotkey";
+    ICON_PLACE_UPSERT = "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (monitor) DO UPDATE SET
+                     x = excluded.x,
+                     y = excluded.y,
+                     placed_at = excluded.placed_at";
+    TAG_UPSERT = "INSERT INTO tag (id, name, created_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name";
+    TAG_DELETE = "DELETE FROM tag WHERE id = ?1";
+}
+
+/// Writes one full record, and with a Space its tag rows. A Space's `layout`
+/// and `created_at`, a block's `space` and `textbox`, and a box's `space` are
+/// in the insert and never in the update. A block's `created_at` is in both, since a block that goes
 /// from empty to text takes a new one. `INSERT OR REPLACE` would delete the
 /// old row and slip past the layout trigger, so it is never used.
 pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> {
@@ -283,16 +427,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 Lifecycle::Active => None,
                 Lifecycle::Trashed { at } => Some(at.as_millis()),
             };
-            conn.prepare_cached(
-                "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (id) DO UPDATE SET
-                     title = excluded.title,
-                     updated_at = excluded.updated_at,
-                     trashed_at = excluded.trashed_at,
-                     opened_at = excluded.opened_at",
-            )?
-            .execute(params![
+            conn.prepare_cached(SPACE_UPSERT)?.execute(params![
                 space.id().to_bytes(),
                 layout_key(space.layout()),
                 space.title().map(Title::as_str),
@@ -300,17 +435,17 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 space.updated_at().as_millis(),
                 trashed_at,
                 space.opened_at().map(Timestamp::as_millis),
+                space.is_favorite(),
             ])?;
+            conn.prepare_cached(SPACE_TAGS_CLEAR)?
+                .execute(params![space.id().to_bytes()])?;
+            let mut carry = conn.prepare_cached(SPACE_TAG_INSERT)?;
+            for tag in space.tags() {
+                carry.execute(params![space.id().to_bytes(), tag.to_bytes()])?;
+            }
         }
         Change::Ui(ui) => {
-            conn.prepare_cached(
-                "INSERT INTO ui_state (id, page, open_space, tasks_view) VALUES (1, ?1, ?2, ?3)
-                 ON CONFLICT (id) DO UPDATE SET
-                     page = excluded.page,
-                     open_space = excluded.open_space,
-                     tasks_view = excluded.tasks_view",
-            )?
-            .execute(params![
+            conn.prepare_cached(UI_UPSERT)?.execute(params![
                 ui.page().key(),
                 ui.open_space().map(SpaceId::to_bytes),
                 ui.tasks_view().key(),
@@ -318,18 +453,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::Block(block) => {
             let (kind, done) = kind_key(block.kind());
-            conn.prepare_cached(
-                "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT (id) DO UPDATE SET
-                     ord = excluded.ord,
-                     kind = excluded.kind,
-                     done = excluded.done,
-                     text = excluded.text,
-                     marks = excluded.marks,
-                     created_at = excluded.created_at",
-            )?
-            .execute(params![
+            conn.prepare_cached(BLOCK_UPSERT)?.execute(params![
                 block.id().to_bytes(),
                 block.space().to_bytes(),
                 block.order().as_bytes(),
@@ -342,26 +466,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::BlockRemoved { id, .. } => {
-            conn.prepare_cached("DELETE FROM block WHERE id = ?1")?
+            conn.prepare_cached(BLOCK_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::Stroke(stroke) => {
             let (anchor, block, at, x, y) = anchor_key(stroke.anchor());
-            conn.prepare_cached(
-                "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT (id) DO UPDATE SET
-                     block = excluded.block,
-                     anchor = excluded.anchor,
-                     at = excluded.at,
-                     x = excluded.x,
-                     y = excluded.y,
-                     width = excluded.width,
-                     color = excluded.color,
-                     seq = excluded.seq,
-                     points = excluded.points",
-            )?
-            .execute(params![
+            conn.prepare_cached(STROKE_UPSERT)?.execute(params![
                 stroke.id().to_bytes(),
                 stroke.space().to_bytes(),
                 block,
@@ -376,21 +486,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::StrokeRemoved { id, .. } => {
-            conn.prepare_cached("DELETE FROM stroke WHERE id = ?1")?
+            conn.prepare_cached(STROKE_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::TextBox(textbox) => {
             let [x, y] = textbox.origin();
-            conn.prepare_cached(
-                "INSERT INTO textbox (id, space, x, y, width, seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (id) DO UPDATE SET
-                     x = excluded.x,
-                     y = excluded.y,
-                     width = excluded.width,
-                     seq = excluded.seq",
-            )?
-            .execute(params![
+            conn.prepare_cached(TEXTBOX_UPSERT)?.execute(params![
                 textbox.id().to_bytes(),
                 textbox.space().to_bytes(),
                 f64::from(x),
@@ -400,19 +501,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::TextBoxRemoved { id, .. } => {
-            conn.prepare_cached("DELETE FROM textbox WHERE id = ?1")?
+            conn.prepare_cached(TEXTBOX_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::View { space, view } => {
             let [x, y] = view.corner();
-            conn.prepare_cached(
-                "INSERT INTO canvas_view (space, x, y, zoom) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (space) DO UPDATE SET
-                     x = excluded.x,
-                     y = excluded.y,
-                     zoom = excluded.zoom",
-            )?
-            .execute(params![
+            conn.prepare_cached(VIEW_UPSERT)?.execute(params![
                 space.to_bytes(),
                 f64::from(x),
                 f64::from(y),
@@ -421,21 +515,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::Task(task) => {
             let line = task.line();
-            conn.prepare_cached(
-                "INSERT INTO task (id, title, done_at, due, line_space, line_block, joined,
-                                   created_at, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT (id) DO UPDATE SET
-                     title = excluded.title,
-                     done_at = excluded.done_at,
-                     due = excluded.due,
-                     line_space = excluded.line_space,
-                     line_block = excluded.line_block,
-                     joined = excluded.joined,
-                     updated_at = excluded.updated_at,
-                     deleted_at = excluded.deleted_at",
-            )?
-            .execute(params![
+            conn.prepare_cached(TASK_UPSERT)?.execute(params![
                 task.id().to_bytes(),
                 task.title(),
                 task.done_at().map(Timestamp::as_millis),
@@ -449,18 +529,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::Session(session) => {
-            conn.prepare_cached(
-                "INSERT INTO session (id, mode, task, started_at, ended_at, worked_ms, ending)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (id) DO UPDATE SET
-                     mode = excluded.mode,
-                     task = excluded.task,
-                     started_at = excluded.started_at,
-                     ended_at = excluded.ended_at,
-                     worked_ms = excluded.worked_ms,
-                     ending = excluded.ending",
-            )?
-            .execute(params![
+            conn.prepare_cached(SESSION_UPSERT)?.execute(params![
                 session.id().to_bytes(),
                 mode_key(session.mode()),
                 session.task().map(TaskId::to_bytes),
@@ -471,7 +540,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::SessionRemoved { id } => {
-            conn.prepare_cached("DELETE FROM session WHERE id = ?1")?
+            conn.prepare_cached(SESSION_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::Link(link) => {
@@ -479,14 +548,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 LinkFrom::Task(task) => (Some(task.to_bytes()), None),
                 LinkFrom::Session(session) => (None, Some(session.to_bytes())),
             };
-            conn.prepare_cached(
-                "INSERT INTO link (id, task, session, space) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (id) DO UPDATE SET
-                     task = excluded.task,
-                     session = excluded.session,
-                     space = excluded.space",
-            )?
-            .execute(params![
+            conn.prepare_cached(LINK_UPSERT)?.execute(params![
                 link.id().to_bytes(),
                 task,
                 session,
@@ -494,28 +556,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::LinkRemoved { id } => {
-            conn.prepare_cached("DELETE FROM link WHERE id = ?1")?
+            conn.prepare_cached(LINK_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::Timer(timer) => {
             let (state, phase, session, since, banked_ms, length_ms) = timer_columns(timer.state());
-            conn.prepare_cached(
-                "INSERT INTO timer (id, state, mode, phase, session, since, banked_ms, length_ms,
-                                    pick_task, done_in_cycle, high_water)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT (id) DO UPDATE SET
-                     state = excluded.state,
-                     mode = excluded.mode,
-                     phase = excluded.phase,
-                     session = excluded.session,
-                     since = excluded.since,
-                     banked_ms = excluded.banked_ms,
-                     length_ms = excluded.length_ms,
-                     pick_task = excluded.pick_task,
-                     done_in_cycle = excluded.done_in_cycle,
-                     high_water = excluded.high_water",
-            )?
-            .execute(params![
+            conn.prepare_cached(TIMER_UPSERT)?.execute(params![
                 state,
                 mode_key(timer.mode()),
                 phase,
@@ -527,27 +573,14 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 timer.done_in_cycle(),
                 timer.high_water().as_millis(),
             ])?;
-            conn.prepare_cached("DELETE FROM timer_pick")?.execute([])?;
-            let mut pick = conn.prepare_cached("INSERT INTO timer_pick (space) VALUES (?1)")?;
+            conn.prepare_cached(TIMER_PICKS_CLEAR)?.execute([])?;
+            let mut pick = conn.prepare_cached(TIMER_PICK_INSERT)?;
             for space in timer.picks().spaces() {
                 pick.execute(params![space.to_bytes()])?;
             }
         }
         Change::Prefs(prefs) => {
-            conn.prepare_cached(
-                "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
-                                    sound, notify)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (id) DO UPDATE SET
-                     focus_min = excluded.focus_min,
-                     short_min = excluded.short_min,
-                     long_min = excluded.long_min,
-                     long_every = excluded.long_every,
-                     countdown_min = excluded.countdown_min,
-                     sound = excluded.sound,
-                     notify = excluded.notify",
-            )?
-            .execute(params![
+            conn.prepare_cached(PREFS_UPSERT)?.execute(params![
                 prefs.focus_min(),
                 prefs.short_break_min(),
                 prefs.long_break_min(),
@@ -558,18 +591,10 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             ])?;
         }
         Change::CaptureDraft(text) => {
-            conn.prepare_cached("UPDATE ui_state SET capture_draft = ?1 WHERE id = 1")?
-                .execute(params![text])?;
+            conn.prepare_cached(DRAFT_UPDATE)?.execute(params![text])?;
         }
         Change::Companion(companion) => {
-            conn.prepare_cached(
-                "INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (1, ?1, ?2, ?3)
-                 ON CONFLICT (id) DO UPDATE SET
-                     enabled = excluded.enabled,
-                     icon_shown = excluded.icon_shown,
-                     hotkey = excluded.hotkey",
-            )?
-            .execute(params![
+            conn.prepare_cached(COMPANION_UPSERT)?.execute(params![
                 companion.enabled(),
                 companion.icon_shown(),
                 companion.hotkey().to_string(),
@@ -577,19 +602,23 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::IconPlace(place) => {
             let offset = place.offset();
-            conn.prepare_cached(
-                "INSERT INTO icon_place (monitor, x, y, placed_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (monitor) DO UPDATE SET
-                     x = excluded.x,
-                     y = excluded.y,
-                     placed_at = excluded.placed_at",
-            )?
-            .execute(params![
+            conn.prepare_cached(ICON_PLACE_UPSERT)?.execute(params![
                 place.monitor().as_str(),
                 offset.x(),
                 offset.y(),
                 place.placed_at().as_millis(),
             ])?;
+        }
+        Change::Tag(tag) => {
+            conn.prepare_cached(TAG_UPSERT)?.execute(params![
+                tag.id().to_bytes(),
+                tag.name().as_str(),
+                tag.created_at().as_millis(),
+            ])?;
+        }
+        Change::TagRemoved { id } => {
+            conn.prepare_cached(TAG_DELETE)?
+                .execute(params![id.to_bytes()])?;
         }
     }
     Ok(())
@@ -598,18 +627,24 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
 /// Parses every row into domain types. A row that doesn't parse is
 /// `Corrupt`, with its table and ID in the reason.
 pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
+    let tags = load_tags(conn)?;
+    let mut carried = load_space_tags(conn, &tags)?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at FROM space",
+            "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite
+             FROM space",
         )
         .map_err(sql_error)?;
     let mut rows = stmt.query([]).map_err(sql_error)?;
     let mut spaces = vec![];
     while let Some(row) = rows.next().map_err(sql_error)? {
-        spaces.push(space_from_row(row)?);
+        spaces.push(space_from_row(row, &mut carried)?);
     }
     if !spaces.iter().any(Space::is_inbox) {
         return Err(corrupt("space: the Inbox has no row".into()));
+    }
+    if let Some(space) = carried.keys().next() {
+        return Err(corrupt(format!("space_tag: space {space} has no row")));
     }
 
     let (page, open_space, tasks_view, capture_draft) = conn
@@ -671,7 +706,70 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             "SELECT monitor, x, y, placed_at FROM icon_place ORDER BY monitor",
             place_from_row,
         )?,
+        tags: tags.into_values().collect(),
     })
+}
+
+/// Every tag by id. Two whose names differ only in case are `Corrupt`, as
+/// two blocks with one place in a document are, since no index stops them.
+fn load_tags(conn: &Connection) -> Result<BTreeMap<TagId, Tag>, OpenError> {
+    let tags = rows_of(
+        conn,
+        "SELECT id, name, created_at FROM tag ORDER BY id",
+        tag_from_row,
+    )?;
+    let mut keys = BTreeMap::new();
+    for tag in &tags {
+        if let Some(other) = keys.insert(tag.key(), tag.id()) {
+            return Err(corrupt(format!(
+                "tag {}: its name {:?} is also tag {other}'s",
+                tag.id(),
+                tag.name().as_str()
+            )));
+        }
+    }
+    Ok(tags.into_iter().map(|tag| (tag.id(), tag)).collect())
+}
+
+fn tag_from_row(row: &Row) -> Result<Tag, OpenError> {
+    let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("tag: {e}")))?;
+    let id: TagId = id_from(&raw_id, || "tag: id".into())?;
+    let bad = |what: String| corrupt(format!("tag {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let text: String = row.get(1).map_err(column)?;
+    let name = match TagName::parse(&text) {
+        Ok(name) if name.as_str() == text => name,
+        _ => return Err(bad(format!("name {text:?} is not a tag name"))),
+    };
+    let created_at = Timestamp::from_millis(row.get(2).map_err(column)?);
+    Ok(Tag::from_stored(id, name, created_at))
+}
+
+/// Each Space's tags. A row that names a missing tag is `Corrupt`.
+fn load_space_tags(
+    conn: &Connection,
+    tags: &BTreeMap<TagId, Tag>,
+) -> Result<BTreeMap<SpaceId, BTreeSet<TagId>>, OpenError> {
+    let pairs = rows_of(conn, "SELECT space, tag FROM space_tag", |row| {
+        let column = |e: rusqlite::Error| corrupt(format!("space_tag: {e}"));
+        let space: SpaceId = id_from(&row.get::<_, Vec<u8>>(0).map_err(column)?, || {
+            "space_tag: space".into()
+        })?;
+        let tag: TagId = id_from(&row.get::<_, Vec<u8>>(1).map_err(column)?, || {
+            "space_tag: tag".into()
+        })?;
+        if !tags.contains_key(&tag) {
+            return Err(corrupt(format!(
+                "space_tag: space {space} names missing tag {tag}"
+            )));
+        }
+        Ok((space, tag))
+    })?;
+    let mut carried: BTreeMap<SpaceId, BTreeSet<TagId>> = BTreeMap::new();
+    for (space, tag) in pairs {
+        carried.entry(space).or_default().insert(tag);
+    }
+    Ok(carried)
 }
 
 fn rows_of<T>(
@@ -953,7 +1051,12 @@ fn place_from_row(row: &Row) -> Result<IconPlace, OpenError> {
     ))
 }
 
-fn space_from_row(row: &Row) -> Result<Space, OpenError> {
+/// Takes the Space's tags out of `carried`, so what is left there names no
+/// Space.
+fn space_from_row(
+    row: &Row,
+    carried: &mut BTreeMap<SpaceId, BTreeSet<TagId>>,
+) -> Result<Space, OpenError> {
     let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("space: {e}")))?;
     let id = SpaceId::from_bytes(&raw_id)
         .ok_or_else(|| corrupt(format!("space: id {raw_id:02x?} is not 16 bytes")))?;
@@ -982,20 +1085,25 @@ fn space_from_row(row: &Row) -> Result<Space, OpenError> {
             at: Timestamp::from_millis(at),
         },
     };
-    let inbox_fits =
-        id != SpaceId::INBOX || (layout == Layout::Pages && lifecycle == Lifecycle::Active);
     let opened_at = row
         .get::<_, Option<i64>>(6)
         .map_err(column)?
         .map(Timestamp::from_millis);
+    let favorite: bool = row.get(7).map_err(column)?;
+    let tags = carried.remove(&id).unwrap_or_default();
+    let inbox_fits = id != SpaceId::INBOX
+        || (layout == Layout::Pages
+            && lifecycle == Lifecycle::Active
+            && !favorite
+            && tags.is_empty());
     Space::from_stored(
-        id, layout, title, lifecycle, created_at, updated_at, opened_at,
+        id, layout, title, lifecycle, created_at, updated_at, opened_at, favorite, tags,
     )
     .ok_or_else(|| {
         bad(if inbox_fits {
             "a time comes before created_at".into()
         } else {
-            "the Inbox is trashed or a canvas".into()
+            "the Inbox is trashed, a canvas, starred, or tagged".into()
         })
     })
 }

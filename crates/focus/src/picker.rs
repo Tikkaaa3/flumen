@@ -3,7 +3,7 @@
 //! move the pick, `Enter` or a click picks a row, and `Escape` dismisses
 //! it. The page that opens it frames it and decides what a pick does.
 
-use focus_model::{Day, Space, SpaceId, TaskId};
+use focus_model::{Day, Space, SpaceId, TagId, TaskId};
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, SharedString,
     Window, actions, anchored, deferred, div, prelude::*, px,
@@ -35,6 +35,9 @@ pub fn bind_keys(cx: &mut App) {
 pub enum PickKey {
     Space(SpaceId),
     Task(TaskId),
+    Tag(TagId),
+    /// Make a tag of the text in the field.
+    NewTag,
 }
 
 pub struct PickRow {
@@ -115,6 +118,15 @@ impl Picker {
             empty,
             probes,
         }
+    }
+
+    /// What is typed in the field.
+    pub fn query<'a>(&self, cx: &'a App) -> &'a str {
+        self.field.read(cx).text()
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set_text("", cx));
     }
 
     /// Whether the picker's field has the keys.

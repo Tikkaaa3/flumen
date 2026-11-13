@@ -269,11 +269,21 @@ fn a_file_whose_inbox_row_is_gone_or_wrong_is_corrupt() {
     let cases = [
         (
             "UPDATE space SET layout = 'canvas'",
-            format!("space {inbox}: the Inbox is trashed or a canvas"),
+            format!("space {inbox}: the Inbox is trashed, a canvas, starred, or tagged"),
         ),
         (
             "DROP TRIGGER inbox_stays; UPDATE space SET trashed_at = 5",
-            format!("space {inbox}: the Inbox is trashed or a canvas"),
+            format!("space {inbox}: the Inbox is trashed, a canvas, starred, or tagged"),
+        ),
+        (
+            "DROP TRIGGER inbox_unstarred; UPDATE space SET favorite = 1",
+            format!("space {inbox}: the Inbox is trashed, a canvas, starred, or tagged"),
+        ),
+        (
+            "DROP TRIGGER inbox_untagged;
+             INSERT INTO tag (id, name, created_at) VALUES (X'01010101010101010101010101010101', 'a', 0);
+             INSERT INTO space_tag (space, tag) SELECT id, X'01010101010101010101010101010101' FROM space",
+            format!("space {inbox}: the Inbox is trashed, a canvas, starred, or tagged"),
         ),
         (
             "DROP TRIGGER inbox_kept; DELETE FROM space",
@@ -294,8 +304,12 @@ fn a_file_whose_inbox_row_is_gone_or_wrong_is_corrupt() {
         );
 
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch("UPDATE space SET layout = 'pages', trashed_at = NULL")
-            .unwrap();
+        conn.execute_batch(
+            "UPDATE space SET layout = 'pages', trashed_at = NULL, favorite = 0;
+             DELETE FROM space_tag;
+             DELETE FROM tag;",
+        )
+        .unwrap();
     }
 }
 

@@ -518,6 +518,8 @@ impl Rows {
                 | Change::LinkRemoved { .. }
                 | Change::Timer(_)
                 | Change::Prefs(_)
+                | Change::Tag(_)
+                | Change::TagRemoved { .. }
                 | Change::CaptureDraft(_)
                 | Change::Companion(_)
                 | Change::IconPlace(_) => {}

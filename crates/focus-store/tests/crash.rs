@@ -265,6 +265,28 @@ impl Kills {
     }
 }
 
+/// A kill can't leave text and its search index apart, since the triggers
+/// write both in one transaction. FTS5's own check compares each index with
+/// its table. A kill before migration 9 committed leaves no index.
+fn assert_indexes_in_step(conn: &Connection, run: usize) {
+    for index in ["block_fts", "task_fts", "space_fts"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT count(*) = 1 FROM sqlite_schema WHERE name = ?1",
+                [index],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if exists {
+            conn.execute(
+                &format!("INSERT INTO {index} ({index}, rank) VALUES ('integrity-check', 1)"),
+                [],
+            )
+            .unwrap_or_else(|e| panic!("run {run}: {index} is out of step with its table: {e}"));
+        }
+    }
+}
+
 /// Checks the autosave window over every batch one test's children saw
 /// committed: the median wait and the 95th percentile within their bounds,
 /// and enough waits to mean something. One late commit on a busy PC moves
@@ -340,6 +362,7 @@ fn killed_writers_keep_a_gap_free_prefix() {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        assert_indexes_in_step(&conn, run);
         // A kill can land before the child's first migration commits.
         let migrated: bool = conn
             .query_row(
@@ -517,6 +540,7 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        assert_indexes_in_step(&conn, run);
         let migrated: bool = conn
             .query_row(
                 "SELECT count(*) = 1 FROM sqlite_schema WHERE name = 'block'",
@@ -805,6 +829,7 @@ fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        assert_indexes_in_step(&conn, run);
         let migrated: bool = conn
             .query_row(
                 "SELECT count(*) = 1 FROM sqlite_schema WHERE name = 'timer'",
@@ -1033,6 +1058,7 @@ fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        assert_indexes_in_step(&conn, run);
         let migrated: bool = conn
             .query_row(
                 "SELECT count(*) = 1 FROM sqlite_schema WHERE name = 'canvas_view'",
@@ -1379,6 +1405,7 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        assert_indexes_in_step(&conn, run);
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();

@@ -89,6 +89,7 @@ function Get-MenuTime([long]$ms) {
 # Each state of the open Inbox with its captures, and the other pages'
 # lines the checks follow a click into.
 function Read-Report([string[]]$lines) {
+    $script:lastList = $null
     $inbox = [Collections.Generic.List[object]]::new()
     $q = '"((?:[^"\\]|\\.)*)"'
     foreach ($line in $lines) {
@@ -111,7 +112,10 @@ function Read-Report([string[]]$lines) {
     foreach ($line in $lines) { if ($line -match '^replay step=(\d+) \S+ unix-ms=(\d+)$') { $times[[int]$Matches[1]] = [long]$Matches[2] } }
     [pscustomobject]@{
         Inbox = $inbox.ToArray()
-        Lists = @($lines | ForEach-Object { if ($_ -match '^spaces-list snapshot=\d+ (view=\w+ inbox=\S+ rows=\d+) unix-ms=\d+$') { $Matches[1] } })
+        # Each change of the list's view, Inbox count, and row count, so a
+        # snapshot that changed only in a field these checks don't read,
+        # such as the focus, doesn't repeat one.
+        Lists = @($lines | ForEach-Object { if ($_ -match '^spaces-list snapshot=\d+ (view=\w+ inbox=\S+ rows=\d+) ') { $Matches[1] } } | Where-Object { $_ -ne $script:lastList; $script:lastList = $_ })
         HomeInbox = @($lines | ForEach-Object { if ($_ -match '^home snapshot=\d+ .* inbox=(\S+) recent=') { $Matches[1] } })
         Opened = @($lines | ForEach-Object { if ($_ -match "^linked snapshot=\d+ space=$q ") { Unquote $Matches[1] } })
         Highlights = @($lines | ForEach-Object { if ($_ -match '^tasks snapshot=\d+ view=(\w+) rows=\d+ done-group=\S+ undo=.* highlight=(\d+) unix-ms=\d+$') { "$($Matches[1]):$($Matches[2])" } })
@@ -575,7 +579,7 @@ $untitled = New-Data 'untitled'
 $steps = @(
     Key 'ctrl-2'; Wait 'new-pages'; Advance '-4320m'; Click 'new-pages'; Wait 'space-trash'; Key 'ctrl-2'; Advance '4320m'
     1..9 | ForEach-Object { Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'; Key 'ctrl-2' }
-    Wait 'space-row' 9; Click 'space-row' 9; Wait 'space-trash'; Key 'ctrl-1'; Wait 'home-capture'; Capture 'where does this go'
+    Wait 'space-row' 0; @{ scroll = 'space-row'; nth = 0; notches = 10 }; Wait 'space-row' 9; Click 'space-row' 9; Wait 'space-trash'; Key 'ctrl-1'; Wait 'home-capture'; Capture 'where does this go'
     Open-Inbox; Open-Menu 0 0; Click 'capture-move'; Wait 'picker-item' 7; Pause 300
 )
 $run = Invoke-Focus $untitled (Save-Replay 'untitled' $steps)

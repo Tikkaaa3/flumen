@@ -272,15 +272,24 @@ impl DocumentEditor {
         let mut revealed = false;
         if mode == PrepareMode::Paint {
             if self.reveal
-                && let Some(rect) = caret.and_then(|at| frame.caret_rect(at, self.affinity))
+                && let Some(at) = caret
+                && let Some(rect) = frame.caret_rect(at, self.affinity)
                 && let Some(canvas) = &mut self.canvas
             {
                 let before = canvas.view;
+                if self.centre
+                    && let Some(ix) = frame.box_of(at.block)
+                {
+                    canvas.view.centre(frame.boxes()[ix].bounds, viewport);
+                }
+                // A box taller or wider than the view, centred, can still
+                // leave the caret out of it.
                 canvas.view.reveal(rect, viewport);
                 revealed = canvas.view != before;
                 view = canvas.view.map(viewport);
             }
             self.reveal = false;
+            self.centre = false;
         }
         loop {
             let unshaped = frame.unshaped_in(&view);

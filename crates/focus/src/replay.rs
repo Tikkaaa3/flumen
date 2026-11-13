@@ -35,7 +35,8 @@
 //! move, then a press and a release at the probe's centre, through the
 //! window's own dispatch, so GPUI's hit test picks the handler; `clicks`
 //! sends that many presses and releases, counting up, as a double-click
-//! does. `hover` sends only the move. `scroll` sends the move, then a
+//! does, of the left button or of the one `button` names, `left` or
+//! `right`. `hover` sends only the move. `scroll` sends the move, then a
 //! wheel turn of `notches` notches of three lines there, down when
 //! positive, to whatever scrolls under it. `wait` waits until the probe has
 //! painted, up to 2 seconds. `nth` defaults to 0. A step naming a probe
@@ -198,7 +199,8 @@ enum Event {
     Text(String),
     Action(String),
     Blur,
-    Click(ProbeAt, usize),
+    /// The probe, how many presses, and the button.
+    Click(ProbeAt, usize, MouseButton),
     Hover(ProbeAt),
     Scroll(ProbeAt, f32),
     Wait(ProbeAt),
@@ -274,7 +276,7 @@ impl Event {
             | Event::Text(_)
             | Event::Action(_)
             | Event::Blur => &["window"],
-            Event::Click(..) => &["nth", "clicks", "window"],
+            Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
             Event::Scroll(..) => &["nth", "notches", "window"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
@@ -355,7 +357,12 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         let clicks = clicks
             .filter(|n| *n >= 1)
             .ok_or("clicks must be 1 or more")?;
-        Event::Click(probe("click")?, clicks as usize)
+        let button = match step.get("button").map(Value::as_str) {
+            None | Some(Some("left")) => MouseButton::Left,
+            Some(Some("right")) => MouseButton::Right,
+            _ => return Err("button must be left or right".into()),
+        };
+        Event::Click(probe("click")?, clicks as usize, button)
     } else if step.get("hover").is_some() {
         Event::Hover(probe("hover")?)
     } else if step.get("scroll").is_some() {
@@ -608,7 +615,7 @@ fn put_pointer_back(window: &mut Window, cx: &mut App) {
     let at = cx
         .global::<Probes>()
         .pointer(window.window_handle().window_id());
-    pointer(at, 0, window, cx);
+    pointer(at, 0, MouseButton::Left, window, cx);
 }
 
 /// Makes `window` the one replay steps naming `target` go to, while a
@@ -838,10 +845,10 @@ async fn one_step(
             window.blur(cx);
             Ok(())
         }),
-        Event::Click(probe, clicks) => on(target, cx, |window, cx| {
+        Event::Click(probe, clicks, button) => on(target, cx, |window, cx| {
             let at = probe_centre(&probe, window, cx)?;
             cx.global_mut::<Probes>().pressed.clear();
-            pointer(at, clicks, window, cx);
+            pointer(at, clicks, button, window, cx);
             let pressed = &cx.global::<Probes>().pressed;
             if !pressed.contains(&(probe.name.as_str(), probe.nth)) {
                 return Err(format!("{probe} did not hear the press"));
@@ -850,12 +857,12 @@ async fn one_step(
         }),
         Event::Hover(probe) => on(target, cx, |window, cx| {
             let at = probe_centre(&probe, window, cx)?;
-            pointer(at, 0, window, cx);
+            pointer(at, 0, MouseButton::Left, window, cx);
             Ok(())
         }),
         Event::Scroll(probe, notches) => on(target, cx, |window, cx| {
             let at = probe_centre(&probe, window, cx)?;
-            pointer(at, 0, window, cx);
+            pointer(at, 0, MouseButton::Left, window, cx);
             INJECTING.with(|injecting| injecting.set(true));
             window.dispatch_event(
                 PlatformInput::Scroll(ScrollEvent {
@@ -1068,9 +1075,15 @@ fn gone_yet(opened: bool, shown: Shown, waited: Duration) -> Option<Result<(), &
     }
 }
 
-/// Moves the mouse to `at`, then presses and releases the left button
-/// `clicks` times there.
-fn pointer(at: Point<Pixels>, clicks: usize, window: &mut Window, cx: &mut App) {
+/// Moves the mouse to `at`, then presses and releases `button` `clicks`
+/// times there.
+fn pointer(
+    at: Point<Pixels>,
+    clicks: usize,
+    button: MouseButton,
+    window: &mut Window,
+    cx: &mut App,
+) {
     INJECTING.with(|injecting| injecting.set(true));
     let this = window.window_handle().window_id();
     cx.global_mut::<Probes>().pointers.insert(this, at);
@@ -1086,7 +1099,7 @@ fn pointer(at: Point<Pixels>, clicks: usize, window: &mut Window, cx: &mut App) 
     for click_count in 1..=clicks {
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
+                button,
                 position: at,
                 modifiers,
                 click_count,
@@ -1096,7 +1109,7 @@ fn pointer(at: Point<Pixels>, clicks: usize, window: &mut Window, cx: &mut App) 
         );
         window.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
+                button,
                 position: at,
                 modifiers,
                 click_count,
@@ -1149,7 +1162,7 @@ mod tests {
                 {"at": 19, "blur": true},
                 {"at": 20, "wait": "tasks-add"},
                 {"at": 21, "click": "task-check", "nth": 3},
-                {"at": 22, "click": "task-title", "nth": 1, "clicks": 2},
+                {"at": 22, "click": "task-title", "nth": 1, "clicks": 2, "button": "right"},
                 {"at": 23, "hover": "task-row"},
                 {"at": 23, "scroll": "linked-task", "nth": 2, "notches": -1.5},
                 {"at": 24, "advance": "25m"},
@@ -1174,8 +1187,14 @@ mod tests {
                 (19, Some(Event::Release(key("space")))),
                 (19, Some(Event::Blur)),
                 (20, Some(Event::Wait(probe("tasks-add", 0)))),
-                (21, Some(Event::Click(probe("task-check", 3), 1))),
-                (22, Some(Event::Click(probe("task-title", 1), 2))),
+                (
+                    21,
+                    Some(Event::Click(probe("task-check", 3), 1, MouseButton::Left))
+                ),
+                (
+                    22,
+                    Some(Event::Click(probe("task-title", 1), 2, MouseButton::Right))
+                ),
                 (23, Some(Event::Hover(probe("task-row", 0)))),
                 (23, Some(Event::Scroll(probe("linked-task", 2), -1.5))),
                 (24, Some(Event::Advance(1_500_000))),
@@ -1229,6 +1248,10 @@ mod tests {
         assert_eq!(
             bad(r#"[{"at": 0, "click": "task-row", "clicks": 0}]"#),
             "step 0: clicks must be 1 or more"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "click": "task-row", "button": "middle"}]"#),
+            "step 0: button must be left or right"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "stray": "click"}]"#),
@@ -1286,7 +1309,8 @@ mod tests {
                             name: "icon".into(),
                             nth: 0
                         },
-                        1
+                        1,
+                        MouseButton::Left
                     )
                 ),
                 (
@@ -1415,7 +1439,7 @@ mod tests {
             {"at": 4, "pinch": 1.5, "over": {"x": 1, "y": 2}},
             {"at": 5, "compose": "a", "range": [0, 1], "selected": [0, 1]},
             {"at": 6, "commit": "a", "range": [0, 1]},
-            {"at": 7, "click": "rail", "nth": 1, "clicks": 2, "window": "main"},
+            {"at": 7, "click": "rail", "nth": 1, "clicks": 2, "button": "right", "window": "main"},
             {"at": 8, "scroll": "rail", "nth": 1, "notches": 2, "window": "main"},
             {"at": 9, "os": "tray-menu", "item": "open", "expect": "ignored"},
             {"at": 10, "os": "drag-icon", "by": [1, 2], "expect": "ignored"}

@@ -13,6 +13,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_tasks.sql"),
     include_str!("../migrations/0006_inbox.sql"),
     include_str!("../migrations/0007_companion.sql"),
+    include_str!("../migrations/0008_tags.sql"),
+    include_str!("../migrations/0009_search.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -50,13 +52,14 @@ pub(crate) fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     use focus_model::{
         BlockKind, Companion, Day, Document, Ending, FocusSession, HeadingLevel, IconOffset,
         IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link,
         LinkFrom, Mark, MarkSpan, Mode, MonitorKey, Page, Picks, Prefs, Snapshot, Space, SpaceId,
-        State, Task, TasksView, Timer, Timestamp, Title, UiState,
+        State, Tag, TagName, Task, TasksView, Timer, Timestamp, Title, UiState,
     };
 
     use super::*;
@@ -110,6 +113,8 @@ mod tests {
             Timestamp::from_millis(created),
             Timestamp::from_millis(updated),
             None,
+            false,
+            BTreeSet::new(),
         )
         .unwrap()
     }
@@ -123,6 +128,8 @@ mod tests {
             space.created_at(),
             space.updated_at(),
             Some(Timestamp::from_millis(at)),
+            space.is_favorite(),
+            space.tags().clone(),
         )
         .unwrap()
     }
@@ -225,7 +232,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            3..=7 => vec![
+            3..=9 => vec![
                 (
                     1,
                     "text",
@@ -256,7 +263,7 @@ mod tests {
         match version {
             0 => None,
             1 => Some(vec![(BlockKind::Paragraph, String::new(), vec![], None)]),
-            2..=7 => Some(vec![
+            2..=9 => Some(vec![
                 (
                     BlockKind::Heading(HeadingLevel::One),
                     "Café notes".into(),
@@ -293,7 +300,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=7 => vec![
+            6..=9 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -479,6 +486,31 @@ mod tests {
                     ],
                     ..expected(6)
                 }
+            }
+            // Migration 9 adds the search indexes and no rows.
+            8 | 9 => {
+                let mut snapshot = expected(7);
+                let starred = |space: &Space, tags: &[u8]| {
+                    Space::from_stored(
+                        space.id(),
+                        space.layout(),
+                        space.title().cloned(),
+                        space.lifecycle(),
+                        space.created_at(),
+                        space.updated_at(),
+                        space.opened_at(),
+                        true,
+                        tags.iter().map(|n| row(0x70, *n)).collect(),
+                    )
+                    .unwrap()
+                };
+                snapshot.spaces[0] = starred(&snapshot.spaces[0], &[1, 2]);
+                snapshot.spaces[1] = starred(&snapshot.spaces[1], &[1]);
+                let tag = |n, text, at| {
+                    Tag::from_stored(row(0x70, n), TagName::parse(text).unwrap(), t(at))
+                };
+                snapshot.tags = vec![tag(1, "Work", 8000), tag(2, "Études", 8100)];
+                snapshot
             }
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
@@ -1077,6 +1109,81 @@ mod tests {
     }
 
     #[test]
+    fn migration_8_unstars_existing_spaces_and_keeps_the_inbox_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..7]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO space (id, layout, created_at, updated_at)
+             VALUES (X'0190000000000000000000000000000a', 'pages', 1, 1)",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let starred: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM space WHERE favorite <> 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(starred, 0, "a Space from before migration 8 has no star");
+        conn.execute_batch(
+            "INSERT INTO tag (id, name, created_at) VALUES (X'01900000000000000000000000007001', 'a', 1);
+             INSERT INTO space_tag (space, tag)
+             VALUES (X'0190000000000000000000000000000a', X'01900000000000000000000000007001');",
+        )
+        .unwrap();
+        let fails = |sql: &str| conn.execute_batch(sql).unwrap_err().to_string();
+
+        let refused = [
+            (
+                "UPDATE space SET favorite = 1 WHERE id = X'494e424f580070008000000000000001'"
+                    .to_owned(),
+                "the Inbox cannot be starred",
+            ),
+            (
+                "INSERT INTO space_tag (space, tag)
+                 VALUES (X'494e424f580070008000000000000001', X'01900000000000000000000000007001')"
+                    .to_owned(),
+                "the Inbox cannot be tagged",
+            ),
+            (
+                "UPDATE space_tag SET space = X'494e424f580070008000000000000001'".to_owned(),
+                "the Inbox cannot be tagged",
+            ),
+            (
+                "UPDATE space SET favorite = 2 WHERE id = X'0190000000000000000000000000000a'"
+                    .to_owned(),
+                "CHECK constraint failed: favorite IN (0, 1)",
+            ),
+            (
+                "UPDATE tag SET name = ''".to_owned(),
+                "CHECK constraint failed: length(name) BETWEEN 1 AND 40",
+            ),
+            (
+                format!("UPDATE tag SET name = '{}'", "é".repeat(41)),
+                "CHECK constraint failed: length(name) BETWEEN 1 AND 40",
+            ),
+            (
+                "INSERT INTO space_tag (space, tag)
+                 VALUES (X'0190000000000000000000000000000a', X'01900000000000000000000000007001')"
+                    .to_owned(),
+                "UNIQUE constraint failed: space_tag.space, space_tag.tag",
+            ),
+        ];
+        for (sql, error) in refused {
+            assert_eq!(fails(&sql), error, "{sql}");
+        }
+
+        conn.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM tag")
+            .unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM space_tag", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "removing a tag takes it off every Space");
+    }
+
+    #[test]
     fn a_newer_file_is_left_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
@@ -1093,7 +1200,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 7
+                supported: 9
             }),
             "a newer version is refused"
         );

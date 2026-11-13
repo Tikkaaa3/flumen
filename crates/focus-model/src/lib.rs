@@ -7,7 +7,6 @@ mod edit;
 mod history;
 mod id;
 mod ink;
-mod later;
 mod library;
 mod link;
 mod marks;
@@ -15,6 +14,7 @@ mod order;
 mod prefs;
 mod session;
 mod space;
+mod tag;
 mod task;
 mod textbox;
 mod time;
@@ -33,10 +33,9 @@ pub use document::{
 pub use edit::{DeleteBy, Edit, InsertBy, StrokeCut, StrokeOrigin, StrokePlacement};
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
-pub use later::Tag;
 pub use library::{
-    CaptureFrom, Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist, Snapshot,
-    ToTask,
+    CaptureFrom, Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist,
+    RECENT_WINDOW_MS, Refused, Renamed, Snapshot, SpaceFilter, SpacesView, ToTask,
 };
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
@@ -44,6 +43,7 @@ pub use order::OrderKey;
 pub use prefs::Prefs;
 pub use session::{Ending, FocusSession, Mode};
 pub use space::{Layout, Lifecycle, Space, Title};
+pub use tag::{TAG_NAME_MAX, Tag, TagKey, TagName, TagNameError};
 pub use task::{Line, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{TextBox, TextBoxError};
 pub use time::Timestamp;

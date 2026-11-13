@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     BlockId, BlockKind, BoxId, DeleteBy, Edit, HeadingLevel, InkAnchor, InkColor, InkWidth,
@@ -122,7 +124,18 @@ fn three_captures() -> Document {
 /// with its document loaded.
 fn lib(inbox: Option<Document>) -> Lib {
     let space = |id, layout, lifecycle| {
-        Space::from_stored(id, layout, None, lifecycle, t(0), t(0), None).unwrap()
+        Space::from_stored(
+            id,
+            layout,
+            None,
+            lifecycle,
+            t(0),
+            t(0),
+            None,
+            false,
+            BTreeSet::new(),
+        )
+        .unwrap()
     };
     Library::open(
         Snapshot {

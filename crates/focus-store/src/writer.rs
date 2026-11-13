@@ -5,12 +5,13 @@ use std::time::{Duration, Instant};
 
 use focus_model::{
     BlockId, BoxId, Change, Document, Layout, LinkId, MonitorKey, SessionId, SpaceId, StrokeId,
-    TaskId,
+    TagId, TaskId,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
+use crate::search::{Hit, Query, SearchError, is_corrupt, rebuild, search};
 use crate::{AUTOSAVE_WINDOW, Batches, LoadError, StoreEvent};
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -35,6 +36,13 @@ pub(crate) enum Msg {
         layout: Layout,
         reply: async_channel::Sender<Result<Document, LoadError>>,
     },
+    /// Commit what is pending, then search the file, so the search sees
+    /// every batch sent before it.
+    Search {
+        query: Query,
+        limit: usize,
+        reply: async_channel::Sender<Result<Vec<Hit>, SearchError>>,
+    },
     #[cfg(test)]
     Test(Hook),
 }
@@ -48,6 +56,9 @@ pub(crate) enum Hook {
     Window(Duration),
     /// Replaces `IDLE`.
     Idle(Duration),
+    /// Stops reading messages until the sender drops, so a test can queue
+    /// several before any is served.
+    Hold(Receiver<()>),
 }
 
 /// What a test commit observer sees of one commit.
@@ -62,6 +73,9 @@ pub(crate) struct Committed {
 /// Pending changes coalesce by record. The last write wins. A commit writes
 /// in key order within each tier (see `tier`), so a box is stored before
 /// the blocks that name it, which the database's same-Space trigger needs.
+/// A tag's rows may apply before or after the Spaces that carry it: tag
+/// names have no unique index, the foreign keys are deferred, and no
+/// pending Space carries a tag the same commit removes.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Ui,
@@ -78,6 +92,7 @@ enum Key {
     CaptureDraft,
     Companion,
     IconPlace(MonitorKey),
+    Tag(TagId),
 }
 
 fn key(change: &Change) -> Key {
@@ -101,6 +116,8 @@ fn key(change: &Change) -> Key {
         Change::CaptureDraft(_) => Key::CaptureDraft,
         Change::Companion(_) => Key::Companion,
         Change::IconPlace(place) => Key::IconPlace(place.monitor().clone()),
+        Change::Tag(tag) => Key::Tag(tag.id()),
+        Change::TagRemoved { id } => Key::Tag(*id),
     }
 }
 
@@ -140,7 +157,9 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::Prefs(_)
         | Change::CaptureDraft(_)
         | Change::Companion(_)
-        | Change::IconPlace(_) => false,
+        | Change::IconPlace(_)
+        | Change::Tag(_)
+        | Change::TagRemoved { .. } => false,
     }
 }
 
@@ -282,6 +301,28 @@ impl Storage {
                     .map_err(|reason| LoadError::Corrupt { reason });
                 let _ = reply.try_send(document);
             }
+            // Nobody waits for it, since the typing that sent it moved on.
+            Msg::Search { reply, .. } if reply.is_closed() => {}
+            Msg::Search {
+                query,
+                limit,
+                reply,
+            } => {
+                // While a commit is failing, the retry keeps its backoff and
+                // the search sees the file as last committed.
+                if matches!(self.health, Health::Saving) {
+                    let _ = self.commit();
+                }
+                let mut hits = search(&self.conn, &query, limit);
+                if hits.as_ref().is_err_and(is_corrupt) && rebuild(&self.conn).is_ok() {
+                    hits = search(&self.conn, &query, limit);
+                }
+                let _ = reply.try_send(hits.unwrap_or_else(|error| {
+                    Err(SearchError::Failed {
+                        reason: error.to_string(),
+                    })
+                }));
+            }
             #[cfg(test)]
             Msg::Test(Hook::FailCommits(count)) => self.fail_commits = count,
             #[cfg(test)]
@@ -290,18 +331,28 @@ impl Storage {
             Msg::Test(Hook::Window(window)) => self.window = window,
             #[cfg(test)]
             Msg::Test(Hook::Idle(idle)) => self.idle = idle,
+            #[cfg(test)]
+            Msg::Test(Hook::Hold(release)) => {
+                let _ = release.recv();
+            }
         }
     }
 
     /// Commits the whole batch in one transaction. On failure the batch is
-    /// kept and retried with backoff.
+    /// kept and retried with backoff. The search triggers write the indexes
+    /// in the same transaction, so a damaged index would fail every commit.
+    /// A commit that fails as corrupt rebuilds them and is tried once more.
     fn commit(&mut self) -> Result<(), String> {
         if self.pending.is_empty() {
             return Ok(());
         }
         #[cfg(test)]
         let began = Instant::now();
-        match self.write() {
+        let mut written = self.write();
+        if written.as_ref().is_err_and(is_corrupt) && rebuild(&self.conn).is_ok() {
+            written = self.write();
+        }
+        match written {
             Ok(()) => {
                 self.batches.committed(self.pending_batches);
                 self.pending_batches = 0;
@@ -327,7 +378,8 @@ impl Storage {
                                 | Key::Prefs
                                 | Key::CaptureDraft
                                 | Key::Companion
-                                | Key::IconPlace(_) => None,
+                                | Key::IconPlace(_)
+                                | Key::Tag(_) => None,
                             })
                             .collect(),
                     });
@@ -362,10 +414,10 @@ impl Storage {
     }
 
     /// The file is checkpointed as it opens, and by the writer when it has
-    /// been idle, where no save waits behind it. SQLite's own checkpoint, after the commit
-    /// that takes the WAL past 1,000 pages, bounds the WAL when the writer
-    /// never idles. A checkpoint that fails is tried again after the next
-    /// commit.
+    /// been idle, where no save waits behind it. SQLite's own checkpoint,
+    /// after the commit that takes the WAL past `WAL_AUTOCHECKPOINT_PAGES`,
+    /// bounds the WAL when the writer never idles. A checkpoint that fails
+    /// is tried again after the next commit.
     fn checkpoint(&mut self) {
         self.checkpoint_at = None;
         let _ = checkpoint(&self.conn);
@@ -1208,14 +1260,15 @@ b"
 
         // A pause in this thread can't checkpoint the WAL early.
         writer.set_idle(Duration::from_secs(3_600));
-        for n in 0..3_000 {
+        let bound = u64::from(crate::open::WAL_AUTOCHECKPOINT_PAGES) * 4_096;
+        for n in 0..6_000 {
             write(n);
         }
         let longest = wal_len(&path);
         assert!(
-            (4_000_000..6_000_000).contains(&longest),
-            "of 3,000 commits of 4,000 bytes with no idle gap, 12 MB or more, the WAL never \
-             held much over the 1,000 pages of 4,096 bytes that SQLite checkpoints at: {longest}"
+            (bound..bound * 3 / 2).contains(&longest),
+            "of 6,000 commits of 4,000 bytes with no idle gap, 24 MB or more, the WAL never \
+             held much over the {bound} bytes that SQLite checkpoints at: {longest}"
         );
         drop((library, sink, writer));
 

@@ -44,7 +44,7 @@ $everyGate = @(
 )
 
 $editor = 'crates/focus/src/editor/**'
-$spaces = 'crates/focus/src/spaces.rs'
+$spaces = @('crates/focus/src/spaces.rs', 'crates/focus/src/spaces/**')
 $tasks = @('crates/focus/src/tasks.rs', 'crates/focus/src/tasks/**', 'crates/focus/src/picker.rs')
 $timer = @('crates/focus/src/focus_page.rs', 'crates/focus/src/ticker.rs', 'crates/focus/src/chime.rs')
 $float = @('crates/focus/src/float/**', 'crates/focus/src/platform/tray.rs', 'crates/focus/src/settings.rs')
@@ -77,6 +77,10 @@ $gates = @(
         Paths = @('crates/focus/src/home.rs', 'crates/focus/src/capture.rs', $timer, $tasks, $spaces, 'scripts/check-home.ps1') }
     @{ Name = 'check-inbox'; Run = 'beside'; Long = $true; Args = @()
         Paths = @($editor, $spaces, $tasks, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-inbox.ps1') }
+    @{ Name = 'check-tags'; Run = 'beside'; Args = @()
+        Paths = @($spaces, $editor, 'crates/focus/src/picker.rs', 'scripts/check-tags.ps1') }
+    @{ Name = 'check-search'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'crates/focus/src/home.rs', 'scripts/check-search.ps1') }
     @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
         Paths = @($float, $timer, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
@@ -171,7 +175,7 @@ if ($List) {
 }
 if (-not $selected) { exit 0 }
 
-$logs = Join-Path ([IO.Path]::GetTempPath()) ("focus-gates-{0:yyyyMMdd-HHmmss}" -f (Get-Date))
+$logs = Join-Path ([IO.Path]::GetTempPath()) ("focus-gates-{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), $PID)
 New-Item -ItemType Directory -Force $logs | Out-Null
 "Logs in $logs"
 

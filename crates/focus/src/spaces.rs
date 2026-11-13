@@ -1,6 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::rc::Rc;
 
-use focus_model::{BlockId, Document, Layout, Page, Space, SpaceId, TaskId, Timestamp};
+use focus_model::{
+    BlockId, Document, Layout, Page, Space, SpaceFilter, SpaceId, SpacesView, TagId, TaskId,
+    Timestamp,
+};
 use focus_store::Writer;
 use gpui::{
     Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, SharedString, Stateful,
@@ -11,9 +15,14 @@ use crate::clock::Clock;
 use crate::editor::{DocumentEditor, MoveCapture};
 use crate::focus_page::{minutes, mode_label};
 use crate::loads::{self, LoadQueue};
-use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX};
+use crate::platform::{
+    self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX, GLYPH_STAR, GLYPH_STAR_FILLED,
+};
 use crate::replay::probe;
-use crate::report::{FocusReport, LinkedSessionLine, LinkedSnapshot, SpacesSnapshot};
+use crate::report::{
+    FocusReport, LinkedSessionLine, LinkedSnapshot, SpaceRowLine, SpaceTagsSnapshot, SpacesSnapshot,
+};
+use crate::search;
 use crate::shell::{AppLibrary, Navigate, ShowTask};
 use crate::tasks::dates;
 use crate::tasks::{TasksPage, check_box};
@@ -21,7 +30,17 @@ use crate::text_field::{Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::mode_key;
 
+mod row_menu;
+mod tags;
+
+pub use tags::bind_keys;
+use tags::{Carried, Control, Controls, Dismiss, FocusNext, FocusPrev, PickerFrom, Popover};
+
 const ROW_HEIGHT: f32 = 52.;
+/// The back button's width, which the tag row is indented by.
+const BACK_WIDTH: f32 = 40.;
+/// The most tag chips a row of the list shows before "+n".
+const ROW_CHIPS: usize = 3;
 const LINKED_WIDTH: f32 = 280.;
 
 pub fn layout_label(layout: Layout) -> &'static str {
@@ -67,9 +86,32 @@ pub struct SpacesPage {
     tasks: Entity<TasksPage>,
     /// The Spaces whose Linked panel is open, for the session.
     linked_open: HashSet<SpaceId>,
-    /// A line to put the caret at the end of once its Space's editor is
-    /// open.
-    pending_line: Option<(SpaceId, BlockId)>,
+    /// Where the caret goes once this Space's editor is open.
+    landing: Option<(SpaceId, Landing)>,
+    /// The list's tab and picked tags, for the session.
+    filter: SpaceFilter,
+    popover: Option<Popover>,
+    /// The rows the list drew in its last frame. A row's popover and its
+    /// `...` keep the keys only while their row draws.
+    drawn: Vec<SpaceId>,
+    /// Whether the last press on `+ Tag` or `...` came while its popover
+    /// was open. That press closed it, so its click must not open it again.
+    pressed_open: bool,
+    /// What the line under the filter row says.
+    notice: Option<String>,
+    controls: Controls,
+}
+
+/// Where the caret goes in a Space opened to show something in it.
+pub enum Landing {
+    /// The end of a tracked line, as `OpenLine` asks.
+    LineEnd(BlockId),
+    /// The first word of `block` that a word of `query` begins, as a search
+    /// hit asks, or the block's start when none does.
+    Match { block: BlockId, query: String },
+    /// Where the editor already has it, as opening the Space from the list
+    /// leaves it.
+    Open,
 }
 
 /// Where the open Space's document is, when it isn't in memory yet.
@@ -124,7 +166,13 @@ impl SpacesPage {
             document: DocumentState::Ready,
             tasks,
             linked_open: HashSet::new(),
-            pending_line: None,
+            landing: None,
+            filter: SpaceFilter::default(),
+            popover: None,
+            drawn: Vec::new(),
+            pressed_open: false,
+            notice: None,
+            controls: Controls::default(),
         };
         page.sync(window, cx);
         page
@@ -164,6 +212,10 @@ impl SpacesPage {
                 editor.close_capture_menu(window, cx);
             });
         }
+        if changed || !shown {
+            self.popover = None;
+            self.notice = None;
+        }
         if changed {
             self.save_view(cx);
             self.sync_title(open, cx);
@@ -174,31 +226,52 @@ impl SpacesPage {
                 }
             }
         }
+        if arrived && open.is_none() {
+            window.focus(&self.list_focus, cx);
+        }
         self.sync_editor(changed || arrived, window, cx);
-        self.place_pending_line(window, cx);
+        self.place_landing(window, cx);
         cx.notify();
     }
 
-    /// Opens a tracked line's Space with the caret at the end of the
-    /// line, once its editor is open.
-    pub fn open_line(&mut self, space: SpaceId, block: BlockId, cx: &mut Context<Self>) {
-        self.pending_line = Some((space, block));
+    /// Opens `space` on this page and, once its editor is open, puts the
+    /// caret where `landing` says and gives the editor the keys. A document
+    /// not in memory loads first, as opening the Space loads it.
+    pub fn open_at(&mut self, space: SpaceId, landing: Landing, cx: &mut Context<Self>) {
+        self.landing = Some((space, landing));
         self.edit(cx, |library, now| library.open_space(space, now));
     }
 
-    fn place_pending_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((space, block)) = self.pending_line else {
+    fn place_landing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((space, _)) = &self.landing else {
             return;
         };
-        if self.library.read(cx).ui().open_space() != Some(space) {
-            self.pending_line = None;
+        if self.library.read(cx).ui().open_space() != Some(*space) {
+            self.landing = None;
             return;
         }
         let Some(editor) = self.open_editor(cx) else {
             return;
         };
-        self.pending_line = None;
-        editor.update(cx, |editor, cx| editor.caret_at_line_end(block, window, cx));
+        let Some((space, landing)) = self.landing.take() else {
+            return;
+        };
+        match landing {
+            Landing::LineEnd(block) => {
+                editor.update(cx, |editor, cx| editor.caret_at_line_end(block, window, cx))
+            }
+            Landing::Match { block, query } => {
+                let offset = self
+                    .library
+                    .read(cx)
+                    .document(space)
+                    .and_then(|document| document.block(block))
+                    .and_then(|block| search::first_match(block.text(), &query))
+                    .unwrap_or(0);
+                editor.update(cx, |editor, cx| editor.jump_to(block, offset, window, cx))
+            }
+            Landing::Open => {}
+        }
         window.focus(&editor.focus_handle(cx), cx);
     }
 
@@ -281,8 +354,9 @@ impl SpacesPage {
     }
 
     fn list_header(
-        &self,
+        &mut self,
         trashed: usize,
+        carried: &Carried,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -312,12 +386,16 @@ impl SpacesPage {
                             .child(probe("trash-toggle", 0))
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.showing_trash = !page.showing_trash;
+                                page.popover = None;
+                                page.notice = None;
                                 cx.notify();
                             })),
                     ),
             )
             .when(!self.showing_trash, |header| {
-                header.child(new_space_buttons(cx.entity(), theme))
+                header
+                    .child(new_space_buttons(cx.entity(), theme))
+                    .child(self.filter_row(carried, theme, cx))
             })
     }
 
@@ -376,82 +454,82 @@ impl SpacesPage {
         )
     }
 
-    fn list(&self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if count == 0 {
-            let empty = if self.showing_trash {
-                "The Trash is empty."
-            } else {
-                "No Spaces yet. Create one above."
-            };
+    /// What the list says when it lists nothing: why its tab is empty, or
+    /// when the tab has Spaces, that none carries every picked tag.
+    fn empty_text(&self, library: &AppLibrary, now: Timestamp) -> &'static str {
+        let tab = SpaceFilter {
+            view: self.filter.view,
+            tags: Default::default(),
+        };
+        if self.showing_trash {
+            "The Trash is empty."
+        } else if library.active().next().is_none() {
+            "No Spaces yet. Create one above."
+        } else if !library.spaces(&tab, now).is_empty() {
+            "No Spaces here carry every picked tag."
+        } else if self.filter.view == SpacesView::Favorites {
+            "No favorites yet. Star a Space to add it here."
+        } else {
+            "No Spaces used in the last 14 days."
+        }
+    }
+
+    /// The listed Spaces, `ids`, of which it only reads the rows in view.
+    fn list(
+        &self,
+        ids: Rc<[SpaceId]>,
+        empty: Option<&'static str>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(empty) = empty {
+            let clear = (!self.showing_trash && !self.filter.tags.is_empty()).then(|| {
+                text_button("filter-clear", "Clear the picked tags".to_owned(), theme)
+                    .relative()
+                    .child(probe("filter-clear", 0))
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.filter.tags.clear();
+                        cx.notify();
+                    }))
+            });
             return div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .px(px(16.))
+                .py(px(8.))
                 .text_size(px(13.))
                 .text_color(theme.muted)
-                .child(empty)
+                .child(
+                    div()
+                        .relative()
+                        .child(probe("spaces-empty", 0))
+                        .child(empty),
+                )
+                .children(clear)
                 .into_any_element();
         }
         let showing_trash = self.showing_trash;
         uniform_list(
             "spaces",
-            count,
-            cx.processor(move |page, range: std::ops::Range<usize>, _, cx| {
+            ids.len(),
+            cx.processor(move |page, range: std::ops::Range<usize>, window, cx| {
                 let theme = *cx.global::<Theme>();
-                let library = page.library.read(cx);
-                let spaces: Vec<&Space> = if showing_trash {
-                    library.trashed().collect()
-                } else {
-                    library.active().collect()
-                };
                 let first = range.start;
-                let rows: Vec<(SpaceId, SharedString, Layout)> = spaces
-                    .get(range)
-                    .unwrap_or_default()
+                let shown = ids.get(range).unwrap_or_default();
+                // GPUI asks for the first row to measure it before it asks
+                // for the rows in view, so the frame's last call says
+                // which rows drew.
+                page.drawn = shown.to_vec();
+                let library = page.library.read(cx);
+                let rows: Vec<RowData> = shown
                     .iter()
-                    .map(|space| (space.id(), display_title(space), space.layout()))
+                    .filter_map(|id| library.space(*id))
+                    .map(|space| RowData::read(space, library, &page.filter.tags))
                     .collect();
                 rows.into_iter()
                     .enumerate()
-                    .map(|(k, (id, title, layout))| {
-                        let row = div()
-                            .id(SharedString::from(id.to_string()))
-                            .relative()
-                            .child(probe("space-row", first + k))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(ROW_HEIGHT))
-                            .w_full()
-                            .px(px(12.))
-                            .rounded(px(6.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .overflow_hidden()
-                                    .child(div().text_size(px(14.)).truncate().child(title))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(theme.muted)
-                                            .child(layout_label(layout)),
-                                    ),
-                            );
-                        let row = if showing_trash {
-                            row.child(button("restore", "Restore", &theme).on_click(cx.listener(
-                                move |page, _, _, cx| {
-                                    page.edit(cx, |library, now| library.restore_space(id, now))
-                                },
-                            )))
-                        } else {
-                            let hover = theme.hover;
-                            row.hover(move |s| s.bg(hover)).on_click(cx.listener(
-                                move |page, _, _, cx| {
-                                    page.edit(cx, |library, now| library.open_space(id, now))
-                                },
-                            ))
-                        };
-                        div().px(px(8.)).child(row)
-                    })
+                    .map(|(k, row)| page.row(first + k, row, showing_trash, &theme, window, cx))
                     .collect()
             }),
         )
@@ -459,8 +537,150 @@ impl SpacesPage {
         .into_any_element()
     }
 
-    fn open_space_panel(&self, space: &Space, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &mut self,
+        ix: usize,
+        row: RowData,
+        showing_trash: bool,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = row.id;
+        let hover = theme.hover;
+        let shown = row.tags.len().min(ROW_CHIPS);
+        let more = row.tags.len() - shown;
+        let chips = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .children(row.tags.into_iter().take(ROW_CHIPS).map(|name| {
+                div()
+                    .flex_none()
+                    .max_w(px(120.))
+                    .h(px(20.))
+                    .px(px(8.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.))
+                    .line_height(px(18.))
+                    .text_color(theme.muted)
+                    .truncate()
+                    .child(name)
+            }))
+            .when(more > 0, |chips| {
+                chips.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(format!("+{more}")),
+                )
+            });
+        let star = row.star;
+        let row_star = div()
+            .id(SharedString::from(format!("star-{id}")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(14.))
+            .font_family(CAPTION_FONT)
+            .text_size(px(14.))
+            .text_color(if star { theme.accent } else { theme.muted })
+            .when(star || !showing_trash, |s| {
+                s.child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR })
+            });
+        let row_star = if showing_trash {
+            row_star.into_any_element()
+        } else {
+            row_star
+                .hover(move |s| s.bg(hover))
+                .child(probe("row-star", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    page.edit(cx, |library, _| {
+                        let _ = library.set_favorite(id, !star);
+                    })
+                }))
+                .into_any_element()
+        };
+        let renaming = self.row_rename_field(id);
+        let title = match renaming.clone() {
+            Some(field) => self.row_rename(field, cx),
+            None => div()
+                .relative()
+                .text_size(px(14.))
+                .truncate()
+                .child(row.title)
+                .child(probe("row-title", ix))
+                .into_any_element(),
+        };
+        let line = div()
+            .id(SharedString::from(id.to_string()))
+            .group(row_menu::ROW_GROUP)
+            .relative()
+            .child(probe("space-row", ix))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .px(px(12.))
+            .rounded(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(title)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .child(layout_label(row.layout)),
+                    ),
+            )
+            .child(chips)
+            .child(row_star);
+        let line = if showing_trash {
+            line.child(button("restore", "Restore", theme).on_click(cx.listener(
+                move |page, _, _, cx| page.edit(cx, |library, now| library.restore_space(id, now)),
+            )))
+        } else {
+            line.hover(move |s| s.bg(hover))
+                .child(self.row_more(ix, id, star, theme, window, cx))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |page, _, window, cx| {
+                        // Or the press would take the keys from the menu.
+                        window.prevent_default();
+                        page.open_row_menu(id, window, cx)
+                    }),
+                )
+                .when(renaming.is_none(), |line| {
+                    line.on_click(cx.listener(move |page, _, _, cx| {
+                        page.edit(cx, |library, now| library.open_space(id, now))
+                    }))
+                })
+        };
+        div().px(px(8.)).child(line).into_any_element()
+    }
+
+    fn open_space_panel(
+        &mut self,
+        space: &Space,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = space.id();
+        self.observe_space_tags(space, window, cx);
         let linked = self.linked_tasks(id, cx);
         let sessions = self.linked_sessions(id, cx);
         let count = linked.len() + sessions.len();
@@ -512,21 +732,35 @@ impl SpacesPage {
                 theme,
             ),
         };
-        div()
+        let taggable = !space.is_inbox();
+        let star = taggable.then(|| self.star(space, theme, cx));
+        let tag_row = taggable.then(|| {
+            div()
+                .pl(px(BACK_WIDTH + 12.))
+                .child(self.tag_row(space, theme, cx))
+        });
+        let header = div()
+            .key_context(tags::CONTROLS)
+            .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
+            .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(16.))
-            .p(px(24.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(button("back", "\u{2190}", theme).on_click(|_, window, cx| {
-                        window.dispatch_action(Navigate(Page::Spaces).boxed_clone(), cx)
-                    }))
+                    .child(
+                        button("back", "\u{2190}", theme)
+                            .w(px(BACK_WIDTH))
+                            .flex()
+                            .justify_center()
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Navigate(Page::Spaces).boxed_clone(), cx)
+                            }),
+                    )
                     .child(if space.is_inbox() {
                         // Where the title field's text is, in its size.
                         div()
@@ -542,6 +776,7 @@ impl SpacesPage {
                     } else {
                         div().flex_1().min_w_0().child(self.title.clone())
                     })
+                    .children(star)
                     .when(count > 0, |header| {
                         header.child(
                             button("linked", "Linked", theme)
@@ -570,8 +805,21 @@ impl SpacesPage {
                         )
                     }),
             )
+            .children(tag_row);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(16.))
+            .p(px(24.))
+            .child(header)
             .child(
                 div()
+                    .key_context(tags::BODY)
+                    .on_action(
+                        cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)),
+                    )
                     .relative()
                     .flex()
                     .flex_1()
@@ -839,7 +1087,11 @@ pub fn new_space_buttons(page: Entity<SpacesPage>, theme: &Theme) -> impl IntoEl
                 .relative()
                 .child(probe("new-pages", 0)),
         )
-        .child(new("new-canvas", "New Canvas Space", Layout::Canvas))
+        .child(
+            new("new-canvas", "New Canvas Space", Layout::Canvas)
+                .relative()
+                .child(probe("new-canvas", 0)),
+        )
 }
 
 fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
@@ -871,45 +1123,257 @@ fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui:
         .child(label)
 }
 
+/// A row of the list, read from its Space.
+struct RowData {
+    id: SpaceId,
+    title: SharedString,
+    layout: Layout,
+    star: bool,
+    tags: Vec<SharedString>,
+}
+
+impl RowData {
+    /// With the `picked` tags first, so a row that matches a filter shows
+    /// why before its "+n".
+    fn read(space: &Space, library: &AppLibrary, picked: &BTreeSet<TagId>) -> RowData {
+        RowData {
+            id: space.id(),
+            title: display_title(space),
+            layout: space.layout(),
+            star: space.is_favorite(),
+            tags: tags::tag_names(library, space, picked)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect(),
+        }
+    }
+}
+
+/// The Spaces the list shows: the Trash's, or the active ones `filter`
+/// keeps.
+fn listed(
+    trash: bool,
+    filter: &SpaceFilter,
+    library: &AppLibrary,
+    now: Timestamp,
+) -> Rc<[SpaceId]> {
+    if trash {
+        library.trashed().map(Space::id).collect()
+    } else {
+        library
+            .spaces(filter, now)
+            .into_iter()
+            .map(Space::id)
+            .collect()
+    }
+}
+
+impl SpacesPage {
+    /// Moves the keys to the page's next or previous control. While the
+    /// tag picker is open its field keeps them, as the picker's arrows
+    /// need it to.
+    fn walk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.popover, Some(Popover::Picker { .. })) {
+            return;
+        }
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+    }
+
+    fn observe_space_tags(&self, space: &Space, window: &Window, cx: &mut Context<Self>) {
+        if !cx.has_global::<FocusReport>() {
+            return;
+        }
+        let library = self.library.read(cx);
+        let picker = match &self.popover {
+            Some(Popover::Picker {
+                picker,
+                from: PickerFrom::AddTag { .. },
+                ..
+            }) => Some(picker.read(cx)),
+            _ => None,
+        };
+        let focus = if picker.is_some_and(|picker| picker.is_focused(window, cx)) {
+            "picker".to_owned()
+        } else if self.title.focus_handle(cx).is_focused(window) {
+            "title".to_owned()
+        } else if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+        {
+            "editor".to_owned()
+        } else {
+            self.controls
+                .focus_name(window, library)
+                .unwrap_or("-".to_owned())
+        };
+        let snapshot = SpaceTagsSnapshot {
+            space: display_title(space).to_string(),
+            row: !space.is_inbox(),
+            star: space.is_favorite(),
+            tags: tags::tag_names(library, space, &BTreeSet::new())
+                .into_iter()
+                .map(|(_, name)| name.to_string())
+                .collect(),
+            picker: picker.map(|picker| {
+                (
+                    picker.query(cx).to_owned(),
+                    picker
+                        .listed(cx)
+                        .rows
+                        .into_iter()
+                        .map(|row| (row.title.to_string(), row.checked))
+                        .collect(),
+                )
+            }),
+            focus,
+        };
+        FocusReport::observe_space_tags(cx, snapshot);
+    }
+}
+
 impl Render for SpacesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let library = self.library.read(cx);
+        self.controls.forget_gone(library);
+        if self
+            .popover
+            .as_ref()
+            .and_then(Popover::chip)
+            .is_some_and(|tag| library.tag(tag).is_none())
+        {
+            self.popover = None;
+        }
         let trashed = library.trashed().count();
-        let count = if self.showing_trash {
-            trashed
-        } else {
-            library.active().count()
-        };
         let open = library
             .ui()
             .open_space()
             .and_then(|id| library.space(id))
             .cloned();
         if let Some(space) = open {
-            return self.open_space_panel(&space, &theme, cx);
+            return self.open_space_panel(&space, &theme, window, cx);
         }
+        let now = Clock::now(cx);
+        let carried = Carried::count(library);
+        // A tag no active Space carries has no chip to unpick it by.
+        self.filter.tags.retain(|tag| carried.on_active(*tag));
+        let ids = listed(self.showing_trash, &self.filter, library, now);
+        let empty = ids.is_empty().then(|| self.empty_text(library, now));
         let inbox =
             (!self.showing_trash).then(|| library.document(SpaceId::INBOX).map(Document::captures));
-        FocusReport::observe_spaces(
-            cx,
-            SpacesSnapshot {
-                trash: self.showing_trash,
-                inbox,
-                rows: count,
-            },
-        );
+        self.drawn.clear();
+        if self.popover.as_ref().and_then(Popover::row).is_some()
+            || matches!(self.controls.focused(window), Some(Control::RowMore(_)))
+        {
+            cx.defer_in(window, Self::leave_undrawn_row);
+        }
+        self.observe_list(&ids, empty, inbox, &carried, window, cx);
         div()
             .track_focus(&self.list_focus)
+            .relative()
+            .when(self.list_focus.is_focused(window), |page| {
+                page.child(probe("spaces-list-keys", 0))
+            })
+            .key_context(tags::CONTROLS)
+            .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
+            .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .h_full()
             .pb(px(8.))
-            .child(self.list_header(trashed, &theme, cx))
+            .child(self.list_header(trashed, &carried, &theme, cx))
             .children(inbox.map(|captures| self.inbox_row(captures, &theme, cx)))
-            .child(self.list(count, &theme, cx))
+            .child(self.list(ids, empty, &theme, cx))
             .into_any_element()
+    }
+}
+
+impl SpacesPage {
+    /// Tells `--report-focus` what the list shows, every row of it.
+    fn observe_list(
+        &self,
+        ids: &[SpaceId],
+        empty: Option<&'static str>,
+        inbox: Option<Option<usize>>,
+        carried: &Carried,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_global::<FocusReport>() {
+            return;
+        }
+        let library = self.library.read(cx);
+        let popover = self.popover.as_ref();
+        let picker = popover
+            .and_then(Popover::row_picker)
+            .map(|picker| picker.read(cx));
+        let focus = if self.list_focus.is_focused(window) {
+            "list".to_owned()
+        } else if popover
+            .and_then(Popover::field)
+            .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+        {
+            "rename".to_owned()
+        } else if picker.is_some_and(|picker| picker.is_focused(window, cx)) {
+            "picker".to_owned()
+        } else {
+            self.controls
+                .focus_name(window, library)
+                .unwrap_or("-".to_owned())
+        };
+        let snapshot = SpacesSnapshot {
+            trash: self.showing_trash,
+            trashed: library.trashed().count(),
+            inbox,
+            tab: (!self.showing_trash).then(|| tags::tab_key(self.filter.view)),
+            tags: if self.showing_trash {
+                vec![]
+            } else {
+                self.chip_tags(library, carried)
+                    .map(|tag| {
+                        (
+                            tag.name().as_str().to_owned(),
+                            self.filter.tags.contains(&tag.id()),
+                        )
+                    })
+                    .collect()
+            },
+            rows: ids
+                .iter()
+                .filter_map(|id| library.space(*id))
+                .map(|space| {
+                    let row = RowData::read(space, library, &self.filter.tags);
+                    SpaceRowLine {
+                        title: row.title.to_string(),
+                        star: row.star,
+                        tags: row.tags.iter().map(ToString::to_string).collect(),
+                    }
+                })
+                .collect(),
+            empty,
+            popover: popover.map_or("-".to_owned(), |popover| popover.line(library, carried)),
+            picker: picker.map(|picker| {
+                (
+                    picker.query(cx).to_owned(),
+                    picker
+                        .listed(cx)
+                        .rows
+                        .into_iter()
+                        .map(|row| (row.title.to_string(), row.checked))
+                        .collect(),
+                )
+            }),
+            notice: self.notice.clone().unwrap_or_default(),
+            focus,
+        };
+        FocusReport::observe_spaces(cx, snapshot);
     }
 }

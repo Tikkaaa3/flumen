@@ -5,12 +5,13 @@ use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
-use crate::id::{BlockId, BoxId, LinkId, SessionId, SpaceId, StrokeId};
+use crate::id::{BlockId, BoxId, LinkId, SessionId, SpaceId, StrokeId, TagId};
 use crate::ink::Stroke;
 use crate::link::Link;
 use crate::prefs::Prefs;
 use crate::session::FocusSession;
 use crate::space::{Layout, Lifecycle, Space, Title};
+use crate::tag::Tag;
 use crate::task::Task;
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
@@ -71,6 +72,13 @@ pub enum Change {
     Companion(Companion),
     /// Where the icon sits on one monitor. Keyed by its monitor.
     IconPlace(IconPlace),
+    /// A tag's name. Which Spaces carry it is in each `Space`.
+    Tag(Tag),
+    /// Keyed like `Tag`. Every Space that carried it is in the same batch
+    /// without it.
+    TagRemoved {
+        id: TagId,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -141,6 +149,8 @@ pub struct Snapshot {
     pub companion: Companion,
     /// In monitor order.
     pub icon_places: Vec<IconPlace>,
+    /// Every tag a Space names, with no two sharing a key.
+    pub tags: Vec<Tag>,
 }
 
 /// The single owner of the state the UI renders.
@@ -149,9 +159,12 @@ pub struct Snapshot {
 /// one batch before it returns, so state can't change without being saved.
 /// A verb that changes nothing persists nothing.
 ///
-/// Invariant: `ui.open_space` names an active Space or is `None`.
+/// Invariants: `ui.open_space` names an active Space or is `None`. Every tag
+/// a Space carries is held, and every held tag is on a Space, active or
+/// trashed.
 pub struct Library<P: Persist> {
     spaces: BTreeMap<SpaceId, Space>,
+    tags: Tags,
     ui: UiState,
     /// Loaded at most once per session and never evicted, so a document's
     /// rows are never pending in the store while it loads.
@@ -202,6 +215,7 @@ impl<P: Persist> Library<P> {
                 .into_iter()
                 .map(|space| (space.id(), space))
                 .collect(),
+            tags: Tags::new(snapshot.tags),
             ui: snapshot.ui,
             documents: HashMap::new(),
             tasks: Tasks::new(snapshot.tasks),
@@ -235,6 +249,7 @@ impl<P: Persist> Library<P> {
             library.set_ui(library.ui.showing(library.ui.page(), None), &mut batch);
             library.commit(batch);
         }
+        library.drop_unused_tags();
         library.resume_timer_at_load(now);
         library
     }
@@ -629,11 +644,14 @@ mod capture;
 mod companion;
 mod focus;
 mod links;
+mod tags;
 mod tasks;
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::Chime;
 use links::Links;
+use tags::Tags;
+pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;
 
 #[cfg(test)]
@@ -653,10 +671,14 @@ mod history_tests;
 #[cfg(test)]
 mod ink_tests;
 #[cfg(test)]
+mod tags_tests;
+#[cfg(test)]
 mod tasks_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn t(millis: i64) -> Timestamp {
@@ -672,7 +694,18 @@ mod tests {
         updated: i64,
     ) -> Space {
         let title = title.map(|text| Title::parse(text).unwrap());
-        Space::from_stored(id, layout, title, lifecycle, t(created), t(updated), None).unwrap()
+        Space::from_stored(
+            id,
+            layout,
+            title,
+            lifecycle,
+            t(created),
+            t(updated),
+            None,
+            false,
+            BTreeSet::new(),
+        )
+        .unwrap()
     }
 
     fn opened(space: Space, at: i64) -> Space {
@@ -684,6 +717,8 @@ mod tests {
             space.created_at(),
             space.updated_at(),
             Some(t(at)),
+            space.is_favorite(),
+            space.tags().clone(),
         )
         .unwrap()
     }

@@ -10,7 +10,10 @@
 //! Inbox's row exists as an active Pages Space, and no block names a Space
 //! that doesn't exist. Exits 1 when any check finds a problem.
 //!
-//! cargo run --release -p focus-store --example check_db -- <data-dir>
+//! Each table named after the folder adds its row count to the line, as
+//! ` tag=2`, so a check can see rows that the next load would tidy away.
+//!
+//! cargo run --release -p focus-store --example check_db -- <data-dir> [<table> ...]
 
 use std::path::PathBuf;
 
@@ -38,10 +41,12 @@ const INBOX_RULES: &[&str] = &[
 ];
 
 fn main() {
-    let Some(dir) = std::env::args().nth(1) else {
-        eprintln!("usage: check_db <data-dir>");
+    let mut args = std::env::args().skip(1);
+    let Some(dir) = args.next() else {
+        eprintln!("usage: check_db <data-dir> [<table> ...]");
         std::process::exit(2);
     };
+    let tables: Vec<String> = args.collect();
     let path = PathBuf::from(dir).join("focus.db");
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
@@ -73,7 +78,31 @@ fn main() {
                 .expect("run a rule")
         })
         .sum();
-    println!("integrity={integrity} foreign-key-problems={problems} task-problems={task_problems}");
+    let counts: String = tables
+        .iter()
+        .map(|table| {
+            let known: bool = conn
+                .query_row(
+                    "SELECT count(*) = 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("read the schema");
+            if !known {
+                eprintln!("check_db: no table {table}");
+                std::process::exit(2);
+            }
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |row| {
+                    row.get(0)
+                })
+                .expect("count a table's rows");
+            format!(" {table}={rows}")
+        })
+        .collect();
+    println!(
+        "integrity={integrity} foreign-key-problems={problems} task-problems={task_problems}{counts}"
+    );
     if integrity != "ok" || problems != 0 || task_problems != 0 {
         std::process::exit(1);
     }

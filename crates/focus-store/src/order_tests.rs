@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use focus_model::{
     Change, Day, Ending, FocusSession, Id, Interval, Layout, Lifecycle, Line, Link, LinkFrom, Mode,
-    Page, Persist, Picks, Prefs, Snapshot, Space, State, Task, TasksView, Timer, Timestamp,
-    UiState,
+    Page, Persist, Picks, Prefs, Snapshot, Space, State, Tag, TagName, Task, TasksView, Timer,
+    Timestamp, UiState,
 };
 use rusqlite::Connection;
 
@@ -30,6 +31,8 @@ fn space(n: u8) -> Space {
         t(1),
         t(1),
         None,
+        false,
+        BTreeSet::new(),
     )
     .unwrap()
 }
@@ -359,4 +362,60 @@ fn a_closed_or_removed_session_commits_before_the_next_open_one() {
         ],
         "reset with its link, then the next"
     );
+}
+
+#[test]
+fn a_tag_can_take_the_name_another_tag_gives_up_in_one_batch() {
+    let tagged = |n: u8, tags: &[u8]| {
+        Space::from_stored(
+            id(0x5a, n),
+            Layout::Pages,
+            None,
+            Lifecycle::Active,
+            t(1),
+            t(1),
+            None,
+            false,
+            tags.iter().map(|tag| id(0x7b, *tag)).collect(),
+        )
+        .unwrap()
+    };
+    let tag =
+        |n: u8, name: &str| Tag::from_stored(id(0x7b, n), TagName::parse(name).unwrap(), t(5));
+    for (old, new) in [(1, 2), (2, 1)] {
+        let (_dir, path) = temp();
+        let (writer, _) = open(&path);
+        commit(
+            &writer,
+            vec![
+                Change::Tag(tag(old, "Work")),
+                Change::Space(tagged(1, &[old])),
+            ],
+        )
+        .unwrap();
+
+        let renamed = commit(
+            &writer,
+            vec![
+                Change::Tag(tag(old, "Job")),
+                Change::Tag(tag(new, "work")),
+                Change::Space(tagged(1, &[old, new])),
+            ],
+        );
+        drop(writer);
+
+        assert_eq!(renamed, Ok(()), "the old tag's id sorts {old} of 2");
+        let (_, snapshot) = open(&path);
+        let mut names: Vec<&str> = snapshot
+            .tags
+            .iter()
+            .map(|tag| tag.name().as_str())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["Job", "work"]);
+        assert_eq!(
+            snapshot.spaces.iter().find(|s| s.id() == id(0x5a, 1)),
+            Some(&tagged(1, &[old, new]))
+        );
+    }
 }

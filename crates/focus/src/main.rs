@@ -14,6 +14,7 @@ mod platform;
 mod replay;
 mod report;
 mod rows;
+mod search;
 mod settings;
 mod shell;
 mod spaces;
@@ -320,6 +321,8 @@ fn main() {
         text_field::bind_keys(cx);
         tasks::bind_keys(cx);
         picker::bind_keys(cx);
+        search::bind_keys(cx);
+        spaces::bind_keys(cx);
         focus_page::bind_keys(cx);
         editor::bind_keys(cx);
         let now = Clock::now(cx);

@@ -4,6 +4,11 @@
 mod migrate;
 mod open;
 mod rows;
+mod search;
+#[cfg(test)]
+mod search_tests;
+#[cfg(test)]
+mod tags_tests;
 mod writer;
 
 use std::path::PathBuf;
@@ -16,6 +21,10 @@ use std::future::Future;
 
 use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId};
 
+pub use search::{
+    Hit, HitAt, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
+};
+use search::{Parsed, Query};
 use writer::Msg;
 
 /// The longest a change waits in memory before its commit starts. A killed
@@ -184,6 +193,46 @@ impl Writer {
         }
     }
 
+    /// Finds Spaces whose title and blocks hold every typed word between
+    /// them, and tasks whose title holds every word, each word as a word
+    /// prefix, without regard to case or diacritics, best first, at most
+    /// `limit`. A `#name` or `#"name"` term, where `""` inside the quotes is
+    /// one `"`, keeps only Spaces that carry the tag with that key, and no
+    /// tasks. Tags alone list every Space that carries them all, whatever
+    /// `limit` is, most recently used first, each at its title with an
+    /// empty snippet. A tag no tag's key matches is `SearchError::UnknownTag`.
+    /// Runs on the storage thread after it commits every batch sent before
+    /// this call. Text with no word and no tag finds nothing and never
+    /// reaches the storage thread. A search whose future is dropped before
+    /// the storage thread reaches it doesn't run. Never blocks the caller.
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<Hit>, SearchError>> + 'static {
+        let asked = match Query::parse(query) {
+            _ if limit == 0 => Ok(None),
+            Parsed::Nothing => Ok(None),
+            Parsed::NoSuchTag(name) => Err(SearchError::UnknownTag { name }),
+            Parsed::Query(query) => {
+                let (reply, result) = async_channel::bounded(1);
+                self.send(Msg::Search {
+                    query,
+                    limit,
+                    reply,
+                })
+                .map(|()| Some(result))
+                .map_err(|_| SearchError::Stopped)
+            }
+        };
+        async move {
+            match asked? {
+                None => Ok(vec![]),
+                Some(result) => result.recv().await.unwrap_or(Err(SearchError::Stopped)),
+            }
+        }
+    }
+
     /// How many batches `persist` has sent through this writer and its
     /// clones.
     pub fn batches_sent(&self) -> u64 {
@@ -256,6 +305,13 @@ impl Writer {
 
     pub(crate) fn set_idle(&self, idle: Duration) {
         let _ = self.send(Msg::Test(writer::Hook::Idle(idle)));
+    }
+
+    /// The writer serves nothing until the returned sender drops.
+    pub(crate) fn hold(&self) -> mpsc::Sender<()> {
+        let (release, held) = mpsc::channel();
+        let _ = self.send(Msg::Test(writer::Hook::Hold(held)));
+        release
     }
 
     pub(crate) fn observe_commits(&self) -> mpsc::Receiver<writer::Committed> {

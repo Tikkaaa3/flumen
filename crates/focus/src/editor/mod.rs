@@ -268,6 +268,9 @@ pub struct DocumentEditor {
     /// Set by edits and caret moves: the next frame scrolls the caret into
     /// view.
     reveal: bool,
+    /// Set with `reveal` by a jump to a search match: the reveal centres
+    /// the caret on Pages, and the caret's box on a canvas.
+    centre: bool,
     measuring: Option<Measuring>,
     /// When the input being handled reached the editor.
     input_at: Option<Instant>,
@@ -343,6 +346,7 @@ impl DocumentEditor {
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
             reveal: false,
+            centre: false,
             measuring: Some(Measuring {
                 started: Instant::now(),
                 shaping: Duration::ZERO,
@@ -558,7 +562,7 @@ impl DocumentEditor {
             };
             (at, self.affinity)
         });
-        let reveal = self.reveal;
+        let (reveal, centre) = (self.reveal, self.centre);
         let drag = fit.page_length(drag_scroll);
         let view_of = |frame: &Frame| {
             let mut desired = frame
@@ -569,7 +573,11 @@ impl DocumentEditor {
             if reveal
                 && let Some(caret) = head.and_then(|(at, affinity)| frame.caret_rect(at, affinity))
             {
-                desired = fit.at(desired).reveal(caret);
+                let at = fit.at(desired);
+                desired = match centre {
+                    true => at.centre(caret),
+                    false => at.reveal(caret),
+                };
             }
             let desired = desired.clamp(px(0.), (frame.height() - fit.height()).max(px(0.)));
             (desired, frame.settle(desired, fit.height()))
@@ -663,6 +671,7 @@ impl DocumentEditor {
             self.observe_pages(&frame, cx);
             self.observe_ink(&frame, cx);
             self.reveal = reveal && top < desired;
+            self.centre &= self.reveal;
             if drag_scroll != px(0.) {
                 self.extend_drag(cx);
             }
@@ -1005,6 +1014,7 @@ impl DocumentEditor {
         self.marked = None;
         self.typing_marks = None;
         self.reveal = true;
+        self.centre = false;
         cx.notify();
     }
 

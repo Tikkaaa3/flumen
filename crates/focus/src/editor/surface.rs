@@ -2296,6 +2296,11 @@ impl ViewMap {
         }
     }
 
+    /// The top that puts the middle of `caret` at the view's middle.
+    pub fn centre(&self, caret: PageRect) -> Pixels {
+        caret.0.center().y - self.height() / 2.
+    }
+
     /// The window x of page x 0 for a centred sheet.
     fn left(&self) -> Pixels {
         let width = match self.across {
@@ -2474,6 +2479,14 @@ impl CanvasView {
             fit(self.corner.x, rect.left(), rect.right(), span.width),
             fit(self.corner.y, rect.top(), rect.bottom(), span.height),
         );
+        self.clamp(viewport);
+    }
+
+    /// Pans so the centre of `bounds`, in page units, is at the view's
+    /// centre, at the same zoom.
+    pub fn centre(&mut self, bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) {
+        self.corner =
+            bounds.center() - point(viewport.size.width, viewport.size.height) / 2. / self.zoom;
         self.clamp(viewport);
     }
 
