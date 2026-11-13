@@ -36,7 +36,7 @@ All record types are in `focus-model`. Their fields are private. Each type that 
 A `Space` has a `Layout` (`Pages` or `Canvas`), an optional `Title`, a `Lifecycle` (`Active` or `Trashed { at }`), three times (created, updated, and last opened), a star, and a set of tag ids.
 
 - The layout is a constructor argument with no setter. A database trigger also refuses a layout change. See [decision 0003](decisions/0003-space-layout-fixed-at-creation.md).
-- A `Title` is trimmed, non-empty, and one line. An untitled Space stores no title. The app shows "Untitled" without storing that word.
+- A `Title` is trimmed, non-empty, and one line. `Title::parse` turns each run of white space or control characters into one space, so "Q3  plan" typed is "Q3 plan". `Title::from_stored` keeps a file's text exactly when it is non-empty, trimmed, and free of control characters, so a title stored before runs were collapsed still opens. An untitled Space stores no title. The app shows "Untitled" without storing that word.
 - A Space is never deleted. Trashing sets `Trashed`, and restoring clears it.
 - `last_used` is the later of the opened and updated times. `Library::recent` orders by it.
 - Starring, tagging, and untagging don't change `updated_at`, so they don't move a Space in Recent.
@@ -45,7 +45,7 @@ A `Space` has a `Layout` (`Pages` or `Canvas`), an optional `Title`, a `Lifecycl
 
 A `Tag` has an id, a `TagName`, and a creation time. A Space's record holds its whole set of tags, so a `Change::Space` carries them.
 
-- A `TagName` is trimmed, one line, and 1 to 40 characters, kept as typed. Two names with the same `TagKey`, the name in lower case, name one tag.
+- A `TagName` is trimmed, one line, and 1 to 40 characters, kept as typed. It is parsed and stored by the same rules as a title, so "Deep  Work" typed is "Deep Work", and a name stored with a run of spaces keeps it and its key. Two names with the same `TagKey`, the name in lower case, name one tag.
 - The `Library` holds every tag. Each tag id on a Space names a held tag, no two tags share a key, and every held tag is on at least one Space, trashed ones included. A verb that takes a tag's last carrier away removes the tag in the same batch, and `Library::open` removes any tag a file holds with no carrier.
 - The Inbox carries no tag and no star. Tagging and starring also refuse a trashed Space. A verb that refuses returns `Refused` and persists nothing.
 - Renaming a tag to the key of another tag merges them. Every Space with either carries the other tag, which keeps its id and takes the name as typed. `rename_tag` returns `Renamed::Merged { into }`.
@@ -357,7 +357,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 
 - `Writer::search(query, limit)` parses the query on the caller's thread and returns a future, like `load_document`. Words split where the tokenizer splits, words with no letter or digit are dropped, and each remaining word becomes a quoted prefix term, so typed text never reaches `MATCH` unquoted. A query with no words returns nothing without a message.
 - On the writer thread a search commits what is pending first, so it sees every batch sent before it. While saves are failing it searches the file as last committed and leaves the retry alone.
-- A Space matches when every word is in its title or in any of its blocks. Titles that hold every word rank first, then by relevance. A Space appears once, as a `Hit::Space` at its title or at the block that holds the most words, ties broken by bm25. A task matches when its title holds every word. Trashed Spaces and deleted tasks are left out, and the Inbox's captures are in.
+- A Space matches when every word is in its title or in any of its blocks. Titles that hold every word rank first, then by relevance. A Space appears once, as a `Hit::Space` at its title or at the block that holds the most words, ties broken by bm25. A task matches when its title holds every word. Trashed Spaces and deleted tasks are left out, and the Inbox's captures are in. A joined task whose line is already a Space hit is left out, since that hit opens the line.
 - One tokenizer reads a query for the store and for the overlay's suggestions. `#name` and `#"name"` become tag keys, made in Rust because SQLite's `lower()` folds only ASCII, and every level keeps only Spaces that carry every tag, through `space_tag`. A query with tags and no words lists every active carrier by `last_used`, as title hits with empty snippets, past the limit. A tag in the query hides tasks.
 - The search tries the cheapest level first and stops when the list is full: titles that hold every word, then blocks that hold every word, then a pass over each Space's blocks for words spread across them.
 - A `Snippet` is up to 12 words as runs marked matched or not, with line breaks turned into spaces.
@@ -1006,6 +1006,5 @@ Later work is compared against these numbers. All were measured on one PC with r
 
 - `unicode61` keeps a run of Chinese or Japanese text as one token, so a word in the middle of such a sentence is not found.
 - `TagKey` lowercases without full case folding or normalization, so "Straße" and "STRASSE" are two tags.
-- A tracked checklist line can show twice in search, as its task and as its block.
 - There is no backup, export, or import.
 - Power loss was not tested.

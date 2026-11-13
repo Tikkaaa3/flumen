@@ -725,7 +725,6 @@ fn fixture_id<K>(high: u8, low: u8) -> focus_model::Id<K> {
 fn every_upgraded_fixture_finds_its_text() {
     let notes: SpaceId = fixture_id(0x00, 0x0a);
     let milk_line = Seen::Block(notes, fixture_id(0xb0, 0x03));
-    let milk_task = Seen::Task(fixture_id(0xe0, 0x01));
     for version in 1..=crate::migrate::MIGRATIONS.len() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("focus.db");
@@ -746,15 +745,9 @@ fn every_upgraded_fixture_finds_its_text() {
         };
 
         expect("cafe", 1, vec![Seen::Title(notes)]);
-        expect(
-            "milk",
-            2,
-            if version >= 5 {
-                vec![milk_task, milk_line]
-            } else {
-                vec![milk_line]
-            },
-        );
+        // From v5 the milk line is a joined task's line, and the line's hit
+        // stands for the task.
+        expect("milk", 2, vec![milk_line]);
         expect("bank", 5, vec![Seen::Task(fixture_id(0xe0, 0x02))]);
         let old_idea = seen(&writer, "old idea");
         assert!(

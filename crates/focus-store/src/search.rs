@@ -472,8 +472,9 @@ fn matching(
     let mut candidates = spaces(conn, query, tags, limit)?;
     if tags.is_none() {
         let mut tasks = conn.prepare_cached(
-            "SELECT task.id, task_fts.rowid, bm25(task_fts) AS score
+            "SELECT task.id, task_fts.rowid, bm25(task_fts) AS score, line.rowid
              FROM task_fts JOIN task ON task.rowid = task_fts.rowid
+             LEFT JOIN block AS line ON task.joined = 1 AND line.id = task.line_block
              WHERE task_fts MATCH ?1 AND task.deleted_at IS NULL
              ORDER BY score, task_fts.rowid LIMIT ?2",
         )?;
@@ -481,7 +482,20 @@ fn matching(
             query.every(),
             i64::try_from(limit).unwrap_or(i64::MAX)
         ])?;
+        // A joined task's title is its line's text, so a Space hit on that
+        // line already shows it, and opening it lands on the line.
+        let shown: HashSet<i64> = candidates
+            .iter()
+            .filter(|c| matches!(c.source, Source::Block(_)))
+            .map(|c| c.rowid)
+            .collect();
         while let Some(row) = rows.next()? {
+            if row
+                .get::<_, Option<i64>>(3)?
+                .is_some_and(|line| shown.contains(&line))
+            {
+                continue;
+            }
             candidates.push(Candidate {
                 source: Source::Task(id(row, 0)?),
                 rowid: row.get(1)?,

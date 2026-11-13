@@ -737,8 +737,8 @@ fn tag_from_row(row: &Row) -> Result<Tag, OpenError> {
     let bad = |what: String| corrupt(format!("tag {id}: {what}"));
     let column = |e: rusqlite::Error| bad(e.to_string());
     let text: String = row.get(1).map_err(column)?;
-    let name = match TagName::parse(&text) {
-        Ok(name) if name.as_str() == text => name,
+    let name = match TagName::from_stored(&text) {
+        Ok(name) => name,
         _ => return Err(bad(format!("name {text:?} is not a tag name"))),
     };
     let created_at = Timestamp::from_millis(row.get(2).map_err(column)?);
@@ -1068,8 +1068,8 @@ fn space_from_row(
         layout_from_key(&layout).ok_or_else(|| bad(format!("unknown layout {layout:?}")))?;
     let title = match row.get::<_, Option<String>>(2).map_err(column)? {
         None => None,
-        Some(text) => match Title::parse(&text) {
-            Some(title) if title.as_str() == text => Some(title),
+        Some(text) => match Title::from_stored(&text) {
+            Some(title) => Some(title),
             _ => {
                 return Err(bad(format!(
                     "title {text:?} is not trimmed single-line text"

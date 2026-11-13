@@ -234,3 +234,38 @@ fn a_stored_tag_name_must_be_one_the_model_would_make() {
         );
     }
 }
+
+#[test]
+fn a_file_with_runs_of_spaces_in_a_title_and_a_tag_name_still_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+    let space = library.create_space(Layout::Pages, t(1000));
+    library
+        .tag_space(space, &name("Deep Work"), t(1001))
+        .unwrap();
+    drop((library, writer));
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE space SET title = 'Q3  plan' WHERE id = ?1",
+        params![space.to_bytes()],
+    )
+    .unwrap();
+    conn.execute("UPDATE tag SET name = 'Deep  Work'", [])
+        .unwrap();
+    drop(conn);
+
+    let (writer, snapshot) = open(&path);
+    let library = Library::open(snapshot, writer, t(2000));
+    assert_eq!(
+        library.space(space).unwrap().title().map(|t| t.as_str()),
+        Some("Q3  plan"),
+        "a title stored before runs were collapsed opens as stored"
+    );
+    assert_eq!(
+        seen(&library, &[space]).0,
+        vec!["Deep  Work".to_owned()],
+        "and so does a tag name"
+    );
+}

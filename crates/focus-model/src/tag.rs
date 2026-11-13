@@ -1,4 +1,5 @@
 use crate::id::TagId;
+use crate::space::{is_stored_line, one_line};
 use crate::time::Timestamp;
 
 /// The most characters a tag name holds.
@@ -21,20 +22,28 @@ pub enum TagNameError {
 pub struct TagKey(String);
 
 impl TagName {
-    /// Turns control characters (line breaks, tabs, NUL) into spaces and
-    /// trims, as a Space's title does.
+    /// Typed text as a tag name, through `one_line`, as a Space's title.
     pub fn parse(raw: &str) -> Result<TagName, TagNameError> {
-        let flat: String = raw
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let trimmed = flat.trim();
-        if trimmed.is_empty() {
+        TagName::checked(one_line(raw))
+    }
+
+    /// A name as a file holds it, kept exactly, so a name stored before
+    /// `one_line` keeps its key and two stored tags never come to share one.
+    pub fn from_stored(text: &str) -> Result<TagName, TagNameError> {
+        if is_stored_line(text) {
+            TagName::checked(text.to_owned())
+        } else {
             Err(TagNameError::Blank)
-        } else if trimmed.chars().count() > TAG_NAME_MAX {
+        }
+    }
+
+    fn checked(line: String) -> Result<TagName, TagNameError> {
+        if line.is_empty() {
+            Err(TagNameError::Blank)
+        } else if line.chars().count() > TAG_NAME_MAX {
             Err(TagNameError::TooLong)
         } else {
-            Ok(TagName(trimmed.to_owned()))
+            Ok(TagName(line))
         }
     }
 
@@ -118,6 +127,39 @@ mod tests {
             TagName::parse(&format!("  {forty}  ")).map(|n| n.0),
             Ok(forty),
             "the space trimmed away doesn't count"
+        );
+    }
+
+    #[test]
+    fn typed_names_that_differ_only_in_white_space_are_one_name() {
+        let parsed = |raw| TagName::parse(raw).map(|n| n.0);
+        assert_eq!(parsed("Deep  Work"), Ok("Deep Work".to_owned()));
+        assert_eq!(parsed("Deep\u{2028}Work"), Ok("Deep Work".to_owned()));
+        assert_eq!(
+            TagName::parse("deep \t work").unwrap().key(),
+            TagName::parse("Deep Work").unwrap().key()
+        );
+        assert_eq!(
+            parsed(&format!("{}  b", "a".repeat(38))),
+            Ok(format!("{} b", "a".repeat(38))),
+            "a collapsed run counts as one character toward forty"
+        );
+    }
+
+    #[test]
+    fn a_stored_name_is_kept_exactly_so_its_key_never_moves() {
+        let stored = TagName::from_stored("Deep  Work").unwrap();
+        assert_eq!(stored.as_str(), "Deep  Work");
+        assert_ne!(
+            stored.key(),
+            TagName::parse("Deep Work").unwrap().key(),
+            "two stored tags that differed by a space never come to share a key"
+        );
+        assert_eq!(TagName::from_stored(" x"), Err(TagNameError::Blank));
+        assert_eq!(TagName::from_stored("a\tb"), Err(TagNameError::Blank));
+        assert_eq!(
+            TagName::from_stored(&"é".repeat(41)),
+            Err(TagNameError::TooLong)
         );
     }
 

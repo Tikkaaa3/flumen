@@ -22,16 +22,35 @@ pub enum Lifecycle {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Title(String);
 
+/// Typed text as one line: every run of white space or control characters
+/// (line and paragraph separators, tabs, NUL) becomes one space, and the
+/// ends are trimmed, so "Deep  Work" and "Deep Work" are one name.
+pub(crate) fn one_line(raw: &str) -> String {
+    raw.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Text a file may hold as a title or a tag name: non-empty, trimmed, and
+/// with no control character. Files from before `one_line` can hold runs of
+/// spaces, so the stored rule is looser than what `parse` makes.
+pub(crate) fn is_stored_line(text: &str) -> bool {
+    !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control)
+}
+
 impl Title {
-    /// Turns control characters (line breaks, tabs, NUL) into spaces and
-    /// trims. Returns `None` when nothing is left.
+    /// Typed text as a title, through `one_line`. Returns `None` when
+    /// nothing is left.
     pub fn parse(raw: &str) -> Option<Title> {
-        let flat: String = raw
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let trimmed = flat.trim();
-        (!trimmed.is_empty()).then(|| Title(trimmed.to_owned()))
+        let line = one_line(raw);
+        (!line.is_empty()).then_some(Title(line))
+    }
+
+    /// A title as a file holds it, kept exactly. `None` when the text breaks
+    /// the stored rule.
+    pub fn from_stored(text: &str) -> Option<Title> {
+        is_stored_line(text).then(|| Title(text.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -236,6 +255,29 @@ mod tests {
             "blank text is untitled"
         );
         assert_eq!(Title::parse(""), None, "empty text is untitled");
+    }
+
+    #[test]
+    fn title_parse_makes_each_run_of_white_space_one_space() {
+        let parsed = |raw| Title::parse(raw).map(|t| t.0);
+        assert_eq!(parsed("Q3  plan"), Some("Q3 plan".to_owned()));
+        assert_eq!(parsed("a\u{2028}b\u{2029}c"), Some("a b c".to_owned()));
+        assert_eq!(parsed("a \t\n b"), Some("a b".to_owned()));
+        assert_eq!(parsed("a\u{3000}\u{a0}b"), Some("a b".to_owned()));
+    }
+
+    #[test]
+    fn a_stored_title_is_kept_exactly_when_it_meets_the_stored_rule() {
+        let stored = |text| Title::from_stored(text).map(|t| t.0);
+        assert_eq!(
+            stored("Q3  plan"),
+            Some("Q3  plan".to_owned()),
+            "a file from before runs were collapsed still opens"
+        );
+        assert_eq!(stored("a\u{2028}b"), Some("a\u{2028}b".to_owned()));
+        assert_eq!(stored(""), None);
+        assert_eq!(stored(" Notes"), None, "untrimmed");
+        assert_eq!(stored("a\nb"), None, "a control character");
     }
 
     #[test]
