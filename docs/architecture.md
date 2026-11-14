@@ -1114,7 +1114,7 @@ Later work is compared against these numbers. All were measured on one PC with r
 - Copying text copies its text only. The images in the span are left out.
 - An image in the Inbox is not part of a capture, because `capture_at` needs text, so the capture menu does not show on it.
 - A copied image is always PNG, so a 3.3 MB JPEG goes to the clipboard as about 28 MB. There is no CF_DIB, so an app that reads only CF_DIB may not paste it.
-- A file no block names is never deleted, so the `images` folder only grows. Cleanup is M10's to decide.
+- A file no block names is never deleted, so the `images` folder only grows. Cleanup is M10a's to decide.
 - Ink drawn on an image scales only with that image. A stroke a neighbour's deletion moved onto an image scales with it on a resize.
 - A GIF shows its first frame. The file keeps the animation.
 - A press on an image inside a group's outline picks the image alone.
