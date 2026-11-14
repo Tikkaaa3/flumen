@@ -89,6 +89,8 @@ $gates = @(
         Paths = @($float, $timer, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
     @{ Name = 'check-toolbar'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-toolbar.ps1') }
+    @{ Name = 'check-images'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'crates/focus/src/images.rs', 'scripts/check-images.ps1', 'scripts/images/**') }
     @{ Name = 'check-code'; Run = 'beside'; Args = @()
         Paths = @($editor, 'crates/focus/src/highlight.rs', 'crates/focus/src/picker.rs', 'scripts/check-code.ps1') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
@@ -109,6 +111,8 @@ $gates = @(
         Paths = @('crates/focus/src/editor/ink.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-ink.ps1') }
     @{ Name = 'measure-canvas'; Run = 'session'; Args = @()
         Paths = @('crates/focus/src/editor/canvas.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-canvas.ps1') }
+    @{ Name = 'measure-images'; Run = 'session'; Args = @()
+        Paths = @('crates/focus/src/editor/image.rs', 'crates/focus/src/editor/surface.rs', 'crates/focus/src/editor/layout.rs', 'scripts/measure-images.ps1') }
     @{ Name = 'measure-startup'; Run = 'session'; Args = @()
         Paths = @('crates/focus/src/main.rs', 'scripts/measure-startup.ps1') }
 ) | ForEach-Object {

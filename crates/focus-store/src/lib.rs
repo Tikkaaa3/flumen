@@ -1,6 +1,7 @@
 //! SQLite storage for Focus. One thread opens the file, loads it, and then
 //! owns every write. No `rusqlite` type crosses this crate's boundary.
 
+mod images;
 mod migrate;
 mod open;
 mod rows;
@@ -21,6 +22,10 @@ use std::future::Future;
 
 use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId};
 
+pub use images::{
+    ImageStore, MAX_DECODED_BYTES, MAX_PIXELS, MAX_SIDE, PutError, png_from_bmp, read_image_file,
+    too_large,
+};
 pub use search::{
     Hit, HitAt, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
 };

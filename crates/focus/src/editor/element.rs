@@ -122,6 +122,7 @@ impl Element for DocumentElement {
                 prepared,
                 overlay: Overlay {
                     code: editor.color_code(&frame, window, cx),
+                    images: editor.show_images(&frame, window, cx),
                     ..editor.overlay(&frame, focused, cx)
                 },
                 ink,
@@ -225,6 +226,7 @@ impl Element for DocumentElement {
         if let Some(cursor) = editor
             .draw_cursor(frame, view, selection.or(overlay.marks.group), window)
             .or_else(|| editor.canvas_cursor())
+            .or_else(|| editor.image_cursor(frame, view, window))
         {
             window.set_cursor_style(cursor, hitbox);
         }
@@ -237,9 +239,10 @@ impl Element for DocumentElement {
             report.prepares.push(*prepared);
             report.inks.push(*prepaint_took - *prepared);
             report.paints.push(painted);
-            let (ink, text) = ink_painted.unwrap_or_default();
+            let (ink, text, images) = ink_painted.unwrap_or_default();
             report.ink_paints.push(ink);
             report.text_paints.push(text);
+            report.image_paints.extend(images);
             if text_waits {
                 report.text_deferred += 1;
                 if let Some((_, filled)) = report.canvas_frames.last_mut() {

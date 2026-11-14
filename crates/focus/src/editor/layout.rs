@@ -5,10 +5,12 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
 
-use focus_model::{Block, BlockId, BlockKind, CardParts, HeadingLevel, Mark, Rev};
+use focus_model::{
+    Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev,
+};
 use gpui::{
-    FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, TextRun, Window,
-    WrapBoundary, black, font, px, underline_y_offset,
+    FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, Size, TextRun,
+    Window, WrapBoundary, black, font, px, size, underline_y_offset,
 };
 
 use crate::platform::{MONO_FONT, UI_FONT};
@@ -56,6 +58,12 @@ impl BlockStyle {
         };
         match kind {
             BlockKind::Paragraph => text,
+            // Only the spacing. `image` sets the row's height from the
+            // image, and an image is never placed by a guess.
+            BlockKind::Image { .. } => BlockStyle {
+                line_height: px(0.),
+                ..text
+            },
             BlockKind::Card => BlockStyle {
                 line_height: px(30.),
                 inset: px(30.),
@@ -129,6 +137,38 @@ pub struct BlockLayout {
     pub style: BlockStyle,
     /// Set only for a card.
     pub card: Option<CardRows>,
+    image: Option<ImageRow>,
+}
+
+/// What a block is laid out in: its column's width, and on Pages the
+/// height of a sheet's text, so an image fits one sheet and moves to the
+/// next whole. Only `surface.rs` knows these numbers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Room {
+    pub width: Pixels,
+    pub height: Option<Pixels>,
+}
+
+impl Room {
+    /// The size an image shows at: its own width kept inside the room on
+    /// Pages, or its box's width on a canvas, with its aspect kept.
+    pub fn image(self, image: Image, fit: ImageFit) -> Size<Pixels> {
+        let aspect = image.size.aspect();
+        let mut width = match fit {
+            ImageFit::Own(own) => px(own.get()).min(self.width),
+            ImageFit::Box => self.width,
+        };
+        if let Some(height) = self.height {
+            width = width.min(height / aspect);
+        }
+        size(width, width * aspect)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ImageRow {
+    pub hash: ImageHash,
+    pub size: Size<Pixels>,
 }
 
 /// Where a card's answer starts among its rows, and which of its parts is
@@ -173,11 +213,25 @@ impl BlockLayout {
             muted: false,
             style,
             card: None,
+            image: None,
         }
     }
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn image(&self) -> Option<ImageRow> {
+        self.image
+    }
+
+    /// How far `row`'s line box reaches from the text's left edge: the
+    /// image's width, or the row's last caret stop.
+    pub fn line_width(&self, row: usize) -> Pixels {
+        match self.image {
+            Some(image) => image.size.width,
+            None => self.rows[row].stops.last().map_or(px(0.), |(_, x)| *x),
+        }
     }
 
     pub fn ink(&self, row: usize) -> &RowInk {
@@ -258,6 +312,54 @@ pub fn shape(block: &Block, width: Pixels, window: &Window) -> BlockLayout {
         muted,
         style,
         card,
+        image: None,
+    }
+}
+
+/// An image block's layout: one row as tall as the image shows, with one
+/// caret stop at x = 0 and a line box as wide as the image. It needs no
+/// text system, so an image is measured on sight. `None` for text.
+pub fn image(block: &Block, room: Room) -> Option<BlockLayout> {
+    let BlockKind::Image { image, fit } = block.kind() else {
+        return None;
+    };
+    Some(image_sized(block, image, room.image(image, fit)))
+}
+
+/// An image block's layout at `width`, as a drag of its corner shows it
+/// before the width is stored. `None` for text.
+pub fn image_at(block: &Block, room: Room, width: Pixels) -> Option<BlockLayout> {
+    let BlockKind::Image { image, .. } = block.kind() else {
+        return None;
+    };
+    let shown = Room {
+        width: width.min(room.width),
+        ..room
+    };
+    Some(image_sized(block, image, shown.image(image, ImageFit::Box)))
+}
+
+fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
+    BlockLayout {
+        rows: vec![Row {
+            line: 0,
+            bytes: 0..0,
+            stops: vec![(0, px(0.))],
+        }],
+        ink: vec![RowInk {
+            width: size.width,
+            ..RowInk::default()
+        }],
+        muted: false,
+        style: BlockStyle {
+            line_height: size.height,
+            ..BlockStyle::of(block.kind())
+        },
+        card: None,
+        image: Some(ImageRow {
+            hash: image.hash,
+            size,
+        }),
     }
 }
 
@@ -522,17 +624,37 @@ impl Cache {
         &mut self,
         block: &Block,
         rev: Rev,
-        width: Pixels,
+        room: Room,
         window: &Window,
     ) -> Rc<BlockLayout> {
-        let layout = Rc::new(shape(block, width, window));
+        if let Some(layout) = self.image(block, rev, room) {
+            return layout;
+        }
+        self.shapes += 1;
+        self.keep(block, rev, room.width, shape(block, room.width, window))
+    }
+
+    /// An image block's layout, made with no text system, so it doesn't
+    /// count as a shape. `None` for text.
+    pub fn image(&mut self, block: &Block, rev: Rev, room: Room) -> Option<Rc<BlockLayout>> {
+        let layout = image(block, room)?;
+        Some(self.keep(block, rev, room.width, layout))
+    }
+
+    fn keep(
+        &mut self,
+        block: &Block,
+        rev: Rev,
+        width: Pixels,
+        layout: BlockLayout,
+    ) -> Rc<BlockLayout> {
+        let layout = Rc::new(layout);
         let shaped = Shaped {
             rev,
             width,
             layout: layout.clone(),
         };
         self.map.insert(block.id(), shaped);
-        self.shapes += 1;
         layout
     }
 
@@ -569,7 +691,7 @@ fn wrap_width(style: &BlockStyle, width: Pixels) -> Pixels {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::rows::line_rows;
     use focus_model::{Marks, OrderKey, SpaceId};
@@ -608,6 +730,121 @@ mod tests {
             3,
             "each code line is a row"
         );
+    }
+
+    pub(crate) fn picture(width: u32, height: u32, fit: focus_model::ImageFit) -> Block {
+        use std::num::NonZeroU32;
+        let image = Image {
+            hash: ImageHash::from_bytes([0xab; 32]),
+            size: focus_model::PixelSize {
+                width: NonZeroU32::new(width).unwrap(),
+                height: NonZeroU32::new(height).unwrap(),
+            },
+        };
+        Block::from_stored(
+            BlockId::from_bytes(&[1; 16]).unwrap(),
+            SpaceId::from_bytes(&[2; 16]).unwrap(),
+            None,
+            OrderKey::from_bytes(vec![0x80]).unwrap(),
+            BlockKind::Image { image, fit },
+            String::new(),
+            Marks::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn own(width: u16) -> ImageFit {
+        ImageFit::Own(focus_model::ImageWidth::from_stored(width).unwrap())
+    }
+
+    const PAGES: Room = Room {
+        width: px(642.),
+        height: Some(px(971.)),
+    };
+
+    fn shown(block: &Block, room: Room) -> (f32, f32) {
+        let layout = image(block, room).unwrap();
+        let size = layout.image().unwrap().size;
+        assert_eq!(layout.line_height(), size.height, "the row is the image");
+        (size.width.into(), size.height.into())
+    }
+
+    #[test]
+    fn an_image_row_is_its_shown_width_times_its_aspect() {
+        assert_eq!(
+            shown(&picture(640, 480, own(320)), PAGES),
+            (320., 240.),
+            "Pages: its own width"
+        );
+        assert_eq!(
+            shown(
+                &picture(640, 480, ImageFit::Box),
+                Room {
+                    width: px(500.),
+                    height: None
+                }
+            ),
+            (500., 375.),
+            "a canvas: its box's width, at any height"
+        );
+        let layout = image(&picture(640, 480, own(320)), PAGES).unwrap();
+        assert_eq!(layout.rows().len(), 1);
+        assert_eq!(layout.rows()[0].stops, vec![(0, px(0.))], "one caret stop");
+        assert_eq!(layout.line_width(0), px(320.), "the line box is the image");
+        assert_eq!(
+            layout.style.before,
+            BlockStyle::of(BlockKind::Paragraph).before
+        );
+    }
+
+    #[test]
+    fn a_pages_image_stops_at_the_column_and_the_sheet() {
+        assert_eq!(
+            shown(&picture(1920, 1080, own(1600)), PAGES),
+            (642., 361.125),
+            "642 wide at most"
+        );
+        assert_eq!(
+            shown(&picture(300, 1200, own(300)), PAGES),
+            (242.75, 971.),
+            "971 tall at most"
+        );
+        assert_eq!(
+            shown(&picture(16, 4000, own(16)), PAGES).1,
+            971.,
+            "narrower than its own width when that is too tall"
+        );
+    }
+
+    #[test]
+    fn an_image_is_laid_out_without_shaping_and_cached_by_rev_and_width() {
+        let block = picture(640, 480, own(320));
+        let mut cache = Cache::default();
+        let doc = focus_model::Document::pages(block.space(), vec![block.clone()], vec![]).unwrap();
+        let rev = doc.rev();
+        let layout = cache.image(&block, rev, PAGES).unwrap();
+        assert_eq!(cache.shapes(), 0, "no text system call");
+        assert!(Rc::ptr_eq(
+            &cache.fresh(block.id(), rev, px(642.)).unwrap(),
+            &layout
+        ));
+        assert!(
+            cache.fresh(block.id(), rev, px(300.)).is_none(),
+            "another width"
+        );
+        let text = Block::from_stored(
+            BlockId::from_bytes(&[3; 16]).unwrap(),
+            SpaceId::from_bytes(&[2; 16]).unwrap(),
+            None,
+            OrderKey::from_bytes(vec![0x90]).unwrap(),
+            BlockKind::Paragraph,
+            "a".into(),
+            Marks::from_spans("a", &[]).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(cache.image(&text, rev, PAGES).is_none(), "text is shaped");
     }
 
     fn row(line: usize, stops: &[(u32, f32)]) -> Row {

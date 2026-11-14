@@ -11,14 +11,15 @@ use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, BlockKind, BoxId, Marker, TextBox, Viewport};
+use focus_model::{BlockId, BlockKind, BoxId, ImageHash, Marker, TextBox, Viewport};
 use gpui::{
     BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels, Point,
     ShapedLine, SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
     transparent_black,
 };
 
-use super::layout::{Affinity, BlockLayout, BlockStyle, RowInk, label_ink};
+use super::image::ImagePaint;
+use super::layout::{Affinity, BlockLayout, BlockStyle, Room, RowInk, label_ink};
 use super::painter::{self, Ink, Place};
 use crate::highlight::Span;
 use crate::platform::UI_FONT;
@@ -55,6 +56,11 @@ const GRIP_BAND: Pixels = px(14.);
 /// How far either side of a box's right edge a press takes its handle, in
 /// screen pixels.
 const HANDLE_REACH: Pixels = px(5.);
+/// An image's corner handle on Pages and on a canvas alike, in screen
+/// pixels: the square painted on its bottom-right corner, and the larger
+/// square centred there where a press takes it.
+const IMAGE_HANDLE: Pixels = px(12.);
+const IMAGE_HANDLE_REACH: Pixels = px(16.);
 /// How far the box around a selection reaches past what it holds, in
 /// canvas units.
 const GROUP_PAD: Pixels = px(8.);
@@ -134,9 +140,13 @@ impl Surface {
         Surface { paper: A4 }
     }
 
-    /// The width every block is shaped at.
-    pub fn text_width(&self) -> Pixels {
-        self.paper.text_width()
+    /// What every block is laid out in: the text's width, and the height
+    /// of a sheet's text, which no image grows past.
+    pub fn room(&self) -> Room {
+        Room {
+            width: self.paper.text_width(),
+            height: Some(self.paper.size.height - self.paper.margin * 2.),
+        }
     }
 
     /// The mapping for a viewport: the largest zoom up to 1 that fits the
@@ -272,12 +282,16 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             });
             y += style.line_height * rows as f32 + style.pad;
         }
+        let held = &blocks[run.clone()];
         columns.push(Column {
             id: textbox.id,
             seq: textbox.seq,
-            measured: blocks[run.clone()]
-                .iter()
-                .all(|placed| placed.layout().is_some()),
+            measured: held.iter().all(|placed| placed.layout().is_some()),
+            image: held.iter().any(|placed| {
+                placed
+                    .layout()
+                    .is_some_and(|layout| layout.image().is_some())
+            }),
             blocks: run,
             bounds: Bounds::new(point(x, top), size(px(textbox.width), y - top)),
         });
@@ -287,6 +301,13 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
         pieces,
         index: OnceCell::new(),
         ground: Ground::Canvas(columns),
+    }
+}
+
+pub fn box_room(width: Pixels) -> Room {
+    Room {
+        width,
+        height: None,
     }
 }
 
@@ -392,17 +413,36 @@ pub struct Column {
     /// Whether every block is measured and none is stale, so its height is
     /// final.
     pub measured: bool,
+    /// Whether it holds an image, which fills it. An image is always
+    /// measured, so this never changes as the box is shaped.
+    pub image: bool,
 }
 
 /// Where on a text box a point is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BoxPart {
-    /// The handle on its right edge, which drags its width.
-    Handle,
-    /// The band above its top edge, which picks it up.
+    Handle(Handle),
+    /// What picks it up: the band above a text box's top edge, or the whole
+    /// of an image box.
     Grip,
-    /// Inside its bounds.
     Text,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handle {
+    /// A text box's right edge, which its rows wrap at.
+    Edge,
+    /// An image box's bottom-right corner. The image's height follows its
+    /// width.
+    Corner,
+}
+
+impl Handle {
+    /// The widths the model keeps the box in, so a drag shows what the
+    /// release commits.
+    pub fn widths(self) -> RangeInclusive<f32> {
+        TextBox::widths(self == Handle::Corner)
+    }
 }
 
 /// What the pointer shows over a canvas's boxes, by box id.
@@ -534,6 +574,14 @@ impl PageRect {
             max = point(max.x.max(p.x), max.y.max(p.y));
         }
         Some(PageRect(Bounds::from_corners(min, max)))
+    }
+
+    pub fn width(self) -> Pixels {
+        self.0.size.width
+    }
+
+    pub fn height(self) -> Pixels {
+        self.0.size.height
     }
 
     pub fn origin(self) -> PagePoint {
@@ -864,6 +912,19 @@ pub struct CodePanel {
     pub first: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ImagePiece {
+    pub block: usize,
+    /// The sheet, or on a canvas the box by its index in `boxes`.
+    pub on: usize,
+    /// Where it shows, in page units.
+    pub bounds: Bounds<Pixels>,
+    /// Its top-left from its sheet's top-left corner, as `--report-pages`
+    /// prints it, or in canvas units.
+    pub at: [f32; 2],
+    pub hash: ImageHash,
+}
+
 /// What the frame paints on top of the text.
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
@@ -878,6 +939,9 @@ pub struct Overlay {
     /// Each code block's syntax spans, by block index, coloured at paint
     /// time.
     pub code: HashMap<usize, Rc<[Span]>>,
+    /// What each image in view paints, by block index. A piece missing
+    /// here paints its placeholder.
+    pub images: HashMap<usize, ImagePaint>,
 }
 
 impl Frame {
@@ -1044,19 +1108,32 @@ impl Frame {
     /// The part of the topmost box a point is on, by the box's index in
     /// `boxes`: its handle, its grip, or its text, in that order of
     /// preference within one box. The grip and the handle reach a fixed
-    /// distance on screen, whatever the zoom.
+    /// distance on screen, whatever the zoom. An image box has a corner
+    /// handle and is grip everywhere else, never text, so no caret goes
+    /// into it.
     pub fn part_at(&self, at: PagePoint, view: &ViewMap) -> Option<(usize, BoxPart)> {
         let boxes = self.boxes();
         let (reach, band) = (view.page_length(HANDLE_REACH), view.page_length(GRIP_BAND));
+        let corner_reach = view.page_length(IMAGE_HANDLE_REACH / 2.);
         let at = at.0;
+        let near = |edge: Pixels, x: Pixels| (edge - reach..=edge + reach).contains(&x);
+        let on_corner = |b: Bounds<Pixels>| {
+            (at.x - b.right()).abs() <= corner_reach && (at.y - b.bottom()).abs() <= corner_reach
+        };
         let mut order: Vec<usize> = (0..boxes.len()).collect();
         order.sort_by_key(|&ix| std::cmp::Reverse(boxes[ix].seq));
         order.into_iter().find_map(|ix| {
             let b = boxes[ix].bounds;
-            let part = if (b.right() - reach..=b.right() + reach).contains(&at.x)
-                && (b.top()..=b.bottom()).contains(&at.y)
-            {
-                BoxPart::Handle
+            let part = if boxes[ix].image {
+                if on_corner(b) {
+                    BoxPart::Handle(Handle::Corner)
+                } else if b.contains(&at) {
+                    BoxPart::Grip
+                } else {
+                    return None;
+                }
+            } else if near(b.right(), at.x) && (b.top()..=b.bottom()).contains(&at.y) {
+                BoxPart::Handle(Handle::Edge)
             } else if (b.left()..=b.right()).contains(&at.x)
                 && (b.top() - band..b.top()).contains(&at.y)
             {
@@ -1338,6 +1415,30 @@ impl Frame {
         self.caret_bounds(at, affinity).map(PageRect)
     }
 
+    /// Where an image shows when the caret at `at` picks it, which is at
+    /// its one caret position. An image row never splits, so it is one
+    /// piece.
+    fn image_bounds(&self, at: Spot) -> Option<Bounds<Pixels>> {
+        let image = self.blocks.get(at.block)?.layout()?.image()?;
+        let piece = self.pieces_of(at.block).next()?;
+        (at.offset == 0).then(|| Bounds::new(piece.origin, image.size))
+    }
+
+    pub fn picked_image(&self, at: Spot) -> Option<PageRect> {
+        self.image_bounds(at).map(PageRect)
+    }
+
+    /// Whether `at` is on the corner handle of the image the caret at
+    /// `picked` picks. Tested before `hit`, which would place the caret.
+    pub fn image_handle_at(&self, at: PagePoint, picked: Spot, view: &ViewMap) -> bool {
+        let Some(image) = self.image_bounds(picked) else {
+            return false;
+        };
+        let reach = IMAGE_HANDLE_REACH / view.zoom / 2.;
+        let corner = image.bottom_right();
+        (at.0.x - corner.x).abs() <= reach && (at.0.y - corner.y).abs() <= reach
+    }
+
     /// The box around a range's carets, for the IME candidate window. It
     /// spans a page gap when the range crosses a break.
     pub fn range_bounds(&self, start: Spot, end: Option<Spot>) -> Option<PageRect> {
@@ -1363,6 +1464,16 @@ impl Frame {
         let Some(layout) = self.blocks[piece.block].layout() else {
             return rects;
         };
+        if let Some(image) = layout.image() {
+            // A range covers an image when it starts at or before it and
+            // ends after it, and then the image is tinted whole. As in the
+            // model's delete, the end counts as after the last block.
+            let last = piece.block + 1 == self.blocks.len();
+            if piece.block < end.block || (last && start.block < piece.block) {
+                rects.push(Bounds::new(piece.origin, image.size));
+            }
+            return rects;
+        }
         let from = if piece.block == start.block {
             start.offset
         } else {
@@ -1638,7 +1749,7 @@ impl Frame {
             .flat_map(|(piece, layout)| {
                 piece.rows.clone().map(move |row| {
                     let height = layout.line_height();
-                    let end = layout.rows()[row].stops.last().map_or(px(0.), |(_, x)| *x);
+                    let end = layout.line_width(row);
                     let line = Bounds::new(
                         point(
                             piece.origin.x + layout.style.inset,
@@ -1817,6 +1928,24 @@ impl Frame {
         })
     }
 
+    pub fn image_pieces(&self) -> Vec<ImagePiece> {
+        self.pieces
+            .iter()
+            .filter(|piece| self.settled_block(piece.block))
+            .filter_map(|piece| {
+                let image = self.blocks[piece.block].layout()?.image()?;
+                let bounds = Bounds::new(piece.origin, image.size);
+                Some(ImagePiece {
+                    block: piece.block,
+                    on: piece.page,
+                    bounds,
+                    at: self.on_sheet(piece.page, PagePoint(piece.origin)),
+                    hash: image.hash,
+                })
+            })
+            .collect()
+    }
+
     /// Each card piece in flow order, as the painter draws it, for
     /// `--report-pages`.
     pub fn card_pieces(&self) -> Vec<CardPieceLine> {
@@ -1843,7 +1972,8 @@ impl Frame {
     /// surface instead.
     /// Stale and estimated pieces paint as empty paper, and so does every
     /// piece at or below the frontier, whose place can still move.
-    /// Paints the frame, and returns how long its ink and its text took.
+    /// Paints the frame, and returns how long its ink, its text, and its
+    /// images took, the images only when any showed.
     pub fn paint(
         &self,
         view: &ViewMap,
@@ -1851,7 +1981,7 @@ impl Frame {
         ink: &[PlacedInk],
         theme: &Theme,
         window: &mut Window,
-    ) -> Option<(Duration, Duration)> {
+    ) -> Option<(Duration, Duration, Option<Duration>)> {
         let paper = match &self.ground {
             Ground::Sheets(sheets) => sheets.paper,
             Ground::Canvas(_) => return Some(self.paint_canvas(view, overlay, ink, theme, window)),
@@ -1860,6 +1990,7 @@ impl Frame {
         let (top, bottom) = (view.top, view.top + view.height());
         let ink_took = std::cell::Cell::new(Duration::ZERO);
         let text_took = std::cell::Cell::new(Duration::ZERO);
+        let mut images_took: Option<Duration> = None;
         for page in self.pages_in(view) {
             let sheet = view.rect(paper.sheet(page));
             window.paint_quad(fill(sheet, theme.surface));
@@ -1877,7 +2008,9 @@ impl Frame {
             window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
                 {
                     let _took = TookInto(&text_took, Instant::now());
-                    self.paint_sheet(&pieces, view, overlay, Text::Glyphs, theme, window);
+                    let took =
+                        self.paint_sheet(&pieces, view, overlay, Text::Glyphs, theme, window);
+                    images_took = add(images_took, took);
                 }
                 let _took = TookInto(&ink_took, Instant::now());
                 // One path for each run of strokes of one colour, in order,
@@ -1911,14 +2044,16 @@ impl Frame {
             });
         }
         self.paint_caret(view, overlay, theme, window);
-        Some((ink_took.get(), text_took.get()))
+        Some((ink_took.get(), text_took.get(), images_took))
     }
 
     /// Each box in view, a newer one over an older one, each with the ink
     /// on its text over it in the order given, then the ink on the bare
-    /// canvas over every box. A box is opaque: it fills its bounds, and
+    /// canvas over every box. A text box is opaque: it fills its bounds, and
     /// `BOX_PAD` around them, with the canvas's colour before its text, so
-    /// it hides the boxes under it and their ink. A box out of view still
+    /// it hides the boxes under it and their ink. An image box paints no
+    /// ground, so what lies under shows through its transparent pixels, and
+    /// paints its image at every zoom. A box out of view still
     /// paints the ink on its text that `ink` holds, in its place among the
     /// boxes. The viewport is the only edge.
     fn paint_canvas(
@@ -1928,8 +2063,9 @@ impl Frame {
         ink: &[PlacedInk],
         theme: &Theme,
         window: &mut Window,
-    ) -> (Duration, Duration) {
+    ) -> (Duration, Duration, Option<Duration>) {
         window.paint_quad(fill(view.viewport, theme.surface));
+        let mut images_took: Option<Duration> = None;
         let text = Text::on_canvas(view);
         let boxes = self.boxes();
         let mut shown = vec![false; boxes.len()];
@@ -1997,21 +2133,34 @@ impl Frame {
                 for ix in order {
                     if shown[ix] {
                         let _took = TookInto(&text_took, Instant::now());
-                        let ground = boxes[ix].bounds.dilate(BOX_PAD);
-                        window.paint_quad(fill(view.rect(ground), theme.surface));
+                        if !boxes[ix].image {
+                            let ground = boxes[ix].bounds.dilate(BOX_PAD);
+                            window.paint_quad(fill(view.rect(ground), theme.surface));
+                        }
                         let pieces: Vec<&Piece> = self.pieces[boxes[ix].blocks.clone()]
                             .iter()
                             .filter(|piece| self.settled_block(piece.block))
                             .collect();
-                        self.paint_sheet(&pieces, view, overlay, text, theme, window);
+                        let took = self.paint_sheet(&pieces, view, overlay, text, theme, window);
+                        images_took = add(images_took, took);
                     }
                     paint_ink(&layers[ix], window);
-                    let id = boxes[ix].id;
+                    let (id, bounds) = (boxes[ix].id, boxes[ix].bounds);
+                    // An image's outline hugs it, so its corner handle sits
+                    // on the outline's corner.
+                    let outline = if boxes[ix].image {
+                        bounds
+                    } else {
+                        bounds.dilate(BOX_PAD)
+                    };
                     if overlay.marks.picked.contains(&id) {
-                        paint_outline(view.rect(boxes[ix].bounds.dilate(BOX_PAD)), theme, window);
+                        paint_outline(view.rect(outline), theme, window);
                     }
                     if overlay.marks.handles.contains(&id) {
-                        paint_handles(view.rect(boxes[ix].bounds), theme, window);
+                        match boxes[ix].image {
+                            true => paint_image_handle(view.rect(bounds), theme, window),
+                            false => paint_handles(view.rect(bounds), theme, window),
+                        }
                     }
                 }
                 paint_ink(&layers[boxes.len()], window);
@@ -2019,7 +2168,7 @@ impl Frame {
                 self.paint_marks(view, &overlay.marks, theme, window);
             },
         );
-        (ink_took.get(), text_took.get())
+        (ink_took.get(), text_took.get(), images_took)
     }
 
     /// The box around a selection, the marquee, and a pending click's
@@ -2043,6 +2192,13 @@ impl Frame {
     }
 
     fn paint_caret(&self, view: &ViewMap, overlay: &Overlay, theme: &Theme, window: &mut Window) {
+        if let Some((at, _)) = overlay.caret
+            && self.settled_block(at.block)
+            && let Some(image) = self.image_bounds(at)
+        {
+            paint_pick(view.rect(image), theme, window);
+            return;
+        }
         if let Some((at, affinity)) = overlay.caret
             && self.settled_block(at.block)
             && let Some(caret) = self.caret_bounds(at, affinity)
@@ -2053,6 +2209,9 @@ impl Frame {
         }
     }
 
+    /// Paints `pieces`, and returns how long their images took when any
+    /// showed. Images paint after the panels and before the selection, so
+    /// the selection and the ink land over them.
     fn paint_sheet(
         &self,
         pieces: &[&Piece],
@@ -2061,7 +2220,7 @@ impl Frame {
         text: Text,
         theme: &Theme,
         window: &mut Window,
-    ) {
+    ) -> Option<Duration> {
         let radius = PANEL_RADIUS * view.zoom;
         for piece in pieces {
             if let Some(card) = self.card_piece(piece) {
@@ -2077,6 +2236,19 @@ impl Frame {
                 };
                 window.paint_quad(fill(view.rect(bounds), theme.chrome).corner_radii(corners));
             }
+        }
+        let mut images_took = None;
+        for piece in pieces {
+            let Some(image) = self.blocks[piece.block]
+                .layout()
+                .and_then(|layout| layout.image())
+            else {
+                continue;
+            };
+            let started = Instant::now();
+            let rect = view.rect(Bounds::new(piece.origin, image.size));
+            paint_image(rect, overlay.images.get(&piece.block), theme, window);
+            images_took = add(images_took, Some(started.elapsed()));
         }
         for piece in pieces {
             self.paint_rows(piece, view, window, |row, layout, at, window| {
@@ -2106,7 +2278,10 @@ impl Frame {
             }
         }
         for piece in pieces {
-            let Some(layout) = self.blocks[piece.block].layout() else {
+            let Some(layout) = self.blocks[piece.block]
+                .layout()
+                .filter(|layout| layout.image().is_none())
+            else {
                 continue;
             };
             if piece.rows.start == 0 {
@@ -2150,6 +2325,7 @@ impl Frame {
                 painter::text(layout.ink(row), layout.style.font_size, at, &ink, window);
             });
         }
+        images_took
     }
 
     /// Calls `paint` for each measured row of `piece` near the view, with
@@ -2382,6 +2558,67 @@ fn letter_ink(letter: &ShapedLine, style: &BlockStyle) -> RowInk {
 }
 
 /// A picked box's outline, in screen pixels.
+fn add(total: Option<Duration>, took: Option<Duration>) -> Option<Duration> {
+    match (total, took) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// An image at `rect` on screen: its copy when ready, a hairline frame on
+/// the paper's colour while it decodes or waits for its upload, and a muted
+/// frame when its file is missing or can't be read. Each fills the image's
+/// exact size, so nothing moves when the copy arrives.
+fn paint_image(
+    rect: Bounds<Pixels>,
+    paint: Option<&ImagePaint>,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let (ground, border) = match paint {
+        Some(ImagePaint::Ready(image)) => {
+            if window
+                .paint_image(rect, rect, Corners::default(), image.clone(), 0, false)
+                .is_ok()
+            {
+                return;
+            }
+            (theme.chrome, theme.muted)
+        }
+        Some(ImagePaint::Failed(_)) => (theme.chrome, theme.muted),
+        Some(ImagePaint::Waiting) | None => (theme.surface, theme.border),
+    };
+    window.paint_quad(
+        fill(rect, ground)
+            .border_widths(px(1.))
+            .border_color(border),
+    );
+}
+
+/// A picked image's outline, just outside it so the image shows whole, and
+/// its corner handle, a square on the bottom-right corner, in screen pixels.
+fn paint_pick(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    let edge = px(2.);
+    window.paint_quad(quad(
+        rect.dilate(edge),
+        px(0.),
+        transparent_black(),
+        edge,
+        theme.accent,
+        BorderStyle::Solid,
+    ));
+    paint_image_handle(rect, theme, window);
+}
+
+fn paint_image_handle(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    let handle = Bounds::centered_at(rect.bottom_right(), size(IMAGE_HANDLE, IMAGE_HANDLE));
+    window.paint_quad(
+        fill(handle, theme.accent)
+            .border_widths(px(1.5))
+            .border_color(theme.surface),
+    );
+}
+
 fn paint_outline(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     window.paint_quad(quad(
         rect,
@@ -3560,6 +3797,231 @@ mod tests {
         );
     }
 
+    fn a4(blocks: Vec<(Metrics, Marker)>) -> Frame {
+        Surface::a4().place(
+            blocks
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (metrics, marker))| Placed {
+                    id: id(ix as u8 + 1),
+                    metrics,
+                    marker,
+                })
+                .collect(),
+        )
+    }
+
+    fn picture(width: u32, height: u32, own: Option<u16>, room: Room) -> (Metrics, Marker) {
+        use crate::editor::layout::tests;
+        let fit = own.map_or(focus_model::ImageFit::Box, tests::own);
+        let block = tests::picture(width, height, fit);
+        let layout = super::super::layout::image(&block, room).unwrap();
+        (Metrics::Measured(Rc::new(layout)), Marker::None)
+    }
+
+    #[test]
+    fn an_image_too_tall_for_the_rest_of_a_sheet_moves_whole_to_the_next() {
+        let room = Surface::a4().room();
+        assert_eq!(room.width, px(642.));
+        assert_eq!(room.height, Some(px(971.)), "the A4 text area");
+        let frame = a4(vec![
+            paragraph(30),
+            picture(300, 1200, Some(300), room),
+            paragraph(1),
+        ]);
+        assert_eq!(
+            pieces(&frame),
+            vec![
+                (0, 0, 0..30, 100.),
+                (1, 1, 0..1, 1247.),
+                (2, 2, 0..1, 2394.)
+            ],
+            "the image starts the second sheet with no space before and fills its text area"
+        );
+        assert!(frame.measured(), "an image is never a guess");
+        assert_eq!(frame.frontier(), None);
+        let images = frame.image_pieces();
+        assert_eq!(images.len(), 1);
+        assert_eq!((images[0].block, images[0].on), (1, 1));
+        assert_eq!(images[0].at, [76., 76.], "the sheet's text corner");
+        assert_eq!(
+            [images[0].bounds.size.width, images[0].bounds.size.height],
+            [px(242.75), px(971.)]
+        );
+    }
+
+    #[test]
+    fn ink_over_an_image_follows_it_from_its_top_left() {
+        let room = Surface::a4().room();
+        let frame = a4(vec![paragraph(1), picture(640, 480, Some(320), room)]);
+        assert_eq!(pieces(&frame), vec![(0, 0, 0..1, 100.), (1, 0, 0..1, 134.)]);
+        assert_eq!(
+            frame.anchor_ink(0, rect(180., 230., 220., 270.)),
+            Some(InkSpot::Text(spot(1, 0))),
+            "over the image, which is 320 wide from x 76"
+        );
+        assert_eq!(
+            frame.anchor_ink(0, rect(380., 360., 390., 370.)),
+            Some(InkSpot::Text(spot(1, 0))),
+            "near its bottom-right corner"
+        );
+        assert_eq!(
+            frame.anchor_ink(0, rect(500., 230., 520., 270.)),
+            Some(InkSpot::Margin(spot(1, 0))),
+            "right of the image is off it"
+        );
+        assert_eq!(
+            origin(&frame, InkSpot::Text(spot(1, 0))),
+            Some((0, 76., 134.)),
+            "the image's top-left"
+        );
+        let moved = a4(vec![paragraph(33), picture(640, 480, Some(320), room)]);
+        assert_eq!(
+            origin(&moved, InkSpot::Text(spot(1, 0))),
+            Some((1, 76., 1247.)),
+            "it follows the image to the next sheet"
+        );
+    }
+
+    #[test]
+    fn the_caret_on_an_image_picks_it_and_its_handle_is_a_corner_square_in_screen_pixels() {
+        let room = Surface::a4().room();
+        let frame = a4(vec![paragraph(1), picture(640, 480, Some(320), room)]);
+        let image = spot(1, 0);
+        assert_eq!(
+            frame
+                .picked_image(image)
+                .map(|r| (r.origin().coords(), r.width(), r.height())),
+            Some(([76., 134.], px(320.), px(240.)))
+        );
+        assert_eq!(frame.picked_image(spot(0, 0)), None, "a caret in text");
+        let view = |zoom| ViewMap {
+            viewport: Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.))),
+            zoom,
+            text_zoom: zoom,
+            across: Across::Left(px(0.)),
+            top: px(0.),
+        };
+        let corner = (396., 374.);
+        let on = |x: f32, y: f32, zoom| frame.image_handle_at(at(x, y), image, &view(zoom));
+        assert!(on(corner.0, corner.1, 1.), "the corner");
+        assert!(on(corner.0 + 8., corner.1 - 8., 1.), "8 px out at zoom 1");
+        assert!(!on(corner.0 + 9., corner.1, 1.), "9 px out");
+        assert!(
+            on(corner.0 + 16., corner.1, 0.5),
+            "16 units is 8 px at half zoom"
+        );
+        assert!(
+            !frame.image_handle_at(at(corner.0, corner.1), spot(0, 0), &view(1.)),
+            "only a picked image has a handle"
+        );
+    }
+
+    #[test]
+    fn a_selection_tints_an_image_it_covers_whole() {
+        let room = Surface::a4().room();
+        let frame = a4(vec![
+            paragraph(1),
+            picture(640, 480, Some(320), room),
+            paragraph(1),
+        ]);
+        let image = frame.pieces_of(1).next().unwrap().clone();
+        let tint = |start, end| frame.selection_rects(&image, start, end);
+        let whole = vec![Bounds::new(
+            point(px(76.), px(134.)),
+            size(px(320.), px(240.)),
+        )];
+        assert_eq!(tint(spot(0, 0), spot(2, 0)), whole, "over it");
+        assert_eq!(tint(spot(1, 0), spot(2, 0)), whole, "from it");
+        assert!(
+            tint(spot(0, 0), spot(1, 0)).is_empty(),
+            "a range ending on it"
+        );
+
+        let frame = a4(vec![paragraph(1), picture(640, 480, Some(320), room)]);
+        let last = frame.pieces_of(1).next().unwrap().clone();
+        assert_eq!(
+            frame.selection_rects(&last, spot(0, 0), spot(1, 0)),
+            whole,
+            "a range to the document's end covers a last image"
+        );
+        assert!(
+            frame
+                .selection_rects(&last, spot(1, 0), spot(1, 0))
+                .is_empty(),
+            "the caret on it is its pick"
+        );
+    }
+
+    #[test]
+    fn ink_on_a_canvas_follows_the_image_box_under_it() {
+        let image = picture(640, 480, None, box_room(px(200.)));
+        let frame = place_canvas(
+            placed(vec![paragraph(1), image]),
+            vec![
+                (Shown::from(&textbox(1, [0., 0.], 320., 1)), 0..1),
+                (Shown::from(&textbox(2, [100., 100.], 200., 2)), 1..2),
+            ],
+        );
+        assert_eq!(
+            frame.boxes()[1].bounds,
+            Bounds::new(point(px(100.), px(100.)), size(px(200.), px(150.))),
+            "a box as tall as its image at its width"
+        );
+        assert_eq!(
+            frame.anchor_on_canvas(rect(250., 200., 260., 210.)),
+            Some(InkSpot::Text(spot(1, 0)))
+        );
+        assert_eq!(
+            frame
+                .ink_origin(InkSpot::Text(spot(1, 0)))
+                .map(|o| (o.on, o.at)),
+            Some((InkOn::Box(1), PagePoint(point(px(100.), px(100.)))))
+        );
+        assert_eq!(frame.image_pieces()[0].at, [100., 100.], "canvas units");
+    }
+
+    #[test]
+    fn an_image_box_is_grip_with_a_corner_handle_and_never_text() {
+        let image = picture(640, 480, None, box_room(px(200.)));
+        let frame = place_canvas(
+            placed(vec![paragraph(1), image]),
+            vec![
+                (Shown::from(&textbox(1, [0., 0.], 320., 1)), 0..1),
+                (Shown::from(&textbox(2, [100., 100.], 200., 2)), 1..2),
+            ],
+        );
+        assert!(!frame.boxes()[0].image && frame.boxes()[1].image);
+        let at_100 = canvas_view([0., 0.], 1., 800., 600.);
+        let part = |x, y| frame.part_at(at(x, y), &at_100);
+        assert_eq!(part(300., 250.), Some((1, BoxPart::Handle(Handle::Corner))));
+        assert_eq!(
+            part(308., 242.),
+            Some((1, BoxPart::Handle(Handle::Corner))),
+            "8 px either way of the corner at 300,250"
+        );
+        assert_eq!(part(309., 250.), None);
+        assert_eq!(
+            part(299., 200.),
+            Some((1, BoxPart::Grip)),
+            "its right edge away from the corner moves it"
+        );
+        assert_eq!(
+            part(150., 120.),
+            Some((1, BoxPart::Grip)),
+            "its body moves it"
+        );
+        assert_eq!(part(150., 95.), None, "no grip band above it");
+        let at_25 = canvas_view([0., 0.], 0.25, 800., 600.);
+        assert_eq!(
+            frame.part_at(at(332., 282.), &at_25),
+            Some((1, BoxPart::Handle(Handle::Corner))),
+            "at 25%, below the bars, the 8 px reach 32 units"
+        );
+        assert_eq!(Handle::Corner.widths(), 16.0..=1600.0);
+        assert_eq!(Handle::Edge.widths(), 80.0..=1600.0);
+    }
+
     #[test]
     fn a_sheet_lists_its_rows_with_their_line_boxes() {
         let frame = place(vec![paragraph(4), bulleted(3)]);
@@ -3922,10 +4384,10 @@ mod tests {
         let part = |x, y| frame.part_at(at(x, y), &at_100);
         assert_eq!(
             part(199., 40.),
-            Some((0, BoxPart::Handle)),
+            Some((0, BoxPart::Handle(Handle::Edge))),
             "5 px either side of x 200"
         );
-        assert_eq!(part(204., 40.), Some((0, BoxPart::Handle)));
+        assert_eq!(part(204., 40.), Some((0, BoxPart::Handle(Handle::Edge))));
         assert_eq!(part(206., 40.), None);
         assert_eq!(
             part(200., 20.),
@@ -3939,7 +4401,7 @@ mod tests {
         let at_50 = canvas_view([0., 0.], 0.5, 800., 600.);
         assert_eq!(
             frame.part_at(at(209., 40.), &at_50),
-            Some((0, BoxPart::Handle)),
+            Some((0, BoxPart::Handle(Handle::Edge))),
             "at 50% the 5 px reach 10 units"
         );
         assert_eq!(frame.box_of(1), Some(1));

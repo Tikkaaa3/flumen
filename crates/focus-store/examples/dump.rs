@@ -6,6 +6,12 @@
 //! stroke <seq> text|margin <block index> <at> <width> <color> <points> <x>,<y>
 //! stroke <seq> canvas <origin x>,<origin y> <width> <color> <points> <x>,<y>
 //!
+//! An image block's kind names the first 12 hex digits of its file's hash,
+//! its pixel size, and its own width on Pages or `box` on a canvas, where
+//! it fits its box:
+//!
+//! image <hash> <w>x<h> own=<width>|box [] ""
+//!
 //! Pages Spaces come first, so a folder without a Canvas Space dumps as it
 //! did before canvases. A Canvas Space's header ends in `canvas`, then its
 //! saved view, if any, and each box before its blocks:
@@ -46,9 +52,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use focus_model::{
-    Block, BlockKind, Companion, Day, Document, Ending, HeadingLevel, InkAnchor, InkColor,
-    InkWidth, Layout, LinkFrom, Mark, Mode, Phase, Picks, Prefs, Snapshot, Space, SpaceId, State,
-    Stroke,
+    Block, BlockKind, Companion, Day, Document, Ending, HeadingLevel, ImageFit, InkAnchor,
+    InkColor, InkWidth, Layout, LinkFrom, Mark, Mode, Phase, Picks, Prefs, Snapshot, Space,
+    SpaceId, State, Stroke,
 };
 
 use block_on::block_on;
@@ -65,6 +71,19 @@ fn kind(kind: BlockKind) -> String {
         BlockKind::Check { done: true } => "done",
         BlockKind::Card => "card",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
+        BlockKind::Image { image, fit } => {
+            let fit = match fit {
+                ImageFit::Box => "box".to_owned(),
+                ImageFit::Own(width) => format!("own={}", width.units()),
+            };
+            let size = image.size;
+            return format!(
+                "image {} {}x{} {fit}",
+                &image.hash.to_hex()[..12],
+                size.width,
+                size.height
+            );
+        }
     };
     name.to_owned()
 }

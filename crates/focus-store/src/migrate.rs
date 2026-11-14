@@ -16,6 +16,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_tags.sql"),
     include_str!("../migrations/0009_search.sql"),
     include_str!("../migrations/0010_cards.sql"),
+    include_str!("../migrations/0011_images.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -54,13 +55,15 @@ pub(crate) fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
 
     use focus_model::{
         BlockKind, CodeLang, Companion, Day, Document, Ending, FocusSession, HeadingLevel,
-        IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line,
-        Link, LinkFrom, Mark, MarkSpan, Mode, MonitorKey, Page, Picks, Prefs, Snapshot, Space,
-        SpaceId, State, Tag, TagName, Task, TasksView, Timer, Timestamp, Title, UiState,
+        IconOffset, IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor,
+        InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, Mark, MarkSpan, Mode,
+        MonitorKey, Page, Picks, PixelSize, Prefs, Snapshot, Space, SpaceId, State, Tag, TagName,
+        Task, TasksView, Timer, Timestamp, Title, UiState,
     };
 
     use super::*;
@@ -193,6 +196,24 @@ mod tests {
         MarkSpan { start, end, mark }
     }
 
+    const PAGES_IMAGE: &str = "919297fff5c8b79844d4e888db05983b1dba339fb4485112b6dbd65fa4e18223";
+
+    fn image(hash: &str, w: u32, h: u32, width: Option<u16>) -> BlockKind {
+        BlockKind::Image {
+            image: Image {
+                hash: ImageHash::parse(hash).unwrap(),
+                size: PixelSize {
+                    width: NonZeroU32::new(w).unwrap(),
+                    height: NonZeroU32::new(h).unwrap(),
+                },
+            },
+            fit: match width {
+                None => ImageFit::Box,
+                Some(units) => ImageFit::Own(ImageWidth::from_stored(units).unwrap()),
+            },
+        }
+    }
+
     /// Each stroke as the index of its block, its anchor kind and offset,
     /// width, colour, seq, and points.
     type StrokeRows = Vec<(
@@ -233,6 +254,19 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
+            11 => {
+                let mut rows = expected_strokes(10);
+                rows.push((
+                    4,
+                    "text",
+                    0,
+                    InkWidth::Medium,
+                    InkColor::Red,
+                    2,
+                    vec![[0.5, 0.25], [100.0, 50.0]],
+                ));
+                rows
+            }
             3..=10 => vec![
                 (
                     1,
@@ -308,6 +342,19 @@ mod tests {
                 ));
                 Some(rows)
             }
+            11 => {
+                let mut rows = expected_document(10).unwrap();
+                rows.insert(
+                    4,
+                    (
+                        image(PAGES_IMAGE, 1920, 1080, Some(642)),
+                        String::new(),
+                        vec![],
+                        None,
+                    ),
+                );
+                Some(rows)
+            }
             _ => panic!("add the expected document for fixture v{version}"),
         }
     }
@@ -317,7 +364,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=10 => vec![
+            6..=11 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -504,8 +551,9 @@ mod tests {
                     ..expected(6)
                 }
             }
-            // Migration 9 adds the search indexes and no rows, and migration 10 none.
-            8..=10 => {
+            // Migration 9 adds the search indexes and no rows, and migrations 10
+            // and 11 none.
+            8..=11 => {
                 let mut snapshot = expected(7);
                 let starred = |space: &Space, tags: &[u8]| {
                     Space::from_stored(
@@ -1218,7 +1266,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 10
+                supported: 11
             }),
             "a newer version is refused"
         );

@@ -46,7 +46,7 @@ function Check([bool]$ok, [string]$what) {
 $textRow = [ordered]@{
     'bar-text' = 'Text'; 'bar-h1' = 'Heading 1 (type # )'; 'bar-h2' = 'Heading 2 (type ## )'; 'bar-h3' = 'Heading 3 (type ### )'
     'bar-bulleted' = 'Bulleted list (type - )'; 'bar-numbered' = 'Numbered list (type 1. )'; 'bar-checklist' = 'Checklist (type [ ] )'
-    'bar-code' = 'Code (type ```)'; 'bar-card' = 'Flashcard (type ?? )'
+    'bar-code' = 'Code (type ```)'; 'bar-card' = 'Flashcard (type ?? )'; 'bar-image' = 'Image (paste or drag one in)'
     'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-inline-code' = 'Inline code (Ctrl+`)'
     'bar-draw' = 'Draw (Ctrl+D)'
 }
@@ -250,7 +250,7 @@ Check (Test-Rows $board) "every bar on the canvas shows the table's buttons and 
 # The app reopens on Bar, so the canvas's bars come after its first inert one.
 $first = @($board.Bars | Where-Object { @($_.Items.Values | Where-Object Inert).Count -gt 0 })[0]
 $inert = @($first.Items.Keys | Where-Object { $first.Items[$_].Inert })
-Check (($inert -join ',') -ceq (@($textRow.Keys | Where-Object { $_ -ne 'bar-draw' }) -join ',')) "a canvas with no caret leaves every block and mark button inert and Draw awake ($($inert -join ','))"
+Check (($inert -join ',') -ceq (@($textRow.Keys | Where-Object { $_ -cnotin @('bar-image', 'bar-draw') }) -join ',')) "a canvas with no caret leaves every block and mark button inert, and Image and Draw awake ($($inert -join ','))"
 Check (Test-InOrder @("Heading 1 (type # )|$inertNote", 'Draw (Ctrl+D)|-') $board.Tips) "an inert button's tooltip says to click in a text box first, and Draw's does not ($(@($board.Tips) -join ' / '))"
 $woke = @($board.Bars | Where-Object { $_.Items['bar-h1'].Lit -and -not $_.Items['bar-h1'].Inert })
 Check ($woke.Count -ge 1) 'a caret in a box wakes the buttons and lights its kind'

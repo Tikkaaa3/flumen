@@ -41,9 +41,6 @@ const PICKER_HEIGHT: f32 = 320.;
 /// What the editor holds for the Inbox, and for no other Space.
 pub(super) struct Captures {
     menu: Option<Menu>,
-    /// What the last action did, with the token of its countdown.
-    status: Option<(Did, u64)>,
-    next_token: u64,
     /// Moves a capture, loading the target's document first when it isn't
     /// in memory. The Spaces page holds it, so a move that waits outlives
     /// this editor.
@@ -70,9 +67,8 @@ enum MenuView {
     Spaces(Entity<Picker>),
 }
 
-/// What an action did, as the foot of the Inbox says it.
 #[derive(Clone, PartialEq)]
-enum Did {
+pub(super) enum Did {
     Moved(SpaceId),
     MadeTask(TaskId),
     /// Every line of the capture was tracked, so its first line's task is
@@ -81,6 +77,7 @@ enum Did {
     Deleted,
     /// Why the target's document couldn't load.
     Failed(SharedString),
+    Skipped(SharedString),
 }
 
 /// Where the foot's link goes.
@@ -100,7 +97,7 @@ impl Did {
                 .is_some_and(Space::is_active)
                 .then_some(Link::Open(space)),
             Did::MadeTask(task) | Did::KeptTask(task) => Some(Link::Show(task)),
-            Did::Deleted | Did::Failed(_) => None,
+            Did::Deleted | Did::Failed(_) | Did::Skipped(_) => None,
         }
     }
 }
@@ -158,8 +155,6 @@ impl Captures {
         .detach();
         Captures {
             menu: None,
-            status: None,
-            next_token: 0,
             moves,
             origin: Point::default(),
         }
@@ -354,22 +349,16 @@ impl DocumentEditor {
         self.say(did, cx);
     }
 
-    /// Shows what an action did at the foot of the Inbox for `STATUS_FOR`.
-    fn say(&mut self, did: Did, cx: &mut Context<Self>) {
-        let Some(captures) = &mut self.captures else {
-            return;
-        };
-        captures.next_token += 1;
-        let token = captures.next_token;
-        captures.status = Some((did, token));
+    pub(super) fn say(&mut self, did: Did, cx: &mut Context<Self>) {
+        self.status_token += 1;
+        let token = self.status_token;
+        self.status = Some((did, token));
         cx.notify();
         cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(STATUS_FOR).await;
             let _ = editor.update(cx, |editor, cx| {
-                if let Some(captures) = &mut editor.captures
-                    && captures.status.as_ref().is_some_and(|(_, t)| *t == token)
-                {
-                    captures.status = None;
+                if editor.status.as_ref().is_some_and(|(_, t)| *t == token) {
+                    editor.status = None;
                     cx.notify();
                 }
             });
@@ -396,8 +385,8 @@ impl DocumentEditor {
         }
     }
 
-    fn status_text(&self, cx: &App) -> String {
-        let Some((did, _)) = self.captures.as_ref().and_then(|c| c.status.as_ref()) else {
+    pub(super) fn status_text(&self, cx: &App) -> String {
+        let Some((did, _)) = &self.status else {
             return String::new();
         };
         match did {
@@ -414,6 +403,7 @@ impl DocumentEditor {
             Did::Failed(reason) => {
                 format!("The Space couldn\u{2019}t be opened, so nothing moved: {reason}")
             }
+            Did::Skipped(said) => said.to_string(),
         }
     }
 
@@ -505,14 +495,10 @@ impl DocumentEditor {
             .into_any_element()
     }
 
-    /// What the last action did, at the foot of the Inbox on the strip the
-    /// page number is on, with a link to where the capture went.
-    pub(super) fn capture_status(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let (did, _) = self.captures.as_ref()?.status.clone()?;
+    /// What the last action did, at the editor's foot on the strip the page
+    /// number is on, with a link to where a capture went.
+    pub(super) fn foot_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (did, _) = self.status.clone()?;
         let link = |label: &'static str| {
             div()
                 .id("capture-status-link")

@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::{Block, BlockKind, Document, Point};
 use crate::id::{BlockId, BoxId, StrokeId};
+use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
@@ -282,8 +283,26 @@ impl<'d> Tx<'d> {
     /// A new box at `origin`, above every other box, holding one empty
     /// paragraph keyed after every block. Returns the paragraph's index.
     pub(crate) fn add_box(&mut self, origin: [f32; 2]) -> usize {
+        self.add_box_holding(origin, TextBox::NEW_WIDTH, BlockKind::Paragraph)
+    }
+
+    /// A new box at `origin`, above every other box, holding only `image`
+    /// keyed after every block. `width` is clamped to an image box's range.
+    pub(crate) fn add_image_box(&mut self, origin: [f32; 2], image: Image, width: f32) -> BoxId {
+        let widths = TextBox::widths(true);
+        let kind = BlockKind::Image {
+            image,
+            fit: ImageFit::Box,
+        };
+        let ix = self.add_box_holding(origin, width.clamp(*widths.start(), *widths.end()), kind);
+        self.block(ix)
+            .textbox()
+            .expect("the block of the box just made")
+    }
+
+    fn add_box_holding(&mut self, origin: [f32; 2], width: f32, kind: BlockKind) -> usize {
         let seq = self.doc.take_box_seq();
-        let textbox = TextBox::new(self.doc.space(), origin, seq);
+        let textbox = TextBox::new(self.doc.space(), origin, width, seq);
         let id = textbox.id();
         self.touch_box(id);
         self.doc.put_box(textbox);
@@ -293,7 +312,7 @@ impl<'d> Tx<'d> {
             self.doc.space(),
             Some(id),
             order,
-            BlockKind::Paragraph,
+            kind,
             Some(self.now),
         ))
     }
@@ -321,11 +340,64 @@ impl<'d> Tx<'d> {
         }
     }
 
-    /// Clamps `width` to the range a box may have.
+    /// Clamps `width` to the range the box may have, which depends on what
+    /// it holds. Ink on an image box's image scales with it.
     pub(crate) fn resize_box(&mut self, id: BoxId, width: f32) {
+        let image = self
+            .doc
+            .box_blocks(id)
+            .map(|run| self.block(run.start))
+            .filter(|block| block.kind().is_image())
+            .map(Block::id);
         self.touch_box(id);
-        if let Some(textbox) = self.doc.box_mut(id) {
-            textbox.resize(width);
+        let Some(textbox) = self.doc.box_mut(id) else {
+            return;
+        };
+        let from = textbox.width();
+        textbox.resize(width, TextBox::widths(image.is_some()));
+        let to = textbox.width();
+        if let Some(block) = image {
+            self.scale_ink(block, from, to);
+        }
+    }
+
+    pub(crate) fn resize_image(&mut self, ix: usize, width: ImageWidth) {
+        let block = self.block(ix);
+        let (
+            id,
+            BlockKind::Image {
+                image,
+                fit: ImageFit::Own(from),
+            },
+        ) = (block.id(), block.kind())
+        else {
+            return;
+        };
+        let fit = ImageFit::Own(width);
+        self.set_kind(ix, BlockKind::Image { image, fit });
+        self.scale_ink(id, from.get(), width.get());
+    }
+
+    /// Ink drawn over an image grows and shrinks with it about its top-left
+    /// corner, where a `Text` anchor on it resolves. The pen's width stays,
+    /// and margin ink keeps its size.
+    fn scale_ink(&mut self, block: BlockId, from: f32, to: f32) {
+        if from == to {
+            return;
+        }
+        let scale = to / from;
+        let scaled: Vec<(StrokeId, InkAnchor, Vec<[f32; 2]>)> = self
+            .doc
+            .strokes_in(block)
+            .filter(|stroke| matches!(stroke.anchor(), InkAnchor::Text { .. }))
+            .map(|stroke| {
+                let points = stroke.points().iter();
+                let points = points.map(|[x, y]| [x * scale, y * scale]).collect();
+                (stroke.id(), stroke.anchor(), points)
+            })
+            .collect();
+        for (id, anchor, points) in scaled {
+            self.place_stroke(id, anchor, points);
         }
     }
 
@@ -609,7 +681,7 @@ impl<'d> Tx<'d> {
             timed,
             ..
         } = self;
-        if let Err(error) = doc.check_boxes() {
+        if let Err(error) = doc.check_layout() {
             panic!("a transaction left the text boxes inconsistent: {error:?}");
         }
         assert!(

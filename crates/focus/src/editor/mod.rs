@@ -6,12 +6,15 @@ mod canvas;
 mod capture;
 mod code;
 mod element;
+mod image;
 mod ink;
 mod input;
+mod intake;
 mod layout;
 mod line_control;
 mod motion;
 mod painter;
+mod pick;
 mod pointer;
 mod replay;
 mod surface;
@@ -29,9 +32,10 @@ use focus_model::{
     StrokePlacement,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, ScrollEvent, Subscription, Window, actions, div, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
+    Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, Subscription, Window, actions, div, point,
+    prelude::*, px,
 };
 
 use crate::clock::Clock;
@@ -43,11 +47,12 @@ use canvas::Canvas;
 use capture::Captures;
 pub use capture::MoveCapture;
 use element::DocumentElement;
+pub use image::ImageFiles;
 use ink::{
     Done, Draw, DrawStyle, Drawing, Gesture, InkCache, Live, OnScreen, PenStyle,
     SIMPLIFY_TOLERANCE, Tool,
 };
-use layout::{Affinity, BlockLayout, BlockStyle, Cache};
+use layout::{Affinity, BlockLayout, BlockStyle, Cache, Room};
 use motion::{Dir, Unit};
 use pointer::Pointer;
 pub use replay::{
@@ -245,6 +250,7 @@ pub struct DocumentEditor {
     /// typed text takes. Any caret move or edit clears them.
     typing_marks: Option<MarkSet>,
     drag: Option<Drag>,
+    resizing: Option<pick::ImageResize>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
     /// Where the window's pointer is, for the checklist lines' task
@@ -264,6 +270,13 @@ pub struct DocumentEditor {
     captures: Option<Captures>,
     /// Code blocks' colours and the language picker.
     code: code::Code,
+    images: image::Images,
+    intakes: intake::Intakes,
+    answered_pick: Option<Vec<std::path::PathBuf>>,
+    /// What the last action did, at the foot, with the token of its
+    /// countdown.
+    status: Option<(capture::Did, u64)>,
+    status_token: u64,
     /// The last placement, for hit-testing and IME bounds.
     frame: Option<Rc<Frame>>,
     view: ViewMap,
@@ -327,6 +340,12 @@ impl DocumentEditor {
             }
         });
         let captures = (space == SpaceId::INBOX).then(|| Captures::new(moves, cx));
+        cx.on_release(|editor: &mut DocumentEditor, cx| editor.images.orphan(cx))
+            .detach();
+        let images = image::Images::new(
+            cx.try_global::<image::ImageFiles>()
+                .map(|files| files.0.clone()),
+        );
         DocumentEditor {
             library,
             space,
@@ -338,6 +357,7 @@ impl DocumentEditor {
             ime_placed: None,
             typing_marks: None,
             drag: None,
+            resizing: None,
             draw: None,
             pointer: None,
             style: DrawStyle::default(),
@@ -347,6 +367,11 @@ impl DocumentEditor {
             canvas,
             captures,
             code: code::Code::default(),
+            images,
+            intakes: intake::Intakes::default(),
+            answered_pick: None,
+            status: None,
+            status_token: 0,
             frame: None,
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
@@ -486,17 +511,24 @@ impl DocumentEditor {
         Some((start, end))
     }
 
-    /// What the cache knows about a block wrapped at `width`.
-    fn metrics(&self, block: &Block, rev: Rev, width: Pixels) -> Metrics {
+    fn metrics(&mut self, block: &Block, rev: Rev, room: Room) -> Metrics {
         let style = BlockStyle::of(block.kind());
-        if let Some(layout) = self.layouts.fresh(block.id(), rev, width) {
+        if let Some(resize) = self.resizing.filter(|resize| resize.block == block.id())
+            && let Some(layout) = layout::image_at(block, room, resize.width)
+        {
+            return Metrics::Measured(Rc::new(layout));
+        }
+        if let Some(layout) = self.layouts.fresh(block.id(), rev, room.width) {
+            return Metrics::Measured(layout);
+        }
+        if let Some(layout) = self.layouts.image(block, rev, room) {
             return Metrics::Measured(layout);
         }
         match self.layouts.stale_rows(block.id()) {
             Some(rows) => Metrics::Stale { style, rows },
             None => Metrics::Estimated {
                 style,
-                rows: layout::estimate(block, width),
+                rows: layout::estimate(block, room.width),
             },
         }
     }
@@ -524,10 +556,10 @@ impl DocumentEditor {
             .document(self.space)
             .expect("the editor's document stays loaded");
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
-        let width = self.surface.text_width();
+        let room = self.surface.room();
         let mut metrics: Vec<Metrics> = blocks
             .iter()
-            .map(|(block, rev)| self.metrics(block, *rev, width))
+            .map(|(block, rev)| self.metrics(block, *rev, room))
             .collect();
         let markers = document.markers();
         let surface = &self.surface;
@@ -592,7 +624,7 @@ impl DocumentEditor {
         let layouts = &mut self.layouts;
         let mut shape = |ix: usize, metrics: &mut [Metrics], window: &mut Window| {
             let (block, rev) = blocks[ix];
-            metrics[ix] = Metrics::Measured(layouts.shape(block, rev, width, window));
+            metrics[ix] = Metrics::Measured(layouts.shape(block, rev, room, window));
         };
         let mut shaped = 0;
         if let Some(ix) = caret
@@ -674,6 +706,7 @@ impl DocumentEditor {
             let _ = FIRST_FRAME_SHAPING.set((shaped, started.elapsed()));
             self.track_measuring(shaped, started.elapsed(), pending, &frame, cx);
             self.observe_pages(&frame, cx);
+            self.observe_pick(&frame, cx);
             self.observe_ink(&frame, cx);
             self.reveal = reveal && top < desired;
             self.centre &= self.reveal;
@@ -823,11 +856,11 @@ impl DocumentEditor {
             .iter()
             .nth(ix)
             .expect("a fresh frame has the document's blocks");
-        let width = match block.textbox().and_then(|id| doc.textbox(id)) {
-            Some(textbox) => px(textbox.width()),
-            None => self.surface.text_width(),
+        let room = match block.textbox().and_then(|id| doc.textbox(id)) {
+            Some(textbox) => surface::box_room(px(textbox.width())),
+            None => self.surface.room(),
         };
-        self.layouts.shape(block, rev, width, window)
+        self.layouts.shape(block, rev, room, window)
     }
 
     /// The ink in view in paint order, then the stroke or loop being
@@ -1002,6 +1035,7 @@ impl DocumentEditor {
             tint: self.pinned_capture(cx),
             marks: self.canvas_marks(frame, cx),
             code: HashMap::new(),
+            images: HashMap::new(),
         }
     }
 
@@ -1165,7 +1199,9 @@ impl DocumentEditor {
     fn press(&mut self, does: toolbar::Does, window: &mut Window, cx: &mut Context<Self>) {
         let composing = self.marked.is_some();
         match does {
-            toolbar::Does::Shape(_) | toolbar::Does::Mark(_) if composing => {}
+            toolbar::Does::Shape(_) | toolbar::Does::Mark(_) | toolbar::Does::Image
+                if composing => {}
+            toolbar::Does::Image => self.pick_images(window, cx),
             toolbar::Does::Shape(shape) => {
                 self.begin_input();
                 self.apply(
@@ -1194,10 +1230,12 @@ impl DocumentEditor {
                 tool: draw.gesture.tool(),
                 style: self.style,
             },
-            None => toolbar::State::Text(
-                self.selection
+            None => toolbar::State::Text {
+                at: self
+                    .selection
                     .and_then(|at| toolbar::Target::read(self.document(cx), at, self.typing_marks)),
-            ),
+                canvas: self.canvas.is_some(),
+            },
         }
     }
 
@@ -1206,7 +1244,13 @@ impl DocumentEditor {
         self.apply(|_, _| Some(Edit::ToggleDone { block }), window, cx);
     }
 
+    /// A picked image goes to the clipboard as its file. Text copies as
+    /// text, which leaves out any image in the span.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(image) = self.picked_image(cx) {
+            self.copy_image(image, cx);
+            return;
+        }
         let Some(selection) = self.selection else {
             return;
         };
@@ -1220,6 +1264,13 @@ impl DocumentEditor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picked_image(cx).is_some() {
+            self.copy(&Copy, window, cx);
+            if !self.delete_picked(window, cx) {
+                self.delete(Dir::Forward, Unit::Grapheme, window, cx);
+            }
+            return;
+        }
         if self.selection.is_none_or(|selection| selection.is_caret()) {
             return;
         }
@@ -1227,10 +1278,21 @@ impl DocumentEditor {
         self.delete(Dir::Back, Unit::Grapheme, window, cx);
     }
 
-    /// Pastes over the selection, or starts a box at a pending click.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_input();
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.paste_item(&item, window, cx);
+        }
+    }
+
+    /// Pastes over the selection, or starts a box at a pending click. An
+    /// image goes in as `take_images` lands it, unless there is text.
+    fn paste_item(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        let offered = intake::offered_by(item);
+        if !offered.is_empty() {
+            return self.take_images(offered, intake::Landing::Paste, window, cx);
+        }
+        let Some(text) = item.text() else {
             return;
         };
         if let Some(selection) = self.selection {
@@ -1280,6 +1342,17 @@ impl DocumentEditor {
                     return Some(Edit::Delete {
                         range,
                         by: DeleteBy::Selection,
+                    });
+                }
+                // The caret on an image is its pick, which either key
+                // removes, even when nothing follows it.
+                if doc
+                    .block(at.head.block)
+                    .is_some_and(|block| block.kind().is_image())
+                {
+                    return Some(Edit::Delete {
+                        range,
+                        by: DeleteBy::Char,
                     });
                 }
                 if dir == Dir::Back && at.head.offset == 0 {
@@ -1505,6 +1578,9 @@ impl DocumentEditor {
             return;
         };
         let at = self.view.to_page(event.position);
+        if self.draw.is_none() && self.press_image_handle(&frame, at, cx) {
+            return;
+        }
         if let Some(draw) = &mut self.draw {
             let doc = self
                 .library
@@ -1585,7 +1661,7 @@ impl DocumentEditor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas_move(event, window, cx) {
+        if self.canvas_move(event, window, cx) || self.drag_image_handle(event, cx) {
             return;
         }
         if self.draw.is_some() {
@@ -1607,6 +1683,7 @@ impl DocumentEditor {
     /// the screen while the button was down.
     pub fn end_drag(&mut self) {
         self.drag = None;
+        self.resizing = None;
         if let Some(draw) = &mut self.draw {
             draw.gesture.cancel();
         }
@@ -1622,6 +1699,9 @@ impl DocumentEditor {
             if self.drag.take().is_some() {
                 cx.notify();
             }
+            return;
+        }
+        if self.release_image_handle(window, cx) {
             return;
         }
         if self.draw.is_some() {
@@ -1643,6 +1723,7 @@ impl DocumentEditor {
             None => Some(Draw::new()),
         };
         self.drag = None;
+        self.resizing = None;
         cx.notify();
     }
 
@@ -1811,11 +1892,16 @@ impl DocumentEditor {
     }
 
     /// Any key but `Delete`, `Backspace`, and `Esc` drops the lasso's
-    /// selection, and on a canvas any key but `Delete`, `Backspace`, and
-    /// the undo and redo keys drops the pick, then does what it always
-    /// does.
+    /// selection, and on a canvas any key but `Delete`, `Backspace`, the
+    /// undo and redo keys, and the copy and cut of a picked image drops the
+    /// pick, then does what it always does.
     fn key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        self.canvas_keystroke(keystroke, cx);
+        let copies = keystroke.modifiers.control
+            && matches!(keystroke.key.as_str(), "c" | "x")
+            && self.picked_image(cx).is_some();
+        if !copies {
+            self.canvas_keystroke(keystroke, cx);
+        }
         let modified =
             keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform;
         let ink_key = matches!(keystroke.key.as_str(), "delete" | "backspace" | "escape");
@@ -1978,7 +2064,7 @@ impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let bar = toolbar::bar(self.bar_state(cx), &theme, cx);
-        let capture_status = self.capture_status(&theme, cx);
+        let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
         // The popups sit outside the div that holds the key context, so a
@@ -2116,10 +2202,15 @@ impl Render for DocumentEditor {
                     } else {
                         CursorStyle::IBeam
                     })
+                    // A bare element can't read what a drop carries.
+                    .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
+                        let at = window.mouse_position();
+                        editor.drop_files(paths.paths().to_vec(), at, window, cx)
+                    }))
                     .child(DocumentElement {
                         editor: cx.entity(),
                     })
-                    .children(capture_status),
+                    .children(foot_status),
             );
         // The popups place themselves from the document area's corner.
         div().relative().size_full().child(keyed).child(

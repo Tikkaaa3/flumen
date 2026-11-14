@@ -173,6 +173,7 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Check { done: true } => "done",
         BlockKind::Code(_) => "code",
         BlockKind::Card => "card",
+        BlockKind::Image { .. } => "image",
     }
 }
 

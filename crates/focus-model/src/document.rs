@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use crate::code_lang::CodeLang;
 use crate::id::{BlockId, BoxId, SpaceId, StrokeId};
+use crate::image::{Image, ImageFit};
 use crate::ink::{InkAnchor, Stroke, check_origin};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
@@ -36,11 +37,21 @@ pub enum BlockKind {
     /// A flashcard. Its text is the question, then optionally `'\n'` and
     /// the answer, see `CardParts`.
     Card,
+    /// Its text and marks are empty. On a canvas it is the only block of
+    /// its box, with `ImageFit::Box`. On Pages it has `ImageFit::Own`.
+    Image {
+        image: Image,
+        fit: ImageFit,
+    },
 }
 
 impl BlockKind {
     pub fn is_code(self) -> bool {
         matches!(self, BlockKind::Code(_))
+    }
+
+    pub fn is_image(self) -> bool {
+        matches!(self, BlockKind::Image { .. })
     }
 
     /// Only these kinds hold `'\n'` in their text. Text with `'\n'` that
@@ -77,8 +88,8 @@ impl CardParts {
 }
 
 /// One row of a document. Only a `Code` or `Card` block's text contains
-/// `'\n'`, a `Code` block has no marks, and `marks` tiles `text` on char
-/// boundaries.
+/// `'\n'`, a `Code` block has no marks, an `Image` block has no text, and
+/// `marks` tiles `text` on char boundaries.
 /// `id`, `space`, and `textbox` never change, so ink anchored to a block
 /// survives edits. On a canvas every block belongs to a text box, and on
 /// Pages none does.
@@ -103,6 +114,7 @@ pub enum BlockError {
     NewlineInOneLineKind,
     MarksInCode,
     MarksDontTileText,
+    TextInImage,
 }
 
 impl Block {
@@ -123,6 +135,9 @@ impl Block {
         }
         if kind.is_code() && marks.runs().any(|(_, set)| !set.is_empty()) {
             return Err(BlockError::MarksInCode);
+        }
+        if kind.is_image() && !(text.is_empty() && marks.len() == 0) {
+            return Err(BlockError::TextInImage);
         }
         if marks.len() as usize != text.len()
             || marks
@@ -183,6 +198,11 @@ impl Block {
             .any(|c| !c.is_control() && !c.is_whitespace())
     }
 
+    /// No text and no image: what an empty line and an empty box lack.
+    pub fn is_blank(&self) -> bool {
+        self.text.is_empty() && !self.kind.is_image()
+    }
+
     pub(crate) fn len(&self) -> u32 {
         self.text.len() as u32
     }
@@ -215,6 +235,7 @@ impl Block {
             self.kind.is_multiline() || !text.contains('\n'),
             "only code and cards hold a line break"
         );
+        debug_assert!(!self.kind.is_image(), "an image holds no text");
         let set = if self.kind.is_code() {
             MarkSet::EMPTY
         } else {
@@ -237,6 +258,10 @@ impl Block {
 
     /// Text appended to a code block loses its marks.
     fn append(&mut self, text: String, marks: Marks) {
+        debug_assert!(
+            text.is_empty() || !self.kind.is_image(),
+            "an image holds no text"
+        );
         let marks = if self.kind.is_code() {
             Marks::plain(text.len() as u32)
         } else {
@@ -251,6 +276,10 @@ impl Block {
         debug_assert!(
             kind.is_multiline() || !self.text.contains('\n'),
             "split a block's lines before giving it a one-line kind"
+        );
+        debug_assert!(
+            self.kind.is_image() == kind.is_image(),
+            "a block never turns into an image or out of one"
         );
         if kind.is_code() {
             self.marks = Marks::plain(self.len());
@@ -445,6 +474,8 @@ pub enum DocumentError {
     BoxNotContiguous(BoxId),
     /// The box holds no block.
     EmptyBox(BoxId),
+    ImageNotAlone(BoxId),
+    ImageFitWrongLayout(BlockId),
 }
 
 impl Document {
@@ -532,7 +563,7 @@ impl Document {
             doc.next_box_seq = doc.next_box_seq.max(textbox.seq() + 1);
             doc.boxes.insert(id, textbox);
         }
-        doc.check_boxes()?;
+        doc.check_layout()?;
         doc.view = view;
         for stroke in strokes {
             let id = stroke.id();
@@ -682,12 +713,32 @@ impl Document {
 
     /// Ownership and runs: no block on Pages names a box, every block on a
     /// canvas names a box the document holds, and each box's blocks are one
-    /// contiguous, non-empty run.
-    pub(crate) fn check_boxes(&self) -> Result<(), DocumentError> {
+    /// contiguous, non-empty run. An image has its own width on Pages, and
+    /// on a canvas fits its box and is the only block in it.
+    pub(crate) fn check_layout(&self) -> Result<(), DocumentError> {
         let mut seen = HashSet::new();
         let mut current = None;
+        let mut after_image = false;
         for slot in &self.slots {
             let block = &slot.block;
+            match (self.layout, block.kind) {
+                (
+                    Layout::Pages,
+                    BlockKind::Image {
+                        fit: ImageFit::Box, ..
+                    },
+                )
+                | (
+                    Layout::Canvas,
+                    BlockKind::Image {
+                        fit: ImageFit::Own(_),
+                        ..
+                    },
+                ) => {
+                    return Err(DocumentError::ImageFitWrongLayout(block.id));
+                }
+                _ => {}
+            }
             match (self.layout, block.textbox) {
                 (Layout::Pages, None) => {}
                 (Layout::Pages, Some(_)) => return Err(DocumentError::BlockInBoxOnPages(block.id)),
@@ -696,10 +747,15 @@ impl Document {
                     if !self.boxes.contains_key(&id) {
                         return Err(DocumentError::BlockInMissingBox(block.id));
                     }
-                    if current != Some(id) && !seen.insert(id) {
+                    let starts_run = current != Some(id);
+                    if starts_run && !seen.insert(id) {
                         return Err(DocumentError::BoxNotContiguous(id));
                     }
+                    if !starts_run && (after_image || block.kind.is_image()) {
+                        return Err(DocumentError::ImageNotAlone(id));
+                    }
                     current = Some(id);
+                    after_image = block.kind.is_image();
                 }
             }
         }
@@ -853,16 +909,31 @@ impl Document {
     }
 
     /// Plain text for copy: block texts joined by `'\n'`, with no markers.
+    /// Images are left out, with no line of their own.
     pub fn text_in(&self, range: TextRange) -> String {
+        self.lines_in(range, false)
+    }
+
+    /// The text the IME sees over `range`, which `to_utf16` counts in: an
+    /// image is an empty line, so its one caret position has an offset of
+    /// its own.
+    pub fn ime_text_in(&self, range: TextRange) -> String {
+        self.lines_in(range, true)
+    }
+
+    fn lines_in(&self, range: TextRange, images: bool) -> String {
         let (Some(first), Some(last)) = (
             self.index_of(range.start.block),
             self.index_of(range.end.block),
         ) else {
             return String::new();
         };
-        let mut out = String::new();
+        let mut lines = vec![];
         for ix in first..=last {
-            let text = &self.slots[ix].block.text;
+            let block = &self.slots[ix].block;
+            if block.kind.is_image() && !images {
+                continue;
+            }
             let from = if ix == first {
                 range.start.offset as usize
             } else {
@@ -871,14 +942,11 @@ impl Document {
             let to = if ix == last {
                 range.end.offset as usize
             } else {
-                text.len()
+                block.text.len()
             };
-            if ix > first {
-                out.push('\n');
-            }
-            out.push_str(&text[from..to]);
+            lines.push(&block.text[from..to]);
         }
-        out
+        lines.join("\n")
     }
 
     /// The marks text typed at `at` takes.
@@ -1528,6 +1596,145 @@ mod tests {
         ];
         for (loaded, error) in cases {
             assert_eq!(loaded, Err(error.clone()), "{error:?}");
+        }
+    }
+
+    fn picture(fit: ImageFit) -> BlockKind {
+        use std::num::NonZeroU32;
+
+        BlockKind::Image {
+            image: Image {
+                hash: crate::ImageHash::from_bytes([0xab; 32]),
+                size: crate::PixelSize {
+                    width: NonZeroU32::new(640).unwrap(),
+                    height: NonZeroU32::new(480).unwrap(),
+                },
+            },
+            fit,
+        }
+    }
+
+    fn own() -> ImageFit {
+        ImageFit::Own(crate::ImageWidth::from_stored(320).unwrap())
+    }
+
+    fn pictured(n: u8, in_box: Option<u8>, fit: ImageFit) -> Block {
+        Block::from_stored(
+            id(n),
+            space(),
+            in_box.map(bx),
+            OrderKey::from_bytes(vec![n * 0x10]).unwrap(),
+            picture(fit),
+            String::new(),
+            Marks::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_image_block_holds_no_text_and_no_marks() {
+        let make = |text: &str, marks| {
+            Block::from_stored(
+                id(1),
+                space(),
+                None,
+                OrderKey::first(),
+                picture(own()),
+                text.into(),
+                marks,
+                None,
+            )
+            .map(|block| block.is_blank())
+        };
+        assert_eq!(
+            make("", Marks::default()),
+            Ok(false),
+            "an image isn't blank"
+        );
+        assert_eq!(
+            make("a", Marks::plain(1)),
+            Err(BlockError::TextInImage),
+            "text"
+        );
+        assert_eq!(
+            make("", Marks::plain(2)),
+            Err(BlockError::TextInImage),
+            "marks with no text"
+        );
+        assert!(block(2, &[0x20], BlockKind::Paragraph, "").is_blank());
+        assert!(!block(2, &[0x20], BlockKind::Paragraph, " ").is_blank());
+    }
+
+    #[test]
+    fn an_image_is_alone_in_its_box_and_fits_its_layout() {
+        let canvas = |boxes: &[u8], blocks: Vec<Block>| {
+            let boxes = boxes.iter().map(|n| textbox(*n, space())).collect();
+            Document::canvas(space(), None, boxes, blocks, vec![]).map(|_| ())
+        };
+        let pages = |blocks: Vec<Block>| Document::pages(space(), blocks, vec![]).map(|_| ());
+        assert_eq!(
+            canvas(
+                &[1, 2],
+                vec![
+                    boxed(1, Some(1)),
+                    boxed(2, Some(1)),
+                    pictured(3, Some(2), ImageFit::Box),
+                ]
+            ),
+            Ok(()),
+            "an image box beside a text box"
+        );
+        assert_eq!(
+            pages(vec![
+                pictured(1, None, own()),
+                pictured(2, None, own()),
+                boxed(3, None),
+            ]),
+            Ok(()),
+            "images in a row on Pages"
+        );
+        let refused = [
+            (
+                canvas(
+                    &[1],
+                    vec![pictured(1, Some(1), ImageFit::Box), boxed(2, Some(1))],
+                ),
+                DocumentError::ImageNotAlone(bx(1)),
+                "text after the image",
+            ),
+            (
+                canvas(
+                    &[1],
+                    vec![boxed(1, Some(1)), pictured(2, Some(1), ImageFit::Box)],
+                ),
+                DocumentError::ImageNotAlone(bx(1)),
+                "text before the image",
+            ),
+            (
+                canvas(
+                    &[1],
+                    vec![
+                        pictured(1, Some(1), ImageFit::Box),
+                        pictured(2, Some(1), ImageFit::Box),
+                    ],
+                ),
+                DocumentError::ImageNotAlone(bx(1)),
+                "two images",
+            ),
+            (
+                canvas(&[1], vec![pictured(1, Some(1), own())]),
+                DocumentError::ImageFitWrongLayout(id(1)),
+                "its own width on a canvas",
+            ),
+            (
+                pages(vec![boxed(1, None), pictured(2, None, ImageFit::Box)]),
+                DocumentError::ImageFitWrongLayout(id(2)),
+                "fit to a box on Pages",
+            ),
+        ];
+        for (loaded, error, case) in refused {
+            assert_eq!(loaded, Err(error), "{case}");
         }
     }
 

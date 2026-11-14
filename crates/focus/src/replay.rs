@@ -26,8 +26,9 @@
 //! ]
 //! ```
 //!
-//! Pointer, wheel, pinch, and IME steps go to the editor that is open when
-//! they run (see `editor/replay.rs`), and fail the replay when none is.
+//! Pointer, wheel, pinch, IME, and image steps go to the editor that is
+//! open when they run (see `editor/replay.rs`), and fail the replay when
+//! none is. An image step runs until the images it adds have landed.
 //! When the window opens on a Space, the replay starts once that editor's
 //! first measuring pass settles, as replays always have.
 //!
@@ -821,12 +822,28 @@ async fn one_step(
     match step.event {
         Event::Editor(step) => {
             let editor = open_editor(shell, cx).await?;
-            on(Target::Main, cx, |window, cx| {
-                editor.update(cx, |editor, cx| {
-                    editor.replay(step, editor_state, window, cx);
-                });
-                Ok(())
-            })
+            let adds = step.adds_images();
+            let before = cx.update(|cx| editor.read(cx).intakes().finished);
+            if let EditorStep::Pick(paths) = step {
+                editor.update(cx, |editor, _| editor.answer_pick(paths));
+                let button = ProbeAt {
+                    name: "bar-image".into(),
+                    nth: 0,
+                };
+                on(Target::Main, cx, |window, cx| {
+                    click(&button, 1, MouseButton::Left, window, cx)
+                })?;
+            } else {
+                on(Target::Main, cx, |window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.replay(step, editor_state, window, cx)
+                    })
+                })?;
+            }
+            match adds {
+                true => images_added(&editor, before, cx).await,
+                false => Ok(()),
+            }
         }
         Event::Key(keystroke) | Event::Hold(keystroke) => on(target, cx, |window, cx| {
             window.dispatch_keystroke(keystroke, cx);
@@ -863,14 +880,7 @@ async fn one_step(
             Ok(())
         }),
         Event::Click(probe, clicks, button) => on(target, cx, |window, cx| {
-            let at = probe_centre(&probe, window, cx)?;
-            cx.global_mut::<Probes>().pressed.clear();
-            pointer(at, clicks, button, window, cx);
-            let pressed = &cx.global::<Probes>().pressed;
-            if !pressed.contains(&(probe.name.as_str(), probe.nth)) {
-                return Err(format!("{probe} did not hear the press"));
-            }
-            Ok(())
+            click(&probe, clicks, button, window, cx)
         }),
         Event::Hover(probe) => on(target, cx, |window, cx| {
             let at = probe_centre(&probe, window, cx)?;
@@ -1037,6 +1047,51 @@ fn probe_centre(probe: &ProbeAt, window: &Window, cx: &App) -> Result<Point<Pixe
         return Err(format!("{probe} is covered at its centre"));
     }
     Ok(at)
+}
+
+/// Clicks a probe at its centre, and fails unless its own listener heard
+/// the press.
+fn click(
+    probe: &ProbeAt,
+    clicks: usize,
+    button: MouseButton,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(), String> {
+    let at = probe_centre(probe, window, cx)?;
+    cx.global_mut::<Probes>().pressed.clear();
+    pointer(at, clicks, button, window, cx);
+    let pressed = &cx.global::<Probes>().pressed;
+    if !pressed.contains(&(probe.name.as_str(), probe.nth)) {
+        return Err(format!("{probe} did not hear the press"));
+    }
+    Ok(())
+}
+
+/// Waits up to 2 seconds for an add of images started after the editor
+/// had finished `before` adds to finish, and fails when it stored images
+/// the model refused.
+async fn images_added(
+    editor: &Entity<DocumentEditor>,
+    before: u64,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        let (finished, refused) = cx.update(|cx| {
+            let intakes = editor.read(cx).intakes();
+            (intakes.finished, intakes.refused.clone())
+        });
+        if finished > before {
+            return refused.map_or(Ok(()), Err);
+        }
+        if started.elapsed() >= Duration::from_secs(2) {
+            return Err("no add of images finished within 2 seconds".into());
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(8))
+            .await;
+    }
 }
 
 async fn wait_for(target: Target, probe: &ProbeAt, cx: &mut AsyncApp) -> Result<(), String> {

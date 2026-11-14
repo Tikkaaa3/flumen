@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 
 use crate::code_lang::CodeLang;
 use crate::document::{
-    BlockKind, Cut, Document, HeadingLevel, Point, Selected, Selection, TextRange, Tx,
+    Block, BlockKind, Cut, Document, HeadingLevel, Point, Selected, Selection, TextRange, Tx,
 };
 use crate::id::{BlockId, BoxId, StrokeId};
+use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, check_points};
 use crate::marks::{Mark, MarkSet};
 use crate::space::Layout;
@@ -12,27 +13,40 @@ use crate::textbox::TextBox;
 
 /// One user intent. The view turns geometry, graphemes, and words into
 /// explicit ranges. What an intent does to blocks is decided here.
+///
+/// On Pages an image has one caret position, offset 0, and the caret there
+/// is the image's pick. Text never goes into an image or merges out of one.
+/// On a canvas no text range reaches into an image's box.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Edit {
     /// Replaces `range` with `text`. Outside a code block or a card each
-    /// `'\n'` starts a new block.
+    /// `'\n'` starts a new block. On a picked image the text starts a new
+    /// paragraph after it.
     Insert {
         range: TextRange,
         text: String,
         marks: MarkSet,
         by: InsertBy,
     },
+    /// An empty range on a picked image removes the image. A range from the
+    /// end of a line onto the image after it picks the image, except that a
+    /// selection to the document's end removes a last image, as any range
+    /// does that covers it.
     Delete {
         range: TextRange,
         by: DeleteBy,
     },
-    /// Enter, replacing `range` first.
+    /// Enter, replacing `range` first. On a picked image it starts an empty
+    /// paragraph after it, or before it when the image is the first block,
+    /// so there is always a way to write above an image.
     Break {
         range: TextRange,
     },
     /// Backspace with the caret at offset 0 of `block`. At the start of the
     /// document or of a text box, it only turns a list item or heading into
-    /// a paragraph.
+    /// a paragraph. On a picked image it removes the image. At the start of
+    /// a paragraph after an image it picks the image, and an empty
+    /// paragraph goes.
     BackspaceAtStart {
         block: BlockId,
     },
@@ -67,10 +81,25 @@ pub enum Edit {
         marks: MarkSet,
         by: InsertBy,
     },
-    /// The width a box's right-edge handle was dragged to, clamped to
-    /// `TextBox::MIN_WIDTH..=TextBox::MAX_WIDTH`.
+    /// The width a box's handle was dragged to, clamped to
+    /// `TextBox::MIN_WIDTH..=TextBox::MAX_WIDTH`. An image box is clamped to
+    /// `ImageWidth::MIN..=ImageWidth::MAX`, and the ink on its image scales
+    /// with it.
     ResizeBox {
         id: BoxId,
+        width: f32,
+    },
+    /// Stored image files, as one undo step. On Pages they replace the
+    /// range and land as `land_images` says. On a canvas each gets a box of
+    /// its own at its origin, above every box, and the new boxes are picked.
+    AddImages {
+        images: Vec<NewImage>,
+        at: ImageAt,
+    },
+    /// A Pages image's corner dragged to `width`, which the view has kept
+    /// within the column and the sheet. Ink on the image scales with it.
+    ResizeImage {
+        block: BlockId,
         width: f32,
     },
     /// The eraser or a lasso's `Delete`.
@@ -119,6 +148,22 @@ pub enum Edit {
     },
 }
 
+/// An image file already stored, and the width it shows at: its own on
+/// Pages, its box's on a canvas.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NewImage {
+    pub image: Image,
+    pub width: f32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ImageAt {
+    /// Pages: the range the images replace.
+    Text(TextRange),
+    /// A canvas: the top-left corner of each image's box, one per image.
+    Canvas(Vec<[f32; 2]>),
+}
+
 /// Where a stroke's anchor resolves on the canvas, in canvas units.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct StrokeOrigin {
@@ -163,15 +208,34 @@ pub enum DeleteBy {
 }
 
 impl Edit {
+    /// How many UTF-16 units `text` takes in `Document::to_utf16` once an
+    /// `Insert` places it, so the text begins that far before the caret the
+    /// edit returns. A `'\n'` is one unit whether it starts a block or stays
+    /// in a code block, and the characters `Insert` drops take none.
+    pub fn placed_utf16_len(text: &str) -> usize {
+        clean(text).encode_utf16().count()
+    }
+
     /// Re-checks every position against `doc`, and every stroke's points.
     /// `None` when a position or stroke is gone, a range crosses a text
-    /// box's edge, the points are empty or not finite, or an anchor doesn't
-    /// fit the layout.
+    /// box's edge or is in an image's box, the points are empty or not
+    /// finite, or an anchor doesn't fit the layout.
     pub(crate) fn validated(self, doc: &Document) -> Option<Edit> {
+        let in_image_box = |id: BlockId| {
+            doc.block(id).is_some_and(|b| {
+                matches!(
+                    b.kind(),
+                    BlockKind::Image {
+                        fit: ImageFit::Box,
+                        ..
+                    }
+                )
+            })
+        };
         let range = |r: TextRange| {
             let r = doc.range(r.start(), r.end())?;
             let textbox = |p: Point| doc.block(p.block).map(|b| b.textbox());
-            (textbox(r.start()) == textbox(r.end())).then_some(r)
+            (textbox(r.start()) == textbox(r.end()) && !in_image_box(r.start().block)).then_some(r)
         };
         let block = |id: BlockId| doc.block(id).map(|_| id);
         let stroke = |id: StrokeId| doc.stroke(id).map(|_| id);
@@ -195,10 +259,12 @@ impl Edit {
                 by,
             },
             Edit::Break { range: r } => Edit::Break { range: range(r)? },
-            Edit::BackspaceAtStart { block: b } => Edit::BackspaceAtStart { block: block(b)? },
+            Edit::BackspaceAtStart { block: b } => Edit::BackspaceAtStart {
+                block: block(b).filter(|b| !in_image_box(*b))?,
+            },
             Edit::SetKind { range: r, kind } => Edit::SetKind {
                 range: range(r)?,
-                kind,
+                kind: (!kind.is_image()).then_some(kind)?,
             },
             Edit::ToggleMark { range: r, mark } => Edit::ToggleMark {
                 range: range(r)?,
@@ -237,6 +303,31 @@ impl Edit {
                 id: textbox(id)?,
                 width: finite(&[width]).then_some(width)?,
             },
+            Edit::AddImages { images, at } => {
+                let at = match (doc.layout(), at) {
+                    (Layout::Pages, ImageAt::Text(r)) => ImageAt::Text(range(r)?),
+                    (Layout::Canvas, ImageAt::Canvas(origins))
+                        if origins.len() == images.len() && origins.iter().all(|o| finite(o)) =>
+                    {
+                        ImageAt::Canvas(origins)
+                    }
+                    _ => return None,
+                };
+                let fits = !images.is_empty() && images.iter().all(|new| new.width.is_finite());
+                fits.then_some(Edit::AddImages { images, at })?
+            }
+            Edit::ResizeImage { block: b, width } => {
+                let own = doc.block(b).is_some_and(|b| {
+                    matches!(
+                        b.kind(),
+                        BlockKind::Image {
+                            fit: ImageFit::Own(_),
+                            ..
+                        }
+                    )
+                });
+                (own && width.is_finite()).then_some(Edit::ResizeImage { block: b, width })?
+            }
             Edit::RemoveObjects {
                 boxes,
                 strokes,
@@ -265,7 +356,7 @@ impl Edit {
             Edit::RemoveEmptyBox { id, kept } => {
                 let empty = doc
                     .box_blocks(id)?
-                    .all(|ix| doc.get(ix).is_some_and(|b| b.text().is_empty()));
+                    .all(|ix| doc.get(ix).is_some_and(Block::is_blank));
                 let inked: BTreeSet<StrokeId> = doc.strokes_in_box(id).map(Stroke::id).collect();
                 let named: BTreeSet<StrokeId> = kept.iter().map(|k| k.id).collect();
                 let exact = named.len() == kept.len()
@@ -430,8 +521,46 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             tx.resize_box(*id, *width);
             standalone(at.clone())
         }
+        Edit::AddImages {
+            images,
+            at: ImageAt::Text(range),
+        } => {
+            at.text()?;
+            let start = delete(tx, *range);
+            standalone(land_images(tx, start, images))
+        }
+        Edit::AddImages {
+            images,
+            at: ImageAt::Canvas(origins),
+        } => {
+            let boxes = images
+                .iter()
+                .zip(origins)
+                .map(|(new, origin)| tx.add_image_box(*origin, new.image, new.width))
+                .collect();
+            standalone(Selected::Objects {
+                boxes,
+                strokes: BTreeSet::new(),
+            })
+        }
+        Edit::ResizeImage { block, width } => {
+            let ix = tx.ix(*block);
+            tx.resize_image(ix, ImageWidth::clamped(*width).expect(FINITE));
+            standalone(caret(Point {
+                block: *block,
+                offset: 0,
+            }))
+        }
         Edit::Delete { range, by } => {
             at.text()?;
+            let ix = tx.ix(range.start().block);
+            if range.is_empty() && tx.block(ix).kind().is_image() {
+                return Some(standalone(caret(remove_picked(tx, ix))));
+            }
+            let covers_end = tx.document().end() == Some(range.end());
+            if stops_at_image(tx, *range) && (*by != DeleteBy::Selection || !covers_end) {
+                return Some(standalone(caret(range.end())));
+            }
             let selected = caret(delete(tx, *range));
             let one_block = range.start().block == range.end().block;
             Applied {
@@ -451,8 +580,20 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             at.text()?;
             let ix = tx.ix(*block);
             let first_in_box = ix == 0 || tx.block(ix - 1).textbox() != tx.block(ix).textbox();
+            let after_image = !first_in_box && tx.block(ix - 1).kind().is_image();
             standalone(match tx.block(ix).kind() {
+                BlockKind::Image { .. } => caret(remove_picked(tx, ix)),
                 BlockKind::Paragraph if first_in_box => at.clone(),
+                BlockKind::Paragraph if after_image => {
+                    let image = Point {
+                        block: tx.block(ix - 1).id(),
+                        offset: 0,
+                    };
+                    if tx.block(ix).is_blank() {
+                        tx.remove_blocks(ix..ix + 1);
+                    }
+                    caret(image)
+                }
                 BlockKind::Paragraph => caret(merge(tx, ix - 1)),
                 _ => {
                     set_kind(tx, ix, BlockKind::Paragraph, &mut []);
@@ -471,10 +612,12 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let mut points = [at.anchor, at.head];
             for id in ids {
                 let ix = tx.ix(id);
-                if matches!(
-                    (*kind, tx.block(ix).kind()),
-                    (BlockKind::Check { .. }, BlockKind::Check { .. })
-                ) {
+                if tx.block(ix).kind().is_image()
+                    || matches!(
+                        (*kind, tx.block(ix).kind()),
+                        (BlockKind::Check { .. }, BlockKind::Check { .. })
+                    )
+                {
                     continue;
                 }
                 set_kind(tx, ix, *kind, &mut points);
@@ -626,25 +769,97 @@ fn continued(kind: BlockKind) -> BlockKind {
     match kind {
         BlockKind::Bulleted | BlockKind::Numbered => kind,
         BlockKind::Check { .. } => BlockKind::Check { done: false },
-        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Code(_) | BlockKind::Card => {
-            BlockKind::Paragraph
-        }
+        BlockKind::Paragraph
+        | BlockKind::Heading(_)
+        | BlockKind::Code(_)
+        | BlockKind::Card
+        | BlockKind::Image { .. } => BlockKind::Paragraph,
     }
 }
 
-/// Removes `range` and returns where it started. Across blocks, the first
-/// block keeps its id and kind and takes the last block's tail. Ink in the
-/// removed text, removed blocks included, lands where the range started.
+const FINITE: &str = "a validated width is finite";
+
+/// Removes `range` and returns where the caret goes, which is where the
+/// range started. A range covers an image when it starts at or before it
+/// and ends after it, and the document's end counts as after its last
+/// block, so a select-all covers a last image while a range ending on any
+/// other image stops before it. A covered image goes whole, with its ink
+/// moved as `Tx::remove_blocks` moves it. Text never merges into or out of
+/// an image, so the text removed runs from the first text block in the
+/// range to the last. A range of images alone leaves the caret on the
+/// image it ends on, which picks it, or where they were when it covers
+/// them all.
 fn delete(tx: &mut Tx, range: TextRange) -> Point {
     let (start, end) = (range.start(), range.end());
     if start == end {
         return start;
     }
+    let (first, last) = (tx.ix(start.block), tx.ix(end.block));
+    let through = if tx.document().end() == Some(end) {
+        last + 1
+    } else {
+        last
+    };
+    let image = |ix: usize| tx.block(ix).kind().is_image();
+    let covered: Vec<BlockId> = (first..through)
+        .filter(|ix| image(*ix))
+        .map(|ix| tx.block(ix).id())
+        .collect();
+    let texts: Vec<usize> = (first..=last).filter(|ix| !image(*ix)).collect();
+    let from = texts.first().map(|&ix| {
+        let offset = if ix == first { start.offset } else { 0 };
+        Point {
+            block: tx.block(ix).id(),
+            offset,
+        }
+    });
+    let to = texts.last().map(|&ix| {
+        let offset = if ix == last {
+            end.offset
+        } else {
+            tx.block(ix).len()
+        };
+        Point {
+            block: tx.block(ix).id(),
+            offset,
+        }
+    });
+    for id in covered {
+        let ix = tx.ix(id);
+        tx.remove_blocks(ix..ix + 1);
+    }
+    if let (Some(from), Some(to)) = (from, to) {
+        delete_text(tx, from, to);
+    }
+    match from {
+        Some(from) => from,
+        None if through > last => landing(tx, first),
+        None => end,
+    }
+}
+
+fn stops_at_image(tx: &Tx, range: TextRange) -> bool {
+    let (start, end) = (range.start(), range.end());
+    let first = tx.ix(start.block);
+    tx.ix(end.block) == first + 1
+        && !tx.block(first).kind().is_image()
+        && tx.block(first + 1).kind().is_image()
+        && start.offset == tx.block(first).len()
+}
+
+/// Removes the text from `start` to `end`, with only text blocks from the
+/// one to the other. Across blocks, the first keeps its id and kind and
+/// takes the last one's tail. Ink in the removed text, removed blocks
+/// included, lands at `start`.
+fn delete_text(tx: &mut Tx, start: Point, end: Point) {
+    if start == end {
+        return;
+    }
     let first = tx.ix(start.block);
     let last = tx.ix(end.block);
     if first == last {
         tx.remove_text(first, start.offset..end.offset);
-        return start;
+        return;
     }
     tx.remove_text(last, 0..end.offset);
     let len = tx.block(first).len();
@@ -656,7 +871,6 @@ fn delete(tx: &mut Tx, range: TextRange) -> Point {
         tx.append(first, emptied);
     }
     merge(tx, first);
-    start
 }
 
 /// Moves the block after `ix` onto the end of `ix` and returns the seam.
@@ -710,20 +924,28 @@ fn append_lines(tx: &mut Tx, ix: usize, cut: Cut) {
 }
 
 /// Inserts text at `at` and returns its end. Outside a code block or a card
-/// each `'\n'` starts a new block with the kind Enter would give it.
+/// each `'\n'` starts a new block with the kind Enter would give it. Text
+/// placed on a picked image starts a new paragraph after it.
 fn place_text(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Point {
     if text.is_empty() {
         return at;
     }
-    let ix = tx.ix(at.block);
-    if tx.block(ix).kind().is_multiline() {
-        tx.insert_text(ix, at.offset, text, marks);
-        return Point {
-            block: at.block,
-            offset: at.offset + text.len() as u32,
+    let mut ix = tx.ix(at.block);
+    let mut caret = at;
+    if tx.block(ix).kind().is_image() {
+        ix = tx.insert_after(ix, BlockKind::Paragraph);
+        caret = Point {
+            block: tx.block(ix).id(),
+            offset: 0,
         };
     }
-    let mut caret = at;
+    if tx.block(ix).kind().is_multiline() {
+        tx.insert_text(ix, caret.offset, text, marks);
+        return Point {
+            block: caret.block,
+            offset: caret.offset + text.len() as u32,
+        };
+    }
     for (line_no, line) in text.split('\n').enumerate() {
         if line_no > 0 {
             let kind = continued(tx.block(tx.ix(caret.block)).kind());
@@ -744,6 +966,17 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     let (kind, len) = (block.kind(), block.len());
     let on_empty_last_line = caret.offset == len && block.text().ends_with('\n');
     match kind {
+        BlockKind::Image { .. } if ix == 0 => {
+            tx.insert_before(ix, BlockKind::Paragraph);
+            caret
+        }
+        BlockKind::Image { .. } => {
+            let new = tx.insert_after(ix, BlockKind::Paragraph);
+            Point {
+                block: tx.block(new).id(),
+                offset: 0,
+            }
+        }
         BlockKind::Code(_) | BlockKind::Card if on_empty_last_line => {
             tx.remove_text(ix, len - 1..len);
             let new = tx.insert_after(ix, BlockKind::Paragraph);
@@ -771,6 +1004,61 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
             caret
         }
         _ => split(tx, caret, continued(kind)),
+    }
+}
+
+/// Puts images at `at` on Pages and returns what is selected after. At the
+/// start of a one-line block they go before it and the caret stays. Past
+/// its start the block splits, they go between the parts, and the caret
+/// starts the second part, so typing goes on after a pasted screenshot. A
+/// code block or a card never splits for an image, so they go after it, as
+/// they go after a picked image, and the last one is picked.
+fn land_images(tx: &mut Tx, at: Point, images: &[NewImage]) -> Selected {
+    let mut kinds = images.iter().map(|new| BlockKind::Image {
+        image: new.image,
+        fit: ImageFit::Own(ImageWidth::clamped(new.width).expect(FINITE)),
+    });
+    let first = kinds.next().expect("a validated AddImages holds an image");
+    let ix = tx.ix(at.block);
+    let kind = tx.block(ix).kind();
+    let (mut last, caret) = if kind.is_image() || kind.is_multiline() {
+        (tx.insert_after(ix, first), None)
+    } else if at.offset == 0 {
+        (tx.insert_before(ix, first), Some(at))
+    } else {
+        let rest = split(tx, at, continued(kind));
+        (tx.insert_after(ix, first), Some(rest))
+    };
+    for kind in kinds {
+        last = tx.insert_after(last, kind);
+    }
+    Selected::Text(Selection::caret(caret.unwrap_or(Point {
+        block: tx.block(last).id(),
+        offset: 0,
+    })))
+}
+
+/// Removes the picked image at `ix` and returns where the caret goes: the
+/// end of the block before, else the start of the block after, which is a
+/// new empty paragraph when the image was the only block. Its ink goes
+/// there too.
+fn remove_picked(tx: &mut Tx, ix: usize) -> Point {
+    tx.remove_blocks(ix..ix + 1);
+    landing(tx, ix)
+}
+
+/// Where the caret goes once the blocks from `ix` on are removed: the end
+/// of the block before, else the start of the block now at `ix`.
+fn landing(tx: &Tx, ix: usize) -> Point {
+    match ix.checked_sub(1) {
+        Some(before) => Point {
+            block: tx.block(before).id(),
+            offset: tx.block(before).len(),
+        },
+        None => Point {
+            block: tx.block(0).id(),
+            offset: 0,
+        },
     }
 }
 

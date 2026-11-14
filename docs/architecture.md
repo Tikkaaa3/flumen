@@ -9,8 +9,8 @@ Focus is a desktop notes app for Windows, written in Rust on GPUI. This document
 | Crate | Owns | Depends on |
 |---|---|---|
 | `crates/focus-model` | The pure domain: every record type, the edit rules, undo, the timer, and `Library`, the single owner of app state | `uuid` |
-| `crates/focus-store` | The SQLite file: migrations, loading, and the one writer thread | `focus-model`, `rusqlite` (bundled SQLite), `async-channel` |
-| `crates/focus` | The GPUI binary: the main window, the four pages, the editor, the floating companion, and the check levers | both crates above, `gpui`, `async-channel`, `global-hotkey`, `raw-window-handle`, `serde_json`, `tray-icon`, `tree-sitter` with `tree-sitter-highlight` and one grammar crate per language, `unicode-segmentation`, `windows`, `windows-registry` |
+| `crates/focus-store` | The SQLite file: migrations, loading, and the one writer thread. The image files in the data folder | `focus-model`, `rusqlite` (bundled SQLite), `async-channel`, `image` with five decoders, `sha2` |
+| `crates/focus` | The GPUI binary: the main window, the four pages, the editor, the floating companion, and the check levers | both crates above, `gpui`, `async-channel`, `global-hotkey`, `image`, `raw-window-handle`, `serde_json`, `tray-icon`, `tree-sitter` with `tree-sitter-highlight` and one grammar crate per language, `unicode-segmentation`, `windows`, `windows-registry` |
 
 The crate boundaries enforce the layering. `focus-model` has no GPUI and no SQLite, so its tests run every rule against `Library<Vec<Vec<Change>>>` with no window and no file. No `rusqlite` type crosses the boundary of `focus-store`, so the app cannot open a connection. Every module of `focus-model` and `focus-store` is private, and each `lib.rs` re-exports the public names.
 
@@ -63,6 +63,7 @@ A document is an ordered list of blocks. A `Block` has an id, its Space, an `Ord
 | `Check { done }` | A checklist line. It can be tracked as a task |
 | `Code(CodeLang)` | Its text may hold `'\n'`. It has no marks. `CodeLang` is `Plain` or one of 14 languages |
 | `Card` | A flashcard. Its text may hold `'\n'`, and marks may span it |
+| `Image { image, fit }` | A picture. It holds no text and no marks. See "Images" below |
 
 - `CodeLang::ALL` is the one table of languages, each with its stored key and its display name. Three backticks make `Code(Plain)`. `SetKind(Code(lang))` on a code block changes only its language, as one undo step.
 - A card's question is its text before the first `'\n'`, and its answer is everything after it, which may be empty or hold more lines. Every text is a valid card. `CardParts::of` is the one function that splits it.
@@ -73,6 +74,28 @@ A document is an ordered list of blocks. A `Block` has an id, its Space, an `Ord
 - Block ids are stable through edits, because ink anchors and tracked tasks name blocks. A split keeps the id on the first part. `Enter` at offset 0 of a non-empty block inserts the new block before it, a card's included. In a code block it adds a line there. A merge or a delete across blocks keeps the first block's id and kind.
 - `created_at` is when the block's text began. A block that goes from empty to holding text takes the time of that edit. A blank block that takes the text of a block merged into it takes that block's time. Nothing else changes it. A block stored before the column existed has `None`. Empty means no text once trimmed (`Block::has_text`).
 - `Rev` is a counter per document that changes whenever a block's content changes, undo included. The editor's layout cache compares it.
+
+### Images
+
+An image is a block of kind `Image`, so a copy, undo, `Change::Block`, ink anchors, and the order key carry it with no plumbing of their own. `image.rs` holds its types. They are pure, because the store hashes the bytes and hands the model the result.
+
+| Type | Holds |
+|---|---|
+| `ImageHash` | The SHA-256 of the file's bytes. `parse` takes exactly 64 lowercase hex digits, the name the store writes |
+| `PixelSize` | The width and height in pixels after the file's EXIF orientation is applied, so a photo taken upright is taller than wide. `aspect` is height over width, which every shown size keeps |
+| `Image` | A hash and its `PixelSize`, fixed for that hash |
+| `ImageWidth` | A Pages image's shown width in whole page units, 16 to 1,600. Whole units keep `BlockKind` `Eq + Hash` |
+| `ImageFit` | `Box` on a canvas, where the image fills its text box and the box's width is the image's. `Own(ImageWidth)` on Pages |
+
+- An image block has no text and no marks. `Block::from_stored` refuses either with `BlockError::TextInImage`, and a kind change never turns a block into an image or out of one.
+- `Block::is_blank` is true for an empty text block and false for an image, so `RemoveEmptyBox` never removes a box that holds one.
+- On a canvas an image is a text box that holds exactly one image block with `ImageFit::Box`. On Pages it has `ImageFit::Own`. `Document::check_layout` checks both at load and in `Tx::finish`: an image in a box with another block is `ImageNotAlone`, and a fit of the wrong layout is `ImageFitWrongLayout`. See [decision 0010](decisions/0010-images-stored-by-hash.md).
+- A new Pages image is its natural pixels as page units, shrunk to fit the 642 by 971 text area. A resize stops at the same limits. A new canvas image is its natural width up to 640 units, and an image box resizes within 16 to 1,600 units. A text box keeps 80 to 1,600. `TextBox::widths` gives the range for what a box holds.
+- `Edit::AddImages` lands stored images as one undo step. On Pages they replace the selected range. At a line's start they go before it, and past its start the line splits around them, so typing goes on after a pasted screenshot. A code block, a card, or a picked image takes them after it. The last image is picked afterwards. On a canvas `ImageAt::Canvas` gives each image its box's top-left, each box goes above every other, and the new boxes come in picked.
+- `Edit::ResizeImage` sets a Pages image's width. It and `ResizeBox` on an image box scale the points of every stroke `Text`-anchored on the image about its top-left, in the same `Tx`, so one undo restores both. The pen width and margin ink stay as they are.
+- The caret at an image's one position, byte 0, is its pick on Pages. No selection type is added for it. Text typed, composed, or pasted on a pick starts a paragraph after the image. `Enter` on a pick starts an empty paragraph after it, or before it when the image is the document's first block, so there is always a way to write above an image. `Backspace` or `Delete` on a pick removes the image and moves its ink as any removed block's, and an only image leaves an empty paragraph.
+- A range removes each image it starts on or passes over, whole, and text never merges into or out of an image. A range that ends on an image stops at the end of the block before it, except a selection that runs to the document's end, which covers a last image, so `Ctrl+A` then `Delete` removes it. When a range removes nothing, `Delete` at the end of a line picks the image below it, and typed or composed text goes where the range began.
+- Copied text leaves images out, with no blank line for one. The IME sees an image as an empty line, so its one caret position has a UTF-16 offset of its own. `Document::ime_text_in` is that walk.
 
 ### Documents
 
@@ -215,10 +238,10 @@ Each verb changes memory and hands every changed record to the sink as one `Vec<
 
 `Library::edit(space, at, edit, now)` applies one `Edit` at what the view has selected and returns what is selected afterwards.
 
-- `Edit` is one user intent. The text edits are `Insert`, `Delete`, `Break`, `BackspaceAtStart`, `SetKind`, `ToggleMark`, and `ToggleDone`, and they need `Selected::Text`. The stroke edits are `AddStroke`, `RemoveStrokes`, `ReplaceStrokes`, and `CutStrokes`. The canvas edits are `AddBox`, `ResizeBox`, `RemoveObjects`, `MoveObjects`, and `RemoveEmptyBox`.
+- `Edit` is one user intent. The text edits are `Insert`, `Delete`, `Break`, `BackspaceAtStart`, `SetKind`, `ToggleMark`, and `ToggleDone`, and they need `Selected::Text`. The stroke edits are `AddStroke`, `RemoveStrokes`, `ReplaceStrokes`, and `CutStrokes`. The canvas edits are `AddBox`, `ResizeBox`, `RemoveObjects`, `MoveObjects`, and `RemoveEmptyBox`. The image edits are `AddImages`, on either layout, and `ResizeImage`, on Pages.
 - The view turns geometry, graphemes, and words into explicit ranges. The model decides what an intent does to blocks.
 - `Tx` in `document/tx.rs` is the only way to change a document. It records each block, stroke, and box the first time it is touched, and `Tx::finish` keeps only the records that really changed. A record cannot change without being persisted and undoable.
-- `Tx::finish` panics in every build when a transaction breaks a box's run of blocks or leaves a Pages document with no block.
+- `Tx::finish` panics in every build when a transaction breaks a box's run of blocks, breaks an image rule of `check_layout`, or leaves a Pages document with no block.
 - Text that contains `'\n'` enters a one-line block through one rule. Each `'\n'` starts a new block that continues the kind as `Enter` would. Paste, a merge of a code block's or a card's text, and `SetKind` from `Code` or `Card` to a one-line kind all use it. Between `Code` and `Card` the text moves whole.
 - `Enter` in a code block or a card inserts `'\n'`. On an empty last line that follows a `'\n'` it removes that line and starts a paragraph after the block, so on a card's question `Enter` starts the answer and on an empty answer line it leaves the card. `Enter` in a card with no text makes it a paragraph, as in an empty list item.
 - A Markdown shortcut fires after one typed character in a `Paragraph` when the text before the caret is exactly `# `, `## `, `### `, `- `, `1. `, `[] `, `[ ] `, `?? `, or three backticks. It is a second batch and a second undo step. Paste and IME composition never fire one.
@@ -235,6 +258,7 @@ Undo restores records. It does not invert operations. A step holds the before-st
 | `Enter`, a paste, a cut, a mark, a kind change, a Markdown shortcut | Promoting a line to a task, and every other change made on the Tasks page to an unjoined task |
 | One pen stroke, one eraser drag, one lasso move | An edit that leaves every record as it was, such as a cancelled IME composition |
 | Adding a box with its first text, and a move, resize, or delete of a pick | The arrival of a moved capture in its target Space |
+| One add of images, however many it lands, a resize of an image, and a cut of a picked image | Copying a picked image |
 | A capture, and the removal of a capture from the Inbox | Timer, prefs, navigation, and Space changes |
 | Checking or renaming a joined task from the Tasks page, as a step in its Space | |
 
@@ -269,7 +293,7 @@ The database is `focus.db` in `%APPDATA%\Focus`. `--data-dir` replaces the folde
 | `tag`, `space_tag` | One row per tag, and one per tag a Space carries. A Space's `space_tag` rows are rewritten with the Space. Triggers keep the Inbox untagged. `tag.name` has no unique index, because one batch can rename a tag and make another with its old name |
 | `block_fts`, `task_fts`, `space_fts` | FTS5 indexes over `block.text`, `task.title`, and `space.title`. See "Search" |
 | `ui_state` | One row: page, open Space, Tasks view, capture draft |
-| `block` | One row per block, indexed by `(space, ord)`. `lang` holds a code block's language key, and no other kind has one. Triggers fix `space` and `textbox` |
+| `block` | One row per block, indexed by `(space, ord)`. `lang` holds a code block's language key, and no other kind has one. An image row holds its file's hash in `image`, its pixel size in `image_w` and `image_h`, and on Pages its shown width in `width`. Triggers fix `space` and `textbox` |
 | `stroke` | One row per stroke. Points are little-endian `f32` pairs in a BLOB |
 | `textbox`, `canvas_view` | A canvas's boxes and its saved viewport |
 | `task`, `session`, `link` | Tasks, focus sessions, and links, with partial unique indexes |
@@ -291,6 +315,19 @@ Writes are upserts with `INSERT ... ON CONFLICT(id) DO UPDATE`. Fixed columns su
 - To change the schema, add `000N_name.sql`, add `fixtures/vN.sql`, and add the expected snapshot for it in `migrate.rs`. `.gitattributes` keeps `.sql` files on LF line endings, because the fixture check compares schema text.
 - To rebuild a table, rename the old table away and create the new one under its real name, as migration 4 does for `stroke`. Renaming a new table into place stores a quoted `CREATE TABLE "name"` in the schema, which fails the fixture's check of the schema text.
 - With foreign keys on, renaming a parent table rewrites its children's references to the old name. So migration 10, which adds `card` and the `lang` column to `block`, rebuilds `block` and `stroke` together. It renames both away, creates both, copies the rows with each block's rowid kept for `block_fts`, drops the old tables, recreates every index and trigger, and rebuilds `block_fts`. Old code blocks get `lang = 'plain'`.
+- Migration 11 rebuilds `block` and `stroke` the same way, to add the kind `image` and four columns. Its CHECKs alone say what an image row is: a 64-digit lowercase hex `image`, a pixel size in `u32` range, a `width` of 16 to 1,600 exactly when the image has no text box, and no text, marks, or check. A row whose columns don't parse, or a Pages image without a width, makes the load `Corrupt`.
+
+### Image files
+
+An image's bytes live outside SQLite, in `<data folder>\images\<64 hex digits>`, one file per SHA-256, with the bytes as they came and no extension. The same picture pasted twice is one file, and a path follows from the hash alone. See [decision 0010](decisions/0010-images-stored-by-hash.md).
+
+`ImageStore` in `focus-store/src/images.rs` owns the folder. The app holds one in the `Images` global, made beside the storage thread from the same data folder. `ImageStore::new` touches no file, so startup is unchanged.
+
+- `put(bytes)` reads the size from the header, EXIF orientation applied, without decoding the pixels. It refuses what is not PNG, JPEG, GIF, WebP, or BMP with `PutError::NotAnImage`, and a side over 16,384, more than 100 megapixels, or more than 400 MB decoded with `PutError::TooLarge`, because GPUI's atlas can't upload such an image and retries a failed upload every frame. The editor's decode applies the same `too_large` rule, so a stored image always decodes. A dropped or picked file goes through `read_image_file`, which reads the header first and the rest only for an image `put` keeps. Then it hashes the bytes. When the file is not there yet, it writes `<hex>.<unique>.part`, syncs it, and renames it into place. A second `put` of the same bytes writes nothing.
+- A `put` hashes and syncs, about 9 ms for a 5 MB JPEG, so it runs on the background executor, never on the main thread.
+- The first `put` of a run removes every `.part` it finds, before it writes one of its own, so each one it removes is a killed put's that no block names.
+- `png_from_bmp` turns a clipboard CF_DIB into a PNG, so the store keeps a format every viewer opens. Every other file is stored byte for byte.
+- No code deletes an image file. A file no block names stays until a cleanup exists.
 
 ### The single writer thread
 
@@ -351,6 +388,7 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 - A change followed by `commit_now` whose commit has ended is never lost. A capture is in the file well inside a millisecond in the common case.
 - A commit can take tens of milliseconds when SQLite's automatic checkpoint lands on it.
 - A normal quit loses nothing. The quit hook saves the canvas view and then calls `flush` with a 2 s timeout.
+- An image's file is written, synced, and renamed into place before the edit that names it is sent, so a committed image block always has its file. A kill between the two leaves a file no block names, and a kill inside a `put` leaves a `.part` that the next run's first `put` removes.
 - Power loss was never tested. SQLite documents that WAL with `synchronous=NORMAL` stays consistent after power loss and can drop the last commits.
 
 ### Corrupt and damaged data
@@ -457,7 +495,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 - One element, `DocumentElement`, fills the viewport below the toolbar and registers the single input handler every frame.
 - The caret does not blink, so the editor adds no timer and no idle wakeup.
 - Movement is by grapheme, by UAX-29 word with `Ctrl`, and by visual row for `Up`, `Down`, `Home`, and `End`. Rows are read in flow order, so motion crosses page breaks with no special case.
-- Copy writes the selected blocks' text joined by `'\n'`, with no list markers. Paste is plain text.
+- Copy writes the selected blocks' text joined by `'\n'`, with no list markers and no images. Paste is plain text when the clipboard holds any, and images otherwise. See "Images in the editor".
 
 **Layout.** Each block is shaped once with GPUI's `shape_text` at zoom 1. `compile_rows` copies each visual row's glyphs, advances, and decorations into a `RowInk`. `editor/painter.rs` paints the glyphs itself at the font size times the zoom. Breaks, glyph positions, and caret stops all come from that one shaping, so a zoom or a resize never changes where a line wraps. `layout::Cache` keys a shaped block by its `Rev` and its wrap width. The theme, the IME underline, and a code block's syntax colours are applied at paint time, so none reshapes. Each glyph keeps the byte it came from, and the painter colours it by the span that holds that byte.
 
@@ -474,8 +512,42 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 | `TESSELLATE_BUDGET` | 1 ms a frame | Making new stroke paths, at least one a frame |
 | `RASTER_BUDGET` | 1 ms a frame | Rows whose glyphs were never painted at this size, at least one row a frame. A row past it paints as a bar |
 | `HIGHLIGHT_BUDGET` | 2 ms a frame | Highlighting code blocks in view whose text or language changed, at least one a frame. A block past it keeps its old colours |
+| `UPLOADS_PER_FRAME` | 1 image a frame | The first paint of an image, which uploads it to the GPU. An image past it paints its placeholder |
 
 A budget is checked between items, so one block or one row can overshoot it. A frame that deferred work asks for the next frame.
+
+### Images in the editor
+
+**Layout.** An image block is one row as tall as it shows, with one caret stop at x = 0 and a line box as wide as the image. Its size comes from the stored `PixelSize`, so it is measured on sight with no text-system call. It never becomes the settle frontier, page breaks are exact from the first frame, and `Surface::place` moves it whole to the next sheet like any one-row block. A `Room` carries the width and, on Pages, the sheet's text height, 642 by 971 units from `surface.rs`, so a Pages image keeps its own width inside both and a canvas image fills its box. The layout is cached by `Rev` and width like a shaped block, and is not counted as a shape. Ink drawn over an image anchors `Text` at byte 0 and resolves to the image's top-left, so it follows the image across a sheet break or a box move.
+
+**The decode cache.** `editor/image.rs` keeps one decoded copy per file hash, so two blocks that show one file decode it once. Each frame names the images in view or near it, and `Images::frame` decides what each paints: `Ready` with its copy, `Waiting` as a hairline placeholder at its exact size, or `Failed` as a muted frame when the file is missing or can't be decoded. Nothing moves when the copy arrives. Decode state stays out of the canvas frame-reuse key, so a finished decode repaints without placing anything again.
+
+| Constant | Value | Why |
+|---|---|---|
+| `DECODE_EDGE`, `DECODE_MAX_EDGE` | A copy's longest side is at most `min(2048, ceil(1284 × the window's scale))`, never past the file's own size | 1,284 is twice the 642-unit column, so a full-width image stays sharp. A 1,284-wide copy uploads in 5 to 6 ms, a 642-wide one in about 0.4 ms |
+| `DECODES_IN_FLIGHT` | 2 | Decodes run on the background executor, nearest the view first. A 4,000 by 3,000 JPEG decodes in about 48 ms and a PNG of that size in about 76 ms |
+| `UPLOADS_PER_FRAME` | 1 | The first paint of an image is its upload to GPUI's DirectX 11 atlas. The rest wait a frame, and the editor asks for the next one |
+| `CACHE_BYTES` | 160 MiB of decoded copies | Past it, the longest-unseen copies out of view leave the atlas through `window.drop_image`. Dropping the `Arc` alone frees nothing in the atlas |
+
+A decode reads the file, takes its first frame, turns it upright by its EXIF orientation, shrinks it with `DynamicImage::thumbnail`, and swaps it to BGRA, all on the background executor. `thumbnail` takes 21 ms for 4,000 by 3,000 down to 1,284 wide, against 72 to 107 ms for the filter resizes. The main thread receives a finished `Arc<RenderImage>`. A copy whose file no block shows any more also leaves the atlas once nothing paints it, and so do the copies a closed editor held, which the next editor to paint frees through the `Orphans` global, since only a window can. The file path comes from the `ImageFiles` global, a function from hash to path.
+
+**Paint order.** `paint_sheet` paints images after panels and before the selection, so a selection tint and the ink land over them. A selection that covers an image tints it whole. An image box on a canvas paints no opaque ground, and its image still paints below 40% zoom, where text paints as bars.
+
+**The pick and its handle.** On Pages a picked image draws an outline just outside it and a corner handle in place of a caret. On a canvas a pick of exactly one image box is the image's pick, with an outline that hugs it. Both layouts draw the same handle, `IMAGE_HANDLE` 12 px square on the bottom-right corner, and take a press within `IMAGE_HANDLE_REACH`, a 16 px square centred on the corner, in screen pixels at any zoom.
+
+- On Pages a press on the handle starts a resize before the press could place the caret. While it is dragged, the width follows the pointer in whole units, the height follows the aspect, and the layout shows the preview without the cache. The width stops at the column and at the sheet's text height, so the stored width is the one shown. The release sends one `ResizeImage`.
+- On a canvas an image box is grip over its whole body and has its corner handle, never text, so a press picks or moves it and no caret goes into it. The corner drives `Pointer::Resizing`, and its preview clamps to the range `ResizeBox` keeps, so the drag shows what the release commits. `Column` carries whether a box holds an image, and `part_at`, the ground, the outline, the handle, and the cursor read it.
+- The diagonal resize cursor shows over the handle and during the drag.
+
+**Intake.** A paste, a drop from Explorer, and the toolbar's Image button each offer clipboard bytes or files to one path, `take_images` in `editor/intake.rs`. It stores them through `ImageStore::put` on the background executor and then lands every stored image as one `Edit::AddImages`.
+
+- A paste reads the clipboard. Text wins, so cells copied from Excel still paste as text. Otherwise it takes `ClipboardEntry::Image` as PNG or as a BMP from a CF_DIB, which is stored as PNG, and `ExternalPaths` for files copied in Explorer.
+- A drop goes through a div around `DocumentElement` with `on_drop::<ExternalPaths>`, because the element itself can't read the dropped paths. The drop point is `window.mouse_position()`. On Pages it moves the caret there first.
+- The toolbar's Image button, whose tooltip is "Image (paste or drag one in)", opens a file picker. It stays awake on a canvas with no caret, since a canvas places an image without one.
+- On a canvas the landing is fixed when the add starts, since the view and a pending click can change while files are stored. A paste puts the first image's top-left at a pending click, or else centres it in the view. A drop centres it on the drop point, and the button centres it in the view. Later images of one add stack 24 units below, left edges lined up.
+- What isn't stored is named at the editor's foot for 8 seconds, through the status the Inbox's captures use: "Not an image", "Too large to show", or "Couldn't be read", each with its file names. When nothing was stored, nothing lands.
+
+**Copy and cut.** `Ctrl+C` on a Pages pick, or on a canvas pick of exactly one image box, reads the file on the background executor, turns it upright by its EXIF orientation, encodes it as PNG there, and writes only that PNG to the clipboard. GPUI turns any other format into PNG on the main thread when it writes the clipboard, so a photo's original format is not offered. The canvas keeps that pick through `Ctrl+C` and `Ctrl+X`. `Ctrl+X` copies and then removes the image as one undo step. A replay leaves the clipboard alone and only reports the copy.
 
 ### Pages are a view over the block flow
 
@@ -507,7 +579,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 | `Marquee` | A rectangle that picks the boxes and strokes wholly inside it |
 | `Selected` | A pick of boxes and strokes, never empty |
 | `Moving` | The pick follows the pointer |
-| `Resizing` | A box's right edge follows the pointer |
+| `Resizing` | A box's right edge, or an image box's corner, follows the pointer |
 | `Panning` | `Space` with no caret, or the middle button, drags the view |
 
 - `Resizing` and `Panning` carry a `Rest`, so a pan or a resize returns to the caret or the pick it interrupted.
@@ -519,6 +591,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 - A canvas has no frontier. Every block of every box in view is shaped before the frame paints. A box out of view is placed at its estimated height until the background pass measures it.
 - Below 40% zoom, text paints as bars, one per row. A card keeps its frame and divider and shows no letter or placeholder. A code block shows no label and no colours.
 - A capture moved to a canvas lands in a new box 48 units right of the rightmost box or canvas stroke, level with the topmost. Nothing already there moves.
+- An image on a canvas is a text box that holds one image block, so a marquee, the lasso, a second `Ctrl+A`, a move, a delete, and undo treat it as any box. The box's width is the image's, and its height follows from the image's aspect. A press anywhere on it is its grip, and its corner is its handle. Its corner drag keeps the aspect, within 16 to 1,600 units. See "Images in the editor".
 
 ### Ink
 
@@ -778,6 +851,9 @@ A reviewer can check a change against this list.
 26. Companion code never calls GPUI's `activate_window`. The foreground moves only through `Effect::Foreground`.
 27. A companion window opens with explicit bounds and the `display_id` of its monitor, and its `Seat` sets its exact rectangle. Nothing calls `Window::resize` on it afterwards.
 28. Nothing assumes the main window is visible. With the companion on it may be hidden, and the app quits only when no `Shell` window remains.
+29. An image block holds no text and no marks. On a canvas it is the only block in its box and fills it, and on Pages it has its own width.
+30. An image's file is written, synced, and in place before any edit names it. No code deletes an image file.
+31. No image is decoded on the main thread, and at most `UPLOADS_PER_FRAME` images paint for the first time in one frame.
 
 ## Verification
 
@@ -810,6 +886,7 @@ Run every command from the repository root on Windows, in PowerShell 7.
 | `down`, `move`, `up` | Editor | A pointer event at a page point, a character point, or a view point. `button` is `left` or `middle` |
 | `wheel`, `touchpad`, `pinch` | Editor | A wheel turn in notches with `shift`, `ctrl`, and `over`, a pan by exact pixels, or a pinch |
 | `compose`, `commit` | Editor | Call the input handler as an IME does |
+| `paste`, `drop`, `pick` | Editor | Offer images through the editor's one intake path, with no real clipboard or dialog. `paste` takes `image`, an encoded file pasted as an image of its format, `bitmap`, a BMP file handed over as GPUI hands a CF_DIB, or `files`, a list of paths as Explorer copies them. `drop` drops a list of files at `over`, a page, character, or view point. `pick` presses `bar-image` with the picker answered by its list of files |
 
 - A window step goes to the window its `window` field names, `main`, `icon`, or `popup`, and to the main window without one. Each window registers its name when it opens. A step whose window is not open fails. So does a step whose window is open but hidden, because GPUI would dispatch to a hidden window and a check could pass by typing into a window nobody sees.
 - A step that carries a key its kind does not read, such as a misspelt `windw`, is refused when the file is read, so it never runs somewhere the file did not mean. A script that keeps its own notes on a step leaves them out of the file it writes.
@@ -818,6 +895,8 @@ Run every command from the repository root on Windows, in PowerShell 7.
 - When the main window is destroyed, the replay ends at once and the app quits. A `gone main` among the steps left passes, and any other step left fails, so a replay that closes the app ends with `close`, then `gone main`. `gone` fails for a window that was never open in the run.
 - Editor steps go to the editor that is open when they run. They wait up to 2 s for an editor and up to 10 s for its first measuring pass, and fail the replay when none appears. When the window opens on a Space, the replay starts once that editor's first measuring pass settles.
 - The editor leaves its own mouse handlers out while a replay runs, so a window `click` reaches only elements with their own handlers. A click on document content uses the editor's `down` and `up` steps.
+- An image step finishes once the add it started has stored its files and landed, or skipped them all, and fails the replay when that hasn't happened within 2 seconds or the model refused the add. Each add prints `image-intake added= landed= hashes= skipped= strip=`, the last being what the foot says.
+- A step waits on a background timer, which Windows fires every 15.6 ms, so steps less than about 16 ms apart still run about 16 ms apart.
 - Each step prints a line with the wall clock once it has run, so a script can time a kill. A failing step prints `replay step=<n> <kind> failed: <reason>` to stderr and the app exits with code 3. An unknown action fails the same way.
 
 `crates/focus/src/replay.rs` and `crates/focus/src/editor/replay.rs` document every field.
@@ -836,12 +915,12 @@ Each flag keeps values in memory and prints when the app quits. A snapshot is ke
 
 | Flag | Lines |
 |---|---|
-| `--report-pages` | `pages count= zoom= caret-page= view-page= anchor= head= starts=` per settled placement, then `shapes-after-settle=`. While the Space holds a card, also `cards snapshot= pieces=` and a `card-piece block= page= rows= top= bottom= divider= placeholder= letters=` line per card piece, each time they change |
+| `--report-pages` | `pages count= zoom= caret-page= view-page= anchor= head= starts=` per settled placement, then `shapes-after-settle=`. While the Space holds a card, also `cards snapshot= pieces=` and a `card-piece block= page= rows= top= bottom= divider= placeholder= letters=` line per card piece, each time they change. While it shows an image, `images snapshot= pieces=` and an `image-piece block= page= x= y= w= h= hash= paint=` line per image piece, each time they change, with `paint` one of `ready`, `waiting`, `missing`, or `undecodable`. From the first pick on, an `image-pick snapshot= block= w= h= resizing=` line each time the drawn pick changes. An `image-copied hash= format= bytes=` line per copy of an image, on either layout. A document never picked or copied prints neither, so `compare-pages.ps1`'s reports stay the same |
 | `--report-ink` | `ink snapshot= strokes=`, an `ink-stroke seq= anchor= block= at= sheet= origin= bounds=` line per stroke, then `ink-paint frames= deferred= first= last=`. On a canvas also `canvas-paint` per run of frames drawn the same way |
-| `--report-canvas` | `canvas snapshot= view= zoom= size= pointer= boxes= caret= picked= picked-strokes= ime= marked=`, with `canvas-box` and `canvas-stroke` lines when they change |
+| `--report-canvas` | `canvas snapshot= view= zoom= size= pointer= boxes= caret= picked= picked-strokes= ime= marked=`, with `canvas-box` and `canvas-stroke` lines when they change, and a `canvas-image box= block= w= h= hash= paint=` line under the snapshot each time an image's paint changes |
 | `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `home` has `home-recent` and `home-task`. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` has `spaces-tag`, `spaces-row`, and `spaces-pick`. `space-tags` has `tag-pick`. `search` has `search-row` or `search-tag`, and a `search-latency-ms` line follows each answer. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` and `review` stand alone. `review` gives the open Space's card count and what the overlay shows: `closed`, `question`, `answer`, or `done`, with the question, the cards left, the Again count, and the total. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
 | `--report-float` | `float snapshot= main= icon= popup= tray= hotkey= hotkey-status=` after each event's effects ran, read from Windows, so a line cannot disagree with the screen. `float-icon snapshot= monitor= rect= dpi= offset=` for each place of the icon. `float-face snapshot= where= state= shown= ring=` for each change of what the icon or the popup drew. Then a `float-event kind=` line per handled event, a `float-capture outcome= text=` line per text the popup kept, with `saved`, `blank`, or `kept-as-draft`, a `float-foreground action= ok=` line per close of the popup before quit, with `returned`, `left`, or `none`, and a `float-ignored kind= why=` line per ignored event. Every line carries `unix-ms` |
-| `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`, `highlight-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines |
+| `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`, `highlight-ms`, `image-decode-ms`, `paint-images-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines. Once an editor has shown an image, also `image-uploads frames= max-per-frame=`, the frames that painted an image for the first time and the most in one, and `image-decodes n= on-main=` |
 | `--report-code` | `code snapshot= blocks=` each time the code blocks in view or their colours change, with a `code-block block= lang= classes=` line per block giving the bytes each class covers, and `code-picker block= query= rows=` while the language picker is open. Then `code-colored frames=`, the frames from opening the Space to every code block in view coloured |
 | `--report-toolbar` | `toolbar snapshot= bar=`, `text` or `draw`, each time the editor toolbar draws differently, with a `toolbar-item id= lit= inert= tip=` line per button. A `toolbar-tip text= note=` line each time a tooltip's view draws a different tooltip than the last, with `note=-` unless the button is inert |
 
@@ -856,7 +935,7 @@ Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme
 - `--hotkey-taken <hotkey>`, such as `Ctrl+Alt+N`, makes the pretended hotkey registration refuse that hotkey as taken, as Windows does when another app holds it. It can be given more than once.
 - Under `--replay` and `--exit-after-first-frame` the tray icon and the hotkey are recorded and never registered with Windows.
 
-Four examples in `crates/focus-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox, and `seed --cards <n>` makes a Pages Space with n cards among paragraphs and one code block with real lines of each language. `dump` and the reports print a card as `card` and a code block as `code:<key>`. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration.
+Four examples in `crates/focus-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox, and `seed --cards <n>` makes a Pages Space with n cards among paragraphs and one code block with real lines of each language. `dump` and the reports print a card as `card` and a code block as `code:<key>`. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `seed --images <n>` stores n generated files through `ImageStore::put` and adds them through `Edit::AddImages`, as the app would, to a Pages Space "Images", one per line after a paragraph each, and a canvas "Image board", a grid of five columns. The files cycle through seven kinds, from a 640 by 480 PNG to a 4,000 by 3,000 JPEG, a two-frame GIF, and a WebP. `seed --image-files <folder>` writes six sample images and a text file there and prints each image's path and SHA-256. `dump` prints an image as `image <first 12 hex digits> <w>x<h> own=<width>` on Pages and `box` on a canvas. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. When an image block's file is missing it adds ` missing-images=<n>`, names each hash on stderr, and exits with code 1. The field is absent otherwise, because every script compares the clean line exactly. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration.
 
 ### The check scripts
 
@@ -879,6 +958,7 @@ Four examples in `crates/focus-store/examples/` support the checks. `seed` fills
 | `scripts/check-toolbar.ps1` | Every toolbar button clicked: each block button on an empty line and a line with text, a lit button giving a paragraph back, three selected lines turned by one press, undo of a press, the mark buttons styling the text typed next, every draw tool, width, and colour lighting and a stroke taking them, Draw, Done, `Ctrl+D`, and `Esc` swapping the row, the keys staying with the editor after each press, inert buttons on a canvas with no caret, inert and unlit mark buttons in code, no mark lit over empty lines, every button reachable at the 640 by 420 window with the Linked panel closed and open, a press during an IME composition, and every tooltip showing the table's text | Replay |
 | `scripts/check-code.ps1` | Each language's colours on `seed --cards 2`, a language picked by a click and by typing, undo of a pick, a restart, the label on a canvas code block, and `Ctrl+Z` and `Ctrl+Backspace` in the picker leaving the document alone | Replay |
 | `scripts/check-float.ps1` | The companion. The icon window's styles and default place, the tray's show and hide, Close to the tray, a second launch, the tray's Open and Quit, `--no-companion`, data from before the companion, and a taken hotkey. The popup's captures on every way it closes, across a kill, and with the Inbox missing or damaged, and the compact timer against the Focus page. The settings popover and the recorder. Places per monitor, a settled drop, and the ring | Replay, plus one real second launch. Each `scripts/float/*.ps1` file is one section, run in name order, and `-Only <name>` runs one. A check that needs a second monitor prints NOT RUN on a PC with one, and `-TwoMonitors` makes that a failure |
+| `scripts/check-images.ps1` | Images. Its intake checks: paste, drop, and pick on Pages and a canvas, the bitmap stored as PNG and every other file byte for byte under its SHA-256, a file that is not an image named at the foot, one file for the same image twice, a paste splitting its line, the canvas landing points, undo of an add, and a restart with a clean `check_db`. Then each section. `canvas` covers a pick with no caret, a move, a corner resize with the aspect kept and the width clamped at 16, the marquee, the lasso, and `Ctrl+A`, a delete with its ink pinned to the canvas, a group move, undo and redo of each, ink on an image following a move and scaling with a resize, a pick at 25%, `Ctrl+C` and `Ctrl+X` on a marquee pick of one image box, and a restart. `pages` covers a click pick, the arrows, the corner handle's preview and its stop at 642, ink following an image to the next sheet and scaling with it, `Backspace` and `Delete` on a pick, typing, `Enter`, and an IME composition on a pick, `Ctrl+C`, `Ctrl+X` and its undo, and a selection across an image | Replay, plus `seed --image-files` and `seed --images 8`. Each `scripts/images/*.ps1` file is one section, run in name order as its own process after the intake checks, and `-Only <name>` runs the parts whose name holds it, `intake` among them |
 | `scripts/check-replay.ps1` | The replay steps that reach past one window: `close` then `gone main`, a step left after the main window is gone, `os` with and without `expect`, a window that is not open or is hidden, `gone` on a window never open, and a key a step does not read | Replay |
 | `scripts/check-float-real.ps1` | The companion under real input: the real hotkey, a click on the tray icon, a click and a drag of the icon, and the foreground going back to the app the user was in | Real keyboard and mouse |
 | `scripts/compare-pages.ps1` | Pages behaves as a baseline build does, by identical reports and dumps | Replay |
@@ -888,6 +968,7 @@ Four examples in `crates/focus-store/examples/` support the checks. `seed` fills
 | `scripts/measure-typing.ps1` | Typing latency on the seeded document | Real keyboard and mouse |
 | `scripts/measure-ink.ps1` | Scroll frame intervals with 10,000 strokes and with a dense sheet, against a baseline build | Real wheel. `-DryRun` uses a replay and proves only that the cases run |
 | `scripts/measure-canvas.ps1` | Pan, fast zoom, and fill-in on a sparse and a dense canvas | Real wheel. `-DryRun` as above |
+| `scripts/measure-images.ps1` | Scrolling `seed --images 50`'s "Images" top to bottom and back, panning its "Image board" round its edge, and the seeded 20-page document scrolled the same way, with the image lines of `--report-latency`, the working set once open and after the scroll, and the CPU load before each run | Replay wheel turns in an active window, so it takes the foreground and sends no input through Windows. `-RealWheel` sends the real wheel instead, for the frame-time rule, and needs nobody at the mouse or keyboard. `-DryRun` runs each scroll with `--no-activate` and proves only that it reaches its far end and comes back |
 | `scripts/measure-startup.ps1` | Launch to first frame, idle CPU, and memory of the executable given as `-Exe` | None. `-ExtraArgs` must hold `--data-dir`, and may hold `--no-activate` to leave the foreground alone |
 
 - A replay script passes `--no-activate` and sends no input through Windows, so it can run while someone uses the PC.
@@ -926,7 +1007,7 @@ A gate that fails beside others runs once more, alone, after them. If it passes 
 
 `6ecc983` is the commit Pages is compared against. The script builds it in a separate worktree, runs the same replay on both builds, and requires identical reports and dumps. The head build opens its window with `--window-size 1040x716`, taller by the toolbar's 36 px, so its document area is the size of the baseline's, which has no toolbar. Pass the commit explicitly. The script's default, `m4-prep`, is a branch name that a fresh clone has only as `origin/m4-prep`.
 
-`check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, `check-float-real.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard. `scripts/gates.ps1` never runs them, and `-List` names each one whose paths a change touches as needing a session at the PC. Run them in a session at the PC after a change to the editor's input, layout, or painting, or for `check-float-real.ps1`, to the companion's input or foreground.
+`check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, `check-float-real.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard, or for `measure-images.ps1` the foreground on a quiet PC. `scripts/gates.ps1` never runs them, and `-List` names each one whose paths a change touches as needing a session at the PC. Run them in a session at the PC after a change to the editor's input, layout, or painting, or for `check-float-real.ps1`, to the companion's input or foreground.
 
 ## Performance baselines
 
@@ -968,12 +1049,18 @@ Later work is compared against these numbers. All were measured on one PC with r
 | App `main` to first frame, M9a against M8, same day | Empty data: medians 227, 223, and 260 ms against 242, 235, and 238 ms. The 20-page document: 273, 235, and 259 ms against 242, 265, and 256 ms. No difference beyond the order of the rounds. Both builds were slower than the rows above that day | A | `measure-startup.ps1` with `--no-activate`, 7 launches a build a round, 3 alternating rounds |
 | Working set with code highlighted | 82.6 MB private with the seeded Space of 14 code blocks open, against 82.0 MB on empty data and 94.4 MB with the 20-page document | A | `measure-startup.ps1` after 15 s idle, 3 runs, M9a's build |
 | `focus.exe` size | 44.5 MB, against 17.1 MB before the tree-sitter grammars | n/a | The release build |
+| Scrolling 50 images on Pages top to bottom and back, replay-driven | Frame interval p50 14.06 to 14.15 ms, p95 21.11 to 21.17 ms, worst 577 to 898 ms. The editor's CPU in a scroll frame is p50 0.07 to 0.09 ms. The 20-page document the same day: worst 352 to 908 ms on M9b's build and 666 to 1,021 ms on M9a's. The 16 ms rule is not judged by these runs | A | `measure-images.ps1 -Runs 3`, with CPU load 0 to 15% before each run of M9b's build. M9a's three runs began at 8, 57, and 100%, and the one at 8% still had a 666 ms gap. See the notes below the table |
+| Panning the 50-image canvas round its edge | Frame interval p50 14.12 to 14.21 ms, worst 460 to 1,140 ms, the editor's CPU p50 0.05 to 0.06 ms | A | The same runs |
+| Image paint, decode, and upload | `paint-images-ms` p95 0.19 to 0.23 ms on Pages and 0.46 to 0.56 ms on the canvas. Worst 1.5 to 36 ms, and 871 ms once, inside GPUI's atlas upload. `image-decode-ms` p50 10.0 to 10.7 ms, p95 111 to 116 ms, worst 114 to 129 ms. At most 1 upload a frame and no decode on the main thread in every run | A | The same runs |
+| Scrolling 50 images on Pages and panning them on a canvas, real wheel | Pages: frame interval p50 6.96 to 7.00 ms, p95 8.17 to 8.27 ms, worst 402 to 782 ms, one to three such gaps a run. Canvas: p50 7.00 to 7.11 ms, worst 8.89 to 9.39 ms, under the rule in every run. The 20-page document: worst 8.85 to 791 ms on M9b's build, 471 ms on M9a's. Pages kept stalling with copies capped at 1,024 pixels (worst 679 ms) and with no eviction (250 and 554 ms), and the frame after each stall cost the editor under 1.2 ms | A | `measure-images.ps1 -RealWheel -Runs 3`, the PC idle for 10 minutes and CPU load 4 to 25% before each run, and single runs of the variants and of M9a |
+| Working set with 50 images | 90.5 to 96.5 MB once "Images" opens, 101.9 to 103.7 MB once "Image board" opens, against 90.6 to 93.2 MB for the 20-page document. 401 to 415 MB after scrolling past every image, and 366 to 368 MB after the canvas pan | A | The process's working set read during the same runs |
 | Highlighting one code block | p50 0.24 ms, worst 0.43 ms, per seeded block warm. A block costs 0.55 to 0.7 ms per KiB, and Python, the slowest, crosses 8 ms at about 12.6 KiB, which sets the 12 KiB cap | n/a | `highlight-ms` under `--report-latency`, and a release timing of `highlight::spans` from 4 to 256 KB, median of 7 |
 
 - The seeded 20-page document (`seed --document 20`, 200 blocks, about 61,000 characters) fills 32 A4 sheets.
 - Typing latency and the frame intervals sit on the display's refresh. They show that frames kept up, and the `-frame-ms` lines show how much time was spare.
 - Launch times vary from day to day on this PC by more than any change measured so far. Compare two builds in alternating rounds on the same day.
 - The dense sheet's margin under 16 ms is thin.
+- `measure-images.ps1` turns the wheel by replay, about 64 times a second because of the 15.6 ms timer, so at 144 Hz a frame that keeps up comes two or three vsyncs after the last. Its p50 of 14.1 ms is that pacing, not the app. Its worst gaps came in two kinds, in both builds and with or without images. Some frames spent 300 to 900 ms inside the editor's paint, in the GPUI calls that paint an image or text, which upload to GPUI's atlas. In other gaps the editor's own work was under 1 ms and the time went elsewhere, after the paint or before the next turn. Which of GPUI's draw, the present, or the replay's timer held them was not traced. The ink and canvas rows above, measured with the real wheel on earlier days, showed no such frames.
 
 ## Known limits
 
@@ -1021,6 +1108,17 @@ Later work is compared against these numbers. All were measured on one PC with r
 - Text selection stays inside one box.
 - A box out of view whose real height reaches into view can stay hidden for the first frames after opening.
 - Canvas placement of a moved capture ignores ink drawn over a box's text.
+
+**Images**
+
+- Copying text copies its text only. The images in the span are left out.
+- An image in the Inbox is not part of a capture, because `capture_at` needs text, so the capture menu does not show on it.
+- A copied image is always PNG, so a 3.3 MB JPEG goes to the clipboard as about 28 MB. There is no CF_DIB, so an app that reads only CF_DIB may not paste it.
+- A file no block names is never deleted, so the `images` folder only grows. Cleanup is M10's to decide.
+- Ink drawn on an image scales only with that image. A stroke a neighbour's deletion moved onto an image scales with it on a resize.
+- A GIF shows its first frame. The file keeps the animation.
+- A press on an image inside a group's outline picks the image alone.
+- `CACHE_BYTES` bounds the decoded copies, not the process. After a scroll past all 50 seeded images, which decode to less than 160 MiB, the working set was about 410 MB, against about 95 MB once the Space opened. How much of it is the decoded copies and how much the atlas's textures was not measured.
 
 **Tasks and Focus**
 

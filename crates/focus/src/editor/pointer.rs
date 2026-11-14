@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use focus_model::{
-    BoxId, Edit, InkAnchor, InsertBy, MarkSet, Point as Caret, Rev, Selected, Selection, Stroke,
-    StrokeId, StrokeOrigin, StrokePlacement, TextBox,
+    Block, BoxId, Edit, InkAnchor, InsertBy, MarkSet, Point as Caret, Rev, Selected, Selection,
+    Stroke, StrokeId, StrokeOrigin, StrokePlacement, TextBox,
 };
 use gpui::{
     App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -21,7 +21,7 @@ use gpui::{
 use super::ink::{OnScreen, Strokes};
 use super::layout::BlockStyle;
 use super::surface::{
-    BoxPart, CanvasMarks, Drawable, Frame, InkOn, InkOrigin, PagePoint, PageRect, Shown,
+    BoxPart, CanvasMarks, Drawable, Frame, Handle, InkOn, InkOrigin, PagePoint, PageRect, Shown,
 };
 use super::{DocumentEditor, ink};
 
@@ -65,11 +65,13 @@ pub enum Pointer {
         down: Point<Pixels>,
         moved: bool,
     },
-    /// A box's right edge follows the pointer. `width` is what the box
-    /// shows and wraps at, `start` its width when the press at x `from`
-    /// took the handle.
+    /// A box's handle follows the pointer: a text box's right edge, or an
+    /// image box's corner, whose height follows its width. `width` is what
+    /// the box shows and wraps at, `start` its width when the press at x
+    /// `from` took the handle.
     Resizing {
         textbox: BoxId,
+        handle: Handle,
         from: f32,
         start: f32,
         width: f32,
@@ -178,7 +180,7 @@ pub struct PickInk {
 /// What a left press on a canvas lands on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Under {
-    Handle(BoxId),
+    Handle(BoxId, Handle),
     Grip(BoxId),
     /// Inside the box around the selection.
     Picked,
@@ -189,7 +191,7 @@ pub enum Under {
 impl Under {
     fn textbox(self) -> Option<BoxId> {
         match self {
-            Under::Handle(id) | Under::Grip(id) | Under::Text(id) => Some(id),
+            Under::Handle(id, _) | Under::Grip(id) | Under::Text(id) => Some(id),
             Under::Picked | Under::Empty => None,
         }
     }
@@ -390,7 +392,7 @@ impl DocumentEditor {
             .part_at(at, &self.view)
             .map(|(ix, part)| (frame.boxes()[ix].id, part));
         match part {
-            Some((id, BoxPart::Handle)) => return Under::Handle(id),
+            Some((id, BoxPart::Handle(handle))) => return Under::Handle(id, handle),
             Some((id, BoxPart::Grip)) => return Under::Grip(id),
             _ => {}
         }
@@ -565,9 +567,9 @@ impl DocumentEditor {
         {
             return;
         }
-        let empty = doc.box_blocks(textbox).is_some_and(|mut blocks| {
-            blocks.all(|ix| doc.get(ix).is_some_and(|block| block.text().is_empty()))
-        });
+        let empty = doc
+            .box_blocks(textbox)
+            .is_some_and(|mut blocks| blocks.all(|ix| doc.get(ix).is_some_and(Block::is_blank)));
         self.selection = None;
         self.marked = None;
         self.drag = None;
@@ -627,7 +629,7 @@ impl DocumentEditor {
             offset: spot.offset,
         });
         match (under, caret) {
-            (Under::Handle(id), _) => {
+            (Under::Handle(id, handle), _) => {
                 let then = match pointer {
                     Pointer::Editing { textbox } if textbox == id => Rest::Editing(id),
                     Pointer::Selected { picked } if picked.boxes.contains(&id) => {
@@ -643,6 +645,7 @@ impl DocumentEditor {
                 };
                 self.set_pointer(Pointer::Resizing {
                     textbox: id,
+                    handle,
                     from: at.coords()[0],
                     start: width,
                     width,
@@ -765,18 +768,22 @@ impl DocumentEditor {
             }
             Pointer::Resizing {
                 textbox,
+                handle,
                 from,
                 start,
                 then,
                 ..
-            } => Pointer::Resizing {
-                textbox,
-                from,
-                start,
-                width: (start + at.coords()[0] - from)
-                    .clamp(TextBox::MIN_WIDTH, TextBox::MAX_WIDTH),
-                then,
-            },
+            } => {
+                let widths = handle.widths();
+                Pointer::Resizing {
+                    textbox,
+                    handle,
+                    from,
+                    start,
+                    width: (start + at.coords()[0] - from).clamp(*widths.start(), *widths.end()),
+                    then,
+                }
+            }
             _ => {
                 if event.pressed_button.is_none() && self.draw.is_none() {
                     self.hover(at, cx);
@@ -1159,19 +1166,20 @@ impl DocumentEditor {
     }
 
     /// The cursor: a hand while panning or moving and over a grip or a
-    /// selection, a sideways arrow over a handle or while resizing, and an
-    /// I-beam over text.
+    /// selection, a sideways arrow over a text box's handle or while
+    /// dragging it, a diagonal one for an image box's corner, and an I-beam
+    /// over text.
     pub(super) fn canvas_cursor(&self) -> Option<CursorStyle> {
         let canvas = self.canvas.as_ref()?;
         // GPUI's Windows backend shows the open and closed hands as the
         // arrow, so a hand is the pointing hand, the one Windows has.
         Some(match &canvas.pointer {
             Pointer::Panning { .. } | Pointer::Moving { .. } => CursorStyle::PointingHand,
-            Pointer::Resizing { .. } => CursorStyle::ResizeLeftRight,
+            Pointer::Resizing { handle, .. } => handle_cursor(*handle),
             Pointer::Editing { .. } if self.drag.is_some() => CursorStyle::IBeam,
             Pointer::Pressed { .. } | Pointer::Marquee { .. } => CursorStyle::Arrow,
             _ => match canvas.hover {
-                Under::Handle(_) => CursorStyle::ResizeLeftRight,
+                Under::Handle(_, handle) => handle_cursor(handle),
                 Under::Grip(_) | Under::Picked => CursorStyle::PointingHand,
                 Under::Text(_) => CursorStyle::IBeam,
                 Under::Empty => CursorStyle::Arrow,
@@ -1220,6 +1228,13 @@ impl DocumentEditor {
             marks.handles.push(id);
         }
         marks
+    }
+}
+
+fn handle_cursor(handle: Handle) -> CursorStyle {
+    match handle {
+        Handle::Edge => CursorStyle::ResizeLeftRight,
+        Handle::Corner => CursorStyle::ResizeUpLeftDownRight,
     }
 }
 
@@ -1304,6 +1319,7 @@ mod tests {
         );
         let resizing = Pointer::Resizing {
             textbox: bx(1),
+            handle: Handle::Edge,
             from: 330.,
             start: 320.,
             width: 140.,

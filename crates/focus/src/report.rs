@@ -63,6 +63,16 @@ pub struct Report {
     pub canvas_frames: Vec<(Instant, bool)>,
     /// Per code block highlighted, the time its spans took.
     pub highlights: Vec<Duration>,
+    /// Per image file decoded, the time its decode took on the background
+    /// executor, and how many decodes ran on the main thread instead.
+    pub image_decodes: Vec<Duration>,
+    pub image_decodes_on_main: usize,
+    pub image_paints: Vec<Duration>,
+    /// Whether an editor ever showed an image, and the frames that painted
+    /// an image for the first time, with the most in one frame.
+    pub images_shown: bool,
+    pub image_upload_frames: usize,
+    pub image_uploads_most: usize,
 }
 
 /// How long a canvas view must stay before it counts as settled, and the
@@ -181,6 +191,8 @@ impl Report {
             ("ink-ms", &self.inks[..]),
             ("paint-ms", &self.paints[..]),
             ("highlight-ms", &self.highlights[..]),
+            ("image-decode-ms", &self.image_decodes[..]),
+            ("paint-images-ms", &self.image_paints[..]),
         ] {
             if samples.is_empty() {
                 continue;
@@ -216,6 +228,17 @@ impl Report {
                     at(1.0)
                 ));
             }
+        }
+        if self.images_shown {
+            lines.push(format!(
+                "image-uploads frames={} max-per-frame={}",
+                self.image_upload_frames, self.image_uploads_most
+            ));
+            lines.push(format!(
+                "image-decodes n={} on-main={}",
+                self.image_decodes.len(),
+                self.image_decodes_on_main
+            ));
         }
         lines
     }
@@ -291,6 +314,43 @@ pub struct PageReport {
     /// Each settled placement's card pieces that differ from the ones
     /// before them, in order. Empty while the document has no card.
     pub cards: Vec<Vec<CardPieceLine>>,
+    pub images: Vec<Vec<ImagePieceLine>>,
+    /// Each picked image the editor draws, or `None` once none is, from
+    /// the first pick on.
+    pub picks: Vec<Option<ImagePickLine>>,
+    pub copies: Vec<ImageCopiedLine>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ImagePickLine {
+    pub block: usize,
+    pub size: [f32; 2],
+    /// Whether its corner is being dragged, so `size` is the preview's.
+    pub resizing: bool,
+}
+
+/// An image file a copy wrote to the clipboard. Under a replay it is
+/// recorded and the clipboard is left alone.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ImageCopiedLine {
+    /// The first 8 hex digits of its hash.
+    pub hash: String,
+    /// The file's own format, by its extension.
+    pub format: &'static str,
+    pub bytes: usize,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ImagePieceLine {
+    pub block: usize,
+    pub page: usize,
+    /// From its sheet's top-left corner.
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    /// The first 8 hex digits of its file's hash.
+    pub hash: String,
+    /// `ready`, `waiting`, `missing`, or `undecodable`.
+    pub paint: &'static str,
 }
 
 /// One piece of a card as the editor draws it. `top` and `bottom` say
@@ -349,6 +409,34 @@ impl PageReport {
         }
         let first = report.shapes.map_or(shapes, |(first, _)| first);
         report.shapes = Some((first, shapes));
+    }
+
+    pub fn observe_images(cx: &mut App, images: Vec<ImagePieceLine>) {
+        if !cx.has_global::<PageReport>() {
+            return;
+        }
+        let report = cx.global_mut::<PageReport>();
+        let last = report.images.last().map_or(&[][..], |last| &last[..]);
+        if last != &images[..] {
+            report.images.push(images);
+        }
+    }
+
+    pub fn observe_pick(cx: &mut App, pick: Option<ImagePickLine>) {
+        if !cx.has_global::<PageReport>() {
+            return;
+        }
+        let report = cx.global_mut::<PageReport>();
+        let last = report.picks.last().cloned().flatten();
+        if last != pick && (pick.is_some() || !report.picks.is_empty()) {
+            report.picks.push(pick);
+        }
+    }
+
+    pub fn copied_image(cx: &mut App, copied: ImageCopiedLine) {
+        if cx.has_global::<PageReport>() {
+            cx.global_mut::<PageReport>().copies.push(copied);
+        }
     }
 
     /// One line per snapshot, with pages counted from 1, then the blocks
@@ -410,6 +498,34 @@ impl PageReport {
                     named([(letter(q), "q"), (letter(a), "a")]),
                 ));
             }
+        }
+        for (k, pieces) in self.images.iter().enumerate() {
+            lines.push(format!("images snapshot={k} pieces={}", pieces.len()));
+            for piece in pieces {
+                let ([x, y], [w, h]) = (piece.origin, piece.size);
+                lines.push(format!(
+                    "image-piece block={} page={} x={x:.1} y={y:.1} w={w:.1} h={h:.1} hash={} paint={}",
+                    piece.block,
+                    piece.page + 1,
+                    piece.hash,
+                    piece.paint,
+                ));
+            }
+        }
+        for (k, pick) in self.picks.iter().enumerate() {
+            lines.push(match pick {
+                Some(pick) => format!(
+                    "image-pick snapshot={k} block={} w={:.1} h={:.1} resizing={}",
+                    pick.block, pick.size[0], pick.size[1], pick.resizing
+                ),
+                None => format!("image-pick snapshot={k} block=-"),
+            });
+        }
+        for copied in &self.copies {
+            lines.push(format!(
+                "image-copied hash={} format={} bytes={}",
+                copied.hash, copied.format, copied.bytes
+            ));
         }
         lines
     }
@@ -566,6 +682,19 @@ impl InkReport {
 pub struct CanvasReport {
     /// Each settled frame that differs from the one before it, in order.
     pub snapshots: Vec<CanvasSnapshot>,
+    /// Each settled frame's image boxes that differ from the ones before
+    /// them, with the snapshot they print under.
+    pub images: Vec<(usize, Vec<CanvasImageLine>)>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct CanvasImageLine {
+    pub box_seq: u64,
+    pub block: usize,
+    pub size: [f32; 2],
+    /// The first 8 hex digits of its file's hash.
+    pub hash: String,
+    pub paint: &'static str,
 }
 
 /// A canvas frame with every block measured, so every box's height is
@@ -638,6 +767,20 @@ impl CanvasReport {
         }
     }
 
+    pub fn observe_images(cx: &mut App, images: Vec<CanvasImageLine>) {
+        if !cx.has_global::<CanvasReport>() {
+            return;
+        }
+        let report = cx.global_mut::<CanvasReport>();
+        let Some(snapshot) = report.snapshots.len().checked_sub(1) else {
+            return;
+        };
+        let last = report.images.last().map_or(&[][..], |(_, last)| &last[..]);
+        if last != &images[..] {
+            report.images.push((snapshot, images));
+        }
+    }
+
     /// A header line per snapshot, counted from 1, then one line per box
     /// in block order when the boxes differ from the last snapshot that
     /// printed them, and one line per stroke in seq order when the strokes
@@ -688,6 +831,15 @@ impl CanvasReport {
             if printed_strokes != Some(&s.strokes[..]) {
                 lines.extend(s.strokes.iter().map(stroke_line));
                 printed_strokes = Some(&s.strokes);
+            }
+            for (_, images) in self.images.iter().filter(|(at, _)| *at == n) {
+                lines.extend(images.iter().map(|i| {
+                    let [w, h] = i.size;
+                    format!(
+                        "canvas-image box={} block={} w={w:.2} h={h:.2} hash={} paint={}",
+                        i.box_seq, i.block, i.hash, i.paint
+                    )
+                }));
             }
         }
         lines
@@ -742,6 +894,7 @@ fn kind_name(kind: BlockKind) -> String {
         BlockKind::Check { done: false } => "check",
         BlockKind::Check { done: true } => "done",
         BlockKind::Card => "card",
+        BlockKind::Image { .. } => "image",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
     };
     name.to_owned()
@@ -2068,6 +2221,7 @@ mod tests {
                 editing,
                 selected,
             ],
+            images: vec![],
         };
         let boxes = |height| {
             format!(
@@ -2180,6 +2334,7 @@ mod tests {
                     answer: PartShown::Placeholder,
                 },
             ]],
+            ..PageReport::default()
         };
         assert_eq!(
             report.lines(),
@@ -2197,6 +2352,129 @@ mod tests {
             "pages count from one, a cut is open, and the answer's first row carries \
              its letter, its divider, and its name while it is empty"
         );
+    }
+
+    #[test]
+    fn image_pieces_print_after_the_cards_once_per_change() {
+        let piece = |paint| ImagePieceLine {
+            block: 2,
+            page: 1,
+            origin: [76., 76.],
+            size: [242.75, 971.],
+            hash: "1a2b3c4d".into(),
+            paint,
+        };
+        let report = PageReport {
+            images: vec![vec![piece("waiting")], vec![piece("ready")]],
+            ..PageReport::default()
+        };
+        assert_eq!(
+            report.lines(),
+            [
+                "images snapshot=0 pieces=1",
+                "image-piece block=2 page=2 x=76.0 y=76.0 w=242.8 h=971.0 hash=1a2b3c4d \
+                 paint=waiting",
+                "images snapshot=1 pieces=1",
+                "image-piece block=2 page=2 x=76.0 y=76.0 w=242.8 h=971.0 hash=1a2b3c4d \
+                 paint=ready",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pick_prints_each_change_and_a_copy_prints_its_file() {
+        let pick = |w: f32, resizing| {
+            Some(ImagePickLine {
+                block: 3,
+                size: [w, w * 0.75],
+                resizing,
+            })
+        };
+        let report = PageReport {
+            picks: vec![pick(320., false), pick(400., true), None],
+            copies: vec![ImageCopiedLine {
+                hash: "1a2b3c4d".into(),
+                format: "png",
+                bytes: 2048,
+            }],
+            ..PageReport::default()
+        };
+        assert_eq!(
+            report.lines(),
+            [
+                "image-pick snapshot=0 block=3 w=320.0 h=240.0 resizing=false",
+                "image-pick snapshot=1 block=3 w=400.0 h=300.0 resizing=true",
+                "image-pick snapshot=2 block=-",
+                "image-copied hash=1a2b3c4d format=png bytes=2048",
+            ]
+        );
+    }
+
+    #[test]
+    fn canvas_images_print_under_the_snapshot_they_changed_in() {
+        let snapshot = |pointer| CanvasSnapshot {
+            corner: [0., 0.],
+            zoom: 1.,
+            size: [800., 600.],
+            pointer,
+            caret: None,
+            picked: vec![],
+            picked_strokes: vec![],
+            ime: ImeState::default(),
+            boxes: vec![],
+            strokes: vec![],
+        };
+        let image = |paint| CanvasImageLine {
+            box_seq: 5,
+            block: 7,
+            size: [320., 240.],
+            hash: "1a2b3c4d".into(),
+            paint,
+        };
+        let report = CanvasReport {
+            snapshots: vec![snapshot("idle"), snapshot("panning")],
+            images: vec![(0, vec![image("waiting")]), (0, vec![image("ready")])],
+        };
+        let rest = "boxes=0 caret=- picked=- picked-strokes=- ime=0:- marked=-";
+        assert_eq!(
+            report.lines(),
+            [
+                format!(
+                    "canvas snapshot=1 view=0.00,0.00 zoom=1.000000 size=800.00,600.00 \
+                     pointer=idle {rest}"
+                ),
+                "canvas-image box=5 block=7 w=320.00 h=240.00 hash=1a2b3c4d paint=waiting"
+                    .to_owned(),
+                "canvas-image box=5 block=7 w=320.00 h=240.00 hash=1a2b3c4d paint=ready".to_owned(),
+                format!(
+                    "canvas snapshot=2 view=0.00,0.00 zoom=1.000000 size=800.00,600.00 \
+                     pointer=panning {rest}"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn image_stats_print_only_once_an_image_showed() {
+        let ms = Duration::from_millis;
+        let report = Report {
+            image_decodes: vec![ms(20), ms(48)],
+            image_paints: vec![ms(1)],
+            images_shown: true,
+            image_upload_frames: 2,
+            image_uploads_most: 1,
+            ..Report::default()
+        };
+        assert_eq!(
+            report.lines(),
+            [
+                "image-decode-ms n=2 p50=48.00 p95=48.00 max=48.00",
+                "paint-images-ms n=1 p50=1.00 p95=1.00 max=1.00",
+                "image-uploads frames=2 max-per-frame=1",
+                "image-decodes n=2 on-main=0",
+            ]
+        );
+        assert!(Report::default().lines().is_empty());
     }
 
     #[test]

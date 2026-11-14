@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use focus_model::{InsertBy, Point as Caret, Selection};
+use focus_model::{Edit, InsertBy, Point as Caret, Selection};
 use gpui::{App, Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 
 use super::DocumentEditor;
@@ -97,7 +97,7 @@ impl EntityInputHandler for DocumentEditor {
         );
         let range = self.document(cx).range(start, end)?;
         *adjusted = Some(self.ime_offset(range.start(), cx)..self.ime_offset(range.end(), cx));
-        Some(self.document(cx).text_in(range))
+        Some(self.document(cx).ime_text_in(range))
     }
 
     fn selected_text_range(
@@ -175,12 +175,6 @@ impl EntityInputHandler for DocumentEditor {
             let Some(target) = self.target(range, cx) else {
                 return;
             };
-            let Some(range) = self.document(cx).range(target.0, target.1) else {
-                return;
-            };
-            // A delete keeps the first block's id and the offset where it
-            // starts, so this stays where the composed text begins.
-            let start = range.start();
             let by = if self.marked.is_some() {
                 InsertBy::CompositionUpdate
             } else {
@@ -190,6 +184,18 @@ impl EntityInputHandler for DocumentEditor {
             if !self.insert(target, text, by, window, cx) {
                 return;
             }
+            // The model decides where the text lands, on a picked image a
+            // paragraph after it, and returns the caret at its end.
+            let Some(end) = self.selection.map(|selection| selection.head) else {
+                return;
+            };
+            let doc = self.document(cx);
+            let landed = doc
+                .to_utf16(end)
+                .saturating_sub(Edit::placed_utf16_len(text));
+            let Some(start) = doc.from_utf16(landed) else {
+                return;
+            };
             start
         };
         // The model may have split the text into blocks or dropped control

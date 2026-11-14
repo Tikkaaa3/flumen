@@ -7,6 +7,7 @@ mod document;
 mod edit;
 mod history;
 mod id;
+mod image;
 mod ink;
 mod library;
 mod link;
@@ -33,8 +34,11 @@ pub use document::{
     Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel, Marker, Point,
     Rev, Selected, Selection, TextRange,
 };
-pub use edit::{DeleteBy, Edit, InsertBy, StrokeCut, StrokeOrigin, StrokePlacement};
+pub use edit::{
+    DeleteBy, Edit, ImageAt, InsertBy, NewImage, StrokeCut, StrokeOrigin, StrokePlacement,
+};
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
+pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use library::{
     CaptureFrom, Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist,

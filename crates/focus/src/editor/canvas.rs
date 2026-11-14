@@ -14,7 +14,7 @@ use gpui::{
     point, px,
 };
 
-use super::layout::Cache;
+use super::layout::{Cache, Room};
 use super::pointer::{PickInk, Pointer, Reshape, Under};
 use super::surface::{self, CanvasView, Frame, Metrics, Placed, Shown, Spot};
 use super::{
@@ -81,7 +81,7 @@ pub struct Placement {
 struct Placing<'a> {
     blocks: Vec<(&'a Block, Rev)>,
     runs: Vec<(Shown, Range<usize>)>,
-    widths: Vec<Pixels>,
+    rooms: Vec<Room>,
     metrics: Vec<Metrics>,
     markers: Vec<Marker>,
 }
@@ -121,8 +121,7 @@ impl Placing<'_> {
                 break;
             }
             let (block, rev) = self.blocks[ix];
-            self.metrics[ix] =
-                Metrics::Measured(layouts.shape(block, rev, self.widths[ix], window));
+            self.metrics[ix] = Metrics::Measured(layouts.shape(block, rev, self.rooms[ix], window));
             shaped += 1;
         }
         shaped
@@ -134,7 +133,7 @@ impl DocumentEditor {
     /// shows it, and each block as the layout cache knows it. Every block of
     /// a canvas is in one box, and each box's blocks are contiguous, which
     /// the model checks.
-    fn placing<'a>(&self, document: &'a Document, reshape: &Reshape) -> Placing<'a> {
+    fn placing<'a>(&mut self, document: &'a Document, reshape: &Reshape) -> Placing<'a> {
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
         let mut runs: Vec<(Shown, Range<usize>)> = vec![];
         for (ix, (block, _)) in blocks.iter().enumerate() {
@@ -147,19 +146,19 @@ impl DocumentEditor {
                 _ => runs.push((reshape.shown(textbox), ix..ix + 1)),
             }
         }
-        let mut widths = vec![px(0.); blocks.len()];
+        let mut rooms = vec![surface::box_room(px(0.)); blocks.len()];
         for (shown, run) in &runs {
-            widths[run.clone()].fill(px(shown.width));
+            rooms[run.clone()].fill(surface::box_room(px(shown.width)));
         }
         let metrics = blocks
             .iter()
-            .zip(&widths)
-            .map(|((block, rev), width)| self.metrics(block, *rev, *width))
+            .zip(&rooms)
+            .map(|((block, rev), room)| self.metrics(block, *rev, *room))
             .collect();
         Placing {
             blocks,
             runs,
-            widths,
+            rooms,
             metrics,
             markers: document.markers(),
         }

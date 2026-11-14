@@ -1,0 +1,436 @@
+-- Frozen copy of a version 11 database: the schema migrations 1 to 11 shipped with, plus rows.
+-- Never edit it. A new migration adds fixtures/v12.sql.
+
+CREATE TABLE space (
+    id          BLOB    PRIMARY KEY CHECK (length(id) = 16),
+    layout      TEXT    NOT NULL CHECK (layout IN ('pages', 'canvas')),
+    title       TEXT    CHECK (title IS NULL OR length(trim(title)) > 0),
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL CHECK (updated_at >= created_at),
+    trashed_at  INTEGER CHECK (trashed_at IS NULL OR trashed_at >= created_at)
+, opened_at INTEGER, favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))) STRICT;
+
+CREATE TRIGGER space_layout_is_fixed
+BEFORE UPDATE OF layout ON space
+WHEN NEW.layout IS NOT OLD.layout
+BEGIN
+    SELECT RAISE(ABORT, 'space.layout is fixed at creation');
+END;
+
+CREATE TABLE ui_state (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    page        TEXT    NOT NULL CHECK (page IN ('home', 'spaces', 'focus', 'tasks')),
+    open_space  BLOB    REFERENCES space (id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED
+, tasks_view TEXT NOT NULL DEFAULT 'all' CHECK (tasks_view IN ('today', 'upcoming', 'all')), capture_draft TEXT NOT NULL DEFAULT '') STRICT;
+
+CREATE TABLE block (
+    id          BLOB    PRIMARY KEY CHECK (length(id) = 16),
+    space       BLOB    NOT NULL REFERENCES space (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    ord         BLOB    NOT NULL CHECK (length(ord) > 0 AND substr(ord, -1) != x'00'),
+    kind        TEXT    NOT NULL CHECK (kind IN ('p', 'h1', 'h2', 'h3', 'bullet', 'number', 'check', 'code', 'card', 'image')),
+    lang        TEXT    CHECK ((lang IS NULL) = (kind != 'code')),
+    done        INTEGER NOT NULL CHECK (done IN (0, 1) AND (done = 0 OR kind = 'check')),
+    text        TEXT    NOT NULL,
+    marks       TEXT    NOT NULL CHECK (kind != 'code' OR marks = ''),
+    textbox     BLOB    REFERENCES textbox (id) DEFERRABLE INITIALLY DEFERRED,
+    created_at  INTEGER,
+    image       TEXT    CHECK ((image IS NULL) = (kind != 'image')
+                            AND (image IS NULL OR (length(image) = 64 AND image NOT GLOB '*[^0-9a-f]*'))),
+    image_w     INTEGER CHECK ((image_w IS NULL) = (kind != 'image') AND (image_w IS NULL OR image_w BETWEEN 1 AND 4294967295)),
+    image_h     INTEGER CHECK ((image_h IS NULL) = (kind != 'image') AND (image_h IS NULL OR image_h BETWEEN 1 AND 4294967295)),
+    width       INTEGER CHECK (width IS NULL OR width BETWEEN 16 AND 1600),
+    CHECK ((width IS NOT NULL) = (kind = 'image' AND textbox IS NULL)),
+    CHECK (kind != 'image' OR (text = '' AND marks = '' AND done = 0))
+) STRICT;
+
+CREATE INDEX block_by_space ON block (space, ord);
+
+CREATE TRIGGER block_space_is_fixed
+BEFORE UPDATE OF space ON block
+WHEN NEW.space IS NOT OLD.space
+BEGIN
+    SELECT RAISE(ABORT, 'block.space is fixed at creation');
+END;
+
+CREATE TABLE textbox (
+    id     BLOB    PRIMARY KEY CHECK (length(id) = 16),
+    space  BLOB    NOT NULL REFERENCES space (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    x      REAL    NOT NULL,
+    y      REAL    NOT NULL,
+    width  REAL    NOT NULL CHECK (width > 0),
+    seq    INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX textbox_by_space ON textbox (space, seq);
+
+CREATE TRIGGER block_textbox_is_fixed
+BEFORE UPDATE OF textbox ON block
+WHEN NEW.textbox IS NOT OLD.textbox
+BEGIN
+    SELECT RAISE(ABORT, 'block.textbox is fixed at creation');
+END;
+
+CREATE TRIGGER block_textbox_in_its_space
+BEFORE INSERT ON block
+WHEN NEW.textbox IS NOT NULL
+    AND (SELECT space FROM textbox WHERE id = NEW.textbox) IS NOT NEW.space
+BEGIN
+    SELECT RAISE(ABORT, 'block.textbox belongs to another space');
+END;
+
+CREATE TABLE canvas_view (
+    space  BLOB PRIMARY KEY REFERENCES space (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    x      REAL NOT NULL,
+    y      REAL NOT NULL,
+    zoom   REAL NOT NULL CHECK (zoom > 0)
+) STRICT;
+
+CREATE TABLE stroke (
+    id      BLOB    PRIMARY KEY CHECK (length(id) = 16),
+    space   BLOB    NOT NULL REFERENCES space (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    block   BLOB    REFERENCES block (id) DEFERRABLE INITIALLY DEFERRED,
+    anchor  TEXT    NOT NULL CHECK (anchor IN ('text', 'margin', 'canvas')),
+    at      INTEGER CHECK (at >= 0),
+    x       REAL,
+    y       REAL,
+    width   TEXT    NOT NULL CHECK (width IN ('fine', 'medium', 'bold')),
+    color   TEXT    NOT NULL CHECK (color IN ('ink', 'red', 'blue', 'green')),
+    seq     INTEGER NOT NULL,
+    points  BLOB    NOT NULL CHECK (length(points) > 0 AND length(points) % 8 = 0),
+    CHECK (CASE anchor
+        WHEN 'canvas' THEN block IS NULL AND at IS NULL AND x IS NOT NULL AND y IS NOT NULL
+        ELSE block IS NOT NULL AND at IS NOT NULL AND x IS NULL AND y IS NULL
+    END)
+) STRICT;
+
+CREATE INDEX stroke_by_space ON stroke (space, seq);
+
+CREATE TABLE task (
+    id          BLOB PRIMARY KEY CHECK (length(id) = 16),
+    title       TEXT NOT NULL,
+    done_at     INTEGER,
+    due         INTEGER,                      -- days since 1970-01-01
+    line_space  BLOB REFERENCES space (id) DEFERRABLE INITIALLY DEFERRED,
+    line_block  BLOB,                          -- no foreign key: the task outlives its line
+    joined      INTEGER NOT NULL CHECK (joined IN (0, 1)),
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL CHECK (updated_at >= created_at),
+    deleted_at  INTEGER CHECK (deleted_at IS NULL OR deleted_at >= created_at),
+    CHECK ((line_space IS NULL) = (line_block IS NULL)),
+    CHECK (line_block IS NOT NULL OR joined = 0),
+    CHECK (line_block IS NOT NULL OR length(trim(title)) > 0)
+) STRICT;
+CREATE UNIQUE INDEX task_line_once ON task (line_block)
+    WHERE line_block IS NOT NULL AND deleted_at IS NULL;
+
+CREATE TABLE session (
+    id          BLOB PRIMARY KEY CHECK (length(id) = 16),
+    mode        TEXT NOT NULL CHECK (mode IN ('pomodoro', 'stopwatch', 'countdown')),
+    task        BLOB REFERENCES task (id) DEFERRABLE INITIALLY DEFERRED,
+    started_at  INTEGER NOT NULL,
+    ended_at    INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at),
+    worked_ms   INTEGER NOT NULL CHECK (worked_ms >= 0),
+    ending      TEXT CHECK (ending IN ('completed', 'stopped')),
+    CHECK ((ended_at IS NULL) = (ending IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX session_one_open ON session ((1)) WHERE ended_at IS NULL;
+
+CREATE TABLE link (
+    id          BLOB PRIMARY KEY CHECK (length(id) = 16),
+    task        BLOB REFERENCES task (id) DEFERRABLE INITIALLY DEFERRED,
+    session     BLOB REFERENCES session (id) DEFERRABLE INITIALLY DEFERRED,
+    space       BLOB NOT NULL REFERENCES space (id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((task IS NULL) != (session IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX link_task_once ON link (task, space) WHERE task IS NOT NULL;
+CREATE UNIQUE INDEX link_session_once ON link (session, space) WHERE session IS NOT NULL;
+CREATE INDEX link_by_space ON link (space);
+
+CREATE TABLE timer (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    state         TEXT    NOT NULL CHECK (state IN ('idle', 'running', 'paused', 'waiting')),
+    mode          TEXT    NOT NULL CHECK (mode IN ('pomodoro', 'stopwatch', 'countdown')),
+    phase         TEXT    CHECK (phase IN ('focus', 'short', 'long')),  -- the running, paused, or next phase
+    session       BLOB    REFERENCES session (id) DEFERRABLE INITIALLY DEFERRED,
+    since         INTEGER,
+    banked_ms     INTEGER NOT NULL CHECK (banked_ms >= 0),
+    length_ms     INTEGER CHECK (length_ms IS NULL OR length_ms > 0),
+    pick_task     BLOB    REFERENCES task (id) DEFERRABLE INITIALLY DEFERRED,
+    done_in_cycle INTEGER NOT NULL CHECK (done_in_cycle >= 0),
+    high_water    INTEGER NOT NULL,
+    CHECK ((state = 'idle') = (phase IS NULL)),
+    CHECK ((state = 'running') = (since IS NOT NULL)),
+    CHECK ((session IS NOT NULL) = (state IN ('running', 'paused') AND phase = 'focus'))
+) STRICT;
+
+CREATE TABLE timer_pick (
+    space BLOB PRIMARY KEY REFERENCES space (id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+
+CREATE TABLE prefs (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    focus_min      INTEGER NOT NULL CHECK (focus_min BETWEEN 1 AND 180),
+    short_min      INTEGER NOT NULL CHECK (short_min BETWEEN 1 AND 180),
+    long_min       INTEGER NOT NULL CHECK (long_min BETWEEN 1 AND 180),
+    long_every     INTEGER NOT NULL CHECK (long_every BETWEEN 2 AND 12),
+    countdown_min  INTEGER NOT NULL CHECK (countdown_min BETWEEN 1 AND 600),
+    sound          INTEGER NOT NULL CHECK (sound IN (0, 1)),
+    notify         INTEGER NOT NULL CHECK (notify IN (0, 1))
+) STRICT;
+
+CREATE TRIGGER inbox_stays
+BEFORE UPDATE OF trashed_at, title ON space
+WHEN OLD.id = X'494e424f580070008000000000000001'
+    AND (NEW.trashed_at IS NOT NULL OR NEW.title IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'the Inbox cannot be trashed or renamed');
+END;
+
+CREATE TRIGGER inbox_kept
+BEFORE DELETE ON space
+WHEN OLD.id = X'494e424f580070008000000000000001'
+BEGIN
+    SELECT RAISE(ABORT, 'the Inbox cannot be deleted');
+END;
+
+CREATE TABLE companion (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled    INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    icon_shown INTEGER NOT NULL CHECK (icon_shown IN (0, 1)),
+    hotkey     TEXT    NOT NULL CHECK (hotkey <> '')
+) STRICT;
+
+CREATE TABLE icon_place (
+    monitor   TEXT    NOT NULL PRIMARY KEY CHECK (length(monitor) BETWEEN 1 AND 128),
+    x         INTEGER NOT NULL CHECK (x BETWEEN 0 AND 32767),
+    y         INTEGER NOT NULL CHECK (y BETWEEN 0 AND 32767),
+    placed_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE tag (
+    id          BLOB    PRIMARY KEY CHECK (length(id) = 16),
+    name        TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+    created_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE space_tag (
+    space  BLOB NOT NULL REFERENCES space (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    tag    BLOB NOT NULL REFERENCES tag (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    PRIMARY KEY (space, tag)
+) STRICT;
+
+CREATE INDEX space_tag_by_tag ON space_tag (tag);
+
+CREATE TRIGGER inbox_unstarred
+BEFORE UPDATE OF favorite ON space
+WHEN OLD.id = X'494e424f580070008000000000000001' AND NEW.favorite <> 0
+BEGIN
+    SELECT RAISE(ABORT, 'the Inbox cannot be starred');
+END;
+
+CREATE TRIGGER inbox_untagged
+BEFORE INSERT ON space_tag
+WHEN NEW.space = X'494e424f580070008000000000000001'
+BEGIN
+    SELECT RAISE(ABORT, 'the Inbox cannot be tagged');
+END;
+
+CREATE TRIGGER inbox_untagged_on_update
+BEFORE UPDATE OF space ON space_tag
+WHEN NEW.space = X'494e424f580070008000000000000001'
+BEGIN
+    SELECT RAISE(ABORT, 'the Inbox cannot be tagged');
+END;
+
+-- The search indexes. Their triggers fill them as the rows below go in.
+CREATE VIRTUAL TABLE block_fts USING fts5 (
+    text,
+    content = 'block',
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+CREATE TRIGGER block_fts_insert AFTER INSERT ON block
+BEGIN
+    INSERT INTO block_fts (rowid, text) VALUES (NEW.rowid, NEW.text);
+END;
+
+CREATE TRIGGER block_fts_delete AFTER DELETE ON block
+BEGIN
+    INSERT INTO block_fts (block_fts, rowid, text) VALUES ('delete', OLD.rowid, OLD.text);
+END;
+
+CREATE TRIGGER block_fts_update AFTER UPDATE OF text ON block
+WHEN NEW.text IS NOT OLD.text
+BEGIN
+    INSERT INTO block_fts (block_fts, rowid, text) VALUES ('delete', OLD.rowid, OLD.text);
+    INSERT INTO block_fts (rowid, text) VALUES (NEW.rowid, NEW.text);
+END;
+
+CREATE VIRTUAL TABLE task_fts USING fts5 (
+    title,
+    content = 'task',
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+CREATE TRIGGER task_fts_insert AFTER INSERT ON task
+BEGIN
+    INSERT INTO task_fts (rowid, title) VALUES (NEW.rowid, NEW.title);
+END;
+
+CREATE TRIGGER task_fts_delete AFTER DELETE ON task
+BEGIN
+    INSERT INTO task_fts (task_fts, rowid, title) VALUES ('delete', OLD.rowid, OLD.title);
+END;
+
+CREATE TRIGGER task_fts_update AFTER UPDATE OF title ON task
+WHEN NEW.title IS NOT OLD.title
+BEGIN
+    INSERT INTO task_fts (task_fts, rowid, title) VALUES ('delete', OLD.rowid, OLD.title);
+    INSERT INTO task_fts (rowid, title) VALUES (NEW.rowid, NEW.title);
+END;
+
+CREATE VIRTUAL TABLE space_fts USING fts5 (
+    title,
+    content = 'space',
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+CREATE TRIGGER space_fts_insert AFTER INSERT ON space
+BEGIN
+    INSERT INTO space_fts (rowid, title) VALUES (NEW.rowid, NEW.title);
+END;
+
+CREATE TRIGGER space_fts_delete AFTER DELETE ON space
+BEGIN
+    INSERT INTO space_fts (space_fts, rowid, title) VALUES ('delete', OLD.rowid, OLD.title);
+END;
+
+CREATE TRIGGER space_fts_update AFTER UPDATE OF title ON space
+WHEN NEW.title IS NOT OLD.title
+BEGIN
+    INSERT INTO space_fts (space_fts, rowid, title) VALUES ('delete', OLD.rowid, OLD.title);
+    INSERT INTO space_fts (rowid, title) VALUES (NEW.rowid, NEW.title);
+END;
+
+-- The Pages Space was opened after its last edit. Both Spaces are starred, and the
+-- trashed one keeps its star. The last row is the Inbox.
+INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite) VALUES
+    (X'0190000000000000000000000000000a', 'pages', 'Café notes ✓', 1000, 2000, NULL, 2100, 1),
+    (X'0190000000000000000000000000000b', 'canvas', NULL, 1500, 3000, 3000, NULL, 1),
+    (X'494e424f580070008000000000000001', 'pages', NULL, 0, 5000, NULL, NULL, 0);
+
+-- "Work" is on both Spaces, the trashed one too. "Études" is only on the Pages Space.
+INSERT INTO tag (id, name, created_at) VALUES
+    (X'01900000000000000000000000007001', 'Work', 8000),
+    (X'01900000000000000000000000007002', 'Études', 8100);
+
+INSERT INTO space_tag (space, tag) VALUES
+    (X'0190000000000000000000000000000a', X'01900000000000000000000000007001'),
+    (X'0190000000000000000000000000000a', X'01900000000000000000000000007002'),
+    (X'0190000000000000000000000000000b', X'01900000000000000000000000007001');
+
+INSERT INTO ui_state (id, page, open_space, tasks_view, capture_draft) VALUES
+    (1, 'tasks', X'0190000000000000000000000000000a', 'today', 'half a thought' || char(10) || 'on two lines');
+
+-- A plain code block, a card whose bold runs across its line break, and a Rust block.
+INSERT INTO block (id, space, ord, kind, lang, done, text, marks) VALUES
+    (X'0190000000000000000000000000b001', X'0190000000000000000000000000000a', X'80', 'h1', NULL, 0, 'Café notes', 'i0-5'),
+    (X'0190000000000000000000000000b002', X'0190000000000000000000000000000a', X'81', 'p', NULL, 0, 'Bold, then 漢字 😀', 'b0-4 c11-17'),
+    (X'0190000000000000000000000000b003', X'0190000000000000000000000000000a', X'8180', 'check', NULL, 1, 'Buy milk', ''),
+    (X'0190000000000000000000000000b004', X'0190000000000000000000000000000a', X'82', 'code', 'plain', 0, 'fn main() {' || char(10) || '}', ''),
+    (X'0190000000000000000000000000b005', X'0190000000000000000000000000000a', X'83', 'card', NULL, 0, 'Capital of France?' || char(10) || 'Paris', 'b10-24'),
+    (X'0190000000000000000000000000b006', X'0190000000000000000000000000000a', X'84', 'code', 'rust', 0, 'let answer = 42;', '');
+
+-- Points are little-endian f32 pairs: (1.5, -2), (10, 4.25), and (-30, 0.5).
+INSERT INTO stroke (id, space, block, anchor, at, width, color, seq, points) VALUES
+    (X'0190000000000000000000000000c001', X'0190000000000000000000000000000a', X'0190000000000000000000000000b002', 'text', 11, 'bold', 'red', 0, X'0000C03F000000C00000204100008840'),
+    (X'0190000000000000000000000000c002', X'0190000000000000000000000000000a', X'0190000000000000000000000000b004', 'margin', 0, 'fine', 'ink', 1, X'0000F0C10000003F');
+
+-- A 1920x1080 image shown 642 wide between the code block and the card, with a red
+-- stroke at its start. Points (0.5, 0.25) and (100, 50).
+INSERT INTO block (id, space, ord, kind, done, text, marks, image, image_w, image_h, width) VALUES
+    (X'0190000000000000000000000000b007', X'0190000000000000000000000000000a', X'8280', 'image', 0, '', '',
+     '919297fff5c8b79844d4e888db05983b1dba339fb4485112b6dbd65fa4e18223', 1920, 1080, 642);
+
+INSERT INTO stroke (id, space, block, anchor, at, width, color, seq, points) VALUES
+    (X'0190000000000000000000000000c003', X'0190000000000000000000000000000a', X'0190000000000000000000000000b007', 'text', 0, 'medium', 'red', 2, X'0000003F0000803E0000C84200004842');
+
+-- The trashed Canvas Space holds two boxes, a stroke on the first box's text, a stroke
+-- on the canvas, and a saved view. Points (2, 2), then (0, 0) and (3.5, -1).
+INSERT INTO textbox (id, space, x, y, width, seq) VALUES
+    (X'0190000000000000000000000000d001', X'0190000000000000000000000000000b', -120.5, 40.0, 320.0, 0),
+    (X'0190000000000000000000000000d002', X'0190000000000000000000000000000b', 600.0, -80.25, 200.0, 1);
+
+INSERT INTO block (id, space, ord, kind, done, text, marks, textbox) VALUES
+    (X'0190000000000000000000000000b101', X'0190000000000000000000000000000b', X'80', 'p', 0, 'Canvas note', 'b0-6', X'0190000000000000000000000000d001'),
+    (X'0190000000000000000000000000b102', X'0190000000000000000000000000000b', X'81', 'bullet', 0, 'item', '', X'0190000000000000000000000000d001'),
+    (X'0190000000000000000000000000b103', X'0190000000000000000000000000000b', X'82', 'h2', 0, 'Second box', '', X'0190000000000000000000000000d002');
+
+INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points) VALUES
+    (X'0190000000000000000000000000c101', X'0190000000000000000000000000000b', X'0190000000000000000000000000b101', 'text', 7, NULL, NULL, 'medium', 'blue', 0, X'0000004000000040'),
+    (X'0190000000000000000000000000c102', X'0190000000000000000000000000000b', NULL, 'canvas', NULL, 900.5, -12.0, 'fine', 'green', 1, X'000000000000000000006040000080BF');
+
+-- The trashed canvas also holds a 640x480 image in a third box 240 wide, beside the
+-- first box, with a blue stroke on it. Points (-4, 8).
+INSERT INTO textbox (id, space, x, y, width, seq) VALUES
+    (X'0190000000000000000000000000d003', X'0190000000000000000000000000000b', 220.0, 40.0, 240.0, 2);
+
+INSERT INTO block (id, space, ord, kind, done, text, marks, textbox, image, image_w, image_h) VALUES
+    (X'0190000000000000000000000000b104', X'0190000000000000000000000000000b', X'83', 'image', 0, '', '', X'0190000000000000000000000000d003',
+     'c149e3c35d17ae001493c013d466a287f416211e3cd77cd45f031bc38acde41d', 640, 480);
+
+INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points) VALUES
+    (X'0190000000000000000000000000c103', X'0190000000000000000000000000000b', X'0190000000000000000000000000b104', 'text', 0, NULL, NULL, 'fine', 'blue', 2, X'000080C000000041');
+
+INSERT INTO canvas_view (space, x, y, zoom) VALUES (X'0190000000000000000000000000000b', -40.0, -40.0, 1.25);
+
+-- "Buy milk" is promoted and joined to its checked line. "Call the bank" is due on
+-- 2026-11-09 and links both Spaces. "Old idea" is deleted. "Canvas note" names a
+-- paragraph of the trashed canvas, so it isn't joined.
+INSERT INTO task (id, title, done_at, due, line_space, line_block, joined, created_at, updated_at, deleted_at) VALUES
+    (X'0190000000000000000000000000e001', 'Buy milk', 2500, NULL, X'0190000000000000000000000000000a', X'0190000000000000000000000000b003', 1, 2400, 2500, NULL),
+    (X'0190000000000000000000000000e002', 'Call the bank', NULL, 20766, NULL, NULL, 0, 2600, 2600, NULL),
+    (X'0190000000000000000000000000e003', 'Old idea', NULL, NULL, NULL, NULL, 0, 2700, 2800, 2800),
+    (X'0190000000000000000000000000e004', 'Canvas note', NULL, NULL, X'0190000000000000000000000000000b', X'0190000000000000000000000000b101', 0, 2900, 2900, NULL);
+
+-- A completed Pomodoro, a stopped stopwatch run, and an open Pomodoro the timer holds paused.
+INSERT INTO session (id, mode, task, started_at, ended_at, worked_ms, ending) VALUES
+    (X'0190000000000000000000000000f001', 'pomodoro', X'0190000000000000000000000000e002', 3000, 1503000, 1500000, 'completed'),
+    (X'0190000000000000000000000000f002', 'stopwatch', NULL, 2000000, 2090000, 90000, 'stopped'),
+    (X'0190000000000000000000000000f003', 'pomodoro', X'0190000000000000000000000000e001', 3000000, NULL, 60000, NULL);
+
+INSERT INTO link (id, task, session, space) VALUES
+    (X'0190000000000000000000000000a001', X'0190000000000000000000000000e001', NULL, X'0190000000000000000000000000000a'),
+    (X'0190000000000000000000000000a002', X'0190000000000000000000000000e002', NULL, X'0190000000000000000000000000000a'),
+    (X'0190000000000000000000000000a003', X'0190000000000000000000000000e002', NULL, X'0190000000000000000000000000000b'),
+    (X'0190000000000000000000000000a004', NULL, X'0190000000000000000000000000f001', X'0190000000000000000000000000000a'),
+    (X'0190000000000000000000000000a005', NULL, X'0190000000000000000000000000f003', X'0190000000000000000000000000000a');
+
+INSERT INTO timer (id, state, mode, phase, session, since, banked_ms, length_ms, pick_task, done_in_cycle, high_water) VALUES
+    (1, 'paused', 'pomodoro', 'focus', X'0190000000000000000000000000f003', NULL, 60000, 1500000, X'0190000000000000000000000000e001', 1, 3100000);
+
+INSERT INTO timer_pick (space) VALUES (X'0190000000000000000000000000000a');
+
+INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min, sound, notify) VALUES
+    (1, 30, 5, 20, 3, 15, 0, 1);
+
+-- The Inbox holds a one-line capture, a two-line capture, and a line from before blocks
+-- had a time, which is a capture on its own.
+INSERT INTO block (id, space, ord, kind, done, text, marks, created_at) VALUES
+    (X'0190000000000000000000000000b201', X'494e424f580070008000000000000001', X'80', 'p', 0, 'Call the plumber', '', 4000),
+    (X'0190000000000000000000000000b202', X'494e424f580070008000000000000001', X'81', 'p', 0, 'Ideas for the talk', '', 4500),
+    (X'0190000000000000000000000000b203', X'494e424f580070008000000000000001', X'82', 'bullet', 0, 'start with the demo', 'b11-19', 4500),
+    (X'0190000000000000000000000000b204', X'494e424f580070008000000000000001', X'83', 'check', 0, 'an older line', '', NULL);
+
+-- The companion is off with its icon hidden and a hotkey of its own. The icon was last
+-- dragged on the second monitor.
+INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (1, 0, 0, 'Ctrl+Shift+K');
+
+INSERT INTO icon_place (monitor, x, y, placed_at) VALUES
+    ('\\.\DISPLAY2', 1500, 20, 7000),
+    ('\\.\DISPLAY1', 120, 840, 6000);
+
+PRAGMA user_version = 11;

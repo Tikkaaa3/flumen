@@ -9,6 +9,7 @@ mod float;
 mod focus_page;
 mod highlight;
 mod home;
+mod images;
 mod loads;
 mod picker;
 mod platform;
@@ -262,6 +263,7 @@ fn main() {
     // The storage thread opens and loads the file while GPUI spends about
     // 105 ms on platform and DirectX setup.
     let storage = focus_store::start(args.data_dir.join("focus.db"));
+    let images = std::sync::Arc::new(focus_store::ImageStore::new(args.data_dir.join("images")));
 
     application().run(move |cx: &mut App| {
         // The Windows backend keeps running after the last window closes,
@@ -274,6 +276,11 @@ fn main() {
         .detach();
         Theme::init(args.appearance, cx);
         Clock::init(args.clock_offset_ms, cx);
+        let files = images.clone();
+        cx.set_global(editor::ImageFiles(std::sync::Arc::new(move |hash| {
+            files.path(hash)
+        })));
+        cx.set_global(images::Images(images));
         if args.report_latency {
             cx.set_global(Report::default());
         }

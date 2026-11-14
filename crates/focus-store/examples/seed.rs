@@ -10,6 +10,8 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --forget-times
 //! cargo run --release -p focus-store --example seed -- <data-dir> --library <spaces>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --cards <n>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --images <n>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --image-files <out-dir>
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -56,25 +58,59 @@
 //! paragraph before every third, then one code block in each language,
 //! holding a few lines of it.
 //!
+//! `--images` stores `n` generated image files under `<data-dir>/images`
+//! with `ImageStore::put`, then adds a Pages Space titled "Images" and a
+//! Canvas Space titled "Image board". The Pages Space holds a paragraph
+//! before each image, each image on its own line at its natural pixel width
+//! shrunk to fit 642 units wide and 971 tall, then a closing paragraph. The
+//! canvas holds the same `n` images as boxes in a grid of five columns, each
+//! `min(natural pixels, 640)` units wide, added as the app adds them. Image
+//! `k` takes entry `k % 7` of a fixed cycle: PNG 640x480, PNG 1920x1080, PNG
+//! 300x1200, JPEG 4000x3000, JPEG 1280x720, a two-frame GIF 320x240, and WebP
+//! 800x600. Every image has pixels of its own and the same input always
+//! writes the same files.
+//!
+//! `--image-files` writes `photo.jpg`, `shot.png`, `tall.png`, `anim.gif`,
+//! `pic.webp`, `bitmap.bmp`, and `notes.txt` (not an image) to `out-dir`, and
+//! prints each image file's path and SHA-256 separated by a tab, one per line.
+//! It reads and writes nothing in `<data-dir>`.
+//!
 //! `--damage-inbox` gives every stored block of the Inbox marks that reach
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
 
 #[path = "../tests/support/sample.rs"]
 mod sample;
+#[path = "../tests/support/sample_images.rs"]
+mod sample_images;
 
 use std::collections::HashSet;
 use std::f32::consts::TAU;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BlockKind, CaptureFrom, Captured, CodeLang, Day, Edit, HeadingLevel, InkAnchor,
-    InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, Persist, Selected, Selection, SpaceId,
-    TagName, TaskId, TextRange, Timestamp,
+    BlockId, BlockKind, CaptureFrom, Captured, CodeLang, Day, Edit, HeadingLevel, Image, ImageAt,
+    InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, NewImage, Persist, Selected,
+    Selection, SpaceId, TagName, TaskId, TextRange, Timestamp,
 };
+use focus_store::ImageStore;
+use image::ImageFormat;
+use sha2::{Digest, Sha256};
 
 const STROKE_POINTS: usize = 12;
+
+/// The text area of a sheet in page units, which an image's default width
+/// keeps within.
+const SHEET_TEXT: [f32; 2] = [642., 971.];
+/// The widest a new image box is on a canvas.
+const CANVAS_NEW_IMAGE: f32 = 640.;
+/// The image grid on the canvas: columns, the step between columns, the gap
+/// between rows, and the top left corner.
+const IMAGE_COLUMNS: usize = 5;
+const IMAGE_COLUMN_STEP: f32 = 700.;
+const IMAGE_ROW_GAP: f32 = 60.;
+const IMAGE_GRID_ORIGIN: [f32; 2] = [40., 40.];
 
 /// Where seeded boxes go: about 20 screens of a default window at 100%.
 const CANVAS_AREA: [f32; 2] = [4500., 3000.];
@@ -103,7 +139,9 @@ fn usage() -> ! {
        seed <data-dir> --damage-inbox
        seed <data-dir> --forget-times
        seed <data-dir> --library <spaces>
-       seed <data-dir> --cards <n>"
+       seed <data-dir> --cards <n>
+       seed <data-dir> --images <n>
+       seed <data-dir> --image-files <out-dir>"
     );
     std::process::exit(2);
 }
@@ -113,7 +151,13 @@ fn main() {
     let (Some(dir), Some(what)) = (args.next(), args.next()) else {
         usage();
     };
-    let path = PathBuf::from(dir).join("focus.db");
+    let dir = PathBuf::from(dir);
+    if what == "--image-files" {
+        let out = PathBuf::from(args.next().unwrap_or_else(|| usage()));
+        write_image_files(&out);
+        return;
+    }
+    let path = dir.join("focus.db");
     if what == "--damage-inbox" {
         let conn = rusqlite::Connection::open(&path).expect("open the file");
         let damaged = conn
@@ -267,6 +311,24 @@ fn main() {
         return;
     }
 
+    if what == "--images" {
+        let n = number(args.next());
+        let started = Instant::now();
+        let seeded = seed_images(&mut library, &dir.join("images"), n);
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the images");
+        println!(
+            "seeded {n} images ({} bytes in {} files): {} on Pages, {} boxes on the canvas, in {} ms",
+            seeded.bytes,
+            seeded.files,
+            seeded.pages,
+            seeded.boxes,
+            started.elapsed().as_millis()
+        );
+        return;
+    }
+
     if what == "--cards" {
         let n = number(args.next());
         let id = library.create_space(Layout::Pages, Timestamp::now());
@@ -343,6 +405,169 @@ fn main() {
         .flush(Duration::from_secs(10))
         .expect("save the seeded Spaces");
     println!("seeded {count} Spaces, {} active", library.active().count());
+}
+
+struct SeededImages {
+    bytes: usize,
+    files: usize,
+    pages: usize,
+    boxes: usize,
+}
+
+fn pages_width(image: &Image) -> f32 {
+    let (w, h) = (
+        image.size.width.get() as f32,
+        image.size.height.get() as f32,
+    );
+    w * (SHEET_TEXT[0] / w).min(SHEET_TEXT[1] / h).min(1.)
+}
+
+fn seed_images<P: Persist>(library: &mut Library<P>, images: &Path, n: usize) -> SeededImages {
+    let store = ImageStore::new(images.to_path_buf());
+    let files = sample_images::cycle_files(n);
+    let stored: Vec<Image> = files
+        .iter()
+        .map(|bytes| store.put(bytes).expect("store a generated image"))
+        .collect();
+
+    let pages = library.create_space(Layout::Pages, Timestamp::now());
+    library.rename_space(pages, "Images", Timestamp::now());
+    let edit = |library: &mut Library<P>, make: &dyn Fn(TextRange) -> Edit| {
+        let end = library.document(pages).unwrap().end().unwrap();
+        let range = library.document(pages).unwrap().range(end, end).unwrap();
+        library
+            .edit(
+                pages,
+                Selection::caret(end).into(),
+                make(range),
+                Timestamp::now(),
+            )
+            .expect("each step changes the document");
+    };
+    let paragraph = |library: &mut Library<P>, text: String| {
+        edit(library, &|range| Edit::Insert {
+            range,
+            text: text.clone(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        });
+    };
+    for (k, image) in stored.iter().enumerate() {
+        paragraph(library, format!("Image {} of {n}.", k + 1));
+        edit(library, &|range| Edit::Break { range });
+        edit(library, &|range| Edit::AddImages {
+            images: vec![NewImage {
+                image: *image,
+                width: pages_width(image),
+            }],
+            at: ImageAt::Text(range),
+        });
+    }
+    paragraph(library, "That is every image.".to_owned());
+
+    let board = library.create_space(Layout::Canvas, Timestamp::now());
+    library.rename_space(board, "Image board", Timestamp::now());
+    let widths: Vec<f32> = stored
+        .iter()
+        .map(|image| (image.size.width.get() as f32).min(CANVAS_NEW_IMAGE))
+        .collect();
+    let mut origins = Vec::with_capacity(n);
+    let mut y = IMAGE_GRID_ORIGIN[1];
+    for row in stored
+        .chunks(IMAGE_COLUMNS)
+        .zip(widths.chunks(IMAGE_COLUMNS))
+    {
+        let mut tallest = 0f32;
+        for (column, (image, width)) in row.0.iter().zip(row.1).enumerate() {
+            origins.push([IMAGE_GRID_ORIGIN[0] + column as f32 * IMAGE_COLUMN_STEP, y]);
+            tallest = tallest.max(width * image.size.aspect());
+        }
+        y += tallest + IMAGE_ROW_GAP;
+    }
+    let new: Vec<NewImage> = stored
+        .iter()
+        .zip(&widths)
+        .map(|(image, width)| NewImage {
+            image: *image,
+            width: *width,
+        })
+        .collect();
+    library
+        .edit(
+            board,
+            Selected::Nothing,
+            Edit::AddImages {
+                images: new,
+                at: ImageAt::Canvas(origins),
+            },
+            Timestamp::now(),
+        )
+        .expect("the images land on the canvas");
+
+    let count = |space: SpaceId| {
+        library
+            .document(space)
+            .expect("the Space has a document")
+            .iter()
+            .filter(|(block, _)| block.kind().is_image())
+            .count()
+    };
+    let distinct: HashSet<_> = stored.iter().map(|image| image.hash).collect();
+    assert_eq!(distinct.len(), n, "every image has its own hash");
+    SeededImages {
+        bytes: files.iter().map(Vec::len).sum(),
+        files: distinct.len(),
+        pages: count(pages),
+        boxes: count(board),
+    }
+}
+
+fn write_image_files(out: &Path) {
+    use sample_images::{Content, Spec};
+    std::fs::create_dir_all(out).expect("create the folder");
+    let files = [
+        (
+            "photo.jpg",
+            Spec::new(ImageFormat::Jpeg, 4000, 3000, Content::Photo),
+            101,
+        ),
+        (
+            "shot.png",
+            Spec::new(ImageFormat::Png, 1920, 1080, Content::Graphic),
+            102,
+        ),
+        (
+            "tall.png",
+            Spec::new(ImageFormat::Png, 300, 1200, Content::Graphic),
+            103,
+        ),
+        (
+            "anim.gif",
+            Spec::new(ImageFormat::Gif, 320, 240, Content::Graphic),
+            104,
+        ),
+        (
+            "pic.webp",
+            Spec::new(ImageFormat::WebP, 800, 600, Content::Graphic),
+            105,
+        ),
+        (
+            "bitmap.bmp",
+            Spec::new(ImageFormat::Bmp, 640, 480, Content::Graphic),
+            106,
+        ),
+    ];
+    for (name, spec, seed) in files {
+        let bytes = sample_images::encode(spec, seed);
+        let path = out.join(name);
+        std::fs::write(&path, &bytes).expect("write a sample image");
+        println!("{}\t{:x}", path.display(), Sha256::digest(&bytes));
+    }
+    std::fs::write(
+        out.join("notes.txt"),
+        "Not an image: a drop or a paste of this file adds nothing.\n",
+    )
+    .expect("write the text file");
 }
 
 /// The 12 points of a closed ellipse around (`x`, `y`), ending on the

@@ -1,4 +1,7 @@
+use std::ops::RangeInclusive;
+
 use crate::id::{BoxId, SpaceId};
+use crate::image::ImageWidth;
 
 /// A piece of text on a canvas. Its blocks are one contiguous, non-empty run
 /// of its Space's blocks. Its height comes from its text, so it isn't
@@ -23,9 +26,20 @@ pub enum TextBoxError {
 
 impl TextBox {
     pub const NEW_WIDTH: f32 = 320.0;
-    /// The range a resize keeps the width in.
+    /// The range a resize keeps a text box's width in. A box that holds an
+    /// image goes down to `ImageWidth::MIN`.
     pub const MIN_WIDTH: f32 = 80.0;
     pub const MAX_WIDTH: f32 = 1600.0;
+
+    /// The widths a box may be resized to, by what it holds. An image box
+    /// goes as narrow as an image on Pages.
+    pub fn widths(holds_image: bool) -> RangeInclusive<f32> {
+        if holds_image {
+            f32::from(ImageWidth::MIN)..=f32::from(ImageWidth::MAX)
+        } else {
+            TextBox::MIN_WIDTH..=TextBox::MAX_WIDTH
+        }
+    }
 
     /// Rebuilds a stored box. Its origin must be finite and its width finite
     /// and above zero.
@@ -71,13 +85,14 @@ impl TextBox {
         self.seq
     }
 
-    /// A new box `NEW_WIDTH` wide. The caller has checked the origin.
-    pub(crate) fn new(space: SpaceId, origin: [f32; 2], seq: u64) -> TextBox {
+    /// The caller has checked the origin and that the width is finite and
+    /// above zero.
+    pub(crate) fn new(space: SpaceId, origin: [f32; 2], width: f32, seq: u64) -> TextBox {
         TextBox {
             id: BoxId::generate(),
             space,
             origin,
-            width: TextBox::NEW_WIDTH,
+            width,
             seq,
         }
     }
@@ -87,10 +102,10 @@ impl TextBox {
         self.origin = origin;
     }
 
-    /// Clamped to `MIN_WIDTH..=MAX_WIDTH`. The caller has checked the width
-    /// is finite.
-    pub(crate) fn resize(&mut self, width: f32) {
-        self.width = width.clamp(TextBox::MIN_WIDTH, TextBox::MAX_WIDTH);
+    /// Clamped to `range`, which depends on what the box holds. The caller
+    /// has checked the width is finite.
+    pub(crate) fn resize(&mut self, width: f32, range: RangeInclusive<f32>) {
+        self.width = width.clamp(*range.start(), *range.end());
     }
 }
 

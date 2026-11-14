@@ -15,7 +15,12 @@
 //!   {"at": 340, "pinch": "end", "over": {"x": 200, "y": 150}},
 //!   {"at": 360, "down": {"x": 400, "y": 300}, "button": "middle"},
 //!   {"at": 385, "compose": "かな", "range": [0, 3], "selected": [2, 2]},
-//!   {"at": 390, "commit": "仮名"}
+//!   {"at": 390, "commit": "仮名"},
+//!   {"at": 400, "paste": {"image": "C:\\shots\\a.png"}},
+//!   {"at": 410, "paste": {"bitmap": "C:\\shots\\s.bmp"}},
+//!   {"at": 420, "paste": {"files": ["C:\\shots\\b.jpg", "C:\\notes.txt"]}},
+//!   {"at": 430, "drop": ["C:\\shots\\c.gif"], "over": {"page": 1, "x": 100, "y": 300}},
+//!   {"at": 440, "pick": ["C:\\shots\\a.png", "C:\\shots\\b.jpg"]}
 //! ]
 //! ```
 //!
@@ -38,12 +43,30 @@
 //! exact pixels. A pinch step scales by 1 plus its number around `over`,
 //! starting a pinch if none is running, and `"pinch": "end"` ends it.
 //! `over` is a view point and defaults to the view's centre.
+//!
+//! The image steps go in through the editor's one intake path, never
+//! through the real clipboard or a real dialog. File paths are used as
+//! given, so a relative one is read from the app's working directory.
+//! `paste` puts one thing on the clipboard a paste reads and pastes it:
+//! `image`, an encoded PNG, JPEG, GIF, or WebP file, as an image of its
+//! format; `bitmap`, a BMP file, as GPUI hands over a CF_DIB; or `files`,
+//! a list of paths, as files copied in Explorer. `drop` drops a list of
+//! files from Explorer at `over`, a page, character, or view point as for
+//! `down`, which it needs. `pick` presses the toolbar's `bar-image` with
+//! the picker answered by its list of files, so the press must reach the
+//! button. Each image step finishes once the add it started has stored
+//! its files and landed, or skipped them all, and fails the replay when
+//! that hasn't happened within 2 seconds or the model refused the add.
+//! Each add prints `image-intake added=<n> landed=<bool> hashes=<hex,...>
+//! skipped=<n> strip="<what the foot says>"`.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use gpui::{
-    Context, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
+    ClipboardEntry, ClipboardItem, Context, EntityInputHandler, ExternalPaths, Image, ImageFormat,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, TouchPhase, Window, point, px,
 };
 use serde_json::Value;
 
@@ -67,6 +90,16 @@ pub enum EditorStep {
         text: String,
         range: Option<Range<usize>>,
     },
+    Paste(Pasted),
+    Drop(Vec<PathBuf>, Target),
+    Pick(Vec<PathBuf>),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Pasted {
+    Image(PathBuf),
+    Bitmap(PathBuf),
+    Files(Vec<PathBuf>),
 }
 
 /// A wheel turn or a touchpad pan, and where the pointer is.
@@ -125,7 +158,19 @@ impl EditorStep {
             EditorStep::Pinch(..) => "pinch",
             EditorStep::Compose { .. } => "compose",
             EditorStep::Commit { .. } => "commit",
+            EditorStep::Paste(_) => "paste",
+            EditorStep::Drop(..) => "drop",
+            EditorStep::Pick(_) => "pick",
         }
+    }
+
+    /// Whether the step runs once an add of images it started has
+    /// finished, rather than once it was sent.
+    pub fn adds_images(&self) -> bool {
+        matches!(
+            self,
+            EditorStep::Paste(_) | EditorStep::Drop(..) | EditorStep::Pick(_)
+        )
     }
 }
 
@@ -137,7 +182,7 @@ pub fn parse_step(step: &Value) -> Option<Result<EditorStep, String>> {
 
 /// The key that names each kind of editor step, in the order `parse_editor`
 /// looks for them, and the other keys a step of that kind reads.
-const KINDS: [(&str, &[&str]); 8] = [
+const KINDS: [(&str, &[&str]); 11] = [
     ("down", &["clicks", "button"]),
     ("move", &[]),
     ("up", &["button"]),
@@ -146,6 +191,9 @@ const KINDS: [(&str, &[&str]); 8] = [
     ("pinch", &["over"]),
     ("compose", &["range", "selected"]),
     ("commit", &["range"]),
+    ("paste", &[]),
+    ("drop", &["over"]),
+    ("pick", &[]),
 ];
 
 /// The kind of editor step `step` is and the other keys that kind reads,
@@ -156,8 +204,21 @@ pub fn step_kind(step: &Value) -> Option<(&'static str, &'static [&'static str])
 
 fn parse_editor(step: &Value) -> Result<EditorStep, String> {
     let flag = |name: &str| step.get(name).is_some_and(|v| v.as_bool() == Some(true));
-    let over = step.get("over").map(parse_view_point).transpose()?;
-    Ok(if let Some(target) = step.get("down") {
+    let over = || step.get("over").map(parse_view_point).transpose();
+    Ok(if let Some(pasted) = step.get("paste") {
+        let path = |name: &str| pasted.get(name).map(|path| parse_path(path, "paste"));
+        EditorStep::Paste(match (path("image"), path("bitmap"), pasted.get("files")) {
+            (Some(path), None, None) => Pasted::Image(path?),
+            (None, Some(path), None) => Pasted::Bitmap(path?),
+            (None, None, Some(files)) => Pasted::Files(parse_paths(files, "paste files")?),
+            _ => return Err("paste takes one of image, bitmap, or files".into()),
+        })
+    } else if let Some(files) = step.get("drop") {
+        let over = step.get("over").ok_or("drop needs over")?;
+        EditorStep::Drop(parse_paths(files, "drop")?, parse_target(over)?)
+    } else if let Some(files) = step.get("pick") {
+        EditorStep::Pick(parse_paths(files, "pick")?)
+    } else if let Some(target) = step.get("down") {
         let clicks = step.get("clicks").map_or(Some(1), Value::as_u64);
         let clicks = clicks
             .filter(|n| *n >= 1)
@@ -172,7 +233,7 @@ fn parse_editor(step: &Value) -> Result<EditorStep, String> {
             turn: Turn::Notches(notches.as_f64().ok_or("wheel must be a number")? as f32),
             shift: flag("shift"),
             ctrl: flag("ctrl"),
-            over,
+            over: over()?,
         })
     } else if let Some(pan) = step.get("touchpad") {
         let number = |name: &str| {
@@ -185,14 +246,14 @@ fn parse_editor(step: &Value) -> Result<EditorStep, String> {
             turn: Turn::Exact([number("dx")?, number("dy")?]),
             shift: false,
             ctrl: flag("ctrl"),
-            over,
+            over: over()?,
         })
     } else if let Some(pinch) = step.get("pinch") {
         let by = match pinch.as_str() {
             Some("end") => None,
             _ => Some(pinch.as_f64().ok_or("pinch must be a number or \"end\"")? as f32),
         };
-        EditorStep::Pinch(by, over)
+        EditorStep::Pinch(by, over()?)
     } else if let Some(text) = step.get("compose") {
         EditorStep::Compose {
             text: text.as_str().ok_or("compose must be a string")?.to_owned(),
@@ -225,6 +286,19 @@ fn parse_range(step: &Value, name: &str) -> Result<Option<Range<usize>>, String>
         [start, end] if start <= end => Ok(Some(start..end)),
         _ => Err(bad()),
     }
+}
+
+fn parse_path(path: &Value, kind: &str) -> Result<PathBuf, String> {
+    match path.as_str() {
+        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Err(format!("{kind} names a file by a non-empty string")),
+    }
+}
+
+fn parse_paths(paths: &Value, kind: &str) -> Result<Vec<PathBuf>, String> {
+    let bad = || format!("{kind} must be a list of one or more file paths");
+    let paths = paths.as_array().filter(|p| !p.is_empty()).ok_or_else(bad)?;
+    paths.iter().map(|path| parse_path(path, kind)).collect()
 }
 
 fn parse_button(step: &Value) -> Result<MouseButton, String> {
@@ -289,15 +363,23 @@ impl DocumentEditor {
         self.measuring.is_none()
     }
 
-    /// Runs one step through this editor's own handlers.
+    /// A pick step is the caller's to run, since it presses the toolbar's button.
     pub fn replay(
         &mut self,
         step: EditorStep,
         state: &mut EditorReplay,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         match step {
+            EditorStep::Paste(pasted) => return self.replay_paste(pasted, window, cx),
+            EditorStep::Drop(paths, target) => {
+                let at = self
+                    .replay_target(target, window, cx)
+                    .ok_or_else(|| format!("nothing at {target:?}"))?;
+                self.drop_files(paths, at, window, cx)
+            }
+            EditorStep::Pick(_) => return Err("the replay presses bar-image for a pick".into()),
             EditorStep::Wheel(wheel) => self.replay_wheel(&wheel, window, cx),
             EditorStep::Compose {
                 text,
@@ -322,6 +404,52 @@ impl DocumentEditor {
                 self.replay_pointer(&pointer, was, window, cx)
             }
         }
+        Ok(())
+    }
+
+    /// Pastes from a clipboard holding what the step names, through the
+    /// same path as `Ctrl+V`, leaving the real clipboard alone.
+    fn replay_paste(
+        &mut self,
+        pasted: Pasted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let read = |path: &PathBuf| {
+            std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let entry = match pasted {
+            Pasted::Image(path) => {
+                let bytes = read(&path)?;
+                let format = match ::image::guess_format(&bytes) {
+                    Ok(::image::ImageFormat::Png) => ImageFormat::Png,
+                    Ok(::image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
+                    Ok(::image::ImageFormat::Gif) => ImageFormat::Gif,
+                    Ok(::image::ImageFormat::WebP) => ImageFormat::Webp,
+                    _ => return Err(format!("{} is not PNG, JPEG, GIF, or WebP", path.display())),
+                };
+                ClipboardEntry::Image(Image::from_bytes(format, bytes))
+            }
+            Pasted::Bitmap(path) => {
+                let bytes = read(&path)?;
+                if !bytes.starts_with(b"BM") {
+                    return Err(format!("{} is not a BMP", path.display()));
+                }
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, bytes))
+            }
+            Pasted::Files(paths) => {
+                ClipboardEntry::ExternalPaths(ExternalPaths(paths.into_iter().collect()))
+            }
+        };
+        self.begin_input();
+        self.paste_item(
+            &ClipboardItem {
+                entries: vec![entry],
+            },
+            window,
+            cx,
+        );
+        Ok(())
     }
 
     /// The window position of a view point, or the view's centre.
@@ -572,6 +700,63 @@ mod tests {
         assert_eq!(
             bad(r#"[{"at": 0, "compose": "a", "range": [3, 1]}]"#),
             "range must be [start, end] with start <= end"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "paste": {"image": "a.png", "files": ["b.png"]}}]"#),
+            "paste takes one of image, bitmap, or files"
+        );
+        assert_eq!(bad(r#"[{"at": 0, "drop": ["a.png"]}]"#), "drop needs over");
+        assert_eq!(
+            bad(r#"[{"at": 0, "pick": []}]"#),
+            "pick must be a list of one or more file paths"
+        );
+    }
+
+    #[test]
+    fn every_image_step_reads() {
+        let steps = parse(
+            r#"[
+                {"at": 1, "paste": {"image": "a.png"}},
+                {"at": 2, "paste": {"bitmap": "s.bmp"}},
+                {"at": 3, "paste": {"files": ["b.jpg", "n.txt"]}},
+                {"at": 4, "drop": ["c.gif"], "over": {"block": 2, "offset": 0, "dx": 5, "dy": 1}},
+                {"at": 5, "drop": ["d.png"], "over": {"x": 300, "y": 200}},
+                {"at": 6, "pick": ["a.png", "b.jpg"]}
+            ]"#,
+        );
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            steps,
+            vec![
+                Some(Ok(EditorStep::Paste(Pasted::Image("a.png".into())))),
+                Some(Ok(EditorStep::Paste(Pasted::Bitmap("s.bmp".into())))),
+                Some(Ok(EditorStep::Paste(Pasted::Files(paths(&[
+                    "b.jpg", "n.txt"
+                ]))))),
+                Some(Ok(EditorStep::Drop(
+                    paths(&["c.gif"]),
+                    Target::Char {
+                        at: Spot {
+                            block: 2,
+                            offset: 0
+                        },
+                        dx: 5.,
+                        dy: 1.
+                    }
+                ))),
+                Some(Ok(EditorStep::Drop(
+                    paths(&["d.png"]),
+                    Target::View { x: 300., y: 200. }
+                ))),
+                Some(Ok(EditorStep::Pick(paths(&["a.png", "b.jpg"])))),
+            ]
+        );
+        assert!(
+            steps
+                .iter()
+                .flatten()
+                .flatten()
+                .all(EditorStep::adds_images)
         );
     }
 }

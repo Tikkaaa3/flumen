@@ -42,8 +42,9 @@ pub enum Shape {
 }
 
 impl Shape {
-    fn of(kind: BlockKind) -> Shape {
-        match kind {
+    /// `None` for an image, which no shape button changes.
+    fn of(kind: BlockKind) -> Option<Shape> {
+        Some(match kind {
             BlockKind::Paragraph => Shape::Paragraph,
             BlockKind::Heading(level) => Shape::Heading(level),
             BlockKind::Bulleted => Shape::Bulleted,
@@ -51,14 +52,17 @@ impl Shape {
             BlockKind::Check { .. } => Shape::Check,
             BlockKind::Code(_) => Shape::Code,
             BlockKind::Card => Shape::Card,
-        }
+            BlockKind::Image { .. } => return None,
+        })
     }
 
     /// The shape every block `range` touches has, when they share one.
+    /// Images are skipped, as `Edit::SetKind` skips them.
     fn shared(doc: &Document, range: TextRange) -> Option<Shape> {
         let first = doc.index_of(range.start().block)?;
         let last = doc.index_of(range.end().block)?;
-        let mut shapes = (first..=last).filter_map(|ix| doc.get(ix).map(|b| Shape::of(b.kind())));
+        let mut shapes =
+            (first..=last).filter_map(|ix| doc.get(ix).and_then(|b| Shape::of(b.kind())));
         let shape = shapes.next()?;
         shapes.all(|other| other == shape).then_some(shape)
     }
@@ -100,6 +104,7 @@ impl Shape {
 pub enum Does {
     Shape(Shape),
     Mark(Mark),
+    Image,
     Draw,
     Tool(Tool),
     Width(InkWidth),
@@ -194,6 +199,12 @@ const TEXT: &[&[Item]] = &[
             Icon::Glyph("\u{E7C4}"),
             "Flashcard (type ?? )",
             Does::Shape(Shape::Card),
+        ),
+        item(
+            "bar-image",
+            Icon::Glyph("\u{E91B}"),
+            "Image (paste or drag one in)",
+            Does::Image,
         ),
     ],
     &[
@@ -306,8 +317,12 @@ const DRAW: &[&[Item]] = &[
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
     /// The text row, with what the selection holds. `None` without a caret,
-    /// which leaves every block and mark button inert.
-    Text(Option<Target>),
+    /// which leaves every block and mark button inert, and Image too
+    /// except on a canvas, which places an image without one.
+    Text {
+        at: Option<Target>,
+        canvas: bool,
+    },
     Draw {
         tool: Tool,
         style: DrawStyle,
@@ -346,15 +361,15 @@ impl Target {
 impl State {
     fn rows(self) -> (&'static str, &'static [&'static [Item]]) {
         match self {
-            State::Text(_) => ("text", TEXT),
+            State::Text { .. } => ("text", TEXT),
             State::Draw { .. } => ("draw", DRAW),
         }
     }
 
     fn lit(self, does: Does) -> bool {
         match (self, does) {
-            (State::Text(Some(at)), Does::Shape(shape)) => at.shape == Some(shape),
-            (State::Text(Some(at)), Does::Mark(mark)) => {
+            (State::Text { at: Some(at), .. }, Does::Shape(shape)) => at.shape == Some(shape),
+            (State::Text { at: Some(at), .. }, Does::Mark(mark)) => {
                 at.marks.is_some_and(|marks| marks.contains(mark))
             }
             (State::Draw { tool, .. }, Does::Tool(t)) => t == tool,
@@ -367,8 +382,21 @@ impl State {
     /// Why a press of `does` would do nothing, which its tooltip adds.
     fn inert(self, does: Does) -> Option<&'static str> {
         match (self, does) {
-            (State::Text(None), Does::Shape(_) | Does::Mark(_)) => Some(NO_CARET),
-            (State::Text(Some(Target { marks: None, .. })), Does::Mark(_)) => Some(IN_CODE),
+            (State::Text { at: None, .. }, Does::Shape(_) | Does::Mark(_)) => Some(NO_CARET),
+            (
+                State::Text {
+                    at: None,
+                    canvas: false,
+                },
+                Does::Image,
+            ) => Some(NO_CARET),
+            (
+                State::Text {
+                    at: Some(Target { marks: None, .. }),
+                    ..
+                },
+                Does::Mark(_),
+            ) => Some(IN_CODE),
             _ => None,
         }
     }

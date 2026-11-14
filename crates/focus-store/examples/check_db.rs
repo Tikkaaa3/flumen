@@ -10,12 +10,17 @@
 //! Inbox's row exists as an active Pages Space, and no block names a Space
 //! that doesn't exist. Exits 1 when any check finds a problem.
 //!
+//! An image block whose file `<data-dir>/images/<hash>` is missing adds
+//! ` missing-images=<n>` to the line, before any table count, and names its
+//! hash on stderr. The field shows only when a file is missing, so a clean
+//! folder prints the line every check compares with.
+//!
 //! Each table named after the folder adds its row count to the line, as
 //! ` tag=2`, so a check can see rows that the next load would tidy away.
 //!
 //! cargo run --release -p focus-store --example check_db -- <data-dir> [<table> ...]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -47,7 +52,8 @@ fn main() {
         std::process::exit(2);
     };
     let tables: Vec<String> = args.collect();
-    let path = PathBuf::from(dir).join("focus.db");
+    let images = Path::new(&dir).join("images");
+    let path = PathBuf::from(&dir).join("focus.db");
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let integrity: String = conn
@@ -78,6 +84,25 @@ fn main() {
                 .expect("run a rule")
         })
         .sum();
+    let missing: Vec<String> = if version >= 11 {
+        let mut stmt = conn
+            .prepare("SELECT image FROM block WHERE image IS NOT NULL ORDER BY image, id")
+            .expect("read the image rows");
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .expect("read the image rows")
+            .map(|hash| hash.expect("read an image row"))
+            .filter(|hash| !images.join(hash).is_file())
+            .collect()
+    } else {
+        vec![]
+    };
+    for hash in &missing {
+        eprintln!("check_db: missing image {hash}");
+    }
+    let missing_field = match missing.len() {
+        0 => String::new(),
+        n => format!(" missing-images={n}"),
+    };
     let counts: String = tables
         .iter()
         .map(|table| {
@@ -101,9 +126,9 @@ fn main() {
         })
         .collect();
     println!(
-        "integrity={integrity} foreign-key-problems={problems} task-problems={task_problems}{counts}"
+        "integrity={integrity} foreign-key-problems={problems} task-problems={task_problems}{missing_field}{counts}"
     );
-    if integrity != "ok" || problems != 0 || task_problems != 0 {
+    if integrity != "ok" || problems != 0 || task_problems != 0 || !missing.is_empty() {
         std::process::exit(1);
     }
 }

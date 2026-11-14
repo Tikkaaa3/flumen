@@ -1,14 +1,15 @@
 //! The one place where SQL rows meet domain types, in both directions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 
 use focus_model::{
     Block, BlockId, BlockKind, BoxId, Change, CodeLang, Companion, Day, Document, Ending,
-    FocusSession, HeadingLevel, IconOffset, IconPlace, InkAnchor, InkColor, InkWidth, Interval,
-    Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey,
-    OrderKey, Page, Phase, Picks, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke,
-    StrokeId, Tag, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Title,
-    UiState, Viewport,
+    FocusSession, HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash, ImageWidth,
+    InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark,
+    MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, Phase, Picks, PixelSize, Prefs, SessionId,
+    Snapshot, Space, SpaceId, State, Stroke, StrokeId, Tag, TagId, TagName, Task, TaskId,
+    TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -40,11 +41,63 @@ fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
         BlockKind::Check { done } => ("check", None, done),
         BlockKind::Code(lang) => ("code", Some(lang.key()), false),
         BlockKind::Card => ("card", None, false),
+        BlockKind::Image { .. } => ("image", None, false),
     }
 }
 
-/// Parses what `kind_key` writes. `None` for anything else.
-fn kind_from_key(key: &str, lang: Option<&str>, done: bool) -> Option<BlockKind> {
+/// The stored `image`, `image_w`, `image_h`, and `width` columns. All are
+/// null but on an image, and `width` is null on a canvas image too.
+type ImageColumns = (Option<String>, Option<i64>, Option<i64>, Option<i64>);
+
+const NO_IMAGE: ImageColumns = (None, None, None, None);
+
+fn image_key(kind: BlockKind) -> ImageColumns {
+    let BlockKind::Image { image, fit } = kind else {
+        return NO_IMAGE;
+    };
+    let width = match fit {
+        ImageFit::Box => None,
+        ImageFit::Own(width) => Some(i64::from(width.units())),
+    };
+    (
+        Some(image.hash.to_hex()),
+        Some(i64::from(image.size.width.get())),
+        Some(i64::from(image.size.height.get())),
+        width,
+    )
+}
+
+fn image_from_key((hash, w, h, width): ImageColumns) -> Option<BlockKind> {
+    let pixels = |n: Option<i64>| NonZeroU32::new(u32::try_from(n?).ok()?);
+    let size = PixelSize {
+        width: pixels(w)?,
+        height: pixels(h)?,
+    };
+    let fit = match width {
+        None => ImageFit::Box,
+        Some(units) => ImageFit::Own(ImageWidth::from_stored(u16::try_from(units).ok()?)?),
+    };
+    let hash = ImageHash::parse(&hash?)?;
+    Some(BlockKind::Image {
+        image: Image { hash, size },
+        fit,
+    })
+}
+
+fn kind_from_key(
+    key: &str,
+    lang: Option<&str>,
+    done: bool,
+    image: ImageColumns,
+) -> Option<BlockKind> {
+    if key == "image" {
+        return (lang.is_none() && !done)
+            .then(|| image_from_key(image))
+            .flatten();
+    }
+    if image != NO_IMAGE {
+        return None;
+    }
     let kind = match (key, lang) {
         ("p", None) => BlockKind::Paragraph,
         ("h1", None) => BlockKind::Heading(HeadingLevel::One),
@@ -312,8 +365,9 @@ commit_statements! {
                      page = excluded.page,
                      open_space = excluded.open_space,
                      tasks_view = excluded.tasks_view";
-    BLOCK_UPSERT = "INSERT INTO block (id, space, ord, kind, lang, done, text, marks, textbox, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+    BLOCK_UPSERT = "INSERT INTO block (id, space, ord, kind, lang, done, text, marks, textbox, created_at,
+                     image, image_w, image_h, width)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT (id) DO UPDATE SET
                      ord = excluded.ord,
                      kind = excluded.kind,
@@ -321,7 +375,11 @@ commit_statements! {
                      done = excluded.done,
                      text = excluded.text,
                      marks = excluded.marks,
-                     created_at = excluded.created_at";
+                     created_at = excluded.created_at,
+                     image = excluded.image,
+                     image_w = excluded.image_w,
+                     image_h = excluded.image_h,
+                     width = excluded.width";
     BLOCK_DELETE = "DELETE FROM block WHERE id = ?1";
     STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -458,6 +516,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::Block(block) => {
             let (kind, lang, done) = kind_key(block.kind());
+            let (image, image_w, image_h, width) = image_key(block.kind());
             conn.prepare_cached(BLOCK_UPSERT)?.execute(params![
                 block.id().to_bytes(),
                 block.space().to_bytes(),
@@ -469,6 +528,10 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 marks_text(block.marks()),
                 block.textbox().map(BoxId::to_bytes),
                 block.created_at().map(Timestamp::as_millis),
+                image,
+                image_w,
+                image_h,
+                width,
             ])?;
         }
         Change::BlockRemoved { id, .. } => {
@@ -1125,8 +1188,9 @@ pub(crate) fn load_document(
     let sql = |e: rusqlite::Error| format!("block: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, ord, kind, lang, done, text, marks, textbox, created_at FROM block
-             WHERE space = ?1 ORDER BY ord, id",
+            "SELECT id, ord, kind, lang, done, text, marks, textbox, created_at,
+                 image, image_w, image_h, width
+             FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
     let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
@@ -1225,10 +1289,20 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         1 => true,
         other => return Err(bad(format!("done is {other}"))),
     };
-    let kind = kind_from_key(&key, lang.as_deref(), done).ok_or_else(|| {
-        bad(format!(
-            "unknown kind {key:?} with lang {lang:?} and done {done}"
-        ))
+    let image: ImageColumns = (
+        row.get(9).map_err(column)?,
+        row.get(10).map_err(column)?,
+        row.get(11).map_err(column)?,
+        row.get(12).map_err(column)?,
+    );
+    let kind = kind_from_key(&key, lang.as_deref(), done, image.clone()).ok_or_else(|| {
+        bad(if key == "image" || image != NO_IMAGE {
+            format!(
+                "kind {key:?} with lang {lang:?}, done {done}, and image columns {image:?} doesn't parse"
+            )
+        } else {
+            format!("unknown kind {key:?} with lang {lang:?} and done {done}")
+        })
     })?;
     let text: String = row.get(5).map_err(column)?;
     let marks: String = row.get(6).map_err(column)?;

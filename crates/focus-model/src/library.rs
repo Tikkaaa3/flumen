@@ -671,6 +671,8 @@ mod focus_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
+mod image_tests;
+#[cfg(test)]
 mod ink_tests;
 #[cfg(test)]
 mod review_tests;

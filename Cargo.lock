@@ -1458,6 +1458,7 @@ dependencies = [
  "global-hotkey",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "raw-window-handle",
  "serde_json",
  "tray-icon",
@@ -1498,7 +1499,9 @@ dependencies = [
  "async-channel",
  "fastrand",
  "focus-model",
+ "image",
  "rusqlite",
+ "sha2",
  "tempfile",
  "unicode-properties",
 ]
