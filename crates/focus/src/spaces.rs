@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use focus_model::{
@@ -30,6 +31,7 @@ use crate::text_field::{Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::mode_key;
 
+mod export;
 mod review;
 mod row_menu;
 mod tags;
@@ -107,6 +109,8 @@ pub struct SpacesPage {
     pressed_open: bool,
     /// What the line under the filter row says.
     notice: Option<String>,
+    /// The path a replayed export step answers the save picker with.
+    answered_export: Option<PathBuf>,
     controls: Controls,
 }
 
@@ -177,6 +181,7 @@ impl SpacesPage {
             drawn: Vec::new(),
             pressed_open: false,
             notice: None,
+            answered_export: None,
             controls: Controls::default(),
         };
         page.sync(window, cx);

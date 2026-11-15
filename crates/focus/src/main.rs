@@ -26,7 +26,7 @@ mod theme;
 mod ticker;
 mod titlebar;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use focus_model::{Hotkey, Library};
@@ -229,6 +229,20 @@ fn window_size_arg(arg: Option<&str>) -> Result<(f32, f32), String> {
         })
 }
 
+/// What a launch says when it couldn't finish a restore, with the reason and
+/// the folder to clear of other programs. Every error `finish_pending_restore`
+/// returns leaves its marker in place, so the next launch takes the same
+/// restore up again, and the data it was to replace is still beside it.
+fn restore_failure(error: &std::io::Error, data_dir: &Path) -> String {
+    format!(
+        "Focus could not finish restoring your backup.\n\n{error}\n\n\
+         Your data has not been lost: the restore will be tried again the next \
+         time Focus starts. If this keeps happening, close any program that may \
+         be using the folder {} and start Focus again.",
+        data_dir.display()
+    )
+}
+
 fn main() {
     let started = Instant::now();
     let mut args = Args::from_env().unwrap_or_else(|problem| {
@@ -236,22 +250,50 @@ fn main() {
         std::process::exit(2);
     });
     // Before the store opens: a second launch on the same data folder only
-    // wakes the first and leaves the file to it.
-    let first = match platform::claim_instance(&args.data_dir) {
-        // A check's launch must run its own steps or fail. It never passes
-        // by waking someone else's Focus.
-        platform::Instance::Second(_) if args.replay.is_some() || args.exit_after_first_frame => {
-            eprintln!(
-                "focus: another Focus has {} open, so this run cannot start",
-                args.data_dir.display()
-            );
-            std::process::exit(2);
+    // wakes the first and leaves the file to it. When restarting into a
+    // pending restore, wait briefly for the exiting instance to release its
+    // event handle.
+    let pending_restore = focus_store::has_pending_restore(&args.data_dir);
+    let mut claim_tries = 0;
+    let first = loop {
+        match platform::claim_instance(&args.data_dir) {
+            platform::Instance::Second(_) if pending_restore && claim_tries < 250 => {
+                claim_tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // A check's launch must run its own steps or fail. It never passes
+            // by waking someone else's Focus.
+            platform::Instance::Second(_)
+                if args.replay.is_some() || args.exit_after_first_frame =>
+            {
+                eprintln!(
+                    "focus: another Focus has {} open, so this run cannot start",
+                    args.data_dir.display()
+                );
+                std::process::exit(2);
+            }
+            platform::Instance::Second(running) => {
+                println!("focus: second-launch woke={}", running.wake());
+                return;
+            }
+            platform::Instance::First(first) => break first,
         }
-        platform::Instance::Second(running) => {
-            println!("focus: second-launch woke={}", running.wake());
-            return;
+    };
+    let restored = match focus_store::finish_pending_restore(&args.data_dir) {
+        Ok(Some(before)) => {
+            println!("restored before={}", before.display());
+            true
         }
-        platform::Instance::First(first) => first,
+        Ok(None) => false,
+        Err(error) => {
+            eprintln!("focus: restore failed: {error}");
+            // A check reads the exit code and the error text; a box waiting
+            // for an OK nobody will press would hang it.
+            if args.replay.is_none() && !args.exit_after_first_frame {
+                platform::show_fatal_error("Focus", &restore_failure(&error, &args.data_dir));
+            }
+            std::process::exit(1);
+        }
     };
     let launch = float::Launch {
         first,
@@ -309,8 +351,13 @@ fn main() {
             cx.set_global(loads::SlowLoads(slow));
         }
         if let Some(steps) = args.replay.take() {
-            cx.set_global(replay::Replay::new(steps));
-            cx.set_global(replay::Probes::default());
+            // The launch that completed a restore is the new instance the
+            // restore asked for. Running the script again would restore in a
+            // loop, so it starts as a normal launch instead.
+            if !restored {
+                cx.set_global(replay::Replay::new(steps));
+                cx.set_global(replay::Probes::default());
+            }
         }
 
         let app_ready = started.elapsed();
@@ -318,6 +365,10 @@ fn main() {
             Ok(opened) => opened,
             Err(error) => return error_window::open(error, &args.data_dir, cx),
         };
+        let (unused_images, unused_bytes) = writer.remove_unused_images(&args.data_dir);
+        if unused_images > 0 {
+            println!("orphan-images removed={unused_images} bytes={unused_bytes}");
+        }
         if args.forget_inbox {
             snapshot.inbox_document = None;
         }
@@ -399,6 +450,7 @@ fn main() {
                 started,
                 app_ready,
                 storage_ready,
+                data_dir: args.data_dir.clone(),
                 exit_after_first_frame: args.exit_after_first_frame,
                 activate: !args.no_activate,
                 window_size: args.window_size,
@@ -414,7 +466,25 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::window_size_arg;
+    use std::path::Path;
+
+    use super::{restore_failure, window_size_arg};
+
+    #[test]
+    fn a_restore_failure_gives_the_reason_and_the_folder_to_clear() {
+        let error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied");
+        let text = restore_failure(&error, Path::new(r"C:\Users\me\AppData\Roaming\Focus"));
+        assert!(text.contains("could not finish restoring your backup"));
+        assert!(text.contains("access denied"), "the reason is in the text");
+        assert!(
+            text.contains(r"C:\Users\me\AppData\Roaming\Focus"),
+            "the folder is in the text"
+        );
+        assert!(
+            text.contains("tried again the next time Focus starts"),
+            "it says the next launch retries"
+        );
+    }
 
     #[test]
     fn window_size_takes_only_finite_sizes_at_least_the_minimum() {

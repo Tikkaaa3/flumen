@@ -1497,7 +1497,9 @@ name = "focus-store"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "crc32fast",
  "fastrand",
+ "flate2",
  "focus-model",
  "image",
  "rusqlite",

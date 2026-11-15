@@ -10,6 +10,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --forget-times
 //! cargo run --release -p focus-store --example seed -- <data-dir> --library <spaces>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --cards <n>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --export
 //! cargo run --release -p focus-store --example seed -- <data-dir> --images <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --image-files <out-dir>
 //!
@@ -57,6 +58,12 @@
 //! heading, then `n` cards, "Question k" with the answer "Answer k", with a
 //! paragraph before every third, then one code block in each language,
 //! holding a few lines of it.
+//!
+//! `--export` adds a Canvas Space titled "Exported Canvas" and, newer and so
+//! listed first, a Pages Space titled "Exported Pages". Each holds a
+//! paragraph, a checklist line, a card, a code block, an image, and ink; the
+//! canvas also holds 4,000 dense strokes, so exporting it does real drawing
+//! work. It stores one generated PNG under `<data-dir>/images`.
 //!
 //! `--images` stores `n` generated image files under `<data-dir>/images`
 //! with `ImageStore::put`, then adds a Pages Space titled "Images" and a
@@ -140,6 +147,7 @@ fn usage() -> ! {
        seed <data-dir> --forget-times
        seed <data-dir> --library <spaces>
        seed <data-dir> --cards <n>
+       seed <data-dir> --export
        seed <data-dir> --images <n>
        seed <data-dir> --image-files <out-dir>"
     );
@@ -325,6 +333,18 @@ fn main() {
             seeded.pages,
             seeded.boxes,
             started.elapsed().as_millis()
+        );
+        return;
+    }
+
+    if what == "--export" {
+        let (blocks, strokes) = seed_export(&mut library, &dir.join("images"));
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the export spaces");
+        println!(
+            "seeded export: {blocks} blocks and {strokes} strokes in \"Exported Pages\" and \
+             \"Exported Canvas\""
         );
         return;
     }
@@ -1277,6 +1297,301 @@ fn fill_pages<P: Persist>(
         blocks.push((end.block, kind));
     }
     blocks
+}
+
+/// See `--export` in the module comment. Returns its blocks and strokes.
+fn seed_export<P: Persist>(library: &mut Library<P>, images: &Path) -> (usize, usize) {
+    let now = Timestamp::now();
+    let earlier = Timestamp::from_millis(now.as_millis() - 1_000);
+    let png = sample_images::cycle_files(1).remove(0);
+    let image = ImageStore::new(images.to_path_buf())
+        .put(&png)
+        .expect("store the export image");
+
+    let canvas = library.create_space(Layout::Canvas, earlier);
+    library.rename_space(canvas, "Exported Canvas", earlier);
+    let canvas_blocks = seed_export_canvas(library, canvas, image, earlier);
+
+    let pages = library.create_space(Layout::Pages, now);
+    library.rename_space(pages, "Exported Pages", now);
+    let pages_blocks = seed_export_pages(library, pages, image, now);
+    (pages_blocks + canvas_blocks, 4_000 + 2)
+}
+
+fn seed_export_pages<P: Persist>(
+    library: &mut Library<P>,
+    space: SpaceId,
+    image: Image,
+    now: Timestamp,
+) -> usize {
+    let edit = |library: &mut Library<P>, make: &dyn Fn(TextRange) -> Edit| {
+        let end = library.document(space).unwrap().end().unwrap();
+        let range = library.document(space).unwrap().range(end, end).unwrap();
+        library
+            .edit(space, Selection::caret(end).into(), make(range), now)
+            .expect("each step changes the document");
+    };
+    let mut previous: Option<BlockKind> = None;
+    let mut add = |library: &mut Library<P>, kind: BlockKind, text: &str| -> BlockId {
+        if let Some(previous) = previous {
+            let enters = if previous.is_multiline() { 2 } else { 1 };
+            for _ in 0..enters {
+                edit(library, &|range| Edit::Break { range });
+            }
+        }
+        let end = library.document(space).unwrap().end().unwrap();
+        let current = library
+            .document(space)
+            .unwrap()
+            .block(end.block)
+            .unwrap()
+            .kind();
+        if current != kind {
+            edit(library, &|range| Edit::SetKind { range, kind });
+        }
+        edit(library, &|range| Edit::Insert {
+            range,
+            text: text.to_owned(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        });
+        previous = Some(kind);
+        library.document(space).unwrap().end().unwrap().block
+    };
+
+    let heading = add(
+        library,
+        BlockKind::Heading(HeadingLevel::One),
+        "Export Checklist",
+    );
+    let paragraph = add(
+        library,
+        BlockKind::Paragraph,
+        "The quick brown fox jumps over the lazy dog.",
+    );
+    add(library, BlockKind::Check { done: false }, "Buy milk");
+    let done = add(library, BlockKind::Check { done: false }, "Ship the build");
+    edit(library, &|_| Edit::ToggleDone { block: done });
+    let card = add(library, BlockKind::Card, "What is two plus two?\nFour");
+    add(
+        library,
+        BlockKind::Code(CodeLang::Rust),
+        "fn main() {\n    println!(\"exported\");\n}",
+    );
+    add(library, BlockKind::Paragraph, "A picture follows.");
+    edit(library, &|range| Edit::Break { range });
+    edit(library, &|range| Edit::AddImages {
+        images: vec![NewImage {
+            image,
+            width: pages_width(&image),
+        }],
+        at: ImageAt::Text(range),
+    });
+    add(library, BlockKind::Paragraph, "A closing note.");
+
+    let start = library.document(space).unwrap().start().unwrap();
+    let stroke = |library: &mut Library<P>, anchor: InkAnchor, points: Vec<[f32; 2]>| {
+        library
+            .edit(
+                space,
+                Selection::caret(start).into(),
+                Edit::AddStroke {
+                    anchor,
+                    width: InkWidth::Medium,
+                    color: InkColor::Ink,
+                    points,
+                },
+                now,
+            )
+            .expect("a stroke on a page block");
+    };
+    stroke(
+        library,
+        InkAnchor::Text {
+            block: paragraph,
+            at: 4,
+        },
+        ellipse(5., 13., 16., 11.),
+    );
+    stroke(
+        library,
+        InkAnchor::Text { block: card, at: 0 },
+        ellipse(5., 13., 20., 11.),
+    );
+    stroke(
+        library,
+        InkAnchor::Margin {
+            block: heading,
+            at: 0,
+        },
+        ellipse(-40., 13., 14., 10.),
+    );
+
+    library.document(space).unwrap().iter().len()
+}
+
+fn seed_export_canvas<P: Persist>(
+    library: &mut Library<P>,
+    space: SpaceId,
+    image: Image,
+    now: Timestamp,
+) -> usize {
+    let edit_at = |library: &mut Library<P>, at: &Selected, make: &dyn Fn(TextRange) -> Edit| {
+        let caret = at.text().expect("typing leaves a caret").head;
+        let range = library
+            .document(space)
+            .and_then(|doc| doc.range(caret, caret))
+            .expect("the caret is in the canvas");
+        library
+            .edit(space, at.clone(), make(range), now)
+            .expect("each step changes the canvas")
+    };
+    let insert = |library: &mut Library<P>, at: &Selected, text: &str| {
+        edit_at(library, at, &|range| Edit::Insert {
+            range,
+            text: text.to_owned(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        })
+    };
+
+    let mut at = library
+        .edit(
+            space,
+            Selected::Nothing,
+            Edit::AddBox {
+                origin: [80., 80.],
+                text: "Canvas notes for export".into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            },
+            now,
+        )
+        .expect("the first box");
+    let paragraph = at.text().expect("a new box has a caret").head.block;
+    let textbox = library
+        .document(space)
+        .and_then(|doc| doc.block(paragraph)?.textbox())
+        .expect("the caret is in the new box");
+    at = library
+        .edit(
+            space,
+            at,
+            Edit::ResizeBox {
+                id: textbox,
+                width: 360.,
+            },
+            now,
+        )
+        .expect("a resize of the new box");
+    at = edit_at(library, &at, &|range| Edit::Break { range });
+    at = edit_at(library, &at, &|range| Edit::SetKind {
+        range,
+        kind: BlockKind::Check { done: false },
+    });
+    edit_at(library, &at, &|range| Edit::Insert {
+        range,
+        text: "Canvas checklist".into(),
+        marks: MarkSet::EMPTY,
+        by: InsertBy::Paste,
+    });
+
+    at = library
+        .edit(
+            space,
+            Selected::Nothing,
+            Edit::AddBox {
+                origin: [520., 80.],
+                text: "What is a canvas?".into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            },
+            now,
+        )
+        .expect("the card's box");
+    at = edit_at(library, &at, &|range| Edit::SetKind {
+        range,
+        kind: BlockKind::Card,
+    });
+    at = edit_at(library, &at, &|range| Edit::Break { range });
+    edit_at(library, &at, &|range| Edit::Insert {
+        range,
+        text: "A board of boxes.".into(),
+        marks: MarkSet::EMPTY,
+        by: InsertBy::Paste,
+    });
+
+    at = library
+        .edit(
+            space,
+            Selected::Nothing,
+            Edit::AddBox {
+                origin: [80., 380.],
+                text: "fn main() {}".into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            },
+            now,
+        )
+        .expect("the code's box");
+    at = edit_at(library, &at, &|range| Edit::SetKind {
+        range,
+        kind: BlockKind::Code(CodeLang::Rust),
+    });
+    insert(library, &at, "\nlet x = 1;");
+
+    library
+        .edit(
+            space,
+            Selected::Nothing,
+            Edit::AddImages {
+                images: vec![NewImage { image, width: 320. }],
+                at: ImageAt::Canvas(vec![[560., 420.]]),
+            },
+            now,
+        )
+        .expect("the image's box");
+
+    let stroke = |library: &mut Library<P>, anchor: InkAnchor, points: Vec<[f32; 2]>| {
+        library
+            .edit(
+                space,
+                Selected::Nothing,
+                Edit::AddStroke {
+                    anchor,
+                    width: InkWidth::Medium,
+                    color: InkColor::Ink,
+                    points,
+                },
+                now,
+            )
+            .expect("a stroke on the canvas");
+    };
+    stroke(
+        library,
+        InkAnchor::Text {
+            block: paragraph,
+            at: 7,
+        },
+        ellipse(5., 13., 16., 11.),
+    );
+    stroke(
+        library,
+        InkAnchor::Canvas {
+            origin: [40., 300.],
+        },
+        ellipse(5., 13., 24., 11.),
+    );
+    for k in 0..4_000 {
+        let origin = [20. + 18. * (k % 40) as f32, 20. + 8. * (k / 40) as f32];
+        stroke(
+            library,
+            InkAnchor::Canvas { origin },
+            ellipse(0., 0., 7., 3.5),
+        );
+    }
+
+    library.document(space).unwrap().iter().len()
 }
 
 /// The blocks `--cards` writes, each added as Enter, a kind, and a paste

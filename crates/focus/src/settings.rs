@@ -1,19 +1,30 @@
 //! The popover behind the rail's gear: the floating companion's switch and
-//! its hotkey. It writes only the `Companion` record, and `Float` makes
-//! Windows match it. The shell makes one each time the popover opens.
+//! its hotkey, and the backup and restore buttons. It writes only the
+//! `Companion` record; `Float` makes Windows match it. The shell makes one
+//! each time the popover opens, while the backup and restore jobs live on the
+//! shell so a reopened popover sees them.
+
+use std::path::PathBuf;
+use std::time::Duration;
 
 use focus_model::{Hotkey, HotkeyKey, Mods};
+use focus_store::{
+    BackupError, RestoreError, RestoreInfo, Writer, cancel_restore, default_backup_name,
+    prepare_restore, read_backup_info, restart_self,
+};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, Keystroke, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, Keystroke, PathPromptOptions,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 
+use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
-use crate::focus_page::switch_row;
+use crate::focus_page::{primary, secondary, switch_row};
 use crate::picker::Dismissed;
-use crate::platform::Refusal;
-use crate::replay::probe;
+use crate::platform::{self, Refusal};
+use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
+use crate::tasks::dates;
 use crate::theme::Theme;
 
 /// What a keystroke means to the hotkey recorder.
@@ -55,9 +66,286 @@ enum Recorder {
     Refused,
 }
 
+/// Which backup or restore job is running.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Busy {
+    Backup,
+    Read,
+    Restore,
+}
+
+impl Busy {
+    fn text(self) -> &'static str {
+        match self {
+            Busy::Backup => "Backing up\u{2026}",
+            Busy::Read => "Reading the backup\u{2026}",
+            Busy::Restore => "Restoring\u{2026}",
+        }
+    }
+}
+
+/// What the popover shows besides the companion settings.
+enum Mode {
+    Idle,
+    /// A backup, a read of a backup, or a restore is running.
+    Busy(Busy),
+    /// A backup's date and counts, waiting for a yes or a cancel.
+    Confirm {
+        zip: PathBuf,
+        info: RestoreInfo,
+    },
+}
+
+/// What the last backup or restore did, under the buttons.
+struct Notice {
+    text: SharedString,
+    problem: bool,
+    probe: &'static str,
+}
+
+/// The backup and restore jobs and what they last said. One lives on the
+/// shell, so a popover reopened mid-job keeps its busy line and both buttons
+/// disabled, and the result shows when the job ends.
+pub struct SettingsJobs {
+    writer: Writer,
+    data_dir: PathBuf,
+    mode: Mode,
+    notice: Option<Notice>,
+    /// The path a replay's backup or restore step picked, used in place of
+    /// the real picker.
+    answered: Option<PathBuf>,
+}
+
+impl SettingsJobs {
+    pub fn new(writer: Writer, data_dir: PathBuf) -> SettingsJobs {
+        SettingsJobs {
+            writer,
+            data_dir,
+            mode: Mode::Idle,
+            notice: None,
+            answered: None,
+        }
+    }
+
+    fn mode(&self) -> &Mode {
+        &self.mode
+    }
+
+    fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self.mode, Mode::Busy(_))
+    }
+
+    /// Whether a restore is preparing and the restart has not been decided.
+    pub fn restoring(&self) -> bool {
+        matches!(self.mode, Mode::Busy(Busy::Restore))
+    }
+
+    /// Answers the picker the next backup or restore click would open.
+    pub fn answer_picker(&mut self, path: PathBuf) {
+        self.answered = Some(path);
+    }
+
+    fn backup_now(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Idle) {
+            return;
+        }
+        if let Some(path) = self.answered.take() {
+            self.start_backup(path, cx);
+            return;
+        }
+        if probing(cx) {
+            eprintln!("replay: the backup picker opens only for a backup step");
+            return;
+        }
+        let name = default_backup_name(Clock::today(cx));
+        let folder = std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Documents"))
+            .unwrap_or_else(|| self.data_dir.clone());
+        let picked = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |jobs, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            let _ = jobs.update(cx, |jobs, cx| jobs.start_backup(path, cx));
+        })
+        .detach();
+    }
+
+    fn start_backup(&mut self, zip: PathBuf, cx: &mut Context<Self>) {
+        self.mode = Mode::Busy(Busy::Backup);
+        self.notice = None;
+        let writer = self.writer.clone();
+        let data_dir = self.data_dir.clone();
+        let created_at = Clock::now(cx);
+        let shown = zip.display().to_string();
+        let task = cx
+            .background_executor()
+            .spawn(async move { writer.backup(&data_dir, &zip, created_at) });
+        cx.spawn(async move |jobs, cx| {
+            let result = task.await;
+            let _ = jobs.update(cx, |jobs, cx| {
+                jobs.mode = Mode::Idle;
+                jobs.notice = Some(match &result {
+                    Ok(summary) => {
+                        if probing(cx) {
+                            println!(
+                                "backup spaces={} images={} bytes={} zip={shown}",
+                                summary.spaces, summary.images, summary.bytes
+                            );
+                        }
+                        Notice {
+                            text: format!(
+                                "Backed up {} Spaces and {} images ({}).",
+                                summary.spaces,
+                                summary.images,
+                                bytes_text(summary.bytes)
+                            )
+                            .into(),
+                            problem: false,
+                            probe: "settings-backup-done",
+                        }
+                    }
+                    Err(error) => backup_failed(error, cx),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn restore_now(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Idle) {
+            return;
+        }
+        if let Some(path) = self.answered.take() {
+            self.read_restore(path, cx);
+            return;
+        }
+        if probing(cx) {
+            eprintln!("replay: the restore picker opens only for a restore step");
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Restore".into()),
+        });
+        cx.spawn(async move |jobs, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = jobs.update(cx, |jobs, cx| jobs.read_restore(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn read_restore(&mut self, zip: PathBuf, cx: &mut Context<Self>) {
+        self.mode = Mode::Busy(Busy::Read);
+        self.notice = None;
+        let shown_zip = zip.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_backup_info(&zip) });
+        cx.spawn(async move |jobs, cx| {
+            let result = task.await;
+            let _ = jobs.update(cx, |jobs, cx| {
+                match result {
+                    Ok(info) => {
+                        if probing(cx) {
+                            println!(
+                                "restore-info spaces={} images={} created_at={}",
+                                info.spaces,
+                                info.images,
+                                info.created_at.as_millis()
+                            );
+                        }
+                        jobs.mode = Mode::Confirm {
+                            zip: shown_zip,
+                            info,
+                        };
+                    }
+                    Err(error) => {
+                        let reason = restore_reason(&error);
+                        if probing(cx) {
+                            println!("restore-refused reason={reason}");
+                        }
+                        jobs.mode = Mode::Idle;
+                        jobs.notice = Some(Notice {
+                            text: format!("Restore failed: {reason}").into(),
+                            problem: true,
+                            probe: "settings-restore-error",
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_restore(&mut self, cx: &mut Context<Self>) {
+        let Mode::Confirm { zip, .. } = &self.mode else {
+            return;
+        };
+        let zip = zip.clone();
+        self.mode = Mode::Busy(Busy::Restore);
+        self.notice = None;
+        let writer = self.writer.clone();
+        let data_dir = self.data_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            prepare_restore(&zip, &data_dir)?;
+            // The restore keeps this data aside, so give its last changes
+            // their chance to reach the file before the folder is renamed.
+            let _ = writer.flush(Duration::from_secs(2));
+            if let Err(error) = restart_self() {
+                let reason = match cancel_restore(&data_dir) {
+                    Ok(()) => error.to_string(),
+                    Err(cancel) => {
+                        format!("{error}; could not cancel the prepared restore: {cancel}")
+                    }
+                };
+                return Err(RestoreError::Io { reason });
+            }
+            Ok::<(), RestoreError>(())
+        });
+        cx.spawn(async move |jobs, cx| match task.await {
+            Ok(()) => {
+                cx.update(|cx| cx.quit());
+            }
+            Err(error) => {
+                let reason = restore_reason(&error);
+                let _ = jobs.update(cx, |jobs, cx| {
+                    jobs.mode = Mode::Idle;
+                    jobs.notice = Some(Notice {
+                        text: format!("Restore failed: {reason}").into(),
+                        problem: true,
+                        probe: "settings-restore-error",
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        self.mode = Mode::Idle;
+        self.notice = None;
+        cx.notify();
+    }
+}
+
 pub struct SettingsPanel {
     library: Entity<AppLibrary>,
     float: Entity<Float>,
+    jobs: Entity<SettingsJobs>,
     recorder: Recorder,
     _keys: Subscription,
 }
@@ -68,6 +356,7 @@ impl SettingsPanel {
     pub fn new(
         library: Entity<AppLibrary>,
         float: Entity<Float>,
+        jobs: Entity<SettingsJobs>,
         window: &mut Window,
         cx: &mut Context<SettingsPanel>,
     ) -> SettingsPanel {
@@ -75,17 +364,19 @@ impl SettingsPanel {
         // The hotkey's status changes after the record does, once the
         // controller has tried to register it.
         cx.observe(&float, |_, _, cx| cx.notify()).detach();
+        // The jobs outlive this popover, so a reopened one draws their state.
+        cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
         SettingsPanel {
             library,
             float,
+            jobs,
             recorder: Recorder::Idle,
             _keys: Self::watch_keys(window.window_handle(), cx),
         }
     }
-
     /// Ahead of every key binding, so `Ctrl+1` while recording is a
     /// hotkey and not a page change. `Escape` closes the popover when the
-    /// recorder is idle.
+    /// recorder is idle, and cancels the restore confirm.
     fn watch_keys(main: AnyWindowHandle, cx: &mut Context<SettingsPanel>) -> Subscription {
         let panel = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -103,8 +394,26 @@ impl SettingsPanel {
 
     /// Whether the panel took the keystroke.
     fn key(&mut self, keystroke: &Keystroke, cx: &mut Context<SettingsPanel>) -> bool {
+        let escape = keystroke.key == "escape" && !keystroke.modifiers.modified();
+        let (confirming, restoring) = {
+            let jobs = self.jobs.read(cx);
+            (
+                matches!(jobs.mode(), Mode::Confirm { .. }),
+                jobs.restoring(),
+            )
+        };
+        if confirming {
+            if escape {
+                self.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx));
+            }
+            return escape;
+        }
+        // The restore is about to restart Focus; until that is decided the
+        // panel stays so the user cannot leave a prepared restore behind.
+        if restoring {
+            return escape;
+        }
         if self.recorder == Recorder::Idle {
-            let escape = keystroke.key == "escape" && !keystroke.modifiers.modified();
             if escape {
                 cx.emit(Dismissed);
             }
@@ -171,11 +480,8 @@ impl SettingsPanel {
             )),
         }
     }
-}
 
-impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
+    fn normal(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let companion = self.library.read(cx).companion();
         let enabled = companion.enabled();
         let listening = self.recorder != Recorder::Idle;
@@ -233,17 +539,201 @@ impl Render for SettingsPanel {
                 })
                 .child(text)
         });
+        // Read the job state before building the element, so the listeners
+        // below can borrow `cx` again.
+        let (busy, busy_text, notice) = {
+            let jobs = self.jobs.read(cx);
+            let busy = jobs.busy();
+            let busy_text = match jobs.mode() {
+                Mode::Busy(state) => Some(state.text()),
+                _ => None,
+            };
+            let notice = jobs.notice().map(|notice| {
+                div()
+                    .relative()
+                    .mx(px(8.))
+                    .mb(px(4.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .map(|line| match notice.problem {
+                        true => line.bg(theme.warning).text_color(theme.warning_text),
+                        false => line.text_color(theme.muted),
+                    })
+                    .child(probe(notice.probe, 0))
+                    .child(notice.text.clone())
+            });
+            (busy, busy_text, notice)
+        };
         div()
-            .w(px(260.))
+            .w(px(280.))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(
-                switch_row("settings-companion", "Floating companion", enabled, &theme)
+                switch_row("settings-companion", "Floating companion", enabled, theme)
                     .on_click(cx.listener(|panel, _, _, cx| panel.toggle_companion(cx))),
             )
             .child(hotkey_row)
             .children(status)
+            .child(div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(theme.border))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(2.))
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child("Backup"),
+            )
+            .child(
+                secondary("settings-backup", "Back up now\u{2026}", theme)
+                    .w_full()
+                    .when(!busy, |button| {
+                        button.on_click(cx.listener(|panel, _, _, cx| {
+                            panel.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))
+                        }))
+                    })
+                    .when(busy, |button| button.text_color(theme.muted)),
+            )
+            .child(
+                secondary("settings-restore", "Restore from backup\u{2026}", theme)
+                    .w_full()
+                    .when(!busy, |button| {
+                        button.on_click(cx.listener(|panel, _, _, cx| {
+                            panel.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
+                        }))
+                    })
+                    .when(busy, |button| button.text_color(theme.muted)),
+            )
+            .children(busy_text.map(|text| {
+                div()
+                    .relative()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(probe("settings-busy", 0))
+                    .child(text)
+            }))
+            .children(notice)
+            .into_any_element()
+    }
+
+    fn confirm(&self, info: RestoreInfo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let at = platform::local_time(info.created_at);
+        let when = dates::moment(at.day, at.hour, at.minute, Clock::today(cx));
+        let folder = self
+            .jobs
+            .read(cx)
+            .data_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Focus".into());
+        div()
+            .w(px(300.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .relative()
+            .child(probe("settings-restore-confirm", 0))
+            .child(div().text_size(px(14.)).child("Restore this backup?"))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "{when} \u{b7} Spaces: {} \u{b7} Images: {}",
+                        info.spaces, info.images
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "Your current data is kept on this PC in a folder beside Focus's data \
+                         folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. \
+                         Focus closes and reopens."
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(
+                        secondary("settings-restore-cancel", "Cancel", theme).on_click(
+                            cx.listener(|panel, _, _, cx| {
+                                panel.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
+                            }),
+                        ),
+                    )
+                    .child(
+                        primary("settings-restore-yes", "Restore and restart", theme).on_click(
+                            cx.listener(|panel, _, _, cx| {
+                                panel.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn bytes_text(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    match bytes {
+        bytes if bytes >= MB => format!("{:.1} MB", bytes as f64 / MB as f64),
+        bytes if bytes >= KB => format!("{:.1} KB", bytes as f64 / KB as f64),
+        bytes => format!("{bytes} bytes"),
+    }
+}
+
+fn backup_failed(error: &BackupError, cx: &App) -> Notice {
+    let reason = match error {
+        BackupError::Busy => "another backup or restore is already running".into(),
+        BackupError::Failed { reason } | BackupError::Io { reason } => reason.clone(),
+        BackupError::Stopped => "Focus stopped saving, so the backup stopped.".into(),
+    };
+    if probing(cx) {
+        println!("backup-refused reason={reason}");
+    }
+    Notice {
+        text: format!("Backup failed: {reason}").into(),
+        problem: true,
+        probe: "settings-backup-error",
+    }
+}
+
+fn restore_reason(error: &RestoreError) -> String {
+    match error {
+        RestoreError::Busy => "another backup or restore is already running".into(),
+        RestoreError::Io { reason }
+        | RestoreError::InvalidArchive { reason }
+        | RestoreError::InvalidManifest { reason }
+        | RestoreError::CorruptDatabase { reason } => reason.clone(),
+        RestoreError::TooNew { found, supported } => format!(
+            "this backup is from a newer Focus (schema {found}; this Focus supports {supported})"
+        ),
+        RestoreError::BadImageHash { entry } => {
+            format!("the image {entry} in the backup is damaged")
+        }
+    }
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let confirm = match self.jobs.read(cx).mode() {
+            Mode::Confirm { info, .. } => Some(*info),
+            _ => None,
+        };
+        match confirm {
+            Some(info) => self.confirm(info, &theme, cx).into_any_element(),
+            None => self.normal(&theme, cx).into_any_element(),
+        }
     }
 }
 

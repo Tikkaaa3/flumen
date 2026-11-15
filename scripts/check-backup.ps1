@@ -1,0 +1,268 @@
+# The backup and restore gate: proves the app's Settings path for both.
+# Seeds a data folder with Pages and Canvas Spaces, tasks, focus sessions,
+# and images; backs it up through Settings; checks the zip holds the
+# database and every image; changes the data; restores through Settings with
+# the picker bypassed and the confirm confirmed, and lets the app restart;
+# checks the restored data matches the backup and the old data is kept
+# aside. A zip from another app is then refused with no change.
+#   pwsh -File scripts/check-backup.ps1
+# It sends no input through Windows and never takes the foreground. Each
+# launch passes --no-activate and --no-companion and drives the window with
+# --replay, whose backup and restore steps answer the pickers directly.
+param(
+    [string]$Exe = 'target\release\focus.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-backup')
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+cargo build --release -q -p focus -p focus-store --bins --examples
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+$exePath = (Resolve-Path $Exe).Path
+$examples = Join-Path (Split-Path $exePath -Parent) 'examples'
+$utf8 = [Text.UTF8Encoding]::new($false)
+
+$script:failures = 0
+$script:passes = 0
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
+}
+
+function Save-Replay([string]$name, [object[]]$steps, [switch]$NoQuit, [int]$gap = 150, [int]$quitAfter = 600) {
+    $t = 0
+    $timed = foreach ($s in $steps) { $s.at = $t; $t += $gap; $s }
+    if (-not $NoQuit) { $timed = @($timed) + @{ at = $t - $gap + $quitAfter; quit = $true } }
+    $path = Join-Path $Data "$name.json"
+    [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    $path
+}
+
+function Stop-ChildFocus([int]$parentId) {
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentId" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq 'focus.exe' })
+    foreach ($child in $children) {
+        Stop-Process -Id $child.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Wait-Restored([string]$dir, [int]$timeoutMs) {
+    $parent = Split-Path $dir -Parent
+    $leaf = Split-Path $dir -Leaf
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $before = @(Get-ChildItem $parent -Directory -Filter "$leaf-before-restore-*" -ErrorAction SilentlyContinue |
+                Where-Object {
+                    (Test-Path (Join-Path $_.FullName 'focus.db')) -and
+                    -not (Test-Path (Join-Path $_.FullName 'restore-pending'))
+                } |
+                Sort-Object Name -Descending)
+        if ($before.Count -ge 1 -and
+            (Test-Path (Join-Path $dir 'focus.db')) -and
+            -not (Test-Path (Join-Path $dir 'restore-pending'))) {
+            return $before[0].FullName
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    $null
+}
+
+function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Restart) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--window-size', '1280x800', '--replay', $replay) + $Extra) {
+        $psi.ArgumentList.Add($a)
+    }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($psi)
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
+    try {
+        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if ($Restart) {
+            if (-not (Wait-Restored $dir 30000)) { throw 'the restarted Focus never finished the restore' }
+            # The child inherited this process's pipes, so it must close
+            # them before the output below can end.
+            Start-Sleep -Milliseconds 800
+            Stop-ChildFocus $p.Id
+        }
+        $errorText = $stderr.Result
+        if ($p.ExitCode -ne 0 -or $errorText.Trim()) {
+            throw "focus exited $($p.ExitCode) after ${replay}: $errorText"
+        }
+    } finally {
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+        if ($Restart) { Stop-ChildFocus $p.Id }
+    }
+    @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+}
+
+function Get-Dump([string]$dir) {
+    $dump = & "$examples\dump.exe" $dir 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "dump failed on $dir" }
+    @($dump)
+}
+
+function Get-DbCheck([string]$dir) {
+    $check = & "$examples\check_db.exe" $dir 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "check_db failed on $dir" }
+    "$check"
+}
+
+function Get-ZipEntries([string]$zip) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try { @($archive.Entries | ForEach-Object FullName) } finally { $archive.Dispose() }
+}
+
+function Get-ZipText([string]$zip, [string]$name) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        $entry = $archive.GetEntry($name)
+        if (-not $entry) { throw "$zip has no $name" }
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+}
+
+function Expand-Zip([string]$zip, [string]$out) {
+    Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
+}
+
+function Data-Lines($lines) { @($lines | Where-Object { $_ -notmatch '^view ' }) }
+function Task-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^task ' }) }
+function Session-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^session ' }) }
+function Space-Heads($lines) { @($lines | Where-Object { $_ -cmatch '^space ' }) }
+
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $Data | Out-Null
+
+$dir = Join-Path $Data 'notes'
+& "$examples\seed.exe" $dir --images 96 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed --images failed' }
+& "$examples\seed.exe" $dir --tasks 20 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed --tasks failed' }
+$images = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
+$beforeDump = Get-Dump $dir
+$beforeDb = Get-DbCheck $dir
+Check ($images.Count -ge 4 -and @(Space-Heads $beforeDump | Where-Object { $_ -cmatch 'canvas' }).Count -ge 1 -and @(Task-Lines $beforeDump).Count -ge 10 -and @(Session-Lines $beforeDump).Count -ge 1 -and $beforeDb -like 'integrity=ok*') "the seed holds both layouts, tasks, sessions, and images ($($images.Count) images, $(@(Space-Heads $beforeDump).Count) Spaces, $(@(Task-Lines $beforeDump).Count) tasks, $(@(Session-Lines $beforeDump).Count) sessions)"
+
+# Back up through Settings. Escape closes the popover mid-backup, a fresh
+# popover must show the running job, and a second press must start nothing.
+$zip = Join-Path $Data 'Focus backup test.zip'
+$steps = @(
+    @{ backup = $zip; nowait = $true }
+    @{ key = 'escape' }
+    @{ wait = 'settings-closed' }
+    @{ click = 'rail-gear' }
+    @{ wait = 'settings-busy' }
+    @{ click = 'settings-backup' }
+    @{ wait = 'settings-backup-done' }
+)
+$run = Invoke-Focus $dir (Save-Replay 'backup' $steps -gap 0 -quitAfter 500)
+$ran = @($run | Where-Object { $_ -like 'replay step=*' })
+Check ($ran.Count -eq @($steps).Count + 1) "the backup replay ran its step and quit ($($ran.Count) step lines)"
+$busyIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].wait -eq 'settings-busy' })
+$busyStep = if ($busyIx.Count -eq 1) {
+    @($run | Where-Object { $_ -match "^replay step=$($busyIx[0]) wait unix-ms=\d+$" })
+} else { @() }
+Check ($busyIx.Count -eq 1 -and $busyStep.Count -eq 1) 'Settings reopened during the backup and showed its busy line'
+$line = @($run | Where-Object { $_ -cmatch '^backup spaces=\d+ images=\d+ bytes=\d+ zip=.+$' })
+$backupSpaces = 0; $backupImages = 0; $backupBytes = 0
+if ($line.Count -eq 1 -and $line[0] -cmatch '^backup spaces=(\d+) images=(\d+) bytes=(\d+) zip=(.+)$') {
+    $backupSpaces = [int]$Matches[1]; $backupImages = [int]$Matches[2]; $backupBytes = [int]$Matches[3]
+}
+Check ($line.Count -eq 1) "only one backup ran while Settings was closed and reopened ($($line.Count) backup lines)"
+Check ($line.Count -eq 1 -and $backupImages -eq $images.Count -and $backupBytes -gt 0) "Back up now saved $backupSpaces Spaces, $backupImages images, and $backupBytes bytes ($(if ($line.Count) { $line[0] -replace ' zip=.*', '' }))"
+Check (Test-Path $zip) "the zip is at the path the picker was answered with"
+
+$entries = @(Get-ZipEntries $zip)
+$missing = @($images | Where-Object { $entries -notcontains "images/$_" })
+$zipImages = @($entries | Where-Object { $_ -like 'images/*' })
+Check (($entries -contains 'manifest.json') -and ($entries -contains 'focus.db') -and $missing.Count -eq 0 -and $zipImages.Count -eq $images.Count) "the zip holds manifest.json, focus.db, and every image ($($entries.Count) entries, $($zipImages.Count) images)"
+$manifest = Get-ZipText $zip 'manifest.json' | ConvertFrom-Json
+$active = @(Space-Heads $beforeDump | Where-Object { $_ -notmatch '^space "Inbox"' }).Count
+Check ($manifest.app -eq 'focus' -and [int]$manifest.format -eq 1 -and [int]$manifest.spaces -eq $active -and [int]$manifest.images -eq $images.Count) "the manifest names Focus and the backup's counts ($($manifest.spaces) Spaces, $($manifest.images) images)"
+
+$zipDir = Join-Path $Data 'zip-check'
+Expand-Zip $zip $zipDir
+$zipDump = Get-Dump $zipDir
+$zipDb = Get-DbCheck $zipDir
+Check (((Data-Lines $zipDump) -join "`n") -ceq ((Data-Lines $beforeDump) -join "`n")) "the database in the zip dumps as the folder did ($($zipDump.Count) lines)"
+Check ($zipDb -like 'integrity=ok foreign-key-problems=0 task-problems=0' -and $zipDb -notlike '*missing-images=*') "the database in the zip is clean and every image it names is there ($zipDb)"
+$sameBytes = @($images | Where-Object {
+        $stored = Join-Path (Join-Path $zipDir 'images') $_
+        (Test-Path $stored) -and ((Get-FileHash $stored).Hash -ceq (Get-FileHash (Join-Path (Join-Path $dir 'images') $_)).Hash)
+    })
+Check ($sameBytes.Count -eq $images.Count) "every image in the zip is byte for byte the stored file ($($sameBytes.Count) of $($images.Count))"
+
+# Change the data after the backup, so a restore has something to undo.
+& "$examples\seed.exe" $dir --tasks 30 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed --tasks for the change failed' }
+$changedDump = Get-Dump $dir
+Check ((@(Task-Lines $changedDump).Count -gt @(Task-Lines $beforeDump).Count)) "the data changed after the backup ($(@(Task-Lines $beforeDump).Count) to $(@(Task-Lines $changedDump).Count) tasks)"
+
+# Restore through Settings, confirm the dialog, and let the app restart.
+$steps = @(
+    @{ restore = $zip }
+    @{ wait = 'settings-restore-confirm' }
+    @{ click = 'settings-restore-yes' }
+)
+$run = Invoke-Focus $dir (Save-Replay 'restore' $steps -NoQuit) -Restart
+$ran = @($run | Where-Object { $_ -like 'replay step=*' })
+Check ($ran.Count -eq @($steps).Count) "the restore replay answered the picker, opened the confirm, and confirmed it ($($ran.Count) step lines)"
+$info = @($run | Where-Object { $_ -cmatch '^restore-info spaces=\d+ images=\d+ created_at=\d+$' })
+$infoSpaces = 0; $infoImages = 0; $infoCreatedAt = 0
+if ($info.Count -eq 1 -and $info[0] -cmatch '^restore-info spaces=(\d+) images=(\d+) created_at=(\d+)$') {
+    $infoSpaces = [int]$Matches[1]; $infoImages = [int]$Matches[2]; $infoCreatedAt = [long]$Matches[3]
+}
+$restored = @($run | Where-Object { $_ -cmatch '^restored before=.+$' })
+$beforeDir = if ($restored.Count -eq 1 -and $restored[0] -cmatch '^restored before=(.+)$') { $Matches[1] } else { '' }
+Check ($info.Count -eq 1 -and $infoSpaces -eq $backupSpaces -and $infoImages -eq $backupImages -and $infoCreatedAt -eq [long]$manifest.created_at -and $beforeDir -and (Test-Path $beforeDir)) "the confirm showed the backup's date and counts ($infoSpaces Spaces, $infoImages images, created_at=$infoCreatedAt), the app restarted into it, and it named the old folder ($(if ($info.Count) { $info[0] }))"
+
+$restoredDump = Get-Dump $dir
+$restoredDb = Get-DbCheck $dir
+Check (((Data-Lines $restoredDump) -join "`n") -ceq ((Data-Lines $beforeDump) -join "`n")) "the restored data matches the backup: Spaces, blocks, tasks, sessions, and views ($($restoredDump.Count) lines)"
+Check ($restoredDb -like 'integrity=ok foreign-key-problems=0 task-problems=0' -and $restoredDb -notlike '*missing-images=*') "the restored database is clean and every image it names is there ($restoredDb)"
+$restoredImages = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
+$sameRestored = @($images | Where-Object {
+        $file = Join-Path (Join-Path $dir 'images') $_
+        (Test-Path $file) -and ((Get-FileHash $file).Hash.ToLowerInvariant() -ceq $_)
+    })
+Check (($restoredImages -join ',') -ceq ($images -join ',') -and $sameRestored.Count -eq $images.Count) "the restored folder holds every image from the backup, unchanged ($($restoredImages.Count) files)"
+
+$keptDump = Get-Dump $beforeDir
+$keptDb = Get-DbCheck $beforeDir
+Check (((Data-Lines $keptDump) -join "`n") -ceq ((Data-Lines $changedDump) -join "`n")) "the old data was kept aside, not deleted, with the change made after the backup ($(@(Task-Lines $keptDump).Count) tasks)"
+Check ($keptDb -like 'integrity=ok*' -and $keptDb -notlike '*missing-images=*') "the kept-aside folder is clean and has its images ($keptDb)"
+
+# A zip from another app is refused, and nothing changes.
+$badDir = Join-Path $Data 'not-focus'
+New-Item -ItemType Directory -Force $badDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $badDir 'manifest.json'), '{"app":"other","format":1,"schema":1,"created_at":0,"spaces":0,"images":0}', $utf8)
+[IO.File]::WriteAllText((Join-Path $badDir 'focus.db'), 'not a Focus database', $utf8)
+$badZip = Join-Path $Data 'not-focus.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($badDir, $badZip)
+$siblings = @(Get-ChildItem (Split-Path $dir -Parent) -Directory | ForEach-Object Name | Sort-Object)
+$steps = @(
+    @{ restore = $badZip }
+    @{ wait = 'settings-restore-error' }
+)
+$run = Invoke-Focus $dir (Save-Replay 'refuse' $steps)
+Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the refusal replay ran its steps and quit"
+$refused = @($run | Where-Object { $_ -cmatch '^restore-refused reason=.+$' })
+Check ($refused.Count -eq 1) "a non-Focus zip is refused and Settings says why ($(if ($refused.Count) { $refused[0] }))"
+$afterDump = Get-Dump $dir
+$afterSiblings = @(Get-ChildItem (Split-Path $dir -Parent) -Directory | ForEach-Object Name | Sort-Object)
+$afterImages = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
+Check (((Data-Lines $afterDump) -join "`n") -ceq ((Data-Lines $restoredDump) -join "`n") -and (($afterImages -join ',') -ceq ($restoredImages -join ',')) -and (($afterSiblings -join ',') -ceq ($siblings -join ','))) "the refused zip changed nothing: no data, image, or folder"
+
+if ($script:failures -gt 0) {
+    "check-backup failed: $($script:failures) of $($script:passes + $script:failures) checks (data kept in $Data)"
+    exit 1
+}
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+"check-backup passed: $($script:passes) checks"

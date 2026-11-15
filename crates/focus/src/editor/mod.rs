@@ -5,6 +5,7 @@
 mod canvas;
 mod capture;
 mod code;
+mod drawings;
 mod element;
 mod image;
 mod ink;
@@ -46,10 +47,11 @@ use crate::theme::Theme;
 use canvas::Canvas;
 use capture::Captures;
 pub use capture::MoveCapture;
+pub use drawings::drawings;
 use element::DocumentElement;
 pub use image::ImageFiles;
 use ink::{
-    Done, Draw, DrawStyle, Drawing, Gesture, InkCache, Live, OnScreen, PenStyle,
+    Done, Draw, DrawStyle, Drawing as InkDrawing, Gesture, InkCache, Live, OnScreen, PenStyle,
     SIMPLIFY_TOLERANCE, Tool,
 };
 use layout::{Affinity, BlockLayout, BlockStyle, Cache, Room};
@@ -959,8 +961,8 @@ impl DocumentEditor {
             full_vertices: painted.full_vertices,
             vertices: painted.vertices,
             coarse: match drawing {
-                Drawing::Coarse { step } => Some(ink::coarse_tolerance(step)),
-                Drawing::Full => None,
+                InkDrawing::Coarse { step } => Some(ink::coarse_tolerance(step)),
+                InkDrawing::Full => None,
             },
             bars: Text::on_canvas(&self.view) == Text::Bars,
             deferred,

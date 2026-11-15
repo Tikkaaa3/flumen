@@ -1,6 +1,7 @@
 //! Image files in the data folder, each stored once under the SHA-256 of its
 //! bytes, with the bytes unchanged.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
@@ -92,6 +93,19 @@ impl ImageStore {
         self.dir.join(hash.to_hex())
     }
 
+    pub fn read(&self, hash: ImageHash) -> io::Result<Vec<u8>> {
+        fs::read(self.path(hash))
+    }
+
+    /// Sniffs the extension (`"png"`, `"jpg"`, `"gif"`, `"webp"`, or `"bmp"`)
+    /// from the stored image file's first 12 bytes.
+    pub fn sniff_ext(&self, hash: ImageHash) -> Option<&'static str> {
+        let file = File::open(self.path(hash)).ok()?;
+        let mut header = Vec::with_capacity(12);
+        file.take(12).read_to_end(&mut header).ok()?;
+        focus_model::export::sniff_ext(&header)
+    }
+
     /// Once per run, before this run writes any `.part`, so every `.part`
     /// found is a killed put's and was never referenced. One that can't be
     /// removed only takes space, so it never stops a put.
@@ -116,6 +130,38 @@ fn write_synced(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create_new(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// Removes `<64 lowercase hex>` files in `dir` that are not in `used`.
+/// Non-hash files (such as `.part`) and directories are left untouched.
+pub(crate) fn clean_unused_images(dir: &Path, used: &BTreeSet<String>) -> (usize, u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if ImageHash::parse(name).is_none() || used.contains(name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        if fs::remove_file(&path).is_ok() {
+            count += 1;
+            bytes += len;
+        }
+    }
+    (count, bytes)
 }
 
 /// The one size rule, for `put` and for the editor's decode alike, so a

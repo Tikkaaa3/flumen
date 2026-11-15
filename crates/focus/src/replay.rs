@@ -22,7 +22,9 @@
 //!   {"at": 380, "blur": true},
 //!   {"at": 390, "advance": "25m"},
 //!   {"at": 395, "stray": "exit"},
-//!   {"at": 400, "quit": true}
+//!   {"at": 400, "backup": "C:\\Focus backup 2026-11-14.zip"},
+//!   {"at": 410, "restore": "C:\\Focus backup 2026-11-14.zip"},
+//!   {"at": 420, "quit": true}
 //! ]
 //! ```
 //!
@@ -87,6 +89,15 @@
 //! steps left passes, and any other step left fails, so a replay that
 //! closes the app ends `close`, then `gone main`.
 //!
+//! `backup` opens the rail's settings and presses **Back up now…** with the
+//! save picker answered by its path, then waits for the backup to finish and
+//! fails the replay if it failed. With `"nowait": true` it returns once the
+//! press lands, so later steps run while the backup does. `restore` does the
+//! same with **Restore from backup…**, and ends once the confirm dialog shows
+//! or the backup is refused; the steps after it click
+//! `settings-restore-confirm`'s buttons. Neither opens a real picker. The
+//! launch that completes a restore does not run the replay again.
+//!
 //! An `os` step stands for an event that comes from Windows: `{"os":
 //! "hotkey"}`, `"tray-click"`, `{"os": "tray-menu", "item": "toggle" |
 //! "capture" | "open" | "quit"}`, `"click-away"`, `{"os": "drag-icon",
@@ -101,6 +112,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -203,6 +215,15 @@ enum Event {
     Release(Keystroke),
     Text(String),
     Action(String),
+    /// Back up to this path, with the save picker answered, waiting for the
+    /// backup to finish unless the bool is false.
+    Backup(PathBuf, bool),
+    /// Read this backup and show its confirm dialog, with the open picker
+    /// answered.
+    Restore(PathBuf),
+    /// Answers the Spaces page's export picker with a path, then clicks the
+    /// open row menu's Export item.
+    Export(PathBuf),
     Blur,
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
@@ -253,6 +274,9 @@ impl Event {
             Event::Release(_) => "release",
             Event::Text(_) => "text",
             Event::Action(_) => "action",
+            Event::Backup(..) => "backup",
+            Event::Restore(_) => "restore",
+            Event::Export(_) => "export",
             Event::Blur => "blur",
             Event::Click(..) => "click",
             Event::Hover(_) => "hover",
@@ -282,7 +306,10 @@ impl Event {
             | Event::Release(_)
             | Event::Text(_)
             | Event::Action(_)
+            | Event::Restore(_)
             | Event::Blur => &["window"],
+            Event::Backup(..) => &["window", "nowait"],
+            Event::Export(_) => &[],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
             Event::Scroll(..) => &["nth", "notches", "window"],
@@ -359,6 +386,16 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Text(text.as_str().ok_or("text must be a string")?.to_owned())
     } else if let Some(action) = step.get("action") {
         Event::Action(action.as_str().ok_or("action must be a name")?.to_owned())
+    } else if let Some(path) = step.get("backup") {
+        let wait = match step.get("nowait") {
+            None => true,
+            Some(nowait) => !nowait.as_bool().ok_or("nowait must be true or false")?,
+        };
+        Event::Backup(parse_path(path, "backup")?, wait)
+    } else if let Some(path) = step.get("restore") {
+        Event::Restore(parse_path(path, "restore")?)
+    } else if let Some(path) = step.get("export") {
+        Event::Export(PathBuf::from(path.as_str().ok_or("export must be a path")?))
     } else if step.get("blur").is_some() {
         Event::Blur
     } else if step.get("click").is_some() {
@@ -410,9 +447,9 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Quit
     } else {
         return Err(
-            "no down, move, up, key, hold, repeat, release, text, action, wheel, touchpad, pinch, \
-             blur, compose, commit, click, hover, scroll, wait, advance, stray, close, gone, \
-             os, or quit"
+            "no down, move, up, key, hold, repeat, release, text, action, backup, \
+             restore, export, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
+             wait, advance, stray, close, gone, os, or quit"
                 .into(),
         );
     };
@@ -435,6 +472,13 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         window,
         event,
     })
+}
+
+fn parse_path(path: &Value, kind: &str) -> Result<PathBuf, String> {
+    match path.as_str() {
+        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Err(format!("{kind} must name a file path")),
+    }
 }
 
 fn parse_os(os: &Value, step: &Value) -> Result<OsEvent, String> {
@@ -875,6 +919,25 @@ async fn one_step(
                 Err(_) => Err(format!("no action named {name}")),
             }
         }),
+        Event::Backup(path, wait) => backup_step(path, wait, shell, cx).await,
+        Event::Restore(path) => restore_step(path, shell, cx).await,
+        Event::Export(path) => {
+            shell
+                .update(cx, |shell, cx| shell.answer_export(path, cx))
+                .map_err(|_| "the main window is not open".to_owned())?;
+            on(Target::Main, cx, |window, cx| {
+                click(
+                    &ProbeAt {
+                        name: "row-menu-export".into(),
+                        nth: 0,
+                    },
+                    1,
+                    MouseButton::Left,
+                    window,
+                    cx,
+                )
+            })
+        }
         Event::Blur => on(target, cx, |window, cx| {
             window.blur(cx);
             Ok(())
@@ -956,6 +1019,115 @@ async fn one_step(
             cx.update(|cx| cx.quit());
             Ok(())
         }
+    }
+}
+
+/// Opens Settings, answers the picker it is about to show, and presses
+/// `button`, which a replay never opens a real dialog for.
+async fn settings_answer(
+    shell: &WeakEntity<Shell>,
+    path: PathBuf,
+    button: &'static str,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    on(Target::Main, cx, |window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.open_settings(window, cx);
+                shell.answer_picker(path, cx);
+            })
+            .map_err(|_| "the main window is not open".to_owned())
+    })?;
+    let probe = ProbeAt {
+        name: button.to_owned(),
+        nth: 0,
+    };
+    wait_for(Target::Main, &probe, cx).await?;
+    on(Target::Main, cx, |window, cx| {
+        click(&probe, 1, MouseButton::Left, window, cx)
+    })
+}
+
+async fn backup_step(
+    path: PathBuf,
+    wait: bool,
+    shell: &WeakEntity<Shell>,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    settings_answer(shell, path, "settings-backup", cx).await?;
+    if !wait {
+        return Ok(());
+    }
+    match wait_for_any(
+        Target::Main,
+        &["settings-backup-done", "settings-backup-error"],
+        Duration::from_secs(30),
+        cx,
+    )
+    .await?
+    {
+        "settings-backup-done" => Ok(()),
+        _ => Err("the backup failed; Settings says why".into()),
+    }
+}
+
+async fn restore_step(
+    path: PathBuf,
+    shell: &WeakEntity<Shell>,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    settings_answer(shell, path, "settings-restore", cx).await?;
+    wait_for_any(
+        Target::Main,
+        &["settings-restore-confirm", "settings-restore-error"],
+        Duration::from_secs(2),
+        cx,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The first of `names` to paint in `target`, within `timeout`.
+async fn wait_for_any(
+    target: Target,
+    names: &[&'static str],
+    timeout: Duration,
+    cx: &mut AsyncApp,
+) -> Result<&'static str, String> {
+    let started = Instant::now();
+    loop {
+        let found = match shown(target, cx) {
+            Shown::NotOpen => return Err(format!("the {target} window is not open")),
+            Shown::Hidden => return Err(format!("the {target} window is hidden")),
+            Shown::Shows => on(target, cx, |window, cx| {
+                let this = window.window_handle().window_id();
+                Ok(names.iter().copied().find(|name| {
+                    cx.global::<Probes>()
+                        .find(
+                            this,
+                            &ProbeAt {
+                                name: (*name).to_owned(),
+                                nth: 0,
+                            },
+                        )
+                        .is_some()
+                }))
+            })
+            .unwrap_or(None),
+        };
+        if let Some(name) = found {
+            return Ok(name);
+        }
+        if started.elapsed() >= timeout {
+            return Err(format!(
+                "{} did not paint within {} seconds",
+                names.join(" or "),
+                timeout.as_secs()
+            ));
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(8))
+            .await;
     }
 }
 
@@ -1229,6 +1401,7 @@ mod tests {
                 {"at": 0, "key": "ctrl-d"},
                 {"at": 10, "text": "hé"},
                 {"at": 11, "action": "editor::SelectLasso"},
+                {"at": 12, "export": "C:\\out\\Space.md"},
                 {"at": 18, "hold": "space"},
                 {"at": 18, "repeat": "space"},
                 {"at": 19, "release": "space"},
@@ -1256,6 +1429,7 @@ mod tests {
                 (0, Some(Event::Key(key("ctrl-d")))),
                 (10, Some(Event::Text("hé".into()))),
                 (11, Some(Event::Action("editor::SelectLasso".into()))),
+                (12, Some(Event::Export(PathBuf::from(r"C:\out\Space.md")))),
                 (18, Some(Event::Hold(key("space")))),
                 (18, Some(Event::Repeat(key("space")))),
                 (19, Some(Event::Release(key("space")))),
@@ -1279,7 +1453,31 @@ mod tests {
                 (30, Some(Event::Quit)),
             ]
         );
-        assert!(matches!(read[16].1, Event::Editor(_)));
+        assert!(matches!(read[17].1, Event::Editor(_)));
+    }
+
+    #[test]
+    fn backup_and_restore_steps_take_their_paths() {
+        let read = events(
+            r#"[{"at": 0, "backup": "C:\\backup.zip"}, {"at": 1, "restore": "C:\\backup.zip"}, {"at": 2, "backup": "C:\\other.zip", "nowait": true}]"#,
+        );
+        assert_eq!(
+            read[0].1,
+            Event::Backup(PathBuf::from(r"C:\backup.zip"), true)
+        );
+        assert_eq!(read[1].1, Event::Restore(PathBuf::from(r"C:\backup.zip")));
+        assert_eq!(
+            read[2].1,
+            Event::Backup(PathBuf::from(r"C:\other.zip"), false)
+        );
+        assert_eq!(
+            parse(r#"[{"at": 0, "restore": ""}]"#).unwrap_err(),
+            "step 0: restore must name a file path"
+        );
+        assert_eq!(
+            parse(r#"[{"at": 0, "backup": "C:\\backup.zip", "nowait": "yes"}]"#).unwrap_err(),
+            "step 0: nowait must be true or false"
+        );
     }
 
     #[test]
@@ -1287,13 +1485,17 @@ mod tests {
         let bad = |text: &str| parse(text).unwrap_err();
         assert_eq!(
             bad(r#"[{"at": 1}]"#),
-            "step 0: no down, move, up, key, hold, repeat, release, text, action, wheel, \
-             touchpad, pinch, blur, compose, commit, click, hover, scroll, wait, advance, stray, close, \
-             gone, os, or quit"
+            "step 0: no down, move, up, key, hold, repeat, release, text, action, backup, \
+             restore, export, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
+             wait, advance, stray, close, gone, os, or quit"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "scroll": "linked-task"}]"#),
             "step 0: notches must be a number"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "export": 3}]"#),
+            "step 0: export must be a path"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "action": 3}]"#),

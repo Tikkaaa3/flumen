@@ -93,6 +93,10 @@ $gates = @(
         Paths = @($editor, $spaces, 'crates/focus/src/images.rs', 'scripts/check-images.ps1', 'scripts/images/**') }
     @{ Name = 'check-code'; Run = 'beside'; Args = @()
         Paths = @($editor, 'crates/focus/src/highlight.rs', 'crates/focus/src/picker.rs', 'scripts/check-code.ps1') }
+    @{ Name = 'check-export'; Run = 'beside'; Args = @()
+        Paths = @($spaces, $editor, 'crates/focus-model/src/export.rs', 'crates/focus-store/src/export.rs', 'scripts/check-export.ps1') }
+    @{ Name = 'check-backup'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus/src/settings.rs', 'crates/focus/src/main.rs', 'crates/focus-store/src/backup.rs', 'scripts/check-backup.ps1') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
     @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')

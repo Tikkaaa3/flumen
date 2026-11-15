@@ -1,6 +1,8 @@
 //! SQLite storage for Focus. One thread opens the file, loads it, and then
 //! owns every write. No `rusqlite` type crosses this crate's boundary.
 
+mod backup;
+pub mod export;
 mod images;
 mod migrate;
 mod open;
@@ -10,9 +12,11 @@ mod search;
 mod search_tests;
 #[cfg(test)]
 mod tags_tests;
+#[cfg(test)]
+mod test_lock;
 mod writer;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -20,8 +24,14 @@ use std::time::Duration;
 
 use std::future::Future;
 
-use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId};
+use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId, Timestamp};
 
+pub use backup::{
+    BackupError, BackupSummary, RestoreError, RestoreInfo, cancel_restore, default_backup_name,
+    finish_pending_restore, has_pending_restore, prepare_restore, read_backup_info, restart_self,
+};
+pub use export::{export_markdown, files_dir, write_markdown};
+pub use focus_model::export::sniff_ext;
 pub use images::{
     ImageStore, MAX_DECODED_BYTES, MAX_PIXELS, MAX_SIDE, PutError, png_from_bmp, read_image_file,
     too_large,
@@ -257,6 +267,46 @@ impl Writer {
     /// thread has ended and its events are drained.
     pub async fn next_event(&self) -> Option<StoreEvent> {
         self.inner.events.recv().await.ok()
+    }
+
+    /// Commits pending batches and copies `focus.db` on the storage thread
+    /// (without `VACUUM`), then builds `zip_path` via a unique `.part` file +
+    /// rename with `manifest.json`, `focus.db` (deflated), and `images/<hash>`
+    /// (stored) for each image a block names. The zip work runs on the calling
+    /// thread after the storage thread finishes the copy, so typing isn't
+    /// blocked while compressing. Refuses while a backup or restore already
+    /// runs.
+    pub fn backup(
+        &self,
+        data_dir: &Path,
+        zip_path: &Path,
+        created_at: Timestamp,
+    ) -> Result<BackupSummary, BackupError> {
+        let _job = backup::JobGuard::acquire("backup").ok_or(BackupError::Busy)?;
+        let temp_db = backup::temp_db_path();
+        let (reply, result) = mpsc::sync_channel(1);
+        self.send(Msg::Backup {
+            dest: temp_db.clone(),
+            reply,
+        })
+        .map_err(|_| BackupError::Stopped)?;
+        let copy = result.recv().map_err(|_| BackupError::Stopped)??;
+        backup::write_backup_zip(temp_db, copy, data_dir, zip_path, created_at)
+    }
+
+    /// Deletes `<64 lowercase hex>` files in `<data_dir>/images` that no
+    /// stored block names (blocks in trashed Spaces count as using their
+    /// images), leaving other files alone. Queries the storage thread for the
+    /// used hashes, then removes the unused files on the calling thread.
+    pub fn remove_unused_images(&self, data_dir: &Path) -> (usize, u64) {
+        let (reply, result) = mpsc::sync_channel(1);
+        if self.send(Msg::UsedImages(reply)).is_err() {
+            return (0, 0);
+        }
+        let Ok(Ok(used)) = result.recv() else {
+            return (0, 0);
+        };
+        images::clean_unused_images(&data_dir.join("images"), &used)
     }
 
     fn send(&self, msg: Msg) -> Result<(), mpsc::SendError<Msg>> {

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
@@ -17,7 +18,7 @@ use crate::platform::{CAPTION_FONT, UI_FONT};
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
-use crate::settings::SettingsPanel;
+use crate::settings::{SettingsJobs, SettingsPanel};
 use crate::spaces::{Landing, SpacesPage};
 use crate::tasks::TasksPage;
 use crate::theme::Theme;
@@ -33,6 +34,9 @@ pub struct Startup {
     pub started: Instant,
     pub app_ready: Duration,
     pub storage_ready: Duration,
+    /// The folder holding `focus.db` and `images`, which Settings backs up
+    /// and restores.
+    pub data_dir: PathBuf,
     pub exit_after_first_frame: bool,
     /// Whether the window takes the foreground when it opens.
     pub activate: bool,
@@ -106,6 +110,7 @@ pub fn open_main_window(
 ) {
     let (width, height) = startup.window_size.unwrap_or((1040., 680.));
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let data_dir = startup.data_dir.clone();
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -118,7 +123,7 @@ pub fn open_main_window(
             focus: startup.activate,
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| Shell::new(library, writer, launch, window, cx)),
+        |window, cx| cx.new(|cx| Shell::new(library, writer, data_dir, launch, window, cx)),
     )
     .expect("open the main window");
     let activate = startup.activate;
@@ -173,6 +178,9 @@ pub struct Shell {
     float: Entity<Float>,
     /// The popover behind the rail's gear, while it is open.
     settings: Option<Entity<SettingsPanel>>,
+    /// The backup and restore jobs, which outlive the popover so a reopened
+    /// one still shows a running job and its result.
+    settings_jobs: Entity<SettingsJobs>,
     /// Where the press that last closed the popover from outside it went
     /// down. When that press was on the gear, its click must not open the
     /// popover again.
@@ -187,6 +195,7 @@ impl Shell {
     fn new(
         library: Entity<AppLibrary>,
         writer: Writer,
+        data_dir: PathBuf,
         launch: Launch,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -252,6 +261,7 @@ impl Shell {
             });
         });
         let store = writer.clone();
+        let settings_jobs = cx.new(|_| SettingsJobs::new(writer.clone(), data_dir.clone()));
         let closing = spaces.clone();
         let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
@@ -285,6 +295,7 @@ impl Shell {
             _ticker: ticker,
             float,
             settings: None,
+            settings_jobs,
             settings_closed_at: None,
             search: None,
             store,
@@ -356,24 +367,54 @@ impl Shell {
         self.spaces.read(cx).open_editor(cx)
     }
 
+    /// Hands the Spaces page the path a replayed `export` step names, as the
+    /// save picker would.
+    pub fn answer_export(&self, path: PathBuf, cx: &mut App) {
+        self.spaces.update(cx, |page, _| page.answer_export(path));
+    }
+
     fn gear_clicked(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A restore is preparing; until the restart is decided the popover
+        // stays so the prepared restore is not left behind.
+        if self.settings_jobs.read(cx).restoring() {
+            return;
+        }
         let pressed = match click {
             ClickEvent::Mouse(click) => Some(click.down.position),
             _ => None,
         };
         let closed_by_this_press = pressed.is_some() && pressed == self.settings_closed_at.take();
         if self.settings.take().is_none() && !closed_by_this_press {
-            let library = self.library.clone();
-            let float = self.float.clone();
-            let panel = cx.new(|cx| SettingsPanel::new(library, float, window, cx));
-            cx.subscribe(&panel, |shell, _, _: &Dismissed, cx| {
-                shell.settings = None;
-                cx.notify();
-            })
-            .detach();
-            self.settings = Some(panel);
+            self.open_settings(window, cx);
         }
         cx.notify();
+    }
+
+    /// The popover behind the rail's gear, open or already open.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let (library, float, jobs) = (
+            self.library.clone(),
+            self.float.clone(),
+            self.settings_jobs.clone(),
+        );
+        let panel = cx.new(|cx| SettingsPanel::new(library, float, jobs, window, cx));
+        cx.subscribe(&panel, |shell, _, _: &Dismissed, cx| {
+            shell.settings = None;
+            cx.notify();
+        })
+        .detach();
+        self.settings = Some(panel);
+        cx.notify();
+    }
+
+    /// Answers the picker the next Back up now or Restore click would open.
+    /// A replay uses this so no real dialog waits for a person.
+    pub fn answer_picker(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.settings_jobs
+            .update(cx, |jobs, _| jobs.answer_picker(path));
     }
 
     /// The gear at the rail's foot, and the settings popover above it.
@@ -387,7 +428,14 @@ impl Shell {
                 theme,
                 cx,
                 |shell, window, cx| {
-                    shell.settings = None;
+                    if shell.settings_jobs.read(cx).restoring() {
+                        return;
+                    }
+                    // A popover that is already closed left this press for the
+                    // gear, so it must not count as this press closing it.
+                    if shell.settings.take().is_none() {
+                        return;
+                    }
                     shell.settings_closed_at = Some(window.mouse_position());
                     cx.notify();
                 },
@@ -396,6 +444,7 @@ impl Shell {
         });
         div()
             .relative()
+            .children((!open).then(|| replay::probe("settings-closed", 0)))
             .child(
                 div()
                     .id("rail-gear")

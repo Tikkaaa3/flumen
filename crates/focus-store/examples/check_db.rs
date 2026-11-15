@@ -20,8 +20,10 @@
 //!
 //! cargo run --release -p focus-store --example check_db -- <data-dir> [<table> ...]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use focus_model::ImageHash;
 use rusqlite::{Connection, OpenFlags};
 
 const TASK_RULES: &[&str] = &[
@@ -106,6 +108,40 @@ fn main() {
     let counts: String = tables
         .iter()
         .map(|table| {
+            if table == "images" || table == "unused-images" {
+                let used: BTreeSet<String> = if version >= 11 {
+                    let mut stmt = conn
+                        .prepare("SELECT DISTINCT image FROM block WHERE image IS NOT NULL")
+                        .expect("read the image rows");
+                    stmt.query_map([], |row| row.get::<_, String>(0))
+                        .expect("read the image rows")
+                        .map(|h| h.expect("read an image row"))
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                let mut total_hash_files = 0usize;
+                let mut unused_hash_files = 0usize;
+                if let Ok(entries) = std::fs::read_dir(&images) {
+                    for entry in entries.flatten() {
+                        if let Some(name) = entry.file_name().to_str()
+                            && ImageHash::parse(name).is_some()
+                            && entry.metadata().is_ok_and(|m| m.is_file())
+                        {
+                            total_hash_files += 1;
+                            if !used.contains(name) {
+                                unused_hash_files += 1;
+                            }
+                        }
+                    }
+                }
+                let n = if table == "images" {
+                    total_hash_files
+                } else {
+                    unused_hash_files
+                };
+                return format!(" {table}={n}");
+            }
             let known: bool = conn
                 .query_row(
                     "SELECT count(*) = 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",

@@ -10,7 +10,7 @@ use focus_model::{
 };
 use gpui::{
     FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, Size, TextRun,
-    Window, WrapBoundary, black, font, px, size, underline_y_offset,
+    Window, WindowTextSystem, WrapBoundary, black, font, px, size, underline_y_offset,
 };
 
 use crate::platform::{MONO_FONT, UI_FONT};
@@ -266,13 +266,16 @@ impl BlockLayout {
 /// Shapes a block's text at `width`. A shaping error leaves one empty row,
 /// so the block still takes a line and accepts the caret.
 pub fn shape(block: &Block, width: Pixels, window: &Window) -> BlockLayout {
+    shape_with(block, width, window.text_system())
+}
+
+pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> BlockLayout {
     let style = BlockStyle::of(block.kind());
     let text = SharedString::from(block.text().to_owned());
     let runs = text_runs(block, &style);
     let wrap = wrap_width(&style, width);
     let muted = matches!(block.kind(), BlockKind::Check { done: true });
     let code = code_spans(block);
-    let text_system = window.text_system();
     let glyph_width = |font| text_system.bounding_box(font, style.font_size).size.width;
     let mut rows = vec![];
     let mut ink = vec![];

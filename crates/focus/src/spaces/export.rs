@@ -1,0 +1,228 @@
+//! Exporting a Space as Markdown from its row's menu. The save picker picks
+//! the `.md` path, the document loads if it isn't in memory, and the ink is
+//! rasterized and the file written on the background executor. The line under
+//! the filter row says where the file went, or why it didn't.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use focus_model::{Document, Space, SpaceId};
+use focus_store::ImageStore;
+use gpui::{App, Context, Task, TextSystem, Window, WindowTextSystem};
+
+use super::{SpacesPage, display_title};
+use crate::editor::drawings;
+use crate::images::Images;
+use crate::loads;
+use crate::platform;
+use crate::replay;
+use crate::report;
+
+impl SpacesPage {
+    /// Takes the path a replayed `export` step names, as the save picker
+    /// would have answered it.
+    pub fn answer_export(&mut self, path: PathBuf) {
+        self.answered_export = Some(path);
+    }
+
+    /// Opens the save picker for `space`, or exports to the path a replay
+    /// answered with.
+    pub(super) fn start_export(
+        &mut self,
+        space: SpaceId,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_popover(by_key, window, cx);
+        let Some(space) = self.library.read(cx).space(space).cloned() else {
+            return;
+        };
+        if let Some(path) = self.answered_export.take() {
+            return self.export_at(space, path, cx);
+        }
+        if replay::probing(cx) {
+            // A dialog would wait for a person the replay doesn't have.
+            eprintln!("replay: the export picker opens only for an export step");
+            return;
+        }
+        let directory = platform::documents_dir();
+        let suggested = focus_model::file_name(&space);
+        let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn_in(window, async move |page, cx| {
+            let picked = match picked.await {
+                Ok(Ok(picked)) => picked,
+                Ok(Err(error)) => {
+                    let _ = page.update_in(cx, |page, _window, cx| {
+                        page.say(format!("Couldn't open the save dialog: {error}"), cx)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(path) = picked else {
+                return;
+            };
+            let _ = page.update_in(cx, |page, _window, cx| page.export_at(space, path, cx));
+        })
+        .detach();
+    }
+
+    /// Exports to the picked path, refusing a `.md` the dialog never asked
+    /// to replace.
+    fn export_at(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
+        match markdown_path(path) {
+            Ok(path) => self.export_space(space, path, cx),
+            Err(refusal) => self.say(refusal, cx),
+        }
+    }
+
+    /// Exports after `space`'s document loads, when it isn't in memory.
+    fn export_space(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
+        if self.library.read(cx).document(space.id()).is_some() {
+            return self.export_loaded(space, path, cx);
+        }
+        let loading = loads::load(&self.store, &self.library, space.id(), cx);
+        let title = display_title(&space).to_string();
+        cx.spawn(async move |page, cx| {
+            let loaded = loading.await;
+            let _ = page.update(cx, |page, cx| match loaded {
+                Ok(()) => page.export_loaded(space, path, cx),
+                Err(reason) => page.say(
+                    format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn export_loaded(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(document) = self.library.read(cx).document(space.id()).cloned() else {
+            return self.say(
+                format!(
+                    "Couldn't export \u{201c}{}\u{201d}: its document isn't open",
+                    display_title(&space)
+                ),
+                cx,
+            );
+        };
+        let Some(images) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
+            return self.say("Couldn't export: no image folder is open".into(), cx);
+        };
+        let text_system = cx.text_system().clone();
+        let title = display_title(&space).to_string();
+        let started = Instant::now();
+        let writing = write(document, path.clone(), images, text_system, cx);
+        cx.spawn(async move |page, cx| {
+            let result = writing.await;
+            let _ = page.update(cx, |page, cx| {
+                if replay::probing(cx) {
+                    println!(
+                        "export space={title:?} path={:?} ok={} ms={} unix-ms={}",
+                        path.display().to_string(),
+                        result.is_ok(),
+                        started.elapsed().as_millis(),
+                        report::unix_ms()
+                    );
+                }
+                let line = match &result {
+                    Ok(()) => format!("Exported to {}", path.display()),
+                    Err(error) => format!("Couldn't export \u{201c}{title}\u{201d}: {error}"),
+                };
+                page.say(line, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn say(&mut self, line: String, cx: &mut Context<Self>) {
+        self.notice = Some(line);
+        cx.notify();
+    }
+}
+
+/// Picks the exported file's path: exactly the save dialog's path, or that
+/// path with `.md` added when it has no extension and nothing there would be
+/// replaced. A dialog that sees no extension checked a name without one, so
+/// adding `.md` itself must not overwrite a file or folder it never asked
+/// about.
+fn markdown_path(path: PathBuf) -> Result<PathBuf, String> {
+    if path.extension().is_some() {
+        return Ok(path);
+    }
+    let mut candidate = path;
+    candidate.set_extension("md");
+    if candidate.exists() || focus_store::files_dir(&candidate).exists() {
+        let name = candidate
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "The file".into());
+        return Err(format!(
+            "{name} already exists, pick it in the dialog to replace it"
+        ));
+    }
+    Ok(candidate)
+}
+
+/// Rasterizes `document`'s ink and writes the Markdown and its assets, all on
+/// the background executor.
+fn write(
+    document: Document,
+    path: PathBuf,
+    images: Arc<ImageStore>,
+    text_system: Arc<TextSystem>,
+    cx: &App,
+) -> Task<io::Result<()>> {
+    cx.background_executor().spawn(async move {
+        let text_system = WindowTextSystem::new(text_system);
+        let drawings: Vec<focus_model::Drawing> =
+            drawings(&document, &text_system, |hash| images.read(hash).ok())
+                .into_iter()
+                .map(|drawing| focus_model::Drawing {
+                    after: drawing.after,
+                    png: drawing.png,
+                })
+                .collect();
+        focus_store::export_markdown(&path, &document, drawings, &images)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_path_gets_md_only_when_nothing_would_be_replaced() {
+        let base = std::env::temp_dir().join(format!("focus-export-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        assert_eq!(markdown_path(base.join("Plan")), Ok(base.join("Plan.md")));
+
+        std::fs::write(base.join("Plan.md"), b"keep me").unwrap();
+        assert_eq!(
+            markdown_path(base.join("Plan")),
+            Err("Plan.md already exists, pick it in the dialog to replace it".into())
+        );
+
+        std::fs::create_dir_all(base.join("Board files")).unwrap();
+        assert_eq!(
+            markdown_path(base.join("Board")),
+            Err("Board.md already exists, pick it in the dialog to replace it".into())
+        );
+
+        assert_eq!(
+            markdown_path(base.join("Plan.md")),
+            Ok(base.join("Plan.md"))
+        );
+        assert_eq!(
+            markdown_path(base.join("Plan.txt")),
+            Ok(base.join("Plan.txt"))
+        );
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

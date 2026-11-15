@@ -327,7 +327,7 @@ An image's bytes live outside SQLite, in `<data folder>\images\<64 hex digits>`,
 - A `put` hashes and syncs, about 9 ms for a 5 MB JPEG, so it runs on the background executor, never on the main thread.
 - The first `put` of a run removes every `.part` it finds, before it writes one of its own, so each one it removes is a killed put's that no block names.
 - `png_from_bmp` turns a clipboard CF_DIB into a PNG, so the store keeps a format every viewer opens. Every other file is stored byte for byte.
-- No code deletes an image file. A file no block names stays until a cleanup exists.
+- `remove_unused_images` runs once at launch, after the store opens. It asks the storage thread for the used hashes, which are every image any stored block names, including blocks in trashed Spaces. That thread commits pending changes first while saves are healthy; when saves are failing or that commit fails, it returns an error instead of scanning, so the launch deletes nothing. The caller then removes each `<64 hex>` file in `images` that no block names, and leaves a `.part` or any other name that is not a hash alone.
 
 ### The single writer thread
 
@@ -1114,11 +1114,16 @@ Later work is compared against these numbers. All were measured on one PC with r
 - Copying text copies its text only. The images in the span are left out.
 - An image in the Inbox is not part of a capture, because `capture_at` needs text, so the capture menu does not show on it.
 - A copied image is always PNG, so a 3.3 MB JPEG goes to the clipboard as about 28 MB. There is no CF_DIB, so an app that reads only CF_DIB may not paste it.
-- A file no block names is never deleted, so the `images` folder only grows. Cleanup is M10a's to decide.
+- A file no block names is deleted on each launch, so the `images` folder holds no unused hash file once a launch's cleanup can run. Blocks in trashed Spaces count as users, a `.part` or other name that is not a hash is left alone, and a launch whose saves are unhealthy deletes nothing. A file that stops being used during a session stays until the next launch.
 - Ink drawn on an image scales only with that image. A stroke a neighbour's deletion moved onto an image scales with it on a resize.
 - A GIF shows its first frame. The file keeps the animation.
 - A press on an image inside a group's outline picks the image alone.
 - `CACHE_BYTES` bounds the decoded copies, not the process. After a scroll past all 50 seeded images, which decode to less than 160 MiB, the working set was about 410 MB, against about 95 MB once the Space opened. How much of it is the decoded copies and how much the atlas's textures was not measured.
+
+**Export and backup**
+
+- The Inbox has no row menu, so it cannot be exported.
+- GPUI's save dialog sets no default extension. A typed name without one gets `.md` only when neither `<name>.md` nor `<name> files/` exists; otherwise the export refuses and writes nothing.
 
 **Tasks and Focus**
 
@@ -1163,5 +1168,5 @@ Later work is compared against these numbers. All were measured on one PC with r
 
 - `unicode61` keeps a run of Chinese or Japanese text as one token, so a word in the middle of such a sentence is not found.
 - `TagKey` lowercases without full case folding or normalization, so "Straße" and "STRASSE" are two tags.
-- There is no backup, export, or import.
+- There is no import other than restoring a backup.
 - Power loss was not tested.

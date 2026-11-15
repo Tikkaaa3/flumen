@@ -1,0 +1,1123 @@
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::code_lang::CodeLang;
+use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel};
+use crate::id::{BlockId, BoxId};
+use crate::image::ImageHash;
+use crate::marks::{Mark, MarkSet, Marks};
+use crate::space::{Layout, Space};
+use crate::textbox::TextBox;
+
+/// A rasterized ink drawing to link in the exported Markdown.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Drawing {
+    /// The block to link this drawing right after, or `None` for the end of
+    /// the file.
+    pub after: Option<BlockId>,
+    pub png: Vec<u8>,
+}
+
+/// A file to write into `<name> files/` beside `<name>.md`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Asset {
+    pub file_name: String,
+    pub source: AssetSource,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum AssetSource {
+    ImageHash(ImageHash),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    Bullet,
+    Numbered,
+    Check,
+}
+
+/// The default file stem (`<name>` without `.md`) for a Space: `"Inbox"` for
+/// the Inbox, `"Untitled"` when untitled or when stripping forbidden
+/// characters leaves nothing, and the sanitized Space title otherwise.
+pub fn file_stem(space: &Space) -> String {
+    if space.is_inbox() {
+        return "Inbox".to_owned();
+    }
+    match space.title() {
+        Some(title) => sanitize_file_stem(title.as_str()),
+        None => "Untitled".to_owned(),
+    }
+}
+
+/// The default `<name>.md` file name for a Space in the save dialog.
+pub fn file_name(space: &Space) -> String {
+    format!("{}.md", file_stem(space))
+}
+
+/// The sibling asset folder name `<name> files` for a `.md` file stem.
+pub fn files_dir_name(stem: &str) -> String {
+    format!("{stem} files")
+}
+
+/// Strips characters Windows forbids in file and folder names, trims outer
+/// whitespace and trailing dots, and falls back to `"Untitled"` when empty.
+pub fn sanitize_file_stem(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| !is_windows_forbidden(*c)).collect();
+    let trimmed = cleaned
+        .trim_start()
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+    if trimmed.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn is_windows_forbidden(c: char) -> bool {
+    c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+}
+
+/// Sniffs the file extension (`"png"`, `"jpg"`, `"gif"`, `"webp"`, or `"bmp"`)
+/// from an image file's header bytes.
+pub fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else {
+        None
+    }
+}
+
+/// Exports `doc` and `drawings` as UTF-8 Markdown with LF line endings and a
+/// trailing newline, returning the Markdown text and the assets to write into
+/// `<stem> files/`.
+pub fn markdown<'a, E>(
+    doc: &Document,
+    stem: &str,
+    drawings: Vec<Drawing>,
+    mut ext_of: impl FnMut(ImageHash) -> E,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let blocks = ordered_blocks(doc);
+    let mut drawings_after: HashMap<Option<BlockId>, Vec<Vec<u8>>> = HashMap::new();
+    for drawing in drawings {
+        drawings_after
+            .entry(drawing.after)
+            .or_default()
+            .push(drawing.png);
+    }
+
+    let files_dir = files_dir_name(stem);
+    let mut assets: Vec<Asset> = Vec::new();
+    let mut image_names: HashMap<ImageHash, String> = HashMap::new();
+    let mut next_drawing: usize = 1;
+    let mut out = String::new();
+    let mut prev_item: Option<(Option<BoxId>, Option<ListKind>)> = None;
+    let mut number: u32 = 0;
+    let mut number_box: Option<BoxId> = None;
+
+    for block in blocks {
+        if block.textbox() != number_box {
+            number_box = block.textbox();
+            number = 0;
+        }
+        if block.kind() == BlockKind::Numbered {
+            number += 1;
+        } else {
+            number = 0;
+        }
+
+        if let Some((rendered, list_kind)) = format_block(
+            block,
+            number,
+            &files_dir,
+            &mut image_names,
+            &mut assets,
+            &mut ext_of,
+        ) {
+            match prev_item {
+                None => {}
+                Some((prev_box, prev_list))
+                    if prev_box == block.textbox()
+                        && list_kind.is_some()
+                        && prev_list == list_kind =>
+                {
+                    out.push('\n');
+                }
+                Some(_) => {
+                    out.push_str("\n\n");
+                }
+            }
+            out.push_str(&rendered);
+            prev_item = Some((block.textbox(), list_kind));
+        }
+
+        if let Some(pngs) = drawings_after.remove(&Some(block.id())) {
+            for png in pngs {
+                emit_drawing(
+                    png,
+                    block.textbox(),
+                    &files_dir,
+                    &mut next_drawing,
+                    &mut assets,
+                    &mut out,
+                    &mut prev_item,
+                );
+            }
+        }
+    }
+
+    if let Some(pngs) = drawings_after.remove(&None) {
+        for png in pngs {
+            emit_drawing(
+                png,
+                None,
+                &files_dir,
+                &mut next_drawing,
+                &mut assets,
+                &mut out,
+                &mut prev_item,
+            );
+        }
+    }
+
+    if !out.is_empty() {
+        out.push('\n');
+    }
+
+    (out, assets)
+}
+
+fn ordered_blocks(doc: &Document) -> Vec<&Block> {
+    match doc.layout() {
+        Layout::Pages => doc.iter().map(|(block, _)| block).collect(),
+        Layout::Canvas => {
+            let mut boxes: Vec<&TextBox> = doc.boxes().collect();
+            boxes.sort_by(|a, b| {
+                let [ax, ay] = a.origin();
+                let [bx, by] = b.origin();
+                ay.total_cmp(&by)
+                    .then_with(|| ax.total_cmp(&bx))
+                    .then_with(|| a.seq().cmp(&b.seq()))
+                    .then_with(|| a.id().cmp(&b.id()))
+            });
+            boxes
+                .into_iter()
+                .flat_map(|textbox| doc.box_blocks(textbox.id()).into_iter().flatten())
+                .filter_map(|ix| doc.get(ix))
+                .collect()
+        }
+    }
+}
+
+fn emit_drawing(
+    png: Vec<u8>,
+    textbox: Option<BoxId>,
+    files_dir: &str,
+    next_drawing: &mut usize,
+    assets: &mut Vec<Asset>,
+    out: &mut String,
+    prev_item: &mut Option<(Option<BoxId>, Option<ListKind>)>,
+) {
+    let file_name = format!("drawing-{}.png", *next_drawing);
+    *next_drawing += 1;
+    if prev_item.is_some() {
+        out.push_str("\n\n");
+    }
+    out.push_str(&format!("![](<{files_dir}/{file_name}>)"));
+    assets.push(Asset {
+        file_name,
+        source: AssetSource::Bytes(png),
+    });
+    *prev_item = Some((textbox, None));
+}
+
+fn format_block<'a, E>(
+    block: &Block,
+    number: u32,
+    files_dir: &str,
+    image_names: &mut HashMap<ImageHash, String>,
+    assets: &mut Vec<Asset>,
+    ext_of: &mut impl FnMut(ImageHash) -> E,
+) -> Option<(String, Option<ListKind>)>
+where
+    E: Into<Option<&'a str>>,
+{
+    let text = block.text();
+    let marks = block.marks();
+    let full = 0..text.len() as u32;
+    match block.kind() {
+        BlockKind::Paragraph => {
+            if text.is_empty() {
+                return None;
+            }
+            Some((format_inline(text, marks, full), None))
+        }
+        BlockKind::Heading(level) => {
+            let hashes = match level {
+                HeadingLevel::One => "#",
+                HeadingLevel::Two => "##",
+                HeadingLevel::Three => "###",
+            };
+            let body = format_inline(text, marks, full);
+            Some((prefixed(hashes, &body), None))
+        }
+        BlockKind::Bulleted => {
+            let body = format_inline(text, marks, full);
+            Some((format!("- {body}"), Some(ListKind::Bullet)))
+        }
+        BlockKind::Numbered => {
+            let body = format_inline(text, marks, full);
+            Some((format!("{number}. {body}"), Some(ListKind::Numbered)))
+        }
+        BlockKind::Check { done } => {
+            let box_mark = if done { "- [x]" } else { "- [ ]" };
+            let body = format_inline(text, marks, full);
+            Some((format!("{box_mark} {body}"), Some(ListKind::Check)))
+        }
+        BlockKind::Code(lang) => {
+            let fence = "`".repeat((longest_backtick_run(text) + 1).max(3));
+            let info = match lang {
+                CodeLang::Plain => "",
+                _ => lang.key(),
+            };
+            let rendered = if text.is_empty() {
+                format!("{fence}{info}\n{fence}")
+            } else {
+                format!("{fence}{info}\n{text}\n{fence}")
+            };
+            Some((rendered, None))
+        }
+        BlockKind::Card => Some((format_card(text, marks), None)),
+        BlockKind::Image { image, .. } => {
+            let file_name = match image_names.get(&image.hash) {
+                Some(existing) => existing.clone(),
+                None => {
+                    let raw_ext = ext_of(image.hash).into().unwrap_or("png");
+                    let ext = raw_ext.trim_start_matches('.');
+                    let ext = if ext.is_empty() { "png" } else { ext };
+                    let hex = image.hash.to_hex();
+                    let name = format!("image-{}.{ext}", &hex[..12]);
+                    image_names.insert(image.hash, name.clone());
+                    assets.push(Asset {
+                        file_name: name.clone(),
+                        source: AssetSource::ImageHash(image.hash),
+                    });
+                    name
+                }
+            };
+            Some((format!("![](<{files_dir}/{file_name}>)"), None))
+        }
+    }
+}
+
+fn prefixed(prefix: &str, body: &str) -> String {
+    if body.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix} {body}")
+    }
+}
+
+fn format_card(text: &str, marks: &Marks) -> String {
+    let parts = CardParts::of(text);
+    let question = format_inline(text, marks, parts.question);
+    let mut out = prefixed("**Q:**", &question);
+    let answer_range = parts.answer.unwrap_or(0..0);
+    let mut lines = line_ranges(text, answer_range);
+    let first_answer = lines
+        .next()
+        .map_or_else(String::new, |range| format_inline(text, marks, range));
+    out.push('\n');
+    out.push_str(&prefixed("**A:**", &first_answer));
+    for range in lines {
+        out.push('\n');
+        out.push_str(&format_inline(text, marks, range));
+    }
+    out
+}
+
+fn line_ranges(text: &str, range: Range<u32>) -> impl Iterator<Item = Range<u32>> + '_ {
+    let slice = &text[range.start as usize..range.end as usize];
+    let mut start = range.start;
+    slice.split('\n').map(move |line| {
+        let len = line.len() as u32;
+        let line_range = start..start + len;
+        start += len + 1;
+        line_range
+    })
+}
+
+fn format_inline(text: &str, marks: &Marks, slice: Range<u32>) -> String {
+    let runs: Vec<(Range<u32>, MarkSet)> = marks
+        .runs()
+        .filter_map(|(r, set)| {
+            let start = r.start.max(slice.start);
+            let end = r.end.min(slice.end);
+            (start < end).then_some((start..end, set))
+        })
+        .collect();
+    if runs.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    let mut stack: Vec<Mark> = Vec::new();
+
+    for (ix, (range, set)) in runs.iter().enumerate() {
+        if let Some(first_missing) = stack.iter().position(|m| !set.contains(*m)) {
+            while stack.len() > first_missing {
+                let popped = stack.pop().unwrap();
+                out.push_str(mark_delim(popped));
+            }
+        }
+
+        let mut to_open: Vec<Mark> = [Mark::Bold, Mark::Italic]
+            .into_iter()
+            .filter(|m| set.contains(*m) && !stack.contains(m))
+            .collect();
+        if to_open.len() == 2 {
+            let bold_end = active_until(&runs, ix, Mark::Bold);
+            let italic_end = active_until(&runs, ix, Mark::Italic);
+            if italic_end > bold_end {
+                to_open.swap(0, 1);
+            }
+        }
+        for mark in to_open {
+            out.push_str(mark_delim(mark));
+            stack.push(mark);
+        }
+
+        let run_text = &text[range.start as usize..range.end as usize];
+        if set.contains(Mark::Code) {
+            out.push_str(&format_code_span(run_text));
+        } else {
+            let at_line_start = ix == 0 && stack.is_empty();
+            escape_plain(run_text, at_line_start, &mut out);
+        }
+    }
+
+    while let Some(mark) = stack.pop() {
+        out.push_str(mark_delim(mark));
+    }
+
+    out
+}
+
+fn mark_delim(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Bold => "**",
+        Mark::Italic => "*",
+        Mark::Code => unreachable!("code is formatted per run"),
+    }
+}
+
+fn active_until(runs: &[(Range<u32>, MarkSet)], from: usize, mark: Mark) -> u32 {
+    let mut end = runs[from].0.start;
+    for (range, set) in &runs[from..] {
+        if set.contains(mark) {
+            end = range.end;
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn format_code_span(text: &str) -> String {
+    let fence = "`".repeat(longest_backtick_run(text) + 1);
+    if text.starts_with('`') || text.ends_with('`') {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+fn longest_backtick_run(text: &str) -> usize {
+    let mut longest = 0;
+    let mut current = 0;
+    for b in text.bytes() {
+        if b == b'`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    longest
+}
+
+fn escape_plain(text: &str, at_line_start: bool, out: &mut String) {
+    let trigger_byte = if at_line_start {
+        line_start_trigger_byte(text)
+    } else {
+        None
+    };
+    for (byte_ix, ch) in text.char_indices() {
+        if Some(byte_ix) == trigger_byte
+            || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~')
+        {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+}
+
+fn line_start_trigger_byte(text: &str) -> Option<usize> {
+    let trimmed = text.trim_start_matches([' ', '\t']);
+    let ws_len = text.len() - trimmed.len();
+    let first = trimmed.chars().next()?;
+    if matches!(first, '#' | '-' | '+' | '=') {
+        return Some(ws_len);
+    }
+    let digits_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len > 0 {
+        let rest = &trimmed[digits_len..];
+        if rest.starts_with('.') || rest.starts_with(')') {
+            let after = &rest[1..];
+            if after.is_empty() || after.starts_with(' ') || after.starts_with('\t') {
+                return Some(ws_len + digits_len);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::SpaceId;
+    use crate::image::{Image, ImageFit, ImageWidth, PixelSize};
+    use crate::marks::MarkSpan;
+    use crate::order::OrderKey;
+    use crate::space::{Lifecycle, Title};
+    use crate::time::Timestamp;
+    use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
+
+    fn space() -> SpaceId {
+        SpaceId::from_bytes(&[1; 16]).unwrap()
+    }
+
+    fn id(n: u8) -> BlockId {
+        BlockId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    fn bx(n: u8) -> BoxId {
+        BoxId::from_bytes(&[0x40 + n; 16]).unwrap()
+    }
+
+    fn span(mark: Mark, start: u32, end: u32) -> MarkSpan {
+        MarkSpan { start, end, mark }
+    }
+
+    fn block_with_marks(
+        n: u8,
+        textbox: Option<BoxId>,
+        kind: BlockKind,
+        text: &str,
+        spans: &[MarkSpan],
+    ) -> Block {
+        let marks = if kind.is_image() {
+            Marks::default()
+        } else {
+            Marks::from_spans(text, spans).unwrap()
+        };
+        Block::from_stored(
+            id(n),
+            space(),
+            textbox,
+            OrderKey::from_bytes(vec![n]).unwrap(),
+            kind,
+            text.to_owned(),
+            marks,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn block(n: u8, kind: BlockKind, text: &str) -> Block {
+        block_with_marks(n, None, kind, text, &[])
+    }
+
+    fn image_of(byte: u8) -> Image {
+        Image {
+            hash: ImageHash::from_bytes([byte; 32]),
+            size: PixelSize {
+                width: NonZeroU32::new(640).unwrap(),
+                height: NonZeroU32::new(480).unwrap(),
+            },
+        }
+    }
+
+    fn pages_image_kind(byte: u8) -> BlockKind {
+        BlockKind::Image {
+            image: image_of(byte),
+            fit: ImageFit::Own(ImageWidth::from_stored(320).unwrap()),
+        }
+    }
+
+    #[test]
+    fn every_block_kind_formats_to_its_markdown_form() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, BlockKind::Heading(HeadingLevel::One), "Heading 1"),
+                block(2, BlockKind::Heading(HeadingLevel::Two), "Heading 2"),
+                block(3, BlockKind::Heading(HeadingLevel::Three), "Heading 3"),
+                block(4, BlockKind::Paragraph, "A plain paragraph."),
+                block(5, BlockKind::Bulleted, "First bullet"),
+                block(6, BlockKind::Numbered, "First numbered"),
+                block(7, BlockKind::Check { done: false }, "Open task"),
+                block(8, BlockKind::Check { done: true }, "Done task"),
+                block(
+                    9,
+                    BlockKind::Code(CodeLang::Rust),
+                    "fn main() {}\nlet x = 1;",
+                ),
+                block(10, BlockKind::Code(CodeLang::Plain), "plain text code"),
+                block(11, BlockKind::Card, "What is Focus?\nA notes app."),
+                block(12, pages_image_kind(0x1a), ""),
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        let (md, assets) = markdown(&doc, "My Space", vec![], |_| "png");
+
+        let expected = "\
+# Heading 1
+
+## Heading 2
+
+### Heading 3
+
+A plain paragraph.
+
+- First bullet
+
+1. First numbered
+
+- [ ] Open task
+- [x] Done task
+
+```rust
+fn main() {}
+let x = 1;
+```
+
+```
+plain text code
+```
+
+**Q:** What is Focus?
+**A:** A notes app.
+
+![](<My Space files/image-1a1a1a1a1a1a.png>)
+";
+        assert_eq!(md, expected);
+        assert_eq!(
+            assets,
+            vec![Asset {
+                file_name: "image-1a1a1a1a1a1a.png".to_owned(),
+                source: AssetSource::ImageHash(image_of(0x1a).hash),
+            }]
+        );
+    }
+
+    #[test]
+    fn inline_marks_support_nested_overlapping_and_adjacent_runs() {
+        let b1 = block_with_marks(
+            1,
+            None,
+            BlockKind::Paragraph,
+            "hello brave world",
+            &[span(Mark::Bold, 0, 17), span(Mark::Italic, 6, 11)],
+        );
+        let b2 = block_with_marks(
+            2,
+            None,
+            BlockKind::Paragraph,
+            "hello brave world",
+            &[span(Mark::Italic, 0, 17), span(Mark::Bold, 6, 11)],
+        );
+        let b3 = block_with_marks(
+            3,
+            None,
+            BlockKind::Paragraph,
+            "hello world",
+            &[span(Mark::Bold, 0, 11), span(Mark::Italic, 0, 5)],
+        );
+        let b4 = block_with_marks(
+            4,
+            None,
+            BlockKind::Paragraph,
+            "hello world",
+            &[span(Mark::Italic, 0, 11), span(Mark::Bold, 0, 5)],
+        );
+        let b5 = block_with_marks(
+            5,
+            None,
+            BlockKind::Paragraph,
+            "foobarbaz",
+            &[
+                span(Mark::Bold, 0, 3),
+                span(Mark::Italic, 3, 6),
+                span(Mark::Code, 6, 9),
+            ],
+        );
+        let b6 = block_with_marks(
+            6,
+            None,
+            BlockKind::Paragraph,
+            "run fn() now",
+            &[span(Mark::Bold, 0, 12), span(Mark::Code, 4, 8)],
+        );
+
+        let doc = Document::pages(space(), vec![b1, b2, b3, b4, b5, b6], vec![]).unwrap();
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+
+        let expected = "\
+**hello *brave* world**
+
+*hello **brave** world*
+
+***hello* world**
+
+***hello** world*
+
+**foo***bar*`baz`
+
+**run `fn()` now**
+";
+        assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn plain_text_escapes_markdown_specials_and_line_start_triggers() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, BlockKind::Paragraph, "a *b* _c_ `d` [e](f) <g> ~h~ \\i"),
+                block(2, BlockKind::Paragraph, "# not a heading"),
+                block(3, BlockKind::Paragraph, "- not a bullet"),
+                block(4, BlockKind::Paragraph, "+ not a bullet"),
+                block(5, BlockKind::Paragraph, "=== not a setext underline"),
+                block(6, BlockKind::Paragraph, "1. not a numbered list"),
+                block(7, BlockKind::Paragraph, "12) not a numbered list"),
+                block(8, BlockKind::Paragraph, "3.14 in C# and C++ is fine"),
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+        let expected = "\
+a \\*b\\* \\_c\\_ \\`d\\` \\[e\\](f) \\<g\\> \\~h\\~ \\\\i
+
+\\# not a heading
+
+\\- not a bullet
+
+\\+ not a bullet
+
+\\=== not a setext underline
+
+1\\. not a numbered list
+
+12\\) not a numbered list
+
+3.14 in C# and C++ is fine
+";
+        assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn backticks_inside_fenced_and_inline_code_widen_the_fence() {
+        let inline = block_with_marks(
+            1,
+            None,
+            BlockKind::Paragraph,
+            "use a`b or ``x`` or `edge`",
+            &[
+                span(Mark::Code, 4, 7),
+                span(Mark::Code, 11, 16),
+                span(Mark::Code, 20, 26),
+            ],
+        );
+        let code_three = block(
+            2,
+            BlockKind::Code(CodeLang::JavaScript),
+            "const s = ```hello```;",
+        );
+        let code_four = block(3, BlockKind::Code(CodeLang::Plain), "````\nraw\n````");
+
+        let doc = Document::pages(space(), vec![inline, code_three, code_four], vec![]).unwrap();
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+
+        let expected = "\
+use ``a`b`` or ``` ``x`` ``` or `` `edge` ``
+
+````js
+const s = ```hello```;
+````
+
+`````
+````
+raw
+````
+`````
+";
+        assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn numbered_lists_count_from_one_and_reset_after_other_blocks() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, BlockKind::Numbered, "first"),
+                block(2, BlockKind::Numbered, "second"),
+                block(3, BlockKind::Numbered, "third"),
+                block(4, BlockKind::Paragraph, "interruption"),
+                block(5, BlockKind::Numbered, "restarted one"),
+                block(6, BlockKind::Numbered, "restarted two"),
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+        let expected = "\
+1. first
+2. second
+3. third
+
+interruption
+
+1. restarted one
+2. restarted two
+";
+        assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn consecutive_items_of_same_list_kind_group_without_blank_lines() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, BlockKind::Bulleted, "b1"),
+                block(2, BlockKind::Bulleted, "b2"),
+                block(3, BlockKind::Check { done: false }, "c1"),
+                block(4, BlockKind::Check { done: true }, "c2"),
+                block(5, BlockKind::Numbered, "n1"),
+                block(6, BlockKind::Numbered, "n2"),
+                block(7, BlockKind::Bulleted, "b3"),
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+        let expected = "\
+- b1
+- b2
+
+- [ ] c1
+- [x] c2
+
+1. n1
+2. n2
+
+- b3
+";
+        assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn cards_format_multiline_and_empty_answers() {
+        let multi = block_with_marks(
+            1,
+            None,
+            BlockKind::Card,
+            "What are the steps?\nFirst step\nSecond step\nThird step",
+            &[span(Mark::Bold, 13, 18), span(Mark::Italic, 20, 25)],
+        );
+        let empty_with_newline = block(2, BlockKind::Card, "Unanswered question?\n");
+        let empty_without_newline = block(3, BlockKind::Card, "Draft question?");
+
+        let doc = Document::pages(
+            space(),
+            vec![multi, empty_with_newline, empty_without_newline],
+            vec![],
+        )
+        .unwrap();
+        let (md, _) = markdown(&doc, "Cards", vec![], |_| "png");
+
+        let expected = "\
+**Q:** What are the **steps**?
+**A:** *First* step
+Second step
+Third step
+
+**Q:** Unanswered question?
+**A:**
+
+**Q:** Draft question?
+**A:**
+";
+        assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn images_are_deduplicated_by_hash_in_document_order() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, pages_image_kind(0xaa), ""),
+                block(2, pages_image_kind(0xbb), ""),
+                block(3, pages_image_kind(0xaa), ""),
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        let hash_a = image_of(0xaa).hash;
+        let hash_b = image_of(0xbb).hash;
+        let (md, assets) = markdown(&doc, "Gallery", vec![], |h| {
+            if h == hash_b { "jpg" } else { "png" }
+        });
+
+        let expected = "\
+![](<Gallery files/image-aaaaaaaaaaaa.png>)
+
+![](<Gallery files/image-bbbbbbbbbbbb.jpg>)
+
+![](<Gallery files/image-aaaaaaaaaaaa.png>)
+";
+        assert_eq!(md, expected);
+        assert_eq!(
+            assets,
+            vec![
+                Asset {
+                    file_name: "image-aaaaaaaaaaaa.png".to_owned(),
+                    source: AssetSource::ImageHash(hash_a),
+                },
+                Asset {
+                    file_name: "image-bbbbbbbbbbbb.jpg".to_owned(),
+                    source: AssetSource::ImageHash(hash_b),
+                },
+            ],
+            "only one Asset per unique ImageHash, in first-seen order"
+        );
+    }
+
+    #[test]
+    fn drawings_place_after_their_block_and_at_the_end_in_document_order() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, BlockKind::Paragraph, "First block"),
+                block(2, BlockKind::Paragraph, "Second block"),
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        let drawings = vec![
+            Drawing {
+                after: None,
+                png: vec![3],
+            },
+            Drawing {
+                after: Some(id(2)),
+                png: vec![2],
+            },
+            Drawing {
+                after: Some(id(1)),
+                png: vec![1],
+            },
+        ];
+
+        let (md, assets) = markdown(&doc, "Sketch", drawings, |_| "png");
+        let expected = "\
+First block
+
+![](<Sketch files/drawing-1.png>)
+
+Second block
+
+![](<Sketch files/drawing-2.png>)
+
+![](<Sketch files/drawing-3.png>)
+";
+        assert_eq!(md, expected);
+        assert_eq!(
+            assets,
+            vec![
+                Asset {
+                    file_name: "drawing-1.png".to_owned(),
+                    source: AssetSource::Bytes(vec![1]),
+                },
+                Asset {
+                    file_name: "drawing-2.png".to_owned(),
+                    source: AssetSource::Bytes(vec![2]),
+                },
+                Asset {
+                    file_name: "drawing-3.png".to_owned(),
+                    source: AssetSource::Bytes(vec![3]),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn canvas_exports_boxes_in_reading_order_top_then_left_then_canvas_drawing() {
+        // Box 1 has the earliest block order and lowest BoxId, but sits near the bottom.
+        let box_bottom = TextBox::from_stored(bx(1), space(), [50.0, 400.0], 320.0, 0).unwrap();
+        // Box 2 sits at the top-right.
+        let box_top_right = TextBox::from_stored(bx(2), space(), [500.0, 80.0], 320.0, 1).unwrap();
+        // Box 3 sits at the top-left (same top y=80.0, smaller x=120.0).
+        let box_top_left = TextBox::from_stored(bx(3), space(), [120.0, 80.0], 320.0, 2).unwrap();
+
+        let blocks = vec![
+            block_with_marks(1, Some(bx(1)), BlockKind::Paragraph, "Bottom box", &[]),
+            block_with_marks(2, Some(bx(2)), BlockKind::Bulleted, "Top-right 1", &[]),
+            block_with_marks(3, Some(bx(2)), BlockKind::Bulleted, "Top-right 2", &[]),
+            block_with_marks(
+                4,
+                Some(bx(3)),
+                BlockKind::Heading(HeadingLevel::One),
+                "Top-left",
+                &[],
+            ),
+            block_with_marks(5, Some(bx(3)), BlockKind::Paragraph, "Under top-left", &[]),
+        ];
+
+        let doc = Document::canvas(
+            space(),
+            None,
+            vec![box_bottom, box_top_right, box_top_left],
+            blocks,
+            vec![],
+        )
+        .unwrap();
+
+        let (md, assets) = markdown(
+            &doc,
+            "Board",
+            vec![Drawing {
+                after: None,
+                png: vec![42],
+            }],
+            |_| "png",
+        );
+
+        let expected = "\
+# Top-left
+
+Under top-left
+
+- Top-right 1
+- Top-right 2
+
+Bottom box
+
+![](<Board files/drawing-1.png>)
+";
+        assert_eq!(md, expected);
+        assert_eq!(
+            assets,
+            vec![Asset {
+                file_name: "drawing-1.png".to_owned(),
+                source: AssetSource::Bytes(vec![42]),
+            }]
+        );
+    }
+
+    #[test]
+    fn space_file_names_handle_inbox_untitled_trashed_and_forbidden_chars() {
+        let t = Timestamp::from_millis;
+        let inbox = Space::from_stored(
+            SpaceId::INBOX,
+            Layout::Pages,
+            None,
+            Lifecycle::Active,
+            t(0),
+            t(0),
+            None,
+            false,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(file_stem(&inbox), "Inbox");
+        assert_eq!(file_name(&inbox), "Inbox.md");
+
+        let untitled = Space::from_stored(
+            space(),
+            Layout::Pages,
+            None,
+            Lifecycle::Active,
+            t(0),
+            t(0),
+            None,
+            false,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(file_stem(&untitled), "Untitled");
+        assert_eq!(file_name(&untitled), "Untitled.md");
+
+        let forbidden = Space::from_stored(
+            space(),
+            Layout::Pages,
+            Title::parse("Q3: Plan / <Draft>? \"v1\" * | \\ end."),
+            Lifecycle::Trashed { at: t(10) },
+            t(0),
+            t(10),
+            None,
+            false,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(file_stem(&forbidden), "Q3 Plan  Draft v1    end");
+        assert_eq!(file_name(&forbidden), "Q3 Plan  Draft v1    end.md");
+
+        let only_forbidden = Space::from_stored(
+            space(),
+            Layout::Pages,
+            Title::parse("???...***:::"),
+            Lifecycle::Active,
+            t(0),
+            t(0),
+            None,
+            false,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(file_stem(&only_forbidden), "Untitled");
+    }
+
+    #[test]
+    fn sniff_ext_recognizes_all_five_image_headers() {
+        assert_eq!(sniff_ext(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(sniff_ext(b"\xff\xd8\xff\xe0rest"), Some("jpg"));
+        assert_eq!(sniff_ext(b"GIF87arest"), Some("gif"));
+        assert_eq!(sniff_ext(b"GIF89arest"), Some("gif"));
+        assert_eq!(sniff_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("webp"));
+        assert_eq!(sniff_ext(b"BM123456"), Some("bmp"));
+        assert_eq!(sniff_ext(b"not an image"), None);
+        assert_eq!(sniff_ext(b""), None);
+    }
+}

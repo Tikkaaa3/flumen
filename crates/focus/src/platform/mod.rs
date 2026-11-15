@@ -24,6 +24,48 @@ pub fn default_data_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("Focus"))
 }
 
+/// Where a save dialog starts: the person's Documents folder, else the
+/// working folder when Windows doesn't name a profile.
+pub fn documents_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE").map_or_else(
+        || std::env::current_dir().unwrap_or_default(),
+        |home| PathBuf::from(home).join("Documents"),
+    )
+}
+
+/// A message box with an error icon that waits for OK, for a launch that
+/// cannot go on. It is the only window the app shows before it has one of
+/// its own, so nothing owns it; it is set topmost and to the foreground
+/// so it cannot open behind another window.
+#[cfg(windows)]
+pub fn show_fatal_error(title: &str, message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+    };
+    use windows::core::PCWSTR;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let caption = wide(title);
+    let body = wide(message);
+    // SAFETY: both strings are NUL-terminated and outlive the call, and a
+    // null owner is allowed for a box with no window over it.
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(caption.as_ptr()),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
+}
+
+/// The caller has already written the reason to stderr, which is enough
+/// where Windows' boxes are not there to show.
+#[cfg(not(windows))]
+pub fn show_fatal_error(_title: &str, _message: &str) {}
+
 pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "Consolas";
 

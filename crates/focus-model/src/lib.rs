@@ -5,6 +5,7 @@ mod companion;
 mod day;
 mod document;
 mod edit;
+pub mod export;
 mod history;
 mod id;
 mod image;
@@ -36,6 +37,10 @@ pub use document::{
 };
 pub use edit::{
     DeleteBy, Edit, ImageAt, InsertBy, NewImage, StrokeCut, StrokeOrigin, StrokePlacement,
+};
+pub use export::{
+    Asset, AssetSource, Drawing, file_name, file_stem, files_dir_name, markdown,
+    sanitize_file_stem, sniff_ext,
 };
 pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};

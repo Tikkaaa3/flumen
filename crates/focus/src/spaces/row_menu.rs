@@ -1,5 +1,5 @@
-//! A row's menu on the Spaces list, which renames, stars, tags, or trashes
-//! an active Space without opening it. A right-click on the row opens it,
+//! A row's menu on the Spaces list, which renames, stars, tags, exports, or
+//! trashes an active Space without opening it. A right-click on the row opens it,
 //! and so do the row's `...`, by a click, `Enter`, or `Shift+F10`. The
 //! `...` shows while the pointer is over the row and while it has the keys.
 
@@ -27,15 +27,17 @@ pub(super) enum RowItem {
     Rename,
     Star,
     Tags,
+    Export,
     Trash,
 }
 
 impl RowItem {
     /// The items in the order the menu lists them.
-    pub(super) const ALL: [RowItem; 4] = [
+    pub(super) const ALL: [RowItem; 5] = [
         RowItem::Rename,
         RowItem::Star,
         RowItem::Tags,
+        RowItem::Export,
         RowItem::Trash,
     ];
 
@@ -45,6 +47,7 @@ impl RowItem {
             RowItem::Star if starred => "Unstar",
             RowItem::Star => "Star",
             RowItem::Tags => "Tags\u{2026}",
+            RowItem::Export => "Export as Markdown\u{2026}",
             RowItem::Trash => "Move to Trash",
         }
     }
@@ -56,6 +59,7 @@ impl RowItem {
             RowItem::Star if starred => "unstar",
             RowItem::Star => "star",
             RowItem::Tags => "tags",
+            RowItem::Export => "export",
             RowItem::Trash => "trash",
         }
     }
@@ -65,6 +69,7 @@ impl RowItem {
             RowItem::Rename => "row-menu-rename",
             RowItem::Star => "row-menu-star",
             RowItem::Tags => "row-menu-tags",
+            RowItem::Export => "row-menu-export",
             RowItem::Trash => "row-menu-trash",
         }
     }
@@ -221,7 +226,7 @@ impl SpacesPage {
         div()
             .flex()
             .flex_col()
-            .w(px(160.))
+            .w(px(190.))
             .gap(px(2.))
             .children(items)
             .into_any_element()
@@ -252,6 +257,7 @@ impl SpacesPage {
                 self.popover = None;
                 self.open_tag_picker(id, PickerFrom::Row, window, cx);
             }
+            RowItem::Export => self.start_export(id, by_key, window, cx),
             RowItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);

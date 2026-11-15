@@ -1018,7 +1018,7 @@ pub struct SpacesSnapshot {
     pub empty: Option<&'static str>,
     /// The open popover or field, such as `menu:"Work"`, `manage`,
     /// `rename:"Work"`, or `delete:"Work":3` with how many Spaces carry
-    /// the tag. A row's are `row-menu:"Plan":rename,star,tags,trash` with
+    /// the tag. A row's are `row-menu:"Plan":rename,star,tags,export,trash` with
     /// its items in order, `row-rename:"Plan"`, and `row-tags:"Plan"`.
     /// `-` is none.
     pub popover: String,

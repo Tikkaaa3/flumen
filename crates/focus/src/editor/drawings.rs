@@ -1,0 +1,819 @@
+//! Rasterizes a Space's ink strokes into PNG drawings for Markdown export:
+//! one PNG per block on Pages (`after: Some(block)`), or one PNG of the whole
+//! canvas's ink over its images (`after: None`).
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::ops::Range;
+use std::rc::Rc;
+
+use ::image::imageops::{FilterType, resize};
+use ::image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use focus_model::{BlockId, Document, ImageHash, InkColor, Layout, Stroke};
+use gpui::{Bounds, Pixels, WindowTextSystem, px};
+
+use super::image::upright;
+use super::ink;
+use super::layout;
+use super::surface::{self, Frame, InkOn, Metrics, PagePoint, PageRect, Placed, Shown, Surface};
+
+/// Pixels per page unit before any cap scaling.
+const SCALE: f32 = 2.0;
+/// Breathing room around the cropped strokes or canvas content, in page units.
+const PAD: f32 = 8.0;
+/// Longest side of an exported PNG in pixels; larger drawings scale down.
+const MAX_SIDE: u32 = 8192;
+
+#[allow(dead_code)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Drawing {
+    pub after: Option<BlockId>,
+    pub png: Vec<u8>,
+}
+
+/// Renders the PNG drawings a Markdown export links for `document`, placing
+/// blocks with `text_system` so strokes on wrapped rows and characters resolve
+/// where the editor puts them without needing an open window. Reads canvas
+/// images with `image_bytes`, so an export can call it off the main thread.
+pub fn drawings(
+    document: &Document,
+    text_system: &WindowTextSystem,
+    image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
+) -> Vec<Drawing> {
+    if document.strokes().len() == 0 {
+        return vec![];
+    }
+    let frame = place_document(document, text_system);
+    drawings_in_frame(document, &frame, image_bytes)
+}
+
+/// Places every block of `document` into a settled `Frame` using the same
+/// layout and surface rules `DocumentEditor` uses.
+pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem) -> Frame {
+    let markers = document.markers();
+    match document.layout() {
+        Layout::Pages => {
+            let surface = Surface::a4();
+            let room = surface.room();
+            let placed = document
+                .iter()
+                .zip(markers)
+                .map(|((block, _), marker)| {
+                    let layout = layout::image(block, room)
+                        .unwrap_or_else(|| layout::shape_with(block, room.width, text_system));
+                    Placed {
+                        id: block.id(),
+                        metrics: Metrics::Measured(Rc::new(layout)),
+                        marker,
+                    }
+                })
+                .collect();
+            surface.place(placed)
+        }
+        Layout::Canvas => {
+            let mut runs: Vec<(Shown, Range<usize>)> = vec![];
+            let mut placed = Vec::with_capacity(document.iter().len());
+            for (ix, ((block, _), marker)) in document.iter().zip(markers).enumerate() {
+                let textbox = block
+                    .textbox()
+                    .and_then(|id| document.textbox(id))
+                    .expect("every block of a canvas is in a box it holds");
+                let room = surface::box_room(px(textbox.width()));
+                let layout = layout::image(block, room)
+                    .unwrap_or_else(|| layout::shape_with(block, room.width, text_system));
+                placed.push(Placed {
+                    id: block.id(),
+                    metrics: Metrics::Measured(Rc::new(layout)),
+                    marker,
+                });
+                match runs.last_mut() {
+                    Some((last, run)) if last.id == textbox.id() => run.end = ix + 1,
+                    _ => runs.push((Shown::from(textbox), ix..ix + 1)),
+                }
+            }
+            surface::place_canvas(placed, runs)
+        }
+    }
+}
+
+pub(crate) fn drawings_in_frame(
+    document: &Document,
+    frame: &Frame,
+    image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
+) -> Vec<Drawing> {
+    match document.layout() {
+        Layout::Pages => pages_drawings(document, frame),
+        Layout::Canvas => canvas_drawing(document, frame, image_bytes)
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn pages_drawings(document: &Document, frame: &Frame) -> Vec<Drawing> {
+    let mut out = vec![];
+    for (ix, (block, _)) in document.iter().enumerate() {
+        let mut strokes: Vec<(&Stroke, PagePoint)> = document
+            .strokes_in(block.id())
+            .filter_map(|stroke| {
+                let origin = frame.ink_origin(ink::spot(stroke.anchor(), ix))?;
+                Some((stroke, origin.at))
+            })
+            .collect();
+        if strokes.is_empty() {
+            continue;
+        }
+        strokes.sort_by_key(|(stroke, _)| stroke.seq());
+        let bounds = strokes
+            .iter()
+            .map(|(stroke, origin)| ink::reach(stroke, *origin))
+            .reduce(PageRect::union)
+            .expect("non-empty strokes")
+            .grow(PAD);
+        let png = render_png(bounds, &[], &strokes);
+        out.push(Drawing {
+            after: Some(block.id()),
+            png,
+        });
+    }
+    out
+}
+
+fn canvas_drawing(
+    document: &Document,
+    frame: &Frame,
+    image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
+) -> Option<Drawing> {
+    let mut strokes: Vec<((u8, u64), &Stroke, PagePoint)> = document
+        .strokes()
+        .filter_map(|stroke| {
+            let origin = ink::origin_of(frame, stroke.anchor())?;
+            let layer = match origin.on {
+                InkOn::Box(ix) => (0, frame.boxes()[ix].seq),
+                _ => (1, 0),
+            };
+            Some(((layer), stroke, origin.at))
+        })
+        .collect();
+    if strokes.is_empty() {
+        return None;
+    }
+    strokes.sort_by_key(|(layer, stroke, _)| (*layer, stroke.seq()));
+    let strokes: Vec<(&Stroke, PagePoint)> = strokes
+        .into_iter()
+        .map(|(_, stroke, origin)| (stroke, origin))
+        .collect();
+
+    let mut pieces = frame.image_pieces();
+    pieces.sort_by_key(|piece| frame.boxes()[piece.on].seq);
+    let mut decoded_cache: HashMap<ImageHash, Option<Rc<DynamicImage>>> = HashMap::new();
+    let mut images: Vec<(Bounds<Pixels>, Rc<DynamicImage>)> = vec![];
+    for piece in pieces {
+        let decoded = decoded_cache
+            .entry(piece.hash)
+            .or_insert_with(|| {
+                let bytes = image_bytes(piece.hash)?;
+                upright(&bytes).ok().map(Rc::new)
+            })
+            .clone();
+        if let Some(image) = decoded {
+            images.push((piece.bounds, image));
+        }
+    }
+
+    let stroke_bounds = strokes
+        .iter()
+        .map(|(stroke, origin)| ink::reach(stroke, *origin))
+        .reduce(PageRect::union)
+        .expect("non-empty strokes");
+    let bounds = images
+        .iter()
+        .fold(stroke_bounds, |acc, (rect, _)| {
+            acc.union(PageRect::of(*rect))
+        })
+        .grow(PAD);
+    let png = render_png(bounds, &images, &strokes);
+    Some(Drawing { after: None, png })
+}
+
+fn render_png(
+    bounds: PageRect,
+    images: &[(Bounds<Pixels>, Rc<DynamicImage>)],
+    strokes: &[(&Stroke, PagePoint)],
+) -> Vec<u8> {
+    let [left, top] = bounds.origin().coords();
+    let width_units = f32::from(bounds.width()).max(1.0);
+    let height_units = f32::from(bounds.height()).max(1.0);
+    let longest = width_units.max(height_units);
+    let scale = if longest * SCALE > MAX_SIDE as f32 {
+        MAX_SIDE as f32 / longest
+    } else {
+        SCALE
+    };
+    let width = ((width_units * scale).ceil() as u32).clamp(1, MAX_SIDE);
+    let height = ((height_units * scale).ceil() as u32).clamp(1, MAX_SIDE);
+
+    let mut raster = Raster::new(width, height);
+    for (rect, image) in images {
+        raster.draw_image(*rect, image, [left, top], scale);
+    }
+    for (stroke, origin) in strokes {
+        let [ox, oy] = origin.coords();
+        let shift = [ox - left, oy - top];
+        let points: Vec<[f32; 2]> = stroke
+            .points()
+            .iter()
+            .map(|[x, y]| [(x + shift[0]) * scale, (y + shift[1]) * scale])
+            .collect();
+        let radius = stroke.width().page_units() * scale * 0.5;
+        raster.draw_stroke(&points, radius, ink_rgb(stroke.color()));
+    }
+    raster.into_png()
+}
+
+/// Light-palette ink colours so `InkColor::Ink` and the three accents read
+/// on the exported PNG's white background regardless of the window theme.
+fn ink_rgb(color: InkColor) -> [u8; 3] {
+    match color {
+        InkColor::Ink => [0x29, 0x25, 0x24],
+        InkColor::Red => [0xc4, 0x30, 0x2b],
+        InkColor::Blue => [0x1f, 0x4f, 0xbf],
+        InkColor::Green => [0x2f, 0x7d, 0x32],
+    }
+}
+
+struct Raster {
+    image: RgbaImage,
+    mask: Vec<u8>,
+    touched: Vec<usize>,
+}
+
+impl Raster {
+    fn new(width: u32, height: u32) -> Self {
+        let len = width as usize * height as usize;
+        Self {
+            image: RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255])),
+            mask: vec![0; len],
+            touched: Vec::new(),
+        }
+    }
+
+    fn draw_image(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image: &DynamicImage,
+        crop_origin: [f32; 2],
+        scale: f32,
+    ) {
+        let x0 = ((f32::from(bounds.left()) - crop_origin[0]) * scale).round() as i64;
+        let y0 = ((f32::from(bounds.top()) - crop_origin[1]) * scale).round() as i64;
+        let x1 = ((f32::from(bounds.right()) - crop_origin[0]) * scale).round() as i64;
+        let y1 = ((f32::from(bounds.bottom()) - crop_origin[1]) * scale).round() as i64;
+        let dst_w = (x1 - x0).max(1) as u32;
+        let dst_h = (y1 - y0).max(1) as u32;
+        let rgba = image.to_rgba8();
+        let scaled = if rgba.dimensions() == (dst_w, dst_h) {
+            rgba
+        } else {
+            resize(&rgba, dst_w, dst_h, FilterType::Triangle)
+        };
+        let width = self.image.width() as i64;
+        let height = self.image.height() as i64;
+        let dst_pixels = self.image.as_mut();
+        for dy in 0..dst_h {
+            let py = y0 + dy as i64;
+            if py < 0 || py >= height {
+                continue;
+            }
+            for dx in 0..dst_w {
+                let px = x0 + dx as i64;
+                if px < 0 || px >= width {
+                    continue;
+                }
+                let src = scaled.get_pixel(dx, dy).0;
+                let a = src[3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let base = (py as usize * width as usize + px as usize) * 4;
+                for c in 0..3 {
+                    let dst = dst_pixels[base + c] as u32;
+                    dst_pixels[base + c] =
+                        ((src[c] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+
+    /// Round-capped, round-joined polyline coverage rasterizer. The distance
+    /// from a pixel centre to the polyline is the minimum distance to its
+    /// segments, so taking the maximum capsule coverage across segments gives
+    /// exact round caps and round joins without double-darkening overlaps.
+    fn draw_stroke(&mut self, points: &[[f32; 2]], radius: f32, color: [u8; 3]) {
+        if points.is_empty() {
+            return;
+        }
+        let width = self.image.width();
+        let height = self.image.height();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let r = radius.max(0.5);
+        let reach = r + 0.5;
+        let mut segment = |a: [f32; 2], b: [f32; 2]| {
+            let min_x = (a[0].min(b[0]) - reach).floor().max(0.0) as u32;
+            let max_x = ((a[0].max(b[0]) + reach).ceil().max(0.0) as u32).min(width);
+            let min_y = (a[1].min(b[1]) - reach).floor().max(0.0) as u32;
+            let max_y = ((a[1].max(b[1]) + reach).ceil().max(0.0) as u32).min(height);
+            for y in min_y..max_y {
+                let py = y as f32 + 0.5;
+                let row = y as usize * width as usize;
+                for x in min_x..max_x {
+                    let px = x as f32 + 0.5;
+                    let d = dist_to_segment([px, py], a, b);
+                    if d < reach {
+                        let cov = ((reach - d).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        if cov > 0 {
+                            let idx = row + x as usize;
+                            if self.mask[idx] == 0 {
+                                self.touched.push(idx);
+                            }
+                            if cov > self.mask[idx] {
+                                self.mask[idx] = cov;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        if let [dot] = points {
+            segment(*dot, *dot);
+        } else {
+            for pair in points.windows(2) {
+                segment(pair[0], pair[1]);
+            }
+        }
+        let pixels = self.image.as_mut();
+        for idx in self.touched.drain(..) {
+            let a = self.mask[idx] as u32;
+            self.mask[idx] = 0;
+            let base = idx * 4;
+            for c in 0..3 {
+                let dst = pixels[base + c] as u32;
+                pixels[base + c] = ((color[c] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
+            }
+        }
+    }
+
+    fn into_png(self) -> Vec<u8> {
+        let mut png = Vec::new();
+        self.image
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("encoding RGBA image to in-memory PNG");
+        png
+    }
+}
+
+fn dist_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq == 0.0 {
+        0.0
+    } else {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len_sq).clamp(0.0, 1.0)
+    };
+    let (nx, ny) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+    (nx * nx + ny * ny).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::{Arc, OnceLock};
+
+    use focus_model::{
+        Block, BlockKind, BoxId, Image, ImageFit, InkAnchor, InkWidth, Marker, Marks, OrderKey,
+        PixelSize, SpaceId, StrokeId, TextBox,
+    };
+    use gpui::TextSystem;
+
+    use super::*;
+    use crate::editor::layout::{BlockLayout, BlockStyle, Row};
+
+    fn test_text_system() -> WindowTextSystem {
+        static TEXT_SYSTEM: OnceLock<Arc<TextSystem>> = OnceLock::new();
+        let text_system = TEXT_SYSTEM
+            .get_or_init(|| {
+                let platform = gpui_platform::current_platform(false);
+                Arc::new(TextSystem::new(platform.text_system()))
+            })
+            .clone();
+        WindowTextSystem::new(text_system)
+    }
+
+    fn space_id() -> SpaceId {
+        SpaceId::from_bytes(&[1; 16]).unwrap()
+    }
+
+    fn block_id(n: u8) -> BlockId {
+        BlockId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    fn box_id(n: u8) -> BoxId {
+        BoxId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    fn stroke_id(n: u8) -> StrokeId {
+        StrokeId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    fn text_block(n: u8, textbox: Option<BoxId>, text: &str) -> Block {
+        Block::from_stored(
+            block_id(n),
+            space_id(),
+            textbox,
+            OrderKey::from_bytes(vec![0x80 + n]).unwrap(),
+            BlockKind::Paragraph,
+            text.into(),
+            Marks::from_spans(text, &[]).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn make_stroke(
+        n: u8,
+        anchor: InkAnchor,
+        width: InkWidth,
+        color: InkColor,
+        seq: u64,
+        points: Vec<[f32; 2]>,
+    ) -> Stroke {
+        Stroke::from_stored(stroke_id(n), space_id(), anchor, width, color, seq, points).unwrap()
+    }
+
+    fn decode_png(bytes: &[u8]) -> RgbaImage {
+        ::image::load_from_memory_with_format(bytes, ImageFormat::Png)
+            .unwrap()
+            .into_rgba8()
+    }
+
+    #[test]
+    fn rasterizer_paints_coloured_centre_white_outside_and_round_caps_and_joins() {
+        let mut raster = Raster::new(80, 50);
+        let red = ink_rgb(InkColor::Red);
+        // Horizontal Bold stroke (6 page units -> radius 6 px at 2x) from (20, 20) to (50, 20),
+        // then down to (50, 38) to form a 90-degree corner at (50, 20).
+        raster.draw_stroke(&[[20.0, 20.0], [50.0, 20.0], [50.0, 38.0]], 6.0, red);
+        let img = decode_png(&raster.into_png());
+        let expected_red = [red[0], red[1], red[2], 255];
+        let white = [255, 255, 255, 255];
+
+        // Centre of the horizontal segment is solid red.
+        assert_eq!(img.get_pixel(35, 20).0, expected_red, "centre coloured");
+        // Far outside the stroke is white.
+        assert_eq!(img.get_pixel(5, 5).0, white, "outside white");
+        assert_eq!(img.get_pixel(35, 10).0, white, "above stroke white");
+
+        // Left cap at (20, 20), radius 6:
+        // Inside the cap along the centerline at (15.5, 20.5) -> distance sqrt(4.5^2 + 0.5^2) = 4.53 < 5.5 -> red.
+        assert_eq!(img.get_pixel(15, 20).0, expected_red, "inside round cap");
+        // Corner of the cap's 6x6 bounding square at (14.5, 14.5) -> distance sqrt(5.5^2 + 5.5^2) = 7.78 > 6.5 -> white.
+        assert_eq!(
+            img.get_pixel(14, 14).0,
+            white,
+            "square corner of cap is white (round cap)"
+        );
+
+        // Join at (50, 20), radius 6:
+        // Along the outer 45-degree diagonal at (53.5, 16.5) -> distance sqrt(3.5^2 + 3.5^2) = 4.95 < 5.5 -> red.
+        assert_eq!(img.get_pixel(53, 16).0, expected_red, "inside round join");
+        // Outer square corner of the join at (55.5, 14.5) -> distance sqrt(5.5^2 + 5.5^2) = 7.78 > 6.5 -> white.
+        assert_eq!(
+            img.get_pixel(55, 14).0,
+            white,
+            "miter corner of join is white (round join)"
+        );
+
+        // Anti-aliased edge on the curved cap at (14, 18): centre (14.5, 18.5) is at distance
+        // sqrt(5.5^2 + 1.5^2) = 5.70 from (20, 20), strictly inside the (5.5, 6.5) AA band.
+        let edge = img.get_pixel(14, 18).0;
+        assert!(
+            edge[0] > expected_red[0]
+                && edge[0] < 255
+                && edge[1] > expected_red[1]
+                && edge[1] < 255,
+            "edge pixel is anti-aliased between red and white: {edge:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_space_or_a_canvas_without_ink_gives_no_drawings() {
+        let text_system = test_text_system();
+
+        // Pages with blocks and no strokes.
+        let pages_doc =
+            Document::pages(space_id(), vec![text_block(1, None, "hello world")], vec![]).unwrap();
+        let pages_frame = place_document(&pages_doc, &text_system);
+        assert!(drawings_in_frame(&pages_doc, &pages_frame, |_| None).is_empty());
+
+        // Empty canvas.
+        let empty_canvas = Document::canvas(space_id(), None, vec![], vec![], vec![]).unwrap();
+        let empty_frame = place_document(&empty_canvas, &text_system);
+        assert!(drawings_in_frame(&empty_canvas, &empty_frame, |_| None).is_empty());
+
+        // Canvas with a text box and an image box, but no ink.
+        let tb1 = TextBox::from_stored(box_id(1), space_id(), [10.0, 20.0], 200.0, 0).unwrap();
+        let tb2 = TextBox::from_stored(box_id(2), space_id(), [300.0, 20.0], 100.0, 1).unwrap();
+        let img_block = Block::from_stored(
+            block_id(2),
+            space_id(),
+            Some(box_id(2)),
+            OrderKey::from_bytes(vec![0x82]).unwrap(),
+            BlockKind::Image {
+                image: Image {
+                    hash: ImageHash::from_bytes([7; 32]),
+                    size: PixelSize {
+                        width: NonZeroU32::new(100).unwrap(),
+                        height: NonZeroU32::new(80).unwrap(),
+                    },
+                },
+                fit: ImageFit::Box,
+            },
+            String::new(),
+            Marks::default(),
+            None,
+        )
+        .unwrap();
+        let canvas_no_ink = Document::canvas(
+            space_id(),
+            None,
+            vec![tb1, tb2],
+            vec![text_block(1, Some(box_id(1)), "note"), img_block],
+            vec![],
+        )
+        .unwrap();
+        let frame_no_ink = place_document(&canvas_no_ink, &text_system);
+        assert!(drawings_in_frame(&canvas_no_ink, &frame_no_ink, |_| None).is_empty());
+    }
+
+    #[test]
+    fn pages_groups_strokes_by_block_in_document_order_and_crops_with_pad_at_2x() {
+        let b1 = text_block(1, None, "first block with two characters");
+        let b2 = text_block(2, None, "middle block without ink");
+        let b3 = text_block(3, None, "third block with margin ink");
+
+        // Block 1 has two strokes anchored at byte 0 and byte 10; block 3 has one margin stroke.
+        let s1 = make_stroke(
+            1,
+            InkAnchor::Text {
+                block: block_id(1),
+                at: 0,
+            },
+            InkWidth::Medium,
+            InkColor::Ink,
+            0,
+            vec![[0.0, 0.0], [10.0, 0.0]],
+        );
+        let s2 = make_stroke(
+            2,
+            InkAnchor::Text {
+                block: block_id(1),
+                at: 10,
+            },
+            InkWidth::Medium,
+            InkColor::Blue,
+            1,
+            vec![[0.0, 4.0], [10.0, 4.0]],
+        );
+        let s3 = make_stroke(
+            3,
+            InkAnchor::Margin {
+                block: block_id(3),
+                at: 0,
+            },
+            InkWidth::Bold,
+            InkColor::Green,
+            2,
+            vec![[-20.0, 0.0], [-10.0, 0.0]],
+        );
+
+        let doc = Document::pages(space_id(), vec![b1, b2, b3], vec![s1, s2, s3]).unwrap();
+        let text_system = test_text_system();
+        let frame = place_document(&doc, &text_system);
+        let rendered = drawings_in_frame(&doc, &frame, |_| None);
+
+        assert_eq!(rendered.len(), 2, "one PNG per block that has ink");
+        assert_eq!(rendered[0].after, Some(block_id(1)));
+        assert_eq!(rendered[1].after, Some(block_id(3)));
+
+        // Verify block 3's single stroke crop size:
+        // Stroke points span 10 units wide by 0 tall, Bold width = 6 (radius 3) -> reach is 16 x 6 units.
+        // Plus PAD (8 units on each side) -> 32 x 22 units -> 64 x 44 px at 2x.
+        let img3 = decode_png(&rendered[1].png);
+        assert_eq!(img3.dimensions(), (64, 44));
+        let green = ink_rgb(InkColor::Green);
+        assert_eq!(
+            img3.get_pixel(32, 22).0,
+            [green[0], green[1], green[2], 255],
+            "centre of block 3's stroke is green"
+        );
+        assert_eq!(
+            img3.get_pixel(2, 2).0,
+            [255, 255, 255, 255],
+            "padding around the cropped stroke is white"
+        );
+
+        // Verify block 1's two strokes resolved at different x positions from real text shaping:
+        // Because s2 is anchored at byte 10 ("first bloc"), the combined drawing is wider than a
+        // single 10-unit stroke (which would be (10 + 3 + 16) * 2 = 58 px).
+        let img1 = decode_png(&rendered[0].png);
+        assert!(
+            img1.width() > 140,
+            "stroke at byte 10 sits to the right of stroke at byte 0: width={}",
+            img1.width()
+        );
+        let ink = ink_rgb(InkColor::Ink);
+        let blue = ink_rgb(InkColor::Blue);
+        // Left stroke (at byte 0, y=0) starts at pad+radius = (8 + 1.5)*2 = 19 px from left, y = 19 px.
+        assert_eq!(img1.get_pixel(25, 19).0, [ink[0], ink[1], ink[2], 255]);
+        // Right stroke (at byte 10, y=4 -> 8 px lower = y 27) sits near the right side of the cropped image.
+        let right_x = img1.width() - 25;
+        assert_eq!(
+            img1.get_pixel(right_x, 27).0,
+            [blue[0], blue[1], blue[2], 255]
+        );
+    }
+
+    #[test]
+    fn canvas_draws_images_under_ink_and_returns_one_drawing_at_end() {
+        let tb_img = TextBox::from_stored(box_id(1), space_id(), [20.0, 20.0], 40.0, 0).unwrap();
+        let hash = ImageHash::from_bytes([0x42; 32]);
+        let img_block = Block::from_stored(
+            block_id(1),
+            space_id(),
+            Some(box_id(1)),
+            OrderKey::from_bytes(vec![0x81]).unwrap(),
+            BlockKind::Image {
+                image: Image {
+                    hash,
+                    size: PixelSize {
+                        width: NonZeroU32::new(40).unwrap(),
+                        height: NonZeroU32::new(20).unwrap(),
+                    },
+                },
+                fit: ImageFit::Box,
+            },
+            String::new(),
+            Marks::default(),
+            None,
+        )
+        .unwrap();
+
+        // A red stroke crossing horizontally across the middle of the 40x20 image at (20, 20)..(60, 40).
+        let stroke = make_stroke(
+            1,
+            InkAnchor::Canvas {
+                origin: [10.0, 30.0],
+            },
+            InkWidth::Bold,
+            InkColor::Red,
+            0,
+            vec![[0.0, 0.0], [60.0, 0.0]],
+        );
+
+        let doc = Document::canvas(
+            space_id(),
+            None,
+            vec![tb_img],
+            vec![img_block],
+            vec![stroke],
+        )
+        .unwrap();
+        let text_system = test_text_system();
+        let frame = place_document(&doc, &text_system);
+
+        // Provide a solid yellow PNG for the canvas image.
+        let yellow = [240u8, 200, 20, 255];
+        let mut raw_png = Vec::new();
+        RgbaImage::from_pixel(40, 20, Rgba(yellow))
+            .write_to(&mut Cursor::new(&mut raw_png), ImageFormat::Png)
+            .unwrap();
+
+        let rendered = drawings_in_frame(&doc, &frame, |asked| {
+            (asked == hash).then(|| raw_png.clone())
+        });
+        assert_eq!(rendered.len(), 1);
+        assert_eq!(rendered[0].after, None);
+
+        // Content bounds:
+        // Stroke reach: x in [10 - 3, 70 + 3] = [7, 73], y in [30 - 3, 30 + 3] = [27, 33].
+        // Image bounds: x in [20, 60], y in [20, 40].
+        // Union: x in [7, 73], y in [20, 40].
+        // With PAD = 8: left = -1, top = 12, right = 81, bottom = 48 -> 82 x 36 units -> 164 x 72 px.
+        let out = decode_png(&rendered[0].png);
+        assert_eq!(out.dimensions(), (164, 72));
+
+        let red = ink_rgb(InkColor::Red);
+        // At page point (40, 30) -> pixel ((40 - -1)*2, (30 - 12)*2) = (82, 36):
+        // The stroke crosses over the image, so the pixel is red (ink over image).
+        assert_eq!(
+            out.get_pixel(82, 36).0,
+            [red[0], red[1], red[2], 255],
+            "ink paints over the canvas image"
+        );
+        // At page point (40, 23) -> pixel ((40 - -1)*2, (23 - 12)*2) = (82, 22):
+        // Inside the image (y in 20..40) and above the stroke (y in 27..33), so the image's yellow shows.
+        assert_eq!(
+            out.get_pixel(82, 22).0,
+            yellow,
+            "the canvas image shows under the ink"
+        );
+        // At page point (2, 15) -> pixel (6, 6): outside both image and stroke -> white.
+        assert_eq!(
+            out.get_pixel(6, 6).0,
+            [255, 255, 255, 255],
+            "background outside image and ink is white"
+        );
+    }
+
+    #[test]
+    fn canvas_ink_on_box_text_resolves_through_the_box_placement() {
+        let tb = TextBox::from_stored(box_id(1), space_id(), [40.0, 30.0], 300.0, 0).unwrap();
+        let block = text_block(1, Some(box_id(1)), "abc def");
+        let stroke = make_stroke(
+            2,
+            InkAnchor::Text {
+                block: block_id(1),
+                at: 4,
+            },
+            InkWidth::Bold,
+            InkColor::Red,
+            0,
+            vec![[0.0, 0.0], [20.0, 0.0]],
+        );
+        let doc = Document::canvas(space_id(), None, vec![tb], vec![block], vec![stroke]).unwrap();
+        let text_system = test_text_system();
+        let frame = place_document(&doc, &text_system);
+
+        let origin = ink::origin_of(
+            &frame,
+            InkAnchor::Text {
+                block: block_id(1),
+                at: 4,
+            },
+        )
+        .unwrap();
+        assert!(matches!(origin.on, InkOn::Box(0)));
+        assert!(
+            origin.at.coords()[0] > 40.0,
+            "the anchor sits after the box's left edge"
+        );
+        assert_eq!(
+            origin.at.coords()[1],
+            30.0,
+            "the anchor sits at the box's top"
+        );
+
+        let rendered = drawings_in_frame(&doc, &frame, |_| None);
+        assert_eq!(rendered.len(), 1);
+        assert_eq!(rendered[0].after, None);
+        // Stroke 20 units long, Bold reach 3, PAD 8: 42 x 22 units, 84 x 44 px at 2x.
+        let out = decode_png(&rendered[0].png);
+        assert_eq!(out.dimensions(), (84, 44));
+        let red = ink_rgb(InkColor::Red);
+        // Page point origin + (10, 0) lands on pixel ((10 + 11) * 2, (0 + 11) * 2).
+        assert_eq!(out.get_pixel(42, 22).0, [red[0], red[1], red[2], 255]);
+    }
+
+    #[test]
+    fn huge_canvas_drawing_scales_down_to_max_side() {
+        let stroke = make_stroke(
+            1,
+            InkAnchor::Canvas { origin: [0.0, 0.0] },
+            InkWidth::Bold,
+            InkColor::Ink,
+            0,
+            vec![[0.0, 0.0], [10_000.0, 5_000.0]],
+        );
+        let doc = Document::canvas(space_id(), None, vec![], vec![], vec![stroke]).unwrap();
+        let frame = place_canvas_without_boxes();
+        let rendered = drawings_in_frame(&doc, &frame, |_| None);
+        assert_eq!(rendered.len(), 1);
+        let out = decode_png(&rendered[0].png);
+        assert_eq!(out.width(), MAX_SIDE);
+        assert!(out.height() > 4000 && out.height() < 4200);
+    }
+
+    fn place_canvas_without_boxes() -> Frame {
+        let _ = Marker::None;
+        let _ = BlockLayout::from_rows(
+            vec![Row {
+                line: 0,
+                bytes: 0..0,
+                stops: vec![(0, px(0.))],
+            }],
+            BlockStyle::of(BlockKind::Paragraph),
+        );
+        surface::place_canvas(vec![], vec![])
+    }
+}

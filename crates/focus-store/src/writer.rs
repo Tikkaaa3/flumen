@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use focus_model::{
 };
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
 use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
 use crate::search::{Hit, Query, SearchError, is_corrupt, rebuild, search};
@@ -43,6 +45,15 @@ pub(crate) enum Msg {
         limit: usize,
         reply: async_channel::Sender<Result<Vec<Hit>, SearchError>>,
     },
+    /// Commit what is pending, then copy the database to `dest` and read the
+    /// manifest counts.
+    Backup {
+        dest: PathBuf,
+        reply: SyncSender<Result<DbCopy, BackupError>>,
+    },
+    /// Commit what is pending, then read the set of image hashes named by
+    /// stored blocks.
+    UsedImages(SyncSender<Result<BTreeSet<String>, String>>),
     #[cfg(test)]
     Test(Hook),
 }
@@ -322,6 +333,26 @@ impl Storage {
                         reason: error.to_string(),
                     })
                 }));
+            }
+            Msg::Backup { dest, reply } => {
+                let result = match self.commit() {
+                    Ok(()) => copy_database(&self.conn, &dest),
+                    Err(reason) => Err(BackupError::Failed { reason }),
+                };
+                let _ = reply.send(result);
+            }
+            Msg::UsedImages(reply) => {
+                let result = if matches!(self.health, Health::Saving) {
+                    match self.commit() {
+                        Ok(()) => used_images_set(&self.conn).map_err(|e| e.to_string()),
+                        // A stale view must never decide which image files to
+                        // delete, so a failed commit skips cleanup.
+                        Err(reason) => Err(reason),
+                    }
+                } else {
+                    Err("saves are failing, so image cleanup is skipped".into())
+                };
+                let _ = reply.send(result);
             }
             #[cfg(test)]
             Msg::Test(Hook::FailCommits(count)) => self.fail_commits = count,
@@ -1390,6 +1421,9 @@ b"
 
     #[test]
     fn keystroke_commits_take_under_a_millisecond_at_p99() {
+        // The backup tests write zips to disk; measuring commit latency
+        // beside them would make this budget flaky.
+        let _exclusive = crate::test_lock::exclusive();
         let dir = tempfile::tempdir().unwrap();
         let (writer, snapshot) = crate::start(dir.path().join("focus.db")).wait().unwrap();
         let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
