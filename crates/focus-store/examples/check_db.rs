@@ -18,10 +18,19 @@
 //! Each table named after the folder adds its row count to the line, as
 //! ` tag=2`, so a check can see rows that the next load would tidy away.
 //!
-//! cargo run --release -p focus-store --example check_db -- <data-dir> [<table> ...]
+//! With `--recover`, the database and any `focus.db-wal` or
+//! `focus.db-journal` beside it are copied to a temporary folder and the copy
+//! is opened read-write, so SQLite rolls back a hot journal exactly as the
+//! app's next launch would. That is for a folder a launch was killed inside:
+//! a hot journal is a state the next launch recovers, not damage. The folder
+//! itself is never changed; without the flag the file is opened read-only, as
+//! it was left.
+//!
+//! cargo run --release -p focus-store --example check_db -- <data-dir> [--recover] [<table> ...]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use focus_model::ImageHash;
 use rusqlite::{Connection, OpenFlags};
@@ -50,14 +59,40 @@ const INBOX_RULES: &[&str] = &[
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(dir) = args.next() else {
-        eprintln!("usage: check_db <data-dir> [<table> ...]");
+        eprintln!("usage: check_db <data-dir> [--recover] [<table> ...]");
         std::process::exit(2);
     };
-    let tables: Vec<String> = args.collect();
-    let images = Path::new(&dir).join("images");
-    let path = PathBuf::from(&dir).join("focus.db");
-    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut recover = false;
+    let mut tables = Vec::new();
+    for arg in args {
+        if arg == "--recover" {
+            recover = true;
+        } else {
+            tables.push(arg);
+        }
+    }
+    if let Err(code) = check(Path::new(&dir), &tables, recover) {
+        std::process::exit(code);
+    }
+}
+
+fn check(dir: &Path, tables: &[String], recover: bool) -> Result<(), i32> {
+    let images = dir.join("images");
+    let (db_dir, _copy) = if recover {
+        let (copy_dir, guard) = recovery_copy(dir);
+        (copy_dir, Some(guard))
+    } else {
+        (dir.to_path_buf(), None)
+    };
+    let path = db_dir.join("focus.db");
+    let conn = if recover {
+        // Opening the copy read-write rolls back SQLite's hot journal, the
+        // same recovery the app's next launch performs.
+        Connection::open(&path)
+    } else {
+        Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+    .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let integrity: String = conn
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .expect("run integrity_check");
@@ -105,6 +140,24 @@ fn main() {
         0 => String::new(),
         n => format!(" missing-images={n}"),
     };
+    // Report an unknown table before the counts, so the check can return its
+    // exit code instead of leaving `check` early from inside the map.
+    for table in tables
+        .iter()
+        .filter(|table| *table != "images" && *table != "unused-images")
+    {
+        let known: bool = conn
+            .query_row(
+                "SELECT count(*) = 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("read the schema");
+        if !known {
+            eprintln!("check_db: no table {table}");
+            return Err(2);
+        }
+    }
     let counts: String = tables
         .iter()
         .map(|table| {
@@ -142,17 +195,6 @@ fn main() {
                 };
                 return format!(" {table}={n}");
             }
-            let known: bool = conn
-                .query_row(
-                    "SELECT count(*) = 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",
-                    [table],
-                    |row| row.get(0),
-                )
-                .expect("read the schema");
-            if !known {
-                eprintln!("check_db: no table {table}");
-                std::process::exit(2);
-            }
             let rows: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |row| {
                     row.get(0)
@@ -165,6 +207,41 @@ fn main() {
         "integrity={integrity} foreign-key-problems={problems} task-problems={task_problems}{missing_field}{counts}"
     );
     if integrity != "ok" || problems != 0 || task_problems != 0 || !missing.is_empty() {
-        std::process::exit(1);
+        return Err(1);
     }
+    Ok(())
+}
+
+/// A folder holding the recovery copy, removed when the check ends.
+struct RecoveryCopy(PathBuf);
+
+impl Drop for RecoveryCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copies the database and its journal files into a fresh temporary folder,
+/// so a read-write open can recover a hot journal without changing the folder
+/// the check inspects.
+fn recovery_copy(dir: &Path) -> (PathBuf, RecoveryCopy) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let target = std::env::temp_dir().join(format!(
+        "focus-check-db-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&target).expect("create the recovery copy's folder");
+    let copy = RecoveryCopy(target.clone());
+    // The -shm is only a cache another process built; a read-write open
+    // rebuilds it from the database and WAL.
+    for suffix in ["", "-wal", "-journal"] {
+        let name = format!("focus.db{suffix}");
+        let source = dir.join(&name);
+        if source.is_file() {
+            std::fs::copy(&source, target.join(&name))
+                .unwrap_or_else(|e| panic!("copy {}: {e}", source.display()));
+        }
+    }
+    (target, copy)
 }

@@ -1,10 +1,12 @@
 # The backup and restore gate: proves the app's Settings path for both.
 # Seeds a data folder with Pages and Canvas Spaces, tasks, focus sessions,
 # and images; backs it up through Settings; checks the zip holds the
-# database and every image; changes the data; restores through Settings with
-# the picker bypassed and the confirm confirmed, and lets the app restart;
+# database and every image; changes the data; cancels a restore at its
+# confirm and checks nothing changed; restores through Settings with the
+# picker bypassed and the confirm confirmed, and lets the app restart;
 # checks the restored data matches the backup and the old data is kept
-# aside. A zip from another app is then refused with no change.
+# aside, then opens the app on the restored folder and reads its lists and a
+# backup it makes. A zip from another app is then refused with no change.
 #   pwsh -File scripts/check-backup.ps1
 # It sends no input through Windows and never takes the foreground. Each
 # launch passes --no-activate and --no-companion and drives the window with
@@ -87,15 +89,17 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [sw
             # The child inherited this process's pipes, so it must close
             # them before the output below can end.
             Start-Sleep -Milliseconds 800
-            Stop-ChildFocus $p.Id
         }
+        # Also for a run that should not restart: if it did, the child would
+        # hold the pipes open and outlive the check.
+        Stop-ChildFocus $p.Id
         $errorText = $stderr.Result
         if ($p.ExitCode -ne 0 -or $errorText.Trim()) {
             throw "focus exited $($p.ExitCode) after ${replay}: $errorText"
         }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-        if ($Restart) { Stop-ChildFocus $p.Id }
+        Stop-ChildFocus $p.Id
     }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
@@ -136,6 +140,22 @@ function Data-Lines($lines) { @($lines | Where-Object { $_ -notmatch '^view ' })
 function Task-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^task ' }) }
 function Session-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^session ' }) }
 function Space-Heads($lines) { @($lines | Where-Object { $_ -cmatch '^space ' }) }
+$quoted = '("(?:[^"\\]|\\.)*")'
+function Sorted([object[]]$items) { (@($items | Sort-Object) -join "`n") }
+function Dump-Titles($lines, [string]$head) {
+    Sorted @($lines | Where-Object { $_ -cmatch "^$head $quoted" -and $Matches[1] -cne '"Inbox"' } | ForEach-Object { $Matches[1] })
+}
+# The titles of the rows in the last snapshot of one --report-focus list,
+# if it was drawn at or after $since.
+function Shown-Titles($lines, [string]$list, [string]$row, [long]$since = 0) {
+    $titles = @()
+    $keep = $false
+    foreach ($line in $lines) {
+        if ($line -cmatch "^$list snapshot=.* unix-ms=(\d+)$") { $titles = @(); $keep = [long]$Matches[1] -ge $since }
+        elseif ($keep -and $line -cmatch "^$row ix=\d+ .*?title=$quoted") { $titles += $Matches[1] }
+    }
+    Sorted $titles
+}
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
@@ -205,6 +225,31 @@ if ($LASTEXITCODE -ne 0) { throw 'seed --tasks for the change failed' }
 $changedDump = Get-Dump $dir
 Check ((@(Task-Lines $changedDump).Count -gt @(Task-Lines $beforeDump).Count)) "the data changed after the backup ($(@(Task-Lines $beforeDump).Count) to $(@(Task-Lines $changedDump).Count) tasks)"
 
+# Cancel at the confirm, then open the Spaces list: nothing may change.
+$siblings = @(Get-ChildItem $Data -Directory | ForEach-Object Name | Sort-Object)
+$changedImages = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
+$steps = @(
+    @{ restore = $zip }
+    @{ wait = 'settings-restore-confirm' }
+    @{ click = 'settings-restore-cancel' }
+    @{ wait = 'settings-restore' }
+    @{ key = 'ctrl-2' }
+    @{ wait = 'space-row' }
+)
+$run = Invoke-Focus $dir (Save-Replay 'cancel' $steps) -Extra '--report-focus'
+Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the cancel replay opened the confirm, cancelled it, kept running, and quit"
+$info = @($run | Where-Object { $_ -ceq "restore-info spaces=$backupSpaces images=$backupImages created_at=$($manifest.created_at)" })
+Check ($info.Count -eq 1) "the confirm before Cancel showed the backup's date and counts ($(@($run | Where-Object { $_ -like 'restore-info *' }) -join ', '))"
+Check (@($run | Where-Object { $_ -like 'restored *' }).Count -eq 0) 'Cancel restored nothing and did not restart the app'
+$afterSiblings = @(Get-ChildItem $Data -Directory | ForEach-Object Name | Sort-Object)
+$afterImages = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
+Check (((Data-Lines (Get-Dump $dir)) -join "`n") -ceq ((Data-Lines $changedDump) -join "`n") -and ($afterImages -join ',') -ceq ($changedImages -join ',')) 'Cancel left the data folder untouched: every Space, task, and image'
+Check (($afterSiblings -join ',') -ceq ($siblings -join ',') -and -not (Test-Path (Join-Path $dir 'restore-pending'))) "Cancel left no -before-restore- or staging folder and no restore-pending marker ($($afterSiblings -join ', '))"
+$cancelLine = @($run | Where-Object { $_ -cmatch '^replay step=2 click unix-ms=\d+$' })
+$cancelAt = if ($cancelLine.Count -eq 1 -and $cancelLine[0] -cmatch '(\d+)$') { [long]$Matches[1] } else { [long]::MaxValue }
+$shown = Shown-Titles $run 'spaces-list' 'spaces-row' $cancelAt
+Check ($shown -and $shown -ceq (Dump-Titles $changedDump 'space')) "after Cancel the app still lists the current Spaces, not the backup's ($($shown -replace "`n", ', '))"
+
 # Restore through Settings, confirm the dialog, and let the app restart.
 $steps = @(
     @{ restore = $zip }
@@ -239,6 +284,27 @@ $keptDb = Get-DbCheck $beforeDir
 Check (((Data-Lines $keptDump) -join "`n") -ceq ((Data-Lines $changedDump) -join "`n")) "the old data was kept aside, not deleted, with the change made after the backup ($(@(Task-Lines $keptDump).Count) tasks)"
 Check ($keptDb -like 'integrity=ok*' -and $keptDb -notlike '*missing-images=*') "the kept-aside folder is clean and has its images ($keptDb)"
 
+# Open the app on the restored folder: its lists, and a backup it makes,
+# must show the backup's Spaces, tasks, and images.
+$again = Join-Path $Data 'after restore.zip'
+$steps = @(
+    @{ key = 'ctrl-2' }
+    @{ wait = 'space-row' }
+    @{ key = 'ctrl-4' }
+    @{ wait = 'task-row' }
+    @{ backup = $again }
+    @{ wait = 'settings-backup-done' }
+)
+$run = Invoke-Focus $dir (Save-Replay 'reopen' $steps) -Extra '--report-focus'
+Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the app opened on the restored folder, ran its steps, and quit"
+$shown = Shown-Titles $run 'spaces-list' 'spaces-row'
+Check ($shown -and $shown -ceq (Dump-Titles $beforeDump 'space')) "the reopened app lists the backup's Spaces ($($shown -replace "`n", ', '))"
+$shown = Shown-Titles $run 'tasks' 'task-row'
+$expected = Dump-Titles $beforeDump 'task open'
+Check ($shown -and $shown -ceq $expected) "the reopened app lists the backup's open tasks ($(@($shown -split "`n").Count) rows, $(@($expected -split "`n").Count) expected)"
+$line = @($run | Where-Object { $_ -cmatch '^backup spaces=\d+ images=\d+ ' })
+Check ($line.Count -eq 1 -and $line[0] -cmatch "^backup spaces=$backupSpaces images=$($images.Count) ") "the reopened app backs up the backup's Space and image counts ($($line -replace ' zip=.*', ''))"
+
 # A zip from another app is refused, and nothing changes.
 $badDir = Join-Path $Data 'not-focus'
 New-Item -ItemType Directory -Force $badDir | Out-Null
@@ -259,6 +325,20 @@ $afterDump = Get-Dump $dir
 $afterSiblings = @(Get-ChildItem (Split-Path $dir -Parent) -Directory | ForEach-Object Name | Sort-Object)
 $afterImages = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
 Check (((Data-Lines $afterDump) -join "`n") -ceq ((Data-Lines $restoredDump) -join "`n") -and (($afterImages -join ',') -ceq ($restoredImages -join ',')) -and (($afterSiblings -join ',') -ceq ($siblings -join ','))) "the refused zip changed nothing: no data, image, or folder"
+
+# A save or open dialog that fails to open says so in Settings.
+$steps = @(
+    @{ backup = @{ fails = 'no save dialog for the test' } }
+    @{ wait = 'settings-dialog-error' }
+    @{ restore = @{ fails = 'no open dialog for the test' } }
+    @{ wait = 'settings-dialog-error' }
+)
+$run = Invoke-Focus $dir (Save-Replay 'dialogs' $steps)
+Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the dialog replay ran its steps and quit"
+$failedDialogs = @($run | Where-Object { $_ -like 'dialog-failed *' })
+Check ($failedDialogs.Count -eq 2 -and $failedDialogs[0] -ceq 'dialog-failed text="Couldn''t open the save dialog: no save dialog for the test"') "Back up now says its save dialog failed to open ($(if ($failedDialogs.Count) { $failedDialogs[0] }))"
+Check ($failedDialogs.Count -eq 2 -and $failedDialogs[1] -ceq 'dialog-failed text="Couldn''t open the file dialog: no open dialog for the test"') "Restore from backup says its open dialog failed to open ($(if ($failedDialogs.Count -ge 2) { $failedDialogs[1] }))"
+Check (@($run | Where-Object { $_ -like 'backup spaces=*' -or $_ -like 'restore-info *' -or $_ -like 'restore-refused *' }).Count -eq 0) 'neither failed dialog started a backup or a restore'
 
 if ($script:failures -gt 0) {
     "check-backup failed: $($script:failures) of $($script:passes + $script:failures) checks (data kept in $Data)"

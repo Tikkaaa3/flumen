@@ -18,7 +18,7 @@ use gpui::{
 };
 
 use super::row_menu::RowItem;
-use super::{SpacesPage, display_title};
+use super::{Notice, SpacesPage, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::platform::{
     CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE, GLYPH_MORE, GLYPH_STAR, GLYPH_STAR_FILLED,
@@ -888,7 +888,41 @@ impl SpacesPage {
                     })),
             )
             .children(manage_popup);
-        let notice = self.notice.clone();
+        let notice = self.notice.as_ref().map(|notice| {
+            let lasts = matches!(notice, Notice::Export(_));
+            let hover = theme.hover;
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(probe("filter-notice", 0))
+                .child(notice.text().to_owned())
+                .when(lasts, |line| {
+                    line.child(
+                        div()
+                            .id("notice-dismiss")
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded(px(4.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(9.))
+                            .hover(move |s| s.bg(hover))
+                            .child(GLYPH_CLOSE)
+                            .child(probe("notice-dismiss", 0))
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
         div()
             .flex()
             .flex_col()
@@ -926,14 +960,7 @@ impl SpacesPage {
                         .child(more)
                     }),
             )
-            .children(notice.map(|notice| {
-                div()
-                    .relative()
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child(probe("filter-notice", 0))
-                    .child(notice)
-            }))
+            .children(notice)
             .into_any_element()
     }
 
@@ -1227,7 +1254,7 @@ impl SpacesPage {
         self.edit(cx, |library, _| deleted = library.delete_tag(tag));
         self.notice = deleted
             .is_ok()
-            .then(|| format!("Deleted the tag {}.", quoted(name)));
+            .then(|| Notice::Brief(format!("Deleted the tag {}.", quoted(name))));
         window.focus(&self.list_focus, cx);
     }
 
@@ -1293,7 +1320,7 @@ impl SpacesPage {
         let name = match refused {
             Ok(name) => name,
             Err(why) => {
-                self.notice = Some(why);
+                self.notice = Some(Notice::Brief(why));
                 // Enter blurred the field, which stays open for a fix.
                 if let Some(Popover::Rename { field, .. }) = &self.popover {
                     window.focus(&field.focus_handle(cx), cx);
@@ -1319,11 +1346,11 @@ impl SpacesPage {
                 if self.filter.tags.remove(&tag) {
                     self.filter.tags.insert(into);
                 }
-                self.notice = Some(format!(
+                self.notice = Some(Notice::Brief(format!(
                     "Merged {} into {}.",
                     quoted(old.as_deref().unwrap_or_default()),
                     quoted(name.as_str())
-                ));
+                )));
                 into
             }
         };

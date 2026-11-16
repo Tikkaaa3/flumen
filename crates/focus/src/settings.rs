@@ -21,7 +21,7 @@ use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
 use crate::focus_page::{primary, secondary, switch_row};
 use crate::picker::Dismissed;
-use crate::platform::{self, Refusal};
+use crate::platform::{self, PathAnswer, Refusal};
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::tasks::dates;
@@ -111,9 +111,9 @@ pub struct SettingsJobs {
     data_dir: PathBuf,
     mode: Mode,
     notice: Option<Notice>,
-    /// The path a replay's backup or restore step picked, used in place of
+    /// What a replay's backup or restore step answered, used in place of
     /// the real picker.
-    answered: Option<PathBuf>,
+    answered: Option<PathAnswer>,
 }
 
 impl SettingsJobs {
@@ -145,16 +145,45 @@ impl SettingsJobs {
     }
 
     /// Answers the picker the next backup or restore click would open.
-    pub fn answer_picker(&mut self, path: PathBuf) {
-        self.answered = Some(path);
+    pub fn answer_picker(&mut self, picked: PathAnswer) {
+        self.answered = Some(picked);
+    }
+
+    /// Says the dialog failed to open, rather than leave the click
+    /// unanswered.
+    fn dialog_failed(&mut self, dialog: &str, error: String, cx: &mut Context<Self>) {
+        let text = format!("Couldn't open the {dialog} dialog: {error}");
+        if probing(cx) {
+            println!("dialog-failed text={text:?}");
+        }
+        self.notice = Some(Notice {
+            text: text.into(),
+            problem: true,
+            probe: "settings-dialog-error",
+        });
+        cx.notify();
+    }
+
+    fn backup_picked(&mut self, picked: PathAnswer, cx: &mut Context<Self>) {
+        match picked {
+            Ok(path) => self.start_backup(path, cx),
+            Err(error) => self.dialog_failed("save", error, cx),
+        }
+    }
+
+    fn restore_picked(&mut self, picked: PathAnswer, cx: &mut Context<Self>) {
+        match picked {
+            Ok(path) => self.read_restore(path, cx),
+            Err(error) => self.dialog_failed("file", error, cx),
+        }
     }
 
     fn backup_now(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Idle) {
             return;
         }
-        if let Some(path) = self.answered.take() {
-            self.start_backup(path, cx);
+        if let Some(picked) = self.answered.take() {
+            self.backup_picked(picked, cx);
             return;
         }
         if probing(cx) {
@@ -167,10 +196,9 @@ impl SettingsJobs {
             .unwrap_or_else(|| self.data_dir.clone());
         let picked = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |jobs, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
-            };
-            let _ = jobs.update(cx, |jobs, cx| jobs.start_backup(path, cx));
+            if let Some(picked) = platform::dialog_answer(picked.await) {
+                let _ = jobs.update(cx, |jobs, cx| jobs.backup_picked(picked, cx));
+            }
         })
         .detach();
     }
@@ -221,8 +249,8 @@ impl SettingsJobs {
         if !matches!(self.mode, Mode::Idle) {
             return;
         }
-        if let Some(path) = self.answered.take() {
-            self.read_restore(path, cx);
+        if let Some(picked) = self.answered.take() {
+            self.restore_picked(picked, cx);
             return;
         }
         if probing(cx) {
@@ -236,11 +264,10 @@ impl SettingsJobs {
             prompt: Some("Restore".into()),
         });
         cx.spawn(async move |jobs, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            if let Some(path) = paths.into_iter().next() {
-                let _ = jobs.update(cx, |jobs, cx| jobs.read_restore(path, cx));
+            let picked = platform::dialog_answer(picked.await)
+                .and_then(|paths| paths.map(|paths| paths.into_iter().next()).transpose());
+            if let Some(picked) = picked {
+                let _ = jobs.update(cx, |jobs, cx| jobs.restore_picked(picked, cx));
             }
         })
         .detach();

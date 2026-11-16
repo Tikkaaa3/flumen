@@ -12,19 +12,19 @@ use focus_model::{Document, Space, SpaceId};
 use focus_store::ImageStore;
 use gpui::{App, Context, Task, TextSystem, Window, WindowTextSystem};
 
-use super::{SpacesPage, display_title};
+use super::{Notice, SpacesPage, display_title};
 use crate::editor::drawings;
 use crate::images::Images;
 use crate::loads;
-use crate::platform;
+use crate::platform::{self, PathAnswer};
 use crate::replay;
 use crate::report;
 
 impl SpacesPage {
-    /// Takes the path a replayed `export` step names, as the save picker
-    /// would have answered it.
-    pub fn answer_export(&mut self, path: PathBuf) {
-        self.answered_export = Some(path);
+    /// Takes what a replayed `export` step answers, as the save picker
+    /// would have.
+    pub fn answer_export(&mut self, answer: PathAnswer) {
+        self.answered_export = Some(answer);
     }
 
     /// Opens the save picker for `space`, or exports to the path a replay
@@ -37,11 +37,15 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         self.close_popover(by_key, window, cx);
+        let answered = self.answered_export.take();
+        if self.refuse_while_exporting(cx) {
+            return;
+        }
         let Some(space) = self.library.read(cx).space(space).cloned() else {
             return;
         };
-        if let Some(path) = self.answered_export.take() {
-            return self.export_at(space, path, cx);
+        if let Some(answer) = answered {
+            return self.export_at(space, answer, cx);
         }
         if replay::probing(cx) {
             // A dialog would wait for a person the replay doesn't have.
@@ -52,35 +56,31 @@ impl SpacesPage {
         let suggested = focus_model::file_name(&space);
         let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn_in(window, async move |page, cx| {
-            let picked = match picked.await {
-                Ok(Ok(picked)) => picked,
-                Ok(Err(error)) => {
-                    let _ = page.update_in(cx, |page, _window, cx| {
-                        page.say(format!("Couldn't open the save dialog: {error}"), cx)
-                    });
-                    return;
-                }
-                Err(_) => return,
-            };
-            let Some(path) = picked else {
-                return;
-            };
-            let _ = page.update_in(cx, |page, _window, cx| page.export_at(space, path, cx));
+            if let Some(answer) = platform::dialog_answer(picked.await) {
+                let _ = page.update_in(cx, |page, _window, cx| page.export_at(space, answer, cx));
+            }
         })
         .detach();
     }
 
     /// Exports to the picked path, refusing a `.md` the dialog never asked
     /// to replace.
-    fn export_at(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
-        match markdown_path(path) {
-            Ok(path) => self.export_space(space, path, cx),
-            Err(refusal) => self.say(refusal, cx),
+    fn export_at(&mut self, space: Space, answer: PathAnswer, cx: &mut Context<Self>) {
+        match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
+            Ok(path) => match markdown_path(path) {
+                Ok(path) => self.export_space(space, path, cx),
+                Err(refusal) => self.say(refusal, cx),
+            },
+            Err(failed) => self.say(failed, cx),
         }
     }
 
     /// Exports after `space`'s document loads, when it isn't in memory.
     fn export_space(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
+        if self.refuse_while_exporting(cx) {
+            return;
+        }
+        self.exporting = true;
         if self.library.read(cx).document(space.id()).is_some() {
             return self.export_loaded(space, path, cx);
         }
@@ -90,7 +90,7 @@ impl SpacesPage {
             let loaded = loading.await;
             let _ = page.update(cx, |page, cx| match loaded {
                 Ok(()) => page.export_loaded(space, path, cx),
-                Err(reason) => page.say(
+                Err(reason) => page.finish(
                     format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
                     cx,
                 ),
@@ -101,7 +101,7 @@ impl SpacesPage {
 
     fn export_loaded(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
         let Some(document) = self.library.read(cx).document(space.id()).cloned() else {
-            return self.say(
+            return self.finish(
                 format!(
                     "Couldn't export \u{201c}{}\u{201d}: its document isn't open",
                     display_title(&space)
@@ -110,7 +110,7 @@ impl SpacesPage {
             );
         };
         let Some(images) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
-            return self.say("Couldn't export: no image folder is open".into(), cx);
+            return self.finish("Couldn't export: no image folder is open".into(), cx);
         };
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
@@ -132,14 +132,29 @@ impl SpacesPage {
                     Ok(()) => format!("Exported to {}", path.display()),
                     Err(error) => format!("Couldn't export \u{201c}{title}\u{201d}: {error}"),
                 };
-                page.say(line, cx);
+                page.finish(line, cx);
             });
         })
         .detach();
     }
 
+    fn refuse_while_exporting(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.exporting {
+            self.say(
+                "Couldn't export: another export is already running".into(),
+                cx,
+            );
+        }
+        self.exporting
+    }
+
+    fn finish(&mut self, line: String, cx: &mut Context<Self>) {
+        self.exporting = false;
+        self.say(line, cx);
+    }
+
     fn say(&mut self, line: String, cx: &mut Context<Self>) {
-        self.notice = Some(line);
+        self.notice = Some(Notice::Export(line));
         cx.notify();
     }
 }

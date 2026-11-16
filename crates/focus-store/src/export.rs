@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use focus_model::export::{Asset, AssetSource, Drawing, files_dir_name};
+use focus_model::export::{Asset, AssetSource, Drawing, files_dir_name, is_asset_name};
 use focus_model::{Document, ImageHash};
 
 use crate::ImageStore;
@@ -16,31 +16,117 @@ pub fn files_dir(md_path: &Path) -> PathBuf {
     md_path.with_file_name(files_dir_name(stem))
 }
 
-/// Writes the exported `.md` file and, when `assets` is non-empty, creates
-/// the sibling `<name> files/` folder and writes each asset into it.
+/// Writes the exported `.md` file and its assets into the sibling
+/// `<name> files/` folder. Everything is first written under temporary names
+/// beside the target, so a failure leaves an earlier export as it was and no
+/// temporary file behind. Once all is written, each asset replaces its
+/// namesake, the `.md` replaces the old one, and any file in the folder that
+/// has an asset's name but isn't one of `assets` is removed. A file with any
+/// other name is left alone.
 pub fn write_markdown(
     md_path: &Path,
     markdown: &str,
     assets: &[Asset],
-    mut read_image: impl FnMut(ImageHash) -> io::Result<Vec<u8>>,
+    read_image: impl FnMut(ImageHash) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
-    if !assets.is_empty() {
-        let dir = files_dir(md_path);
-        fs::create_dir_all(&dir)?;
-        for asset in assets {
-            let dest = dir.join(&asset.file_name);
-            match &asset.source {
-                AssetSource::ImageHash(hash) => {
-                    let bytes = read_image(*hash)?;
-                    fs::write(dest, bytes)?;
-                }
-                AssetSource::Bytes(bytes) => {
-                    fs::write(dest, bytes)?;
-                }
-            }
+    let dir = files_dir(md_path);
+    let staged_md = staged(md_path);
+    let staged_dir = staged(&dir);
+    let written = remove_staged(&staged_md, &staged_dir)
+        .and_then(|()| stage(&staged_md, &staged_dir, markdown, assets, read_image))
+        .and_then(|()| swap_in(md_path, &staged_md, &dir, &staged_dir, assets));
+    if written.is_err() {
+        let _ = remove_staged(&staged_md, &staged_dir);
+    }
+    written?;
+    remove_stale(&dir, assets);
+    Ok(())
+}
+
+/// The temporary name `path`'s new contents are written under.
+fn staged(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".export-tmp");
+    path.with_file_name(name)
+}
+
+/// Removes what a failed or killed export left under the temporary names.
+fn remove_staged(staged_md: &Path, staged_dir: &Path) -> io::Result<()> {
+    for removed in [fs::remove_file(staged_md), fs::remove_dir_all(staged_dir)] {
+        match removed {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
     }
-    fs::write(md_path, markdown.as_bytes())
+    Ok(())
+}
+
+fn stage(
+    staged_md: &Path,
+    staged_dir: &Path,
+    markdown: &str,
+    assets: &[Asset],
+    mut read_image: impl FnMut(ImageHash) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    fs::write(staged_md, markdown.as_bytes())?;
+    if !assets.is_empty() {
+        fs::create_dir(staged_dir)?;
+    }
+    for asset in assets {
+        let dest = staged_dir.join(&asset.file_name);
+        match &asset.source {
+            AssetSource::ImageHash(hash) => fs::write(dest, read_image(*hash)?)?,
+            AssetSource::Bytes(bytes) => fs::write(dest, bytes)?,
+        }
+    }
+    Ok(())
+}
+
+/// Moves each staged asset over its namesake, then the `.md` last, so the
+/// old `.md` keeps linking files that exist until the new one replaces it.
+/// The emptied staged folder goes after that, and only if nothing holds it
+/// open; the next export's `remove_staged` clears one left behind.
+fn swap_in(
+    md_path: &Path,
+    staged_md: &Path,
+    dir: &Path,
+    staged_dir: &Path,
+    assets: &[Asset],
+) -> io::Result<()> {
+    if !assets.is_empty() {
+        fs::create_dir_all(dir)?;
+        for asset in assets {
+            fs::rename(
+                staged_dir.join(&asset.file_name),
+                dir.join(&asset.file_name),
+            )?;
+        }
+    }
+    fs::rename(staged_md, md_path)?;
+    let _ = fs::remove_dir(staged_dir);
+    Ok(())
+}
+
+/// Removes the earlier exports' assets the new `.md` doesn't link. The
+/// export has already succeeded, so a file that can't be removed stays.
+fn remove_stale(dir: &Path, assets: &[Asset]) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let linked = assets.iter().any(|asset| asset.file_name == name);
+        if !linked && is_asset_name(name) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    if assets.is_empty() {
+        // Fails, and keeps the folder, when someone else's file is in it.
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 /// Exports `doc` and `drawings` to `md_path` and its sibling `<name> files/`
@@ -98,13 +184,201 @@ mod tests {
         let doc = Document::pages(space(), vec![paragraph(1, "Hello world")], vec![]).unwrap();
         let (md, assets) = focus_model::export::markdown(&doc, "My Notes", vec![], |_| "png");
 
-        write_markdown(&md_path, &md, &assets, |_| {
-            panic!("no image should be read")
-        })
-        .unwrap();
+        write_markdown(&md_path, &md, &assets, no_image).unwrap();
 
         assert_eq!(fs::read_to_string(&md_path).unwrap(), "Hello world\n");
         assert!(!files_dir(&md_path).exists(), "no asset folder created");
+    }
+
+    fn drawing(name: &str, bytes: &[u8]) -> Asset {
+        Asset {
+            file_name: name.to_owned(),
+            source: AssetSource::Bytes(bytes.to_vec()),
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn no_image(_: ImageHash) -> io::Result<Vec<u8>> {
+        panic!("no image should be read")
+    }
+
+    #[test]
+    fn a_re_export_removes_the_assets_it_no_longer_links_and_keeps_other_files() {
+        let dir = tempdir().unwrap();
+        let md_path = dir.path().join("Plan.md");
+        let three = [
+            drawing("drawing-1.png", b"one"),
+            drawing("drawing-2.png", b"two"),
+            drawing("drawing-3.png", b"three"),
+        ];
+        write_markdown(&md_path, "first\n", &three, no_image).unwrap();
+        let files = files_dir(&md_path);
+        fs::write(files.join("notes.txt"), b"mine").unwrap();
+        fs::write(files.join("drawing-final.png"), b"mine too").unwrap();
+
+        write_markdown(
+            &md_path,
+            "second\n",
+            &[drawing("drawing-1.png", b"new")],
+            no_image,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&md_path).unwrap(), "second\n");
+        assert_eq!(
+            names(&files),
+            ["drawing-1.png", "drawing-final.png", "notes.txt"]
+        );
+        assert_eq!(fs::read(files.join("drawing-1.png")).unwrap(), b"new");
+        assert_eq!(names(dir.path()), ["Plan files", "Plan.md"]);
+
+        write_markdown(&md_path, "third\n", &[], no_image).unwrap();
+        assert_eq!(names(&files), ["drawing-final.png", "notes.txt"]);
+
+        fs::remove_file(files.join("notes.txt")).unwrap();
+        fs::remove_file(files.join("drawing-final.png")).unwrap();
+        write_markdown(&md_path, "first\n", &three, no_image).unwrap();
+        write_markdown(&md_path, "plain\n", &[], no_image).unwrap();
+        assert_eq!(
+            names(dir.path()),
+            ["Plan.md"],
+            "a folder of only its assets goes"
+        );
+    }
+
+    #[test]
+    fn an_export_that_fails_partway_leaves_the_earlier_export_whole_and_no_temporary_files() {
+        let dir = tempdir().unwrap();
+        let md_path = dir.path().join("Plan.md");
+        let hash = ImageHash::from_bytes([0xab; 32]);
+        let image = Asset {
+            file_name: "image-abababababab.png".to_owned(),
+            source: AssetSource::ImageHash(hash),
+        };
+        write_markdown(
+            &md_path,
+            "old\n",
+            &[drawing("drawing-1.png", b"old one"), image.clone()],
+            |_| Ok(b"old image".to_vec()),
+        )
+        .unwrap();
+        let files = files_dir(&md_path);
+
+        let failed = write_markdown(
+            &md_path,
+            "new\n",
+            &[
+                drawing("drawing-1.png", b"new one"),
+                drawing("drawing-2.png", b"new two"),
+                image,
+            ],
+            |_| Err(io::Error::other("the image is gone")),
+        );
+
+        assert_eq!(failed.unwrap_err().to_string(), "the image is gone");
+        assert_eq!(fs::read_to_string(&md_path).unwrap(), "old\n");
+        assert_eq!(names(&files), ["drawing-1.png", "image-abababababab.png"]);
+        assert_eq!(fs::read(files.join("drawing-1.png")).unwrap(), b"old one");
+        assert_eq!(
+            fs::read(files.join("image-abababababab.png")).unwrap(),
+            b"old image"
+        );
+        assert_eq!(names(dir.path()), ["Plan files", "Plan.md"]);
+    }
+
+    #[test]
+    fn an_export_clears_what_a_killed_export_left_under_the_temporary_names() {
+        let dir = tempdir().unwrap();
+        let md_path = dir.path().join("Plan.md");
+        fs::write(dir.path().join("Plan.md.export-tmp"), b"half").unwrap();
+        fs::create_dir(dir.path().join("Plan files.export-tmp")).unwrap();
+        fs::write(
+            dir.path().join("Plan files.export-tmp/drawing-9.png"),
+            b"half",
+        )
+        .unwrap();
+
+        write_markdown(
+            &md_path,
+            "done\n",
+            &[drawing("drawing-1.png", b"one")],
+            no_image,
+        )
+        .unwrap();
+
+        assert_eq!(names(dir.path()), ["Plan files", "Plan.md"]);
+        assert_eq!(names(&files_dir(&md_path)), ["drawing-1.png"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_export_finishes_when_its_temporary_folder_is_held_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+        let dir = tempdir().unwrap();
+        let md_path = dir.path().join("Plan.md");
+        write_markdown(
+            &md_path,
+            "old\n",
+            &[
+                drawing("drawing-1.png", b"old one"),
+                drawing("drawing-2.png", b"old two"),
+            ],
+            no_image,
+        )
+        .unwrap();
+        let image = Asset {
+            file_name: "image-abababababab.png".to_owned(),
+            source: AssetSource::ImageHash(ImageHash::from_bytes([0xab; 32])),
+        };
+        let staged_dir = dir.path().join("Plan files.export-tmp");
+        let mut holder = None;
+
+        write_markdown(
+            &md_path,
+            "new\n",
+            &[drawing("drawing-1.png", b"new one"), image],
+            |_| {
+                holder = Some(
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ_WRITE)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                        .open(&staged_dir)?,
+                );
+                Ok(b"image".to_vec())
+            },
+        )
+        .unwrap();
+
+        assert!(
+            holder.is_some() && staged_dir.is_dir(),
+            "the held folder stayed"
+        );
+        assert_eq!(fs::read_to_string(&md_path).unwrap(), "new\n");
+        let files = files_dir(&md_path);
+        assert_eq!(names(&files), ["drawing-1.png", "image-abababababab.png"]);
+        assert_eq!(fs::read(files.join("drawing-1.png")).unwrap(), b"new one");
+
+        drop(holder);
+        write_markdown(
+            &md_path,
+            "next\n",
+            &[drawing("drawing-1.png", b"one")],
+            no_image,
+        )
+        .unwrap();
+        assert_eq!(names(dir.path()), ["Plan files", "Plan.md"]);
     }
 
     #[test]

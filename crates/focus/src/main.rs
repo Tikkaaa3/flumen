@@ -243,6 +243,19 @@ fn restore_failure(error: &std::io::Error, data_dir: &Path) -> String {
     )
 }
 
+/// What a launch says when a restore is still pending after the old instance
+/// held the single-instance claim for the whole wait.
+const RESTORE_STILL_CLOSING: &str = "Another Focus window is still open, so your \
+     backup has not been restored yet. Close every Focus window, then start \
+     Focus again: the restore will finish then.";
+
+/// Whether the five-second wait for the old instance still leaves a restore to
+/// report. It can finish while this launch waits: then another launch owns the
+/// restored data and this one is an ordinary second launch, not a warning.
+fn restore_still_waiting(pending_before: bool, pending_after: bool) -> bool {
+    pending_before && pending_after
+}
+
 fn main() {
     let started = Instant::now();
     let mut args = Args::from_env().unwrap_or_else(|problem| {
@@ -260,6 +273,41 @@ fn main() {
             platform::Instance::Second(_) if pending_restore && claim_tries < 250 => {
                 claim_tries += 1;
                 std::thread::sleep(Duration::from_millis(20));
+            }
+            // A launch that found a pending restore waited five seconds for
+            // the old instance to let go. If the restore is still pending, say
+            // so instead of returning as an ordinary second launch: otherwise
+            // it would silently wait for the next start. If another launch
+            // finished the restore during the wait, no restore waits here any
+            // more, so this is a second launch rather than a warning.
+            platform::Instance::Second(running) if pending_restore => {
+                if !restore_still_waiting(
+                    pending_restore,
+                    focus_store::has_pending_restore(&args.data_dir),
+                ) {
+                    // The restore finished during the wait. A check still must
+                    // not pass by waking someone else's Focus, so it takes the
+                    // same refusal as any other second launch.
+                    if args.replay.is_some() || args.exit_after_first_frame {
+                        eprintln!(
+                            "focus: another Focus has {} open, so this run cannot start",
+                            args.data_dir.display()
+                        );
+                        std::process::exit(2);
+                    }
+                    println!("focus: second-launch woke={}", running.wake());
+                    return;
+                }
+                eprintln!(
+                    "focus: the restore is waiting for another Focus to close on {}",
+                    args.data_dir.display()
+                );
+                // A check reads the exit code and the error text; a box
+                // waiting for an OK nobody will press would hang it.
+                if args.replay.is_none() && !args.exit_after_first_frame {
+                    platform::show_fatal_error("Focus", RESTORE_STILL_CLOSING);
+                }
+                std::process::exit(1);
             }
             // A check's launch must run its own steps or fail. It never passes
             // by waking someone else's Focus.
@@ -468,7 +516,27 @@ fn main() {
 mod tests {
     use std::path::Path;
 
-    use super::{restore_failure, window_size_arg};
+    use super::{RESTORE_STILL_CLOSING, restore_failure, restore_still_waiting, window_size_arg};
+
+    #[test]
+    fn a_stalled_restore_tells_the_person_to_close_every_window_and_start_again() {
+        assert!(RESTORE_STILL_CLOSING.contains("Another Focus window is still open"));
+        assert!(RESTORE_STILL_CLOSING.contains("not been restored yet"));
+        assert!(RESTORE_STILL_CLOSING.contains("Close every Focus window"));
+        assert!(RESTORE_STILL_CLOSING.contains("start Focus again"));
+        assert!(RESTORE_STILL_CLOSING.contains("restore will finish then"));
+    }
+
+    #[test]
+    fn a_restore_that_finished_during_the_wait_is_an_ordinary_second_launch() {
+        // Started with no restore pending: never warn.
+        assert!(!restore_still_waiting(false, false));
+        assert!(!restore_still_waiting(false, true));
+        // The restore is still pending after the wait: warn.
+        assert!(restore_still_waiting(true, true));
+        // It finished while this launch waited: wake the running window instead.
+        assert!(!restore_still_waiting(true, false));
+    }
 
     #[test]
     fn a_restore_failure_gives_the_reason_and_the_folder_to_clear() {

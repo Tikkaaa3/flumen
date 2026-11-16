@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use focus_model::{
@@ -17,7 +16,7 @@ use crate::editor::{DocumentEditor, MoveCapture, TOOLBAR_HEIGHT};
 use crate::focus_page::{minutes, mode_label};
 use crate::loads::{self, LoadQueue};
 use crate::platform::{
-    self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX, GLYPH_STAR, GLYPH_STAR_FILLED,
+    self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX, GLYPH_STAR, GLYPH_STAR_FILLED, PathAnswer,
 };
 use crate::replay::probe;
 use crate::report::{
@@ -108,10 +107,29 @@ pub struct SpacesPage {
     /// was open. That press closed it, so its click must not open it again.
     pressed_open: bool,
     /// What the line under the filter row says.
-    notice: Option<String>,
-    /// The path a replayed export step answers the save picker with.
-    answered_export: Option<PathBuf>,
+    notice: Option<Notice>,
+    /// What a replayed export step answers the save picker with.
+    answered_export: Option<PathAnswer>,
+    /// Whether an export is loading or writing. Two at once would remove
+    /// each other's temporary files.
+    exporting: bool,
     controls: Controls,
+}
+
+/// The line under the filter row. A brief one goes when the page or the open
+/// Space changes. An export's says where a file went, or why it didn't, so it
+/// stays until it is dismissed or replaced.
+enum Notice {
+    Brief(String),
+    Export(String),
+}
+
+impl Notice {
+    fn text(&self) -> &str {
+        match self {
+            Notice::Brief(text) | Notice::Export(text) => text,
+        }
+    }
 }
 
 /// Where the caret goes in a Space opened to show something in it.
@@ -182,6 +200,7 @@ impl SpacesPage {
             pressed_open: false,
             notice: None,
             answered_export: None,
+            exporting: false,
             controls: Controls::default(),
         };
         page.sync(window, cx);
@@ -233,7 +252,9 @@ impl SpacesPage {
         }
         if changed || !shown {
             self.popover = None;
-            self.notice = None;
+            if let Some(Notice::Brief(_)) = self.notice {
+                self.notice = None;
+            }
             self.reviewing = None;
         }
         if changed {
@@ -1398,7 +1419,10 @@ impl SpacesPage {
                         .collect(),
                 )
             }),
-            notice: self.notice.clone().unwrap_or_default(),
+            notice: self
+                .notice
+                .as_ref()
+                .map_or_else(String::new, |notice| notice.text().to_owned()),
             focus,
         };
         FocusReport::observe_spaces(cx, snapshot);

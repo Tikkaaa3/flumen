@@ -96,7 +96,10 @@
 //! same with **Restore from backup…**, and ends once the confirm dialog shows
 //! or the backup is refused; the steps after it click
 //! `settings-restore-confirm`'s buttons. Neither opens a real picker. The
-//! launch that completes a restore does not run the replay again.
+//! launch that completes a restore does not run the replay again. In place
+//! of its path, `backup`, `restore`, or `export` takes `{"fails": "<error>"}`
+//! for a dialog that failed to open, and a backup or restore then ends once
+//! Settings says so.
 //!
 //! An `os` step stands for an event that comes from Windows: `{"os":
 //! "hotkey"}`, `"tray-click"`, `{"os": "tray-menu", "item": "toggle" |
@@ -128,7 +131,7 @@ use serde_json::Value;
 
 use crate::clock::{self, Clock};
 use crate::editor::{self, DocumentEditor, EditorReplay, EditorStep};
-use crate::platform;
+use crate::platform::{self, PathAnswer};
 use crate::report::unix_ms;
 use crate::shell::Shell;
 
@@ -217,13 +220,13 @@ enum Event {
     Action(String),
     /// Back up to this path, with the save picker answered, waiting for the
     /// backup to finish unless the bool is false.
-    Backup(PathBuf, bool),
+    Backup(PathAnswer, bool),
     /// Read this backup and show its confirm dialog, with the open picker
     /// answered.
-    Restore(PathBuf),
-    /// Answers the Spaces page's export picker with a path, then clicks the
-    /// open row menu's Export item.
-    Export(PathBuf),
+    Restore(PathAnswer),
+    /// Answers the Spaces page's export picker, then clicks the open row
+    /// menu's Export item.
+    Export(PathAnswer),
     Blur,
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
@@ -391,11 +394,11 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             None => true,
             Some(nowait) => !nowait.as_bool().ok_or("nowait must be true or false")?,
         };
-        Event::Backup(parse_path(path, "backup")?, wait)
+        Event::Backup(parse_answer(path, "backup")?, wait)
     } else if let Some(path) = step.get("restore") {
-        Event::Restore(parse_path(path, "restore")?)
+        Event::Restore(parse_answer(path, "restore")?)
     } else if let Some(path) = step.get("export") {
-        Event::Export(PathBuf::from(path.as_str().ok_or("export must be a path")?))
+        Event::Export(parse_answer(path, "export")?)
     } else if step.get("blur").is_some() {
         Event::Blur
     } else if step.get("click").is_some() {
@@ -474,9 +477,15 @@ fn parse_step(step: &Value) -> Result<Step, String> {
     })
 }
 
-fn parse_path(path: &Value, kind: &str) -> Result<PathBuf, String> {
-    match path.as_str() {
-        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+fn parse_answer(picked: &Value, kind: &str) -> Result<PathAnswer, String> {
+    if let Some(error) = picked.get("fails") {
+        let error = error
+            .as_str()
+            .ok_or_else(|| format!("{kind}'s fails must be the error text"))?;
+        return Ok(Err(error.to_owned()));
+    }
+    match picked.as_str() {
+        Some(path) if !path.is_empty() => Ok(Ok(PathBuf::from(path))),
         _ => Err(format!("{kind} must name a file path")),
     }
 }
@@ -1026,7 +1035,7 @@ async fn one_step(
 /// `button`, which a replay never opens a real dialog for.
 async fn settings_answer(
     shell: &WeakEntity<Shell>,
-    path: PathBuf,
+    path: PathAnswer,
     button: &'static str,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
@@ -1049,7 +1058,7 @@ async fn settings_answer(
 }
 
 async fn backup_step(
-    path: PathBuf,
+    path: PathAnswer,
     wait: bool,
     shell: &WeakEntity<Shell>,
     cx: &mut AsyncApp,
@@ -1060,26 +1069,34 @@ async fn backup_step(
     }
     match wait_for_any(
         Target::Main,
-        &["settings-backup-done", "settings-backup-error"],
+        &[
+            "settings-backup-done",
+            "settings-backup-error",
+            "settings-dialog-error",
+        ],
         Duration::from_secs(30),
         cx,
     )
     .await?
     {
-        "settings-backup-done" => Ok(()),
-        _ => Err("the backup failed; Settings says why".into()),
+        "settings-backup-error" => Err("the backup failed; Settings says why".into()),
+        _ => Ok(()),
     }
 }
 
 async fn restore_step(
-    path: PathBuf,
+    path: PathAnswer,
     shell: &WeakEntity<Shell>,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
     settings_answer(shell, path, "settings-restore", cx).await?;
     wait_for_any(
         Target::Main,
-        &["settings-restore-confirm", "settings-restore-error"],
+        &[
+            "settings-restore-confirm",
+            "settings-restore-error",
+            "settings-dialog-error",
+        ],
         Duration::from_secs(2),
         cx,
     )
@@ -1429,7 +1446,10 @@ mod tests {
                 (0, Some(Event::Key(key("ctrl-d")))),
                 (10, Some(Event::Text("hé".into()))),
                 (11, Some(Event::Action("editor::SelectLasso".into()))),
-                (12, Some(Event::Export(PathBuf::from(r"C:\out\Space.md")))),
+                (
+                    12,
+                    Some(Event::Export(Ok(PathBuf::from(r"C:\out\Space.md"))))
+                ),
                 (18, Some(Event::Hold(key("space")))),
                 (18, Some(Event::Repeat(key("space")))),
                 (19, Some(Event::Release(key("space")))),
@@ -1459,16 +1479,25 @@ mod tests {
     #[test]
     fn backup_and_restore_steps_take_their_paths() {
         let read = events(
-            r#"[{"at": 0, "backup": "C:\\backup.zip"}, {"at": 1, "restore": "C:\\backup.zip"}, {"at": 2, "backup": "C:\\other.zip", "nowait": true}]"#,
+            r#"[{"at": 0, "backup": "C:\\backup.zip"}, {"at": 1, "restore": "C:\\backup.zip"}, {"at": 2, "backup": "C:\\other.zip", "nowait": true}, {"at": 3, "restore": {"fails": "no shell"}}, {"at": 4, "export": {"fails": "no shell"}}]"#,
         );
         assert_eq!(
             read[0].1,
-            Event::Backup(PathBuf::from(r"C:\backup.zip"), true)
+            Event::Backup(Ok(PathBuf::from(r"C:\backup.zip")), true)
         );
-        assert_eq!(read[1].1, Event::Restore(PathBuf::from(r"C:\backup.zip")));
+        assert_eq!(
+            read[1].1,
+            Event::Restore(Ok(PathBuf::from(r"C:\backup.zip")))
+        );
         assert_eq!(
             read[2].1,
-            Event::Backup(PathBuf::from(r"C:\other.zip"), false)
+            Event::Backup(Ok(PathBuf::from(r"C:\other.zip")), false)
+        );
+        assert_eq!(read[3].1, Event::Restore(Err("no shell".into())));
+        assert_eq!(read[4].1, Event::Export(Err("no shell".into())));
+        assert_eq!(
+            parse(r#"[{"at": 0, "backup": {"fails": 3}}]"#).unwrap_err(),
+            "step 0: backup's fails must be the error text"
         );
         assert_eq!(
             parse(r#"[{"at": 0, "restore": ""}]"#).unwrap_err(),
@@ -1495,7 +1524,7 @@ mod tests {
         );
         assert_eq!(
             bad(r#"[{"at": 0, "export": 3}]"#),
-            "step 0: export must be a path"
+            "step 0: export must name a file path"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "action": 3}]"#),

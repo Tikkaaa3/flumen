@@ -97,6 +97,15 @@ $gates = @(
         Paths = @($spaces, $editor, 'crates/focus-model/src/export.rs', 'crates/focus-store/src/export.rs', 'scripts/check-export.ps1') }
     @{ Name = 'check-backup'; Run = 'beside'; Args = @()
         Paths = @('crates/focus/src/settings.rs', 'crates/focus/src/main.rs', 'crates/focus-store/src/backup.rs', 'scripts/check-backup.ps1') }
+    # The crash test kills a real app at random points, so a slow neighbour
+    # could move its delays off the replay and fail a run that is fine alone.
+    # Twenty runs are a smoke of the same path the full 1,000 run takes by
+    # hand; running it beside the others would make both it and the timing
+    # gates that share the machine flaky.
+    @{ Name = 'check-kills'; Run = 'alone'; Args = @('-Runs', '20')
+        Paths = @('scripts/check-kills.ps1', 'crates/focus-store/src/backup.rs',
+            'crates/focus-store/src/writer.rs', 'crates/focus-store/src/lib.rs',
+            'crates/focus/src/main.rs', 'crates/focus-store/examples/**') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
     @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')

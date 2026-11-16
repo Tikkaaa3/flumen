@@ -14,7 +14,7 @@ use crate::float::{Float, Launch};
 use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
 use crate::home::HomePage;
 use crate::picker::{Dismissed, popup_frame};
-use crate::platform::{CAPTION_FONT, UI_FONT};
+use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
@@ -367,10 +367,10 @@ impl Shell {
         self.spaces.read(cx).open_editor(cx)
     }
 
-    /// Hands the Spaces page the path a replayed `export` step names, as the
+    /// Hands the Spaces page what a replayed `export` step answers, as the
     /// save picker would.
-    pub fn answer_export(&self, path: PathBuf, cx: &mut App) {
-        self.spaces.update(cx, |page, _| page.answer_export(path));
+    pub fn answer_export(&self, picked: PathAnswer, cx: &mut App) {
+        self.spaces.update(cx, |page, _| page.answer_export(picked));
     }
 
     fn gear_clicked(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,9 +412,9 @@ impl Shell {
 
     /// Answers the picker the next Back up now or Restore click would open.
     /// A replay uses this so no real dialog waits for a person.
-    pub fn answer_picker(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn answer_picker(&mut self, picked: PathAnswer, cx: &mut Context<Self>) {
         self.settings_jobs
-            .update(cx, |jobs, _| jobs.answer_picker(path));
+            .update(cx, |jobs, _| jobs.answer_picker(picked));
     }
 
     /// The gear at the rail's foot, and the settings popover above it.

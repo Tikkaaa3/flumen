@@ -33,6 +33,21 @@ pub fn documents_dir() -> PathBuf {
     )
 }
 
+/// What a save or open dialog answered: the picked path, or why the dialog
+/// didn't open. A replay step answers a picker with either.
+pub type PathAnswer = Result<PathBuf, String>;
+
+/// Reads a GPUI path prompt's answer, `None` when the person cancelled.
+pub fn dialog_answer<T, E: std::fmt::Display, C>(
+    answer: Result<Result<Option<T>, E>, C>,
+) -> Option<Result<T, String>> {
+    match answer {
+        Ok(Ok(picked)) => picked.map(Ok),
+        Ok(Err(error)) => Some(Err(error.to_string())),
+        Err(_) => None,
+    }
+}
+
 /// A message box with an error icon that waits for OK, for a launch that
 /// cannot go on. It is the only window the app shows before it has one of
 /// its own, so nothing owns it; it is set topmost and to the foreground

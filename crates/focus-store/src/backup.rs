@@ -84,6 +84,17 @@ pub(crate) struct DbCopy {
 /// share the data folder and a chosen zip, so they must not overlap.
 static JOB: Mutex<Option<&'static str>> = Mutex::new(None);
 
+/// Makes the next database copy fail just after it creates its destination,
+/// so a test can prove the temporary file is cleaned up.
+#[cfg(test)]
+static FAIL_COPY_AFTER_CREATE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn fail_next_database_copy_after_create() {
+    FAIL_COPY_AFTER_CREATE.store(true, Ordering::SeqCst);
+}
+
 /// Holds `JOB` until dropped.
 pub(crate) struct JobGuard;
 
@@ -121,6 +132,12 @@ pub(crate) fn copy_database(conn: &Connection, dest: &Path) -> Result<DbCopy, Ba
         let _ = fs::remove_file(dest);
     }
     let mut dst = Connection::open(dest).map_err(sql_backup_error)?;
+    #[cfg(test)]
+    if FAIL_COPY_AFTER_CREATE.swap(false, Ordering::SeqCst) {
+        return Err(BackupError::Failed {
+            reason: "the database copy failed in a test".into(),
+        });
+    }
     {
         let backup = rusqlite::backup::Backup::new(conn, &mut dst).map_err(sql_backup_error)?;
         backup.step(-1).map_err(sql_backup_error)?;
@@ -170,7 +187,7 @@ fn used_images_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     Ok(out)
 }
 
-struct TempFileGuard(PathBuf);
+pub(crate) struct TempFileGuard(pub(crate) PathBuf);
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
@@ -221,20 +238,32 @@ pub(crate) fn write_backup_zip(
         zip.write_entry(MANIFEST_NAME, manifest.as_bytes(), ZipMethod::Stored)
             .map_err(io_backup_error)?;
 
-        let db_bytes = fs::read(&temp_db).map_err(io_backup_error)?;
-        zip.write_entry(DB_NAME, &db_bytes, ZipMethod::Deflated)
+        let mut db_file = File::open(&temp_db).map_err(io_backup_error)?;
+        let db_len = db_file.metadata().map_err(io_backup_error)?.len();
+        zip.write_entry_from_reader(DB_NAME, &mut db_file, ZipMethod::Deflated, Some(db_len))
             .map_err(io_backup_error)?;
-        drop(db_bytes);
+        drop(db_file);
 
         let images_dir = data_dir.join("images");
         for hash in &copy.images {
             let img_path = images_dir.join(hash);
-            let bytes = fs::read(&img_path).map_err(|e| BackupError::Io {
+            let mut img_file = File::open(&img_path).map_err(|e| BackupError::Io {
                 reason: format!("{}: {e}", img_path.display()),
             })?;
+            let img_len = img_file
+                .metadata()
+                .map_err(|e| BackupError::Io {
+                    reason: format!("{}: {e}", img_path.display()),
+                })?
+                .len();
             let entry_name = format!("{IMAGES_PREFIX}{hash}");
-            zip.write_entry(&entry_name, &bytes, ZipMethod::Stored)
-                .map_err(io_backup_error)?;
+            zip.write_entry_from_reader(
+                &entry_name,
+                &mut img_file,
+                ZipMethod::Stored,
+                Some(img_len),
+            )
+            .map_err(io_backup_error)?;
         }
 
         let file = zip.finish().map_err(io_backup_error)?;
@@ -296,8 +325,14 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
                 continue;
             }
             if name == DB_NAME {
-                let bytes = archive.read_entry(name)?;
-                write_file_synced(&staging_dir.join(DB_NAME), &bytes).map_err(io_restore_error)?;
+                // A multi-gigabyte database streams straight to its staging
+                // file: the entry never sits in memory here.
+                let db_path = staging_dir.join(DB_NAME);
+                let mut file = File::create(&db_path).map_err(io_restore_error)?;
+                archive
+                    .read_entry_to(name, &mut file)
+                    .map_err(stream_restore_error)?;
+                file.sync_all().map_err(io_restore_error)?;
                 continue;
             }
             if let Some(hash_str) = name.strip_prefix(IMAGES_PREFIX) {
@@ -305,16 +340,22 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
                     ImageHash::parse(hash_str).ok_or_else(|| RestoreError::BadImageHash {
                         entry: name.clone(),
                     })?;
-                let bytes = archive.read_entry(name)?;
-                let actual = ImageHash::from_bytes(Sha256::digest(&bytes).into());
+                let images_dir = staging_dir.join("images");
+                fs::create_dir_all(&images_dir).map_err(io_restore_error)?;
+                let image_path = images_dir.join(hash_str);
+                let file = File::create(&image_path).map_err(io_restore_error)?;
+                let mut writer = HashingWriter::new(file);
+                archive
+                    .read_entry_to(name, &mut writer)
+                    .map_err(stream_restore_error)?;
+                let (file, digest) = writer.finish();
+                file.sync_all().map_err(io_restore_error)?;
+                let actual = ImageHash::from_bytes(digest);
                 if actual != expected {
                     return Err(RestoreError::BadImageHash {
                         entry: name.clone(),
                     });
                 }
-                let images_dir = staging_dir.join("images");
-                fs::create_dir_all(&images_dir).map_err(io_restore_error)?;
-                write_file_synced(&images_dir.join(hash_str), &bytes).map_err(io_restore_error)?;
                 extracted_images.insert(hash_str.to_owned());
             }
         }
@@ -356,6 +397,15 @@ pub fn has_pending_restore(data_dir: &Path) -> bool {
     let Ok((parent, dir_name)) = split_data_dir_io(data_dir) else {
         return false;
     };
+    // A marker in a `<name>-before-restore-*` folder only means a restore is
+    // waiting while `data_dir` itself is gone: that is the gap between the
+    // two swap renames. Once a complete `data_dir` is back in place, the swap
+    // finished and the marker is cleanup step 3 could not do. Its folder holds
+    // the old data, and `finish_pending_restore` would never restore from it,
+    // so counting it would make every later launch think a restore waits.
+    if is_staging_complete(data_dir) {
+        return false;
+    }
     !before_restore_markers(&parent, &dir_name).is_empty()
 }
 
@@ -425,12 +475,12 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
             .strip_prefix(&prefix)
             .filter(|s| !s.is_empty() && is_safe_single_name(staging_name))
         else {
-            let _ = fs::remove_file(&marker);
+            remove_pending_marker(data_dir);
             return Ok(None);
         };
         let staging_dir = parent.join(staging_name);
         if !is_staging_complete(&staging_dir) {
-            let _ = fs::remove_file(&marker);
+            remove_pending_marker(data_dir);
             if staging_dir.exists() {
                 let _ = fs::remove_dir_all(&staging_dir);
             }
@@ -439,7 +489,7 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
         let backup_dir = parent.join(format!("{dir_name}-before-restore-{stamp}"));
         rename_with_retry(data_dir, &backup_dir)?;
         rename_with_retry(&staging_dir, data_dir)?;
-        let _ = fs::remove_file(backup_dir.join(RESTORE_PENDING));
+        remove_pending_marker(&backup_dir);
         return Ok(Some(backup_dir));
     }
 
@@ -451,12 +501,12 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
         let staging_dir = parent.join(&staging_name);
         if is_safe_single_name(&staging_name) && is_staging_complete(&staging_dir) {
             rename_with_retry(&staging_dir, data_dir)?;
-            let _ = fs::remove_file(backup_dir.join(RESTORE_PENDING));
+            remove_pending_marker(&backup_dir);
             return Ok(Some(backup_dir));
         } else {
             // Roll back step 1 so the previous data folder is whole again.
             rename_with_retry(&backup_dir, data_dir)?;
-            let _ = fs::remove_file(data_dir.join(RESTORE_PENDING));
+            remove_pending_marker(data_dir);
             if is_safe_single_name(&staging_name) && staging_dir.exists() {
                 let _ = fs::remove_dir_all(&staging_dir);
             }
@@ -468,7 +518,7 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
     // clean up any leftover `restore-pending` in `<name>-before-restore-*`).
     if data_dir.exists() {
         for (backup_dir, _) in before_restore_markers(&parent, &dir_name) {
-            let _ = fs::remove_file(backup_dir.join(RESTORE_PENDING));
+            remove_pending_marker(&backup_dir);
         }
     }
 
@@ -535,6 +585,37 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
             }
             Err(err) => return Err(err),
         }
+    }
+}
+
+/// Removes a restore marker, retrying a transient sharing violation the way
+/// `rename_with_retry` does. A missing marker is success.
+fn remove_file_with_retry(path: &Path) -> io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && attempts < 100 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Removes `dir`'s `restore-pending` marker. The restore's own outcome is
+/// already decided when this runs, so a failure is logged rather than reported
+/// as a failed restore: a marker left in a kept-aside folder names a staging
+/// folder that is gone, and `has_pending_restore` ignores it.
+fn remove_pending_marker(dir: &Path) {
+    let marker = dir.join(RESTORE_PENDING);
+    if let Err(error) = remove_file_with_retry(&marker) {
+        eprintln!(
+            "focus-store: could not remove {}: {error}",
+            marker.display()
+        );
     }
 }
 
@@ -869,6 +950,55 @@ fn write_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Writes an entry through to a file while hashing the same bytes with
+/// SHA-256, so an image can be checked against its name without ever holding
+/// the whole image in memory.
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+}
+
+impl<W> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finish(self) -> (W, [u8; 32]) {
+        (self.inner, self.hasher.finalize().into())
+    }
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// An error in the archive's bytes rather than in the disk holding it. The
+/// `InvalidData` kind marks it for `stream_restore_error`.
+fn invalid_entry(reason: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn stream_restore_error(error: io::Error) -> RestoreError {
+    if error.kind() == io::ErrorKind::InvalidData {
+        RestoreError::InvalidArchive {
+            reason: error.to_string(),
+        }
+    } else {
+        io_restore_error(error)
+    }
+}
+
 fn io_backup_error(error: io::Error) -> BackupError {
     BackupError::Io {
         reason: error.to_string(),
@@ -1007,6 +1137,17 @@ const VERSION_NEEDED_ZIP64: u16 = 45;
 /// The largest value a classic 32-bit zip field can hold. Values this big or
 /// bigger go in a Zip64 extra field, and the classic field becomes all ones.
 const ZIP32_MAX: u64 = 0xFFFF_FFFF;
+/// How close a stream's expected size may come to `ZIP32_MAX` before its
+/// header reserves Zip64 fields. Deflate grows incompressible data by up to
+/// about 0.031%, which is over 1 MiB at the 4 GiB line.
+const ZIP64_SOURCE_MARGIN: u64 = 4 << 20;
+/// The most an in-memory metadata entry (`manifest.json`) may expand to.
+/// Anything larger is refused from the header alone, so a crafted archive
+/// cannot make the reader inflate gigabytes into a `Vec`.
+const MAX_METADATA_ENTRY: u64 = 1 << 20;
+/// The fixed buffer a restore streams entries through, so inflating an entry
+/// never allocates more than this at a time.
+const STREAM_BUFFER: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 enum ZipMethod {
@@ -1054,47 +1195,53 @@ impl<W: Write + Seek> ZipWriter<W> {
     }
 
     fn write_entry(&mut self, name: &str, data: &[u8], method: ZipMethod) -> io::Result<()> {
+        self.write_entry_from_reader(
+            name,
+            &mut Cursor::new(data),
+            method,
+            Some(data.len() as u64),
+        )
+    }
+
+    /// Writes one entry by streaming `source` through the deflater, counting
+    /// the CRC and sizes as it goes. The local header is written first with
+    /// placeholder sizes and patched by seeking back after the data, so a
+    /// multi-gigabyte database never has to sit in memory. `expected_size`
+    /// decides up front whether the header needs Zip64 room; a stream that
+    /// changes size is refused.
+    fn write_entry_from_reader<R: Read>(
+        &mut self,
+        name: &str,
+        source: &mut R,
+        method: ZipMethod,
+        expected_size: Option<u64>,
+    ) -> io::Result<()> {
         let local_header_offset = self.writer.stream_position()?;
-        let crc32 = crc32fast::hash(data);
-        let compressed = match method {
-            ZipMethod::Stored => None,
-            ZipMethod::Deflated => {
-                let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-                encoder.write_all(data)?;
-                Some(encoder.finish()?)
-            }
-        };
-        let payload = compressed.as_deref().unwrap_or(data);
-        let compressed_size = payload.len() as u64;
-        let uncompressed_size = data.len() as u64;
         let name_bytes = name.as_bytes();
         let name_len = u16::try_from(name_bytes.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "zip entry name too long"))?;
         let method_code = method as u16;
-        // Sizes are known before the header is written, so neither a plain nor
-        // a Zip64 data descriptor (bit 3) is needed.
+        // Deflate can grow incompressible data a little, so a source near the
+        // 4 GiB line asks for Zip64 before its first byte is read.
         let zip64 = self.force_zip64
-            || uncompressed_size >= ZIP32_MAX
-            || compressed_size >= ZIP32_MAX
-            || local_header_offset >= ZIP32_MAX;
-        // A Zip64 local header always carries both sizes, in this order.
-        let extra = if zip64 {
-            zip64_extra(&[uncompressed_size, compressed_size])
-        } else {
-            Vec::new()
-        };
-        let extra_len = u16::try_from(extra.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "zip entry extra too long"))?;
+            || local_header_offset >= ZIP32_MAX
+            || expected_size.is_some_and(|size| size >= ZIP32_MAX - ZIP64_SOURCE_MARGIN);
         let version = if zip64 {
             VERSION_NEEDED_ZIP64
         } else {
             VERSION_NEEDED
         };
-        let (compressed_field, uncompressed_field) = if zip64 {
-            (u32::MAX, u32::MAX)
+        // A Zip64 local header always carries both sizes, in this order. They
+        // are placeholders until the stream ends.
+        let extra = if zip64 {
+            zip64_extra(&[0, 0])
         } else {
-            (compressed_size as u32, uncompressed_size as u32)
+            Vec::new()
         };
+        let extra_len = u16::try_from(extra.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "zip entry extra too long"))?;
+        let (compressed_field, uncompressed_field) =
+            if zip64 { (u32::MAX, u32::MAX) } else { (0, 0) };
 
         let mut header = [0u8; 30];
         header[0..4].copy_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
@@ -1103,15 +1250,96 @@ impl<W: Write + Seek> ZipWriter<W> {
         header[8..10].copy_from_slice(&method_code.to_le_bytes());
         header[10..12].copy_from_slice(&0u16.to_le_bytes());
         header[12..14].copy_from_slice(&0x0021u16.to_le_bytes());
-        header[14..18].copy_from_slice(&crc32.to_le_bytes());
         header[18..22].copy_from_slice(&compressed_field.to_le_bytes());
         header[22..26].copy_from_slice(&uncompressed_field.to_le_bytes());
         header[26..28].copy_from_slice(&name_len.to_le_bytes());
         header[28..30].copy_from_slice(&extra_len.to_le_bytes());
         self.writer.write_all(&header)?;
         self.writer.write_all(name_bytes)?;
+        let extra_start = self.writer.stream_position()?;
         self.writer.write_all(&extra)?;
-        self.writer.write_all(payload)?;
+        let data_start = self.writer.stream_position()?;
+
+        let mut hasher = crc32fast::Hasher::new();
+        let mut uncompressed_size = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        match method {
+            ZipMethod::Stored => loop {
+                match source.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        hasher.update(&buffer[..read]);
+                        uncompressed_size =
+                            uncompressed_size.checked_add(read as u64).ok_or_else(|| {
+                                io::Error::new(io::ErrorKind::InvalidData, "zip entry is too large")
+                            })?;
+                        self.writer.write_all(&buffer[..read])?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+            },
+            ZipMethod::Deflated => {
+                let mut encoder = DeflateEncoder::new(&mut self.writer, Compression::default());
+                loop {
+                    match source.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            hasher.update(&buffer[..read]);
+                            uncompressed_size =
+                                uncompressed_size.checked_add(read as u64).ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "zip entry is too large",
+                                    )
+                                })?;
+                            encoder.write_all(&buffer[..read])?;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                encoder.finish()?;
+            }
+        }
+        let data_end = self.writer.stream_position()?;
+        let compressed_size = data_end - data_start;
+        let crc32 = hasher.finalize();
+
+        if let Some(expected) = expected_size
+            && expected != uncompressed_size
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{name} changed size while being written"),
+            ));
+        }
+        if !zip64 && (compressed_size >= ZIP32_MAX || uncompressed_size >= ZIP32_MAX) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name} grew past the plain zip limit"),
+            ));
+        }
+
+        // Patch the header in place. The CRC comes first, then the two classic
+        // size fields; a Zip64 local header keeps those all ones and repeats
+        // the real sizes in its extra field.
+        self.writer
+            .seek(SeekFrom::Start(local_header_offset + 14))?;
+        self.writer.write_all(&crc32.to_le_bytes())?;
+        if zip64 {
+            self.writer.write_all(&u32::MAX.to_le_bytes())?;
+            self.writer.write_all(&u32::MAX.to_le_bytes())?;
+            self.writer.seek(SeekFrom::Start(extra_start + 4))?;
+            self.writer.write_all(&uncompressed_size.to_le_bytes())?;
+            self.writer.write_all(&compressed_size.to_le_bytes())?;
+        } else {
+            self.writer
+                .write_all(&(compressed_size as u32).to_le_bytes())?;
+            self.writer
+                .write_all(&(uncompressed_size as u32).to_le_bytes())?;
+        }
+        self.writer.seek(SeekFrom::Start(data_end))?;
 
         self.entries.push(CentralEntry {
             name: name.to_owned(),
@@ -1251,6 +1479,7 @@ fn zip64_extra(values: &[u64]) -> Vec<u8> {
 
 struct ZipReader<R: Read + Seek> {
     reader: R,
+    file_len: u64,
     entries: BTreeMap<String, CentralEntry>,
 }
 
@@ -1413,89 +1642,169 @@ impl<R: Read + Seek> ZipReader<R> {
             pos = entry_end;
         }
 
-        Ok(Self { reader, entries })
+        Ok(Self {
+            reader,
+            file_len,
+            entries,
+        })
     }
 
+    /// Reads one small metadata entry into memory. Only `manifest.json` uses
+    /// this; archive entries that may be large (the database and images)
+    /// stream through `read_entry_to` instead.
     fn read_entry(&mut self, name: &str) -> Result<Vec<u8>, RestoreError> {
-        let entry = self
+        let declared = self
             .entries
             .get(name)
             .ok_or_else(|| RestoreError::InvalidArchive {
                 reason: format!("missing entry: {name}"),
-            })?;
+            })?
+            .uncompressed_size;
+        // Refuse from the header alone, before inflating anything: a crafted
+        // manifest could otherwise ask this process to hold gigabytes.
+        if declared > MAX_METADATA_ENTRY {
+            return Err(RestoreError::InvalidArchive {
+                reason: format!(
+                    "entry {name} declares {declared} bytes, more than the \
+                     {MAX_METADATA_ENTRY} a metadata entry may use"
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
+        self.read_entry_to(name, &mut out)
+            .map_err(stream_restore_error)?;
+        Ok(out)
+    }
+
+    /// Streams one entry into `out`, hashing and checking it on the way. The
+    /// inflater uses a fixed buffer, so even a header that declares gigabytes
+    /// cannot make this allocate them; the declared size is enforced as an
+    /// upper bound and the CRC32 and size are verified at the end. Every
+    /// position comes from the archive's headers, so each is checked to stay
+    /// inside the file before it is used.
+    fn read_entry_to(&mut self, name: &str, out: &mut impl Write) -> io::Result<u64> {
+        let entry = self
+            .entries
+            .get(name)
+            .ok_or_else(|| invalid_entry(format!("missing entry: {name}")))?;
         let method = entry.method;
         let expected_crc = entry.crc32;
         let compressed_size = entry.compressed_size;
         let uncompressed_size = entry.uncompressed_size;
         let offset = entry.local_header_offset;
+        let file_len = self.file_len;
 
+        let header_end = offset.checked_add(30).ok_or_else(|| {
+            invalid_entry(format!("local header offset for {name} is out of range"))
+        })?;
+        if header_end > file_len {
+            return Err(invalid_entry(format!(
+                "local header for {name} is past the end of the file"
+            )));
+        }
         self.reader
             .seek(SeekFrom::Start(offset))
-            .map_err(io_restore_error)?;
+            .map_err(|error| io::Error::new(error.kind(), format!("seeking to {name}: {error}")))?;
         let mut local = [0u8; 30];
         self.reader
             .read_exact(&mut local)
-            .map_err(|_| RestoreError::InvalidArchive {
-                reason: format!("truncated local header for {name}"),
-            })?;
+            .map_err(|_| invalid_entry(format!("truncated local header for {name}")))?;
         if u32::from_le_bytes(local[0..4].try_into().unwrap()) != LOCAL_FILE_HEADER_SIG {
-            return Err(RestoreError::InvalidArchive {
-                reason: format!("invalid local header signature for {name}"),
-            });
+            return Err(invalid_entry(format!(
+                "invalid local header signature for {name}"
+            )));
         }
         let local_name_len = u64::from(u16::from_le_bytes(local[26..28].try_into().unwrap()));
         let local_extra_len = u64::from(u16::from_le_bytes(local[28..30].try_into().unwrap()));
-        let data_start = offset + 30 + local_name_len + local_extra_len;
+        let data_start = header_end
+            .checked_add(local_name_len)
+            .and_then(|start| start.checked_add(local_extra_len))
+            .ok_or_else(|| invalid_entry(format!("local header for {name} is out of range")))?;
+        if data_start > file_len {
+            return Err(invalid_entry(format!(
+                "local header for {name} is past the end of the file"
+            )));
+        }
+        // A header that claims more payload than the file holds can never be
+        // read to its end.
+        if compressed_size > file_len - data_start {
+            return Err(invalid_entry(format!(
+                "entry payload for {name} extends past the end of the file"
+            )));
+        }
         self.reader
             .seek(SeekFrom::Start(data_start))
-            .map_err(io_restore_error)?;
-
-        let compressed_len =
-            usize::try_from(compressed_size).map_err(|_| RestoreError::InvalidArchive {
-                reason: format!("entry is too large for this system: {name}"),
-            })?;
-        let mut compressed = vec![0u8; compressed_len];
-        self.reader
-            .read_exact(&mut compressed)
-            .map_err(|_| RestoreError::InvalidArchive {
-                reason: format!("truncated entry payload for {name}"),
+            .map_err(|error| {
+                io::Error::new(error.kind(), format!("seeking to {name}'s data: {error}"))
             })?;
 
-        let out = match method {
-            0 => compressed,
+        let mut hasher = crc32fast::Hasher::new();
+        let mut written = 0u64;
+        let mut buffer = [0u8; STREAM_BUFFER];
+        match method {
+            0 => {
+                if uncompressed_size != compressed_size {
+                    return Err(invalid_entry(format!("size mismatch for {name}")));
+                }
+                let mut source = (&mut self.reader).take(compressed_size);
+                loop {
+                    let read = match source.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => read,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(error),
+                    };
+                    written = written
+                        .checked_add(read as u64)
+                        .ok_or_else(|| invalid_entry(format!("entry {name} is too large")))?;
+                    out.write_all(&buffer[..read])?;
+                    hasher.update(&buffer[..read]);
+                }
+                if written != compressed_size {
+                    return Err(invalid_entry(format!("truncated entry payload for {name}")));
+                }
+            }
             8 => {
-                let capacity = usize::try_from(uncompressed_size).map_err(|_| {
-                    RestoreError::InvalidArchive {
-                        reason: format!("entry is too large for this system: {name}"),
+                let mut decoder = DeflateDecoder::new((&mut self.reader).take(compressed_size));
+                loop {
+                    let read = match decoder.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => read,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            return Err(invalid_entry(format!(
+                                "corrupt deflate stream in {name}: {error}"
+                            )));
+                        }
+                    };
+                    written = written
+                        .checked_add(read as u64)
+                        .ok_or_else(|| invalid_entry(format!("entry {name} is too large")))?;
+                    // Check before writing, so an oversized stream is refused
+                    // without ever growing the output past its declared size.
+                    if written > uncompressed_size {
+                        return Err(invalid_entry(format!(
+                            "entry {name} expands past its declared size"
+                        )));
                     }
-                })?;
-                let mut decoder = DeflateDecoder::new(Cursor::new(compressed));
-                let mut decoded = Vec::with_capacity(capacity);
-                decoder
-                    .read_to_end(&mut decoded)
-                    .map_err(|e| RestoreError::InvalidArchive {
-                        reason: format!("corrupt deflate stream in {name}: {e}"),
-                    })?;
-                decoded
+                    hasher.update(&buffer[..read]);
+                    out.write_all(&buffer[..read])?;
+                }
             }
             other => {
-                return Err(RestoreError::InvalidArchive {
-                    reason: format!("unsupported compression method {other} for {name}"),
-                });
+                return Err(invalid_entry(format!(
+                    "unsupported compression method {other} for {name}"
+                )));
             }
-        };
+        }
 
-        if out.len() as u64 != uncompressed_size {
-            return Err(RestoreError::InvalidArchive {
-                reason: format!("size mismatch for {name}"),
-            });
+        if written != uncompressed_size {
+            return Err(invalid_entry(format!("size mismatch for {name}")));
         }
-        if crc32fast::hash(&out) != expected_crc {
-            return Err(RestoreError::InvalidArchive {
-                reason: format!("crc32 mismatch for {name}"),
-            });
+        if hasher.finalize() != expected_crc {
+            return Err(invalid_entry(format!("crc32 mismatch for {name}")));
         }
-        Ok(out)
+        Ok(written)
     }
 }
 
@@ -2036,6 +2345,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_backup_copy_leaves_no_temporary_database_or_zip() {
+        let _exclusive = exclusive();
+        let temp = tempfile::tempdir().unwrap();
+        let src_dir = temp.path().join("Focus");
+        let (writer, _snapshot) = start(src_dir.join("focus.db")).wait().unwrap();
+        let zip_path = temp.path().join("Focus backup.zip");
+        let prefix = format!("focus-backup-{}-", process::id());
+        let temp_dbs = || -> Vec<String> {
+            fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(&prefix) && name.ends_with(".db"))
+                .collect()
+        };
+        let before = temp_dbs();
+        fail_next_database_copy_after_create();
+        let error = writer
+            .backup(&src_dir, &zip_path, Timestamp::from_millis(9_000))
+            .unwrap_err();
+        assert!(matches!(error, BackupError::Failed { .. }), "{error:?}");
+        assert_eq!(
+            temp_dbs(),
+            before,
+            "the failed copy's temporary database was removed"
+        );
+        assert!(!zip_path.exists(), "no backup zip was written");
+        drop(writer);
+    }
+
+    #[test]
     fn cancel_restore_removes_the_marker_and_staging_folder_and_leaves_the_data() {
         let _exclusive = exclusive();
         let temp = tempfile::tempdir().unwrap();
@@ -2085,6 +2425,45 @@ mod tests {
             zip.write_entry(name, data, ZipMethod::Stored).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    /// The byte offset of `name`'s central record in a plain zip our writer
+    /// made.
+    fn central_record(bytes: &[u8], name: &str) -> usize {
+        let eocd = bytes.len() - 22;
+        assert_eq!(
+            u32::from_le_bytes(bytes[eocd..eocd + 4].try_into().unwrap()),
+            END_OF_CENTRAL_DIR_SIG
+        );
+        let mut pos = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+        let end =
+            pos + u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+        while pos < end {
+            assert_eq!(
+                u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()),
+                CENTRAL_DIR_HEADER_SIG
+            );
+            let name_len =
+                u16::from_le_bytes(bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let extra_len =
+                u16::from_le_bytes(bytes[pos + 30..pos + 32].try_into().unwrap()) as usize;
+            let comment_len =
+                u16::from_le_bytes(bytes[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            if &bytes[pos + 46..pos + 46 + name_len] == name.as_bytes() {
+                return pos;
+            }
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        panic!("no central record for {name}");
+    }
+
+    /// The first central record's offset, used for a forced-Zip64 archive whose
+    /// classic end record has no usable offset.
+    fn first_central_record(bytes: &[u8]) -> usize {
+        bytes
+            .windows(4)
+            .position(|window| window == CENTRAL_DIR_HEADER_SIG.to_le_bytes())
+            .expect("a central directory record")
     }
 
     /// The manual interop check copies an archive out of the test, so the
@@ -2245,6 +2624,353 @@ mod tests {
         assert_eq!(archive.entries.len(), 2);
         assert_eq!(archive.read_entry("a.txt").unwrap(), b"alpha");
         assert_eq!(archive.read_entry("b.txt").unwrap(), b"beta");
+    }
+
+    #[test]
+    fn streaming_entry_round_trips_multi_megabyte_data_with_crc_and_sizes() {
+        /// Returns its data in chunks smaller than the writer's buffer.
+        struct Chunks<'a> {
+            data: &'a [u8],
+            at: usize,
+        }
+
+        impl Read for Chunks<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let left = self.data.len() - self.at;
+                let len = left.min(out.len()).min(7_919);
+                out[..len].copy_from_slice(&self.data[self.at..self.at + len]);
+                self.at += len;
+                Ok(len)
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("streamed.zip");
+        let data: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let file = File::create(&path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let mut source = Chunks { data: &data, at: 0 };
+        zip.write_entry_from_reader(
+            "big.bin",
+            &mut source,
+            ZipMethod::Deflated,
+            Some(data.len() as u64),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+
+        let bytes = fs::read(&path).unwrap();
+        let record = central_record(&bytes, "big.bin");
+        let crc = u32::from_le_bytes(bytes[record + 16..record + 20].try_into().unwrap());
+        let compressed =
+            u32::from_le_bytes(bytes[record + 20..record + 24].try_into().unwrap()) as u64;
+        let uncompressed =
+            u32::from_le_bytes(bytes[record + 24..record + 28].try_into().unwrap()) as u64;
+        assert_eq!(crc, crc32fast::hash(&data));
+        assert_eq!(uncompressed, data.len() as u64);
+        assert!(compressed < uncompressed, "the stream really was deflated");
+        // The local header holds the same values as the central record.
+        assert_eq!(u32::from_le_bytes(bytes[14..18].try_into().unwrap()), crc);
+        assert_eq!(
+            u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as u64,
+            compressed
+        );
+        assert_eq!(
+            u32::from_le_bytes(bytes[22..26].try_into().unwrap()) as u64,
+            uncompressed
+        );
+
+        let mut archive = ZipReader::open(File::open(&path).unwrap()).unwrap();
+        let mut read_back = Vec::new();
+        assert_eq!(
+            archive.read_entry_to("big.bin", &mut read_back).unwrap(),
+            data.len() as u64
+        );
+        assert_eq!(read_back, data);
+    }
+
+    #[test]
+    fn read_backup_info_refuses_a_high_ratio_manifest_bomb_before_inflating_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("manifest_bomb.zip");
+        // A real manifest is a few hundred bytes. This one is 64 MiB of zeros,
+        // which deflates to about 64 KiB while declaring its true size.
+        let bomb = vec![0u8; 64 << 20];
+        let file = File::create(&path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        zip.write_entry(MANIFEST_NAME, &bomb, ZipMethod::Deflated)
+            .unwrap();
+        zip.write_entry(DB_NAME, b"not a database", ZipMethod::Stored)
+            .unwrap();
+        zip.finish().unwrap();
+        drop(bomb);
+        let zip_len = fs::metadata(&path).unwrap().len();
+        assert!(
+            zip_len < 1 << 20,
+            "the bomb is far smaller on disk ({zip_len} bytes) than in memory"
+        );
+
+        // The declared-size check refuses it from the header, before any
+        // inflater runs: a corrupt payload cannot change that answer.
+        let mut bytes = fs::read(&path).unwrap();
+        let record = central_record(&bytes, MANIFEST_NAME);
+        let compressed =
+            u32::from_le_bytes(bytes[record + 20..record + 24].try_into().unwrap()) as usize;
+        let offset =
+            u32::from_le_bytes(bytes[record + 42..record + 46].try_into().unwrap()) as usize;
+        let data_start = offset
+            + 30
+            + u16::from_le_bytes(bytes[offset + 26..offset + 28].try_into().unwrap()) as usize
+            + u16::from_le_bytes(bytes[offset + 28..offset + 30].try_into().unwrap()) as usize;
+        assert!(compressed > 0 && data_start + compressed <= bytes.len());
+        bytes[data_start] ^= 0xFF;
+        fs::write(&path, &bytes).unwrap();
+
+        let error = read_backup_info(&path).unwrap_err();
+        assert!(
+            matches!(&error, RestoreError::InvalidArchive { reason }
+                if reason.contains("more than") && reason.contains("metadata entry")),
+            "refused from the header, not by inflating: {error:?}"
+        );
+    }
+
+    #[test]
+    fn restore_streams_a_multi_megabyte_database_and_image_into_staging_unchanged() {
+        let _exclusive = exclusive();
+        let temp = tempfile::tempdir().unwrap();
+        let src_dir = temp.path().join("BigSource");
+        let (writer, _snapshot) = start(src_dir.join("focus.db")).wait().unwrap();
+        drop(writer);
+        // Fill a plain BLOB table until the database is several megabytes, so
+        // its entry has to go through the deflate reader in chunks.
+        let db_path = src_dir.join("focus.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE filler (data BLOB);
+             INSERT INTO filler VALUES (zeroblob(6 * 1024 * 1024));
+             PRAGMA journal_mode = DELETE;",
+        )
+        .unwrap();
+        drop(conn);
+        let db_bytes = fs::read(&db_path).unwrap();
+        assert!(
+            db_bytes.len() > 5 * 1024 * 1024,
+            "the test database is multi-megabyte: {} bytes",
+            db_bytes.len()
+        );
+
+        let image_bytes = sample_png(21, 320, 240);
+        let hash = ImageHash::from_bytes(Sha256::digest(&image_bytes).into());
+        let image_name = format!("{IMAGES_PREFIX}{}", hash.to_hex());
+        let manifest = format!(
+            "{{ \"app\": \"focus\", \"format\": 1, \"schema\": {}, \"created_at\": 1000, \"spaces\": 0, \"images\": 1 }}",
+            MIGRATIONS.len()
+        );
+
+        let zip_path = temp.path().join("big.zip");
+        let file = File::create(&zip_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        zip.write_entry(MANIFEST_NAME, manifest.as_bytes(), ZipMethod::Stored)
+            .unwrap();
+        zip.write_entry(DB_NAME, &db_bytes, ZipMethod::Deflated)
+            .unwrap();
+        zip.write_entry(&image_name, &image_bytes, ZipMethod::Deflated)
+            .unwrap();
+        zip.finish().unwrap();
+
+        let target = temp.path().join("Restored");
+        let info = prepare_restore(&zip_path, &target).unwrap();
+        assert_eq!(info.schema, MIGRATIONS.len() as u32);
+        let staging_name = fs::read_to_string(target.join(RESTORE_PENDING)).unwrap();
+        let staging_dir = temp.path().join(staging_name.trim());
+        assert_eq!(
+            fs::read(staging_dir.join(DB_NAME)).unwrap(),
+            db_bytes,
+            "the database streamed to its staging file byte for byte"
+        );
+        assert_eq!(
+            fs::read(staging_dir.join("images").join(hash.to_hex())).unwrap(),
+            image_bytes,
+            "the image streamed to its staging file byte for byte"
+        );
+        cancel_restore(&target).unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_an_oversized_entry_or_a_bad_crc_and_leaves_no_staging() {
+        let _exclusive = exclusive();
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("LiveData");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("sentinel.txt"), b"keep me").unwrap();
+        let manifest = format!(
+            "{{ \"app\": \"focus\", \"format\": 1, \"schema\": {}, \"created_at\": 1000, \"spaces\": 0, \"images\": 0 }}",
+            MIGRATIONS.len()
+        );
+
+        let assert_no_staging = || {
+            assert_eq!(fs::read(target.join("sentinel.txt")).unwrap(), b"keep me");
+            assert!(!target.join(RESTORE_PENDING).exists());
+            let siblings: Vec<_> = fs::read_dir(temp.path())
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("LiveData.restore-"))
+                .collect();
+            assert!(
+                siblings.is_empty(),
+                "the failed extraction left no staging folder: {siblings:?}"
+            );
+        };
+
+        // 1. The deflate stream produces more than the header declares.
+        let write_zip = |path: &Path, db: &[u8]| {
+            let file = File::create(path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            zip.write_entry(MANIFEST_NAME, manifest.as_bytes(), ZipMethod::Stored)
+                .unwrap();
+            zip.write_entry(DB_NAME, db, ZipMethod::Deflated).unwrap();
+            zip.finish().unwrap();
+        };
+        let oversize_zip = temp.path().join("oversize.zip");
+        write_zip(&oversize_zip, &vec![b'a'; 4096]);
+        let mut bytes = fs::read(&oversize_zip).unwrap();
+        let record = central_record(&bytes, DB_NAME);
+        bytes[record + 24..record + 28].copy_from_slice(&100u32.to_le_bytes());
+        fs::write(&oversize_zip, &bytes).unwrap();
+
+        let mut archive = ZipReader::open(File::open(&oversize_zip).unwrap()).unwrap();
+        let mut sink = Vec::new();
+        let error = archive.read_entry_to(DB_NAME, &mut sink).unwrap_err();
+        assert!(error.to_string().contains("expands past"), "{error}");
+        assert!(
+            sink.len() <= 100,
+            "nothing past the declared size was written: {}",
+            sink.len()
+        );
+
+        let error = prepare_restore(&oversize_zip, &target).unwrap_err();
+        assert!(
+            matches!(&error, RestoreError::InvalidArchive { reason }
+                if reason.contains("expands past")),
+            "{error:?}"
+        );
+        assert_no_staging();
+
+        // 2. The bytes inflate to the right size but their CRC32 is wrong.
+        let bad_crc_zip = temp.path().join("bad_crc.zip");
+        write_zip(&bad_crc_zip, &vec![b'b'; 4096]);
+        let mut bytes = fs::read(&bad_crc_zip).unwrap();
+        let record = central_record(&bytes, DB_NAME);
+        let crc = u32::from_le_bytes(bytes[record + 16..record + 20].try_into().unwrap());
+        bytes[record + 16..record + 20].copy_from_slice(&(crc ^ 1).to_le_bytes());
+        fs::write(&bad_crc_zip, &bytes).unwrap();
+
+        let mut archive = ZipReader::open(File::open(&bad_crc_zip).unwrap()).unwrap();
+        let mut sink = Vec::new();
+        let error = archive.read_entry_to(DB_NAME, &mut sink).unwrap_err();
+        assert!(error.to_string().contains("crc32 mismatch"), "{error}");
+
+        let error = prepare_restore(&bad_crc_zip, &target).unwrap_err();
+        assert!(
+            matches!(&error, RestoreError::InvalidArchive { reason }
+                if reason.contains("crc32 mismatch")),
+            "{error:?}"
+        );
+        assert_no_staging();
+    }
+
+    #[test]
+    fn restore_refuses_an_entry_claiming_more_compressed_bytes_than_the_file_holds() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("huge_compressed.zip");
+        write_custom_zip(
+            &path,
+            &[(MANIFEST_NAME, b"{}"), (DB_NAME, b"not a database")],
+        );
+        let mut bytes = fs::read(&path).unwrap();
+        let record = central_record(&bytes, MANIFEST_NAME);
+        bytes[record + 20..record + 24].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        let error = read_backup_info(&path).unwrap_err();
+        assert!(
+            matches!(error, RestoreError::InvalidArchive { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn restore_streaming_refuses_a_tiny_deflate_stream_that_claims_gigabytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("zip_bomb_claim.zip");
+        let file = File::create(&path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        zip.write_entry(DB_NAME, b"tiny", ZipMethod::Deflated)
+            .unwrap();
+        zip.finish().unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let record = central_record(&bytes, DB_NAME);
+        bytes[record + 24..record + 28].copy_from_slice(&0xFFFF_FFFE_u32.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        // The streaming path never allocates the declared size: it stops at
+        // the stream's real end and reports the mismatch.
+        let mut archive = ZipReader::open(File::open(&path).unwrap()).unwrap();
+        let mut sink = Vec::new();
+        let error = archive.read_entry_to(DB_NAME, &mut sink).unwrap_err();
+        assert!(error.to_string().contains("size mismatch"), "{error}");
+        assert_eq!(sink, b"tiny");
+    }
+
+    #[test]
+    fn restore_refuses_a_zip64_offset_near_u64_max() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("huge_offset.zip");
+        write_custom_zip_with(&path, &[(DB_NAME, b"tiny")], true);
+        let mut bytes = fs::read(&path).unwrap();
+        let record = first_central_record(&bytes);
+        let name_len =
+            u16::from_le_bytes(bytes[record + 28..record + 30].try_into().unwrap()) as usize;
+        let extra = record + 46 + name_len;
+        assert_eq!(
+            u16::from_le_bytes(bytes[extra..extra + 2].try_into().unwrap()),
+            ZIP64_EXTRA_ID
+        );
+        // The central Zip64 extra holds uncompressed, compressed, then offset.
+        let offset_at = extra + 4 + 16;
+        bytes[offset_at..offset_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        let mut archive = ZipReader::open(File::open(&path).unwrap()).unwrap();
+        let error = archive.read_entry(DB_NAME).unwrap_err();
+        assert!(
+            matches!(error, RestoreError::InvalidArchive { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn restore_refuses_deflate_output_longer_than_its_declared_size() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("longer_deflate.zip");
+        let data = vec![b'a'; 4096];
+        let file = File::create(&path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        zip.write_entry(DB_NAME, &data, ZipMethod::Deflated)
+            .unwrap();
+        zip.finish().unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let record = central_record(&bytes, DB_NAME);
+        bytes[record + 24..record + 28].copy_from_slice(&100_u32.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        let mut archive = ZipReader::open(File::open(&path).unwrap()).unwrap();
+        let error = archive.read_entry(DB_NAME).unwrap_err();
+        assert!(
+            matches!(&error, RestoreError::InvalidArchive { reason } if reason.contains("expands past")),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -2504,10 +3230,14 @@ mod tests {
         fs::rename(&dir3, &backup3).unwrap();
         fs::rename(&staging3, &dir3).unwrap();
         assert!(backup3.join(RESTORE_PENDING).exists());
-        assert!(has_pending_restore(&dir3));
+        assert!(
+            !has_pending_restore(&dir3),
+            "a finished restore with a leftover marker in its kept-aside folder is not pending"
+        );
 
         assert_eq!(finish_pending_restore(&dir3).unwrap(), None);
         assert!(!backup3.join(RESTORE_PENDING).exists());
+        assert!(!has_pending_restore(&dir3));
         assert_eq!(space_titles(&dir3), vec!["Restored Space".to_owned()]);
         assert_eq!(space_titles(&backup3), vec!["Old Space".to_owned()]);
 
@@ -2526,6 +3256,130 @@ mod tests {
         assert!(dir4.exists(), "rolled back to original data folder");
         assert!(!dir4.join(RESTORE_PENDING).exists());
         assert_eq!(space_titles(&dir4), vec!["Old Space".to_owned()]);
+    }
+
+    fn journal_path(db_path: &Path) -> PathBuf {
+        let mut path = db_path.as_os_str().to_owned();
+        path.push("-journal");
+        PathBuf::from(path)
+    }
+
+    /// Writes the hot journal SQLite leaves when a process is killed between
+    /// journaling page 1 and writing it, which is the state a kill inside the
+    /// first open's DELETE-to-WAL switch leaves: the journal holds page 1's
+    /// pre-image and its header's database size, and the file still says
+    /// rollback mode. The record's bytes and checksum follow the format
+    /// `pager_cksum` reads, so SQLite rolls it back for real.
+    fn write_hot_page_one_journal(db_path: &Path) {
+        let db = fs::read(db_path).unwrap();
+        let raw_page_size = u16::from_be_bytes([db[16], db[17]]);
+        let page_size = if raw_page_size == 1 {
+            65536
+        } else {
+            raw_page_size as usize
+        };
+        assert!(page_size >= 512);
+        let pages = u32::from_be_bytes(db[28..32].try_into().unwrap());
+        let page_one = &db[..page_size];
+
+        const SECTOR: usize = 512;
+        const NONCE: u32 = 0x51ce_5eed;
+        let mut journal = Vec::new();
+        journal.extend_from_slice(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+        journal.extend_from_slice(&1u32.to_be_bytes()); // one page record
+        journal.extend_from_slice(&NONCE.to_be_bytes()); // checksum seed
+        journal.extend_from_slice(&pages.to_be_bytes()); // size before the transaction
+        journal.extend_from_slice(&(SECTOR as u32).to_be_bytes());
+        journal.extend_from_slice(&(page_size as u32).to_be_bytes());
+        journal.resize(SECTOR, 0);
+        journal.extend_from_slice(&1u32.to_be_bytes()); // page 1
+        journal.extend_from_slice(page_one);
+        // pager_cksum: the seed plus every 200th byte counting down from
+        // page_size - 200.
+        let mut cksum = NONCE;
+        let mut i = page_size as isize - 200;
+        while i > 0 {
+            cksum = cksum.wrapping_add(page_one[i as usize] as u32);
+            i -= 200;
+        }
+        journal.extend_from_slice(&cksum.to_be_bytes());
+        fs::write(journal_path(db_path), journal).unwrap();
+    }
+
+    #[test]
+    fn a_restore_killed_inside_the_first_wal_switch_recovers_on_the_next_open() {
+        let _exclusive = exclusive();
+        let temp = tempfile::tempdir().unwrap();
+
+        let src_dir = temp.path().join("Source");
+        let (writer, snapshot) = start(src_dir.join("focus.db")).wait().unwrap();
+        let t = Timestamp::from_millis;
+        let mut library = Library::open(snapshot, writer.clone(), t(1_000));
+        let space = library.create_space(Layout::Pages, t(2_000));
+        library.rename_space(space, "Restored Space", t(2_100));
+        writer.flush(Duration::from_secs(2)).unwrap();
+        let zip_path = temp.path().join("backup.zip");
+        writer.backup(&src_dir, &zip_path, t(3_000)).unwrap();
+        drop((library, writer));
+
+        let live = temp.path().join("Live");
+        prepare_restore(&zip_path, &live).unwrap();
+        finish_pending_restore(&live).unwrap();
+        let db_path = live.join("focus.db");
+        let expected = dump_all_tables(&db_path);
+
+        // The backup is written in rollback mode, so the first open switches
+        // it to WAL. A kill in that transaction leaves page 1 journaled and
+        // the header still saying rollback, which a read-only check cannot
+        // roll back.
+        let header = fs::read(&db_path).unwrap();
+        assert_eq!(
+            (header[18], header[19]),
+            (1, 1),
+            "the restored file is in rollback mode"
+        );
+        write_hot_page_one_journal(&db_path);
+
+        let error = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+            .unwrap_err();
+        match error {
+            rusqlite::Error::SqliteFailure(error, _) => {
+                assert_eq!(error.code, rusqlite::ErrorCode::ReadOnly);
+                assert_eq!(
+                    error.extended_code, 776,
+                    "SQLITE_READONLY_ROLLBACK: only a read-write open can roll back"
+                );
+            }
+            other => panic!("the read-only check was expected to need a rollback: {other:?}"),
+        }
+
+        // The app's own open rolls the journal back and finishes the switch;
+        // the restored backup's data is intact and no journal is left.
+        let (conn, snapshot) = crate::open::open_and_load(&db_path).unwrap();
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        assert!(
+            !journal_path(&db_path).exists(),
+            "the hot journal was rolled back"
+        );
+        assert_eq!(snapshot.spaces.iter().filter(|s| !s.is_inbox()).count(), 1);
+        let titles: Vec<&str> = snapshot
+            .spaces
+            .iter()
+            .filter(|s| !s.is_inbox())
+            .filter_map(|s| s.title().map(|title| title.as_str()))
+            .collect();
+        assert_eq!(titles, ["Restored Space"]);
+        drop(conn);
+        assert_eq!(
+            dump_all_tables(&db_path),
+            expected,
+            "the recovery kept every row of the backup"
+        );
     }
 
     #[test]

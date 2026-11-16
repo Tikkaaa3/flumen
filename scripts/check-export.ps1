@@ -116,6 +116,37 @@ function Is-Png([string]$path) {
     $bytes = [IO.File]::ReadAllBytes($path)
     $bytes.Length -ge 8 -and (($bytes[0..7] -join ',') -ceq '137,80,78,71,13,10,26,10')
 }
+Add-Type -AssemblyName System.Drawing
+# A PNG's pixel size and how many sampled pixels left of column $belowX differ
+# from its corner, which the exporter's padding leaves as background. $null if
+# it won't decode.
+function Read-Png([string]$path, [int]$belowX = [int]::MaxValue) {
+    try { $bmp = [Drawing.Bitmap]::new($path) } catch { return $null }
+    try {
+        $bg = $bmp.GetPixel(0, 0).ToArgb()
+        $step = [Math]::Max(1, [int][Math]::Ceiling([Math]::Sqrt($bmp.Width * $bmp.Height / 40000)))
+        $ink = 0
+        for ($y = 0; $y -lt $bmp.Height; $y += $step) {
+            for ($x = 0; $x -lt [Math]::Min($bmp.Width, $belowX); $x += $step) {
+                if ($bmp.GetPixel($x, $y).ToArgb() -ne $bg) { $ink++ }
+            }
+        }
+        [pscustomobject]@{ Size = "$($bmp.Width)x$($bmp.Height)"; Ink = $ink }
+    } finally { $bmp.Dispose() }
+}
+# Where the 12 points of seed.rs's `ellipse` reach on one axis: the last
+# point repeats the first, so 11 angles.
+function Ellipse-Span([double]$r, [string]$axis) {
+    $v = 0..10 | ForEach-Object { $a = 2 * [Math]::PI * $_ / 11; $r * $(if ($axis -eq 'x') { [Math]::Cos($a) } else { [Math]::Sin($a) }) }
+    $v | Measure-Object -Minimum -Maximum
+}
+# drawings.rs crops to the ink's reach, the points grown by half the medium
+# width (3 units), pads 8 units each side, and draws 2 pixels per unit.
+function Drawing-Px([double]$from, [double]$to) { [int][Math]::Ceiling(($to - $from + 3 + 16) * 2) }
+function Ellipse-Px([double]$rx, [double]$ry) {
+    $x = Ellipse-Span $rx 'x'; $y = Ellipse-Span $ry 'y'
+    "$(Drawing-Px $x.Minimum $x.Maximum)x$(Drawing-Px $y.Minimum $y.Maximum)"
+}
 function Same-File([string]$a, [string]$b) {
     (Get-FileHash -Algorithm SHA256 $a).Hash -ceq (Get-FileHash -Algorithm SHA256 $b).Hash -and
     (Get-Item -LiteralPath $a).Length -eq (Get-Item -LiteralPath $b).Length
@@ -150,15 +181,18 @@ $steps = @(
     (Export-Step $pagesMd)
     (Click 'row-star' 0)
     (Wait 'filter-notice')
+    (Click 'notice-dismiss')
     (Click 'row-more' 1)
     (Wait 'row-menu-export')
     (Export-Step $canvasMd)
     (Click 'row-star' 1)
     (Wait 'filter-notice')
+    (Click 'notice-dismiss')
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
     (Export-Step $badMd)
     (Wait 'filter-notice')
+    (Click 'notice-dismiss')
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
     (Export-Step $noExt)
@@ -225,6 +259,12 @@ Check ($pagesImages.Count -eq 1 -and $pagesImages[0] -ceq "Exported Pages files/
 $missing = @($pagesLinks | Where-Object { -not (Test-Path -LiteralPath (Asset-Path $pagesMd $_)) })
 Check ($missing.Count -eq 0 -and $pagesLinks.Count -eq 4) "every file the Pages .md links exists beside it ($($missing -join ', '))"
 Check (@($pagesDrawings | Where-Object { $p = Asset-Path $pagesMd $_; Is-Png $p }).Count -eq 3) 'each Pages drawing is a PNG'
+# One ellipse per drawing, in block order: on the heading's margin, the
+# paragraph's text, and the card's.
+$pagesPx = @((Ellipse-Px 14 10), (Ellipse-Px 16 11), (Ellipse-Px 20 11))
+$pagesPng = @($pagesDrawings | ForEach-Object { Read-Png (Asset-Path $pagesMd $_) })
+Check ($pagesPng.Count -eq 3 -and (@($pagesPng | ForEach-Object Size) -join ',') -ceq ($pagesPx -join ',')) "each Pages drawing decodes at its ink's size, 2 pixels per unit ($(@($pagesPng | ForEach-Object Size) -join ', '), expected $($pagesPx -join ', '))"
+Check ($pagesPng.Count -eq 3 -and @($pagesPng | Where-Object { $_.Ink -gt 0 }).Count -eq 3) "each Pages drawing shows ink on its background ($(@($pagesPng | ForEach-Object Ink) -join ', ') sampled ink pixels)"
 Check ($pagesImages.Count -eq 1 -and $stored.Count -eq 1 -and (Same-File (Asset-Path $pagesMd $pagesImages[0]) $storedPath)) 'the Pages image is a byte-for-byte copy of the stored image'
 
 $canvas = if (Test-Path $canvasMd) { [IO.File]::ReadAllText($canvasMd) } else { '' }
@@ -240,10 +280,120 @@ Check ($canvasImages.Count -eq 1 -and $canvasImages[0] -ceq "Exported Canvas fil
 $missing = @($canvasLinks | Where-Object { -not (Test-Path -LiteralPath (Asset-Path $canvasMd $_)) })
 Check ($missing.Count -eq 0 -and $canvasLinks.Count -eq 2) "every file the Canvas .md links exists beside it ($($missing -join ', '))"
 Check ($canvasDrawings.Count -eq 1 -and (Is-Png (Asset-Path $canvasMd $canvasDrawings[0]))) 'the Canvas drawing, ink over its image, is a PNG'
+# The 40 by 100 grid of small ellipses from (20, 20), 18 by 8 apart, sets
+# the left, top, and bottom; the 320-wide image box at x 560 sets the right,
+# with no stroke reach past its edge. Left of the image only strokes draw, so
+# ink counted there is a stroke and not the image.
+$x = Ellipse-Span 7 'x'; $y = Ellipse-Span 3.5 'y'
+$imagePx = [int][Math]::Floor((560 - (20 + $x.Minimum - 1.5 - 8)) * 2)
+$canvasPx = "$(Drawing-Px (20 + $x.Minimum) (560 + 320 - 1.5))x$(Drawing-Px (20 + $y.Minimum) (20 + 8 * 99 + $y.Maximum))"
+$canvasPng = if ($canvasDrawings.Count -eq 1) { Read-Png (Asset-Path $canvasMd $canvasDrawings[0]) $imagePx }
+Check ($canvasPng -and $canvasPng.Size -ceq $canvasPx) "the Canvas drawing decodes at the size of its ink and image, 2 pixels per unit ($($canvasPng.Size), expected $canvasPx)"
+Check ($canvasPng -and $canvasPng.Ink -gt 0) "the Canvas drawing shows stroke ink left of its image, before px $imagePx ($($canvasPng.Ink) sampled ink pixels)"
 Check ($canvasImages.Count -eq 1 -and $stored.Count -eq 1 -and (Same-File (Asset-Path $canvasMd $canvasImages[0]) $storedPath)) 'the Canvas image is a byte-for-byte copy of the stored image'
 
 $after = Get-Dump $dir
 Check (($before -join "`n") -ceq ($after -join "`n")) "exporting wrote nothing in the data folder ($($before.Count) and $($after.Count) dump lines)"
+
+# Re-exports, a failed export over an earlier one, the export notice across
+# pages, and a save dialog that fails to open. Kept apart from the checks
+# above, on their own seeded folder.
+function Files-State([string]$folder) {
+    @(Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue | Sort-Object Name |
+            ForEach-Object { "$($_.Name)=$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash)" }) -join ','
+}
+$tidyDir = Join-Path $Data 'tidy'
+& "$examples\seed.exe" $tidyDir --export | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed --export failed' }
+$tidyOut = Join-Path $Data 'tidy-out'
+$againMd = Join-Path $tidyOut 'Again.md'
+$againFiles = Join-Path $tidyOut 'Again files'
+$keptMd = Join-Path $tidyOut 'Kept.md'
+$keptFiles = Join-Path $tidyOut 'Kept files'
+New-Item -ItemType Directory -Force $againFiles | Out-Null
+[IO.File]::WriteAllText((Join-Path $againFiles 'notes.txt'), "my notes`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $againFiles 'drawing-final.png'), 'my own picture', $utf8)
+[IO.File]::WriteAllText((Join-Path $againFiles 'drawing-7.png'), 'from an earlier export', $utf8)
+$dialogError = 'no save dialog for the test'
+$steps = @(
+    (Key 'ctrl-2')
+    (Wait 'space-row' 1)
+    (Click 'row-more' 0)
+    (Wait 'row-menu-export')
+    (Export-Step $againMd)
+    (Wait 'filter-notice')
+    (Click 'notice-dismiss')
+    (Click 'row-more' 1)
+    (Wait 'row-menu-export')
+    (Export-Step $againMd)
+    (Wait 'filter-notice')
+    (Click 'notice-dismiss')
+    (Click 'row-more' 0)
+    (Wait 'row-menu-export')
+    (Export-Step $keptMd)
+    (Wait 'filter-notice')
+    (Key 'ctrl-1')
+    (Wait 'home-capture')
+    (Key 'ctrl-2')
+    (Wait 'filter-notice')
+    (Key 'tab')
+    (Click 'notice-dismiss')
+    (Wait 'space-row' 1)
+    (Click 'row-more' 0)
+    (Wait 'row-menu-export')
+    @{ export = @{ fails = $dialogError } }
+    (Wait 'filter-notice')
+)
+$run = Invoke-Focus $tidyDir (Save-Replay 'tidy' $steps)
+$read = Read-Steps $run
+$exports = Read-Exports $run
+$lists = Read-Lists $run
+Check ($read.Count -eq @($steps).Count + 1) "the re-export replay ran all its steps and quit ($($read.Count) step lines)"
+Check ($exports.Count -eq 3 -and @($exports | Where-Object { $_.Ok }).Count -eq 3) "the Pages, Canvas, and Pages exports succeeded ($(@($exports | ForEach-Object { "$($_.Space) ok=$($_.Ok)" }) -join ', '))"
+
+$again = if (Test-Path -LiteralPath $againMd) { [IO.File]::ReadAllText($againMd) } else { '' }
+$againLinks = @(Links $again)
+$againNames = @(Get-ChildItem -LiteralPath $againFiles -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object Name)
+Check ($again.Contains('Canvas notes for export') -and -not $again.Contains('The quick brown fox')) 'the re-export replaced the .md with the Canvas Space'
+Check ($againLinks.Count -eq 2 -and ($againLinks | Where-Object { -not (Test-Path -LiteralPath (Asset-Path $againMd $_)) }).Count -eq 0) "every file the re-exported .md links exists ($($againLinks -join ', '))"
+Check (($againNames -join ',') -ceq "drawing-1.png,drawing-final.png,$imageName,notes.txt") "the re-export removed the drawings it no longer links and kept files it never wrote ($($againNames -join ', '))"
+Check ([IO.File]::ReadAllText((Join-Path $againFiles 'notes.txt'), $utf8) -ceq "my notes`n" -and [IO.File]::ReadAllText((Join-Path $againFiles 'drawing-final.png'), $utf8) -ceq 'my own picture') 'the files the export never wrote are unchanged'
+
+$keptNotice = "Exported to $keptMd"
+$leftIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].key -eq 'ctrl-1' })
+$dismissIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].click -eq 'notice-dismiss' -and $_ -gt $leftIx[0] })
+if ($leftIx.Count -eq 1 -and $dismissIx.Count -eq 1 -and $read.Count -gt $dismissIx[0]) {
+    $left = $read[$leftIx[0]].At
+    $dismissed = $read[$dismissIx[0]].At
+    $beforeLeft = @($lists | Where-Object { $_.At -lt $left })
+    $away = @($lists | Where-Object { $_.At -ge $left -and $_.At -lt $dismissed })
+    $afterDismiss = @($lists | Where-Object { $_.At -ge $dismissed })
+    Check ($beforeLeft.Count -ge 1 -and $beforeLeft[-1].Notice -ceq $keptNotice -and $away.Count -ge 1 -and @($away | Where-Object { $_.Notice -cne $keptNotice }).Count -eq 0) "the export notice stayed while Home showed and after the Spaces page came back ($($away.Count) list changes between)"
+    Check ($afterDismiss.Count -ge 1 -and $afterDismiss[0].Notice -ceq '') 'the notice went once it was dismissed'
+} else {
+    Check $false 'the leave, return, and dismiss steps ran'
+    Check $false 'the notice went once it was dismissed'
+}
+Check (@($lists | Where-Object { $_.Notice -ceq "Couldn't open the save dialog: $dialogError" }).Count -ge 1) 'a save dialog that fails to open says so on the export line'
+Check ($exports.Count -eq 3) 'the failed dialog started no export'
+
+$keptMdHash = if (Test-Path -LiteralPath $keptMd) { (Get-FileHash -Algorithm SHA256 -LiteralPath $keptMd).Hash } else { '' }
+$keptState = Files-State $keptFiles
+Get-ChildItem (Join-Path $tidyDir 'images') -File | Remove-Item
+$steps = @(
+    (Key 'ctrl-2')
+    (Wait 'space-row' 1)
+    (Click 'row-more' 0)
+    (Wait 'row-menu-export')
+    (Export-Step $keptMd)
+    (Wait 'filter-notice')
+)
+$run = Invoke-Focus $tidyDir (Save-Replay 'tidy-fail' $steps)
+$exports = Read-Exports $run
+Check ($exports.Count -eq 1 -and -not $exports[0].Ok) 'an export over an earlier one fails when its image file is gone'
+Check ($keptMdHash -and (Get-FileHash -Algorithm SHA256 -LiteralPath $keptMd).Hash -ceq $keptMdHash -and (Files-State $keptFiles) -ceq $keptState -and $keptState) 'the failed export left the earlier .md and its files byte for byte unchanged'
+$leftover = @(Get-ChildItem -LiteralPath $tidyOut -Force | Where-Object { $_.Name -like '*.export-tmp*' } | ForEach-Object Name)
+Check ($leftover.Count -eq 0) "the failed export left no temporary file behind ($($leftover -join ', '))"
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 if ($script:failures -gt 0) { "check-export failed: $($script:failures) of $($script:passes + $script:failures) checks"; exit 1 }

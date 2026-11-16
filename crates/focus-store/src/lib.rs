@@ -5,6 +5,8 @@ mod backup;
 pub mod export;
 mod images;
 mod migrate;
+#[cfg(test)]
+mod migrate_walk_tests;
 mod open;
 mod rows;
 mod search;
@@ -284,6 +286,9 @@ impl Writer {
     ) -> Result<BackupSummary, BackupError> {
         let _job = backup::JobGuard::acquire("backup").ok_or(BackupError::Busy)?;
         let temp_db = backup::temp_db_path();
+        // The copy runs on the storage thread, so its cleanup must be in place
+        // before the message is sent. Every exit path then removes the file.
+        let _temp_guard = backup::TempFileGuard(temp_db.clone());
         let (reply, result) = mpsc::sync_channel(1);
         self.send(Msg::Backup {
             dest: temp_db.clone(),

@@ -61,6 +61,26 @@ pub fn files_dir_name(stem: &str) -> String {
     format!("{stem} files")
 }
 
+/// Whether `name` is one an export writes into `<name> files/`:
+/// `drawing-<n>.png`, or `image-<12 hex>.<ext>` with an extension
+/// `sniff_ext` names. A re-export removes only such files, so a file anyone
+/// else put in the folder stays.
+pub fn is_asset_name(name: &str) -> bool {
+    if let Some(n) = name
+        .strip_prefix("drawing-")
+        .and_then(|rest| rest.strip_suffix(".png"))
+    {
+        return !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit());
+    }
+    name.strip_prefix("image-")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(hex, ext)| {
+            hex.len() == 12
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && matches!(ext, "png" | "jpg" | "gif" | "webp" | "bmp")
+        })
+}
+
 /// Strips characters Windows forbids in file and folder names, trims outer
 /// whitespace and trailing dots, and falls back to `"Untitled"` when empty.
 pub fn sanitize_file_stem(raw: &str) -> String {
@@ -921,6 +941,50 @@ Third step
             ],
             "only one Asset per unique ImageHash, in first-seen order"
         );
+    }
+
+    #[test]
+    fn every_asset_an_export_writes_has_an_asset_name_and_other_names_do_not() {
+        let doc = Document::pages(
+            space(),
+            vec![
+                block(1, BlockKind::Paragraph, "Text"),
+                block(2, pages_image_kind(0xaa), ""),
+                block(3, pages_image_kind(0xbb), ""),
+            ],
+            vec![],
+        )
+        .unwrap();
+        let drawings = (0..12)
+            .map(|n| Drawing {
+                after: Some(id(1)),
+                png: vec![n],
+            })
+            .collect();
+        let hash_b = image_of(0xbb).hash;
+        let (_, assets) = markdown(&doc, "Mixed", drawings, |h| {
+            if h == hash_b { "webp" } else { "jpg" }
+        });
+        assert_eq!(assets.len(), 14);
+        for asset in &assets {
+            assert!(is_asset_name(&asset.file_name), "{}", asset.file_name);
+        }
+
+        for other in [
+            "notes.txt",
+            "drawing-final.png",
+            "drawing-.png",
+            "drawing-01.png",
+            "drawing-1.jpg",
+            "drawing-1.png.bak",
+            "image-aaaaaaaaaaaa.txt",
+            "image-AAAAAAAAAAAA.png",
+            "image-aaaaaaaaaaa.png",
+            "image-aaaaaaaaaaaaa.png",
+            "photo.png",
+        ] {
+            assert!(!is_asset_name(other), "{other}");
+        }
     }
 
     #[test]
