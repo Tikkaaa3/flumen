@@ -1,0 +1,211 @@
+# Proves every page and every action the pointer can do is reachable from
+# the keyboard, in the running app. scripts/keyboard/inventory.psd1 lists
+# each action with the keys that do it and the report line it must leave,
+# grouped in walks, one launch each. A walk's steps are keys, typed text,
+# waits on probes, and pauses only, so no step can click.
+#   pwsh -File scripts/check-keyboard.ps1 [-Walk <name>]
+# It sends no input through Windows and never takes the foreground. Every
+# launch passes --no-activate and --no-companion and drives the window
+# with --replay and --report-focus.
+#
+# An action passes when a line matching its Expect appears in the report
+# at or after the time its first step ran. A report line that carries no
+# unix-ms belongs to the snapshot line above it. A snapshot line with no
+# unix-ms of its own, such as the toolbar's, is printed with the others of
+# its kind in the order they came, so it matches only an action that names
+# After, by coming later than that line. An action whose effect no
+# report line shows names a Dump instead, a regex a line of dump.exe's
+# output must match once the walk has quit. One whose effect is a probe that
+# paints ends its keys on a wait for it, which fails the walk if it never
+# paints.
+#
+# Each launch also prints every probe that painted. A probe no action,
+# Reached or Exceptions entry, or Shown name lists fails the check, so a
+# new control on a page the walks visit can't go unlisted. Reached lists
+# controls the keys get to whose press another script covers, Exceptions
+# what stays pointer-only and why, and Shown probes no pointer acts on. An
+# action whose Pointer never painted fails too, so the inventory can't go
+# stale.
+#
+# A control's focus ring comes from keys::tab_stop, so the check also fails
+# on a tab_index anywhere else in the app. A text field and the editor are
+# tab stops through their own handles and show the keys with their caret.
+param(
+    [string]$Exe = 'target\release\focus.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-keyboard'),
+    [string]$Walk
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+cargo build --release -q -p focus -p focus-store --bins --examples
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+$exePath = (Resolve-Path $Exe).Path
+$examples = Join-Path (Split-Path $exePath -Parent) 'examples'
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8
+
+$script:failures = 0
+$script:passes = 0
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
+}
+
+$inventory = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'keyboard\inventory.psd1')
+$walks = @($inventory.Walks | Where-Object { -not $Walk -or $_.Name -eq $Walk })
+if (-not $walks) { throw "no walk named $Walk" }
+
+$stray = @(Get-ChildItem crates/focus/src -Recurse -Filter *.rs | Where-Object { $_.Name -ne 'keys.rs' } |
+        Select-String -Pattern '\.tab_index\(')
+Check ($stray.Count -eq 0) "every tab stop gets its ring from keys::tab_stop$(if ($stray) { ': ' + (($stray | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ', ') })"
+
+# A step is a key name, sent as a press and a release, or one of
+# type:<text>, wait:<probe>[#n], pause:<ms>, advance:<length>, which moves
+# the app's clock on and sends no input, or paste-image:<file>, Ctrl+V with
+# one of seed.exe's image files on the clipboard, which the replay hands the
+# editor without touching the real clipboard, or answer:<file>, which answers
+# the next save or open picker with that file and presses nothing.
+function Get-Steps([string]$token) {
+    if ($token -like 'type:*') { return , @{ text = $token.Substring(5) } }
+    if ($token -like 'wait:*') {
+        $name, $nth = $token.Substring(5) -split '#'
+        return , @{ wait = $name; nth = [int]$(if ($nth) { $nth } else { 0 }) }
+    }
+    if ($token -like 'pause:*') { return , @{ pause = [int]$token.Substring(6) } }
+    if ($token -like 'advance:*') { return , @{ advance = $token.Substring(8) } }
+    if ($token -like 'answer:*') { return , @{ answer = (Join-Path $Data $token.Substring(7)) } }
+    if ($token -like 'paste-image:*') { return , @{ paste = @{ image = (Join-Path $images $token.Substring(12)) } } }
+    if ($token -notmatch '^[a-z0-9`,=\-]+$') { throw "not a key: $token" }
+    @(@{ key = $token; gap = 20 }, @{ release = $(if ($token -like "*--") { "-" } else { ($token -split "-")[-1] }) })
+}
+
+function Save-Replay([string]$path, [object[]]$steps) {
+    $t = 0
+    $timed = foreach ($s in $steps) {
+        if ($s.Contains('pause')) { $t += $s.pause; continue }
+        $gap = if ($s.Contains('gap')) { $s.gap } else { 120 }
+        $s.Remove('gap')
+        $s.at = $t; $t += $gap; $s
+    }
+    $timed = @($timed) + @{ at = $t + 300; quit = $true }
+    [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+}
+
+function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { if ($a) { $psi.ArgumentList.Add($a) } }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($psi)
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
+    try {
+        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+    } finally {
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    }
+    [pscustomobject]@{ Code = $p.ExitCode; Err = $stderr.Result.Trim(); Lines = @($stdout.Result -split "`r?`n" | Where-Object { $_ }) }
+}
+
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $Data | Out-Null
+$images = Join-Path $Data 'images'
+& "$examples\seed.exe" $Data --image-files $images | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'writing the image files failed' }
+
+$today = [DateTime]::Now.Date
+$days = @{
+    today    = $today
+    tomorrow = $today.AddDays(1)
+    monday   = $today.AddDays((1..7 | Where-Object { $today.AddDays($_).DayOfWeek -eq 'Monday' } | Select-Object -First 1))
+}
+function Expand-Days([string]$pattern) {
+    foreach ($k in $days.Keys) { $pattern = $pattern.Replace("{$k}", $days[$k].ToString('yyyy-MM-dd')) }
+    $pattern
+}
+
+$painted = [Collections.Generic.HashSet[string]]::new()
+$reachable = 0
+foreach ($w in $walks) {
+    $dir = Join-Path $Data $w.Name
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    if ($w.Seed) {
+        $seeded = & "$examples\seed.exe" $dir @($w.Seed)
+        if ($LASTEXITCODE -ne 0) { throw "seeding $($w.Name) failed" }
+        "seed $($w.Name): $seeded"
+    }
+    $steps = [Collections.Generic.List[object]]::new()
+    foreach ($a in $w.Actions) {
+        foreach ($token in $a.Keys) { foreach ($s in Get-Steps $token) { $steps.Add($s) } }
+    }
+    $replay = Join-Path $Data "$($w.Name).json"
+    Save-Replay $replay $steps.ToArray()
+    $run = Invoke-Focus $dir $replay @($w.Args)
+    [IO.File]::WriteAllLines((Join-Path $Data "$($w.Name).out"), [string[]]$run.Lines, $utf8)
+    if ($run.Code -ne 0 -or $run.Err) {
+        Check $false "walk $($w.Name) ran to the end (exit $($run.Code)): $($run.Err)"
+        continue
+    }
+    $stepAt = @{}
+    foreach ($line in $run.Lines) {
+        if ($line -match '^replay step=(\d+) \S+ unix-ms=(\d+)$') { $stepAt[[int]$Matches[1]] = [long]$Matches[2] }
+        if ($line -match '^probes-painted names=(.*)$') { foreach ($n in $Matches[1] -split ',') { if ($n) { [void]$painted.Add($n) } } }
+    }
+    # Each report line with the time of the snapshot it belongs to.
+    $timed = [Collections.Generic.List[object]]::new()
+    $at = 0
+    foreach ($line in $run.Lines) {
+        if ($line -like 'replay step=*' -or $line -like 'probes-painted *') { continue }
+        if ($line -match ' unix-ms=(\d+)') { $at = [long]$Matches[1] } elseif ($line -match '^\S+ snapshot=') { $at = $null }
+        $timed.Add([pscustomobject]@{ At = $at; Line = $line; Ix = $timed.Count })
+    }
+    # A step's own line comes once it has run, and the report's line for a
+    # frame it caused can carry a time a moment before that.
+    $replayIx = 0
+    $wireIx = @{}
+    foreach ($a in $w.Actions) {
+        $wireIx[$a.Action] = $replayIx
+        foreach ($token in $a.Keys) { $replayIx += @(Get-Steps $token | Where-Object { -not $_.Contains('pause') }).Count }
+    }
+    $dump = if (@($w.Actions | Where-Object { $_.Dump })) { @(& "$examples\dump.exe" $dir 2>$null) } else { @() }
+    foreach ($a in $w.Actions) {
+        if (-not $a.Expect -and -not $a.Dump -and @($a.Keys)[-1] -notlike 'wait:*') { throw "$($a.Action) has no Expect or Dump and does not end on a wait" }
+        $ran = $stepAt[$wireIx[$a.Action]]
+        if ($null -eq $ran) {
+            Check $false "$($a.Page): $($a.Action) ran its first step"
+            continue
+        }
+        $from = $ran - 1
+        $afterIx = if ($a.After) { @($timed | Where-Object { $_.Line -match $a.After })[0].Ix } else { $null }
+        $expect = Expand-Days $a.Expect
+        $hit = if ($a.Expect) {
+            @($timed | Where-Object {
+                    $_.Line -match $expect -and $(if ($a.After) { $null -ne $afterIx -and $_.Ix -gt $afterIx -and ($null -eq $_.At -or $_.At -ge $from) } else { $null -ne $_.At -and $_.At -ge $from })
+                })
+        } else { @($true) }
+        if ($a.Dump -and -not @($dump | Where-Object { $_ -match $a.Dump })) { $hit = @() }
+        Check ($hit.Count -gt 0) "$($a.Page): $($a.Action) by $(($a.Keys | Where-Object { $_ -notlike 'wait:*' -and $_ -notlike 'pause:*' -and $_ -notlike 'answer:*' }) -join ' ')"
+        if (-not $hit) { "  wanted /$expect/ after $from$(if ($a.After) { " and after /$($a.After)/" })$(if ($a.Dump) { " and /$($a.Dump)/ in the dump" })" }
+        $reachable++
+    }
+}
+
+if (-not $Walk) {
+    $named = [Collections.Generic.HashSet[string]]::new()
+    foreach ($w in $inventory.Walks) { foreach ($a in $w.Actions) { foreach ($p in @($a.Pointer)) { if ($p) { [void]$named.Add($p) } } } }
+    $excepted = [Collections.Generic.HashSet[string]]::new()
+    foreach ($e in @($inventory.Exceptions) + @($inventory.Reached)) { foreach ($p in @($e.Pointer)) { if ($p) { [void]$excepted.Add($p) } } }
+    $unlisted = @($painted | Where-Object { -not $named.Contains($_) -and -not $excepted.Contains($_) -and $_ -notin $inventory.Shown } | Sort-Object)
+    Check ($unlisted.Count -eq 0) "every probe the walks painted is in the inventory$(if ($unlisted) { ': missing ' + ($unlisted -join ', ') })"
+    $stale = @($named | Where-Object { -not $painted.Contains($_) } | Sort-Object)
+    Check ($stale.Count -eq 0) "every action's pointer target painted in a walk$(if ($stale) { ': never painted ' + ($stale -join ', ') })"
+    "inventory: $reachable actions reachable by keys and checked, $(@($inventory.Reached).Count) reached but not pressed, $(@($inventory.Exceptions).Count) pointer-only exceptions"
+    foreach ($e in $inventory.Reached) { "  reached, not pressed: $($e.Page): $($e.Action). $($e.Reason)" }
+    foreach ($e in $inventory.Exceptions) { "  pointer-only: $($e.Page): $($e.Action). $($e.Reason)" }
+}
+
+"$script:passes passed, $script:failures failed"
+if ($script:failures -gt 0) { exit 1 }

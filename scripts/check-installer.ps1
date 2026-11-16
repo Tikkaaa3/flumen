@@ -1,0 +1,170 @@
+# Proves the setup exe from installer\focus.iss: a silent per-user install
+# into a temp folder, a launch of the installed exe on empty data that
+# opens on Home and hides to the tray with its icon off, then the same
+# setup again over that running Focus, which must quit it and replace the
+# exe without a reboot. Then a silent uninstall while a Focus runs hidden
+# the same way. The uninstall must quit it, remove the files, the Start
+# menu shortcut, and the Settings > Apps entry, and keep the data.
+#
+# The setup is built with an app id and name of this run's own, so the
+# check never touches a real install's shortcut or uninstall entry, and two
+# checkouts can run it at once.
+param(
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-installer')
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+$utf8 = [Text.UTF8Encoding]::new($false)
+
+$script:failures = 0
+$script:passes = 0
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
+}
+
+function Get-ImportedDlls([string]$path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    $pe = [BitConverter]::ToInt32($b, 0x3C)
+    if ([BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw "$path is not a PE file" }
+    $opt = $pe + 24
+    if ([BitConverter]::ToUInt16($b, $opt) -ne 0x20B) { throw "$path is not a 64-bit PE file" }
+    $sectionCount = [BitConverter]::ToUInt16($b, $pe + 6)
+    $sections = $opt + [BitConverter]::ToUInt16($b, $pe + 20)
+    $toOffset = {
+        param($rva)
+        for ($i = 0; $i -lt $sectionCount; $i++) {
+            $s = $sections + 40 * $i
+            $va = [BitConverter]::ToUInt32($b, $s + 12)
+            if ($rva -ge $va -and $rva -lt $va + [BitConverter]::ToUInt32($b, $s + 8)) { return $rva - $va + [BitConverter]::ToUInt32($b, $s + 20) }
+        }
+        throw "RVA $rva is in no section of $path"
+    }
+    for ($d = & $toOffset ([BitConverter]::ToUInt32($b, $opt + 120)); ($nameRva = [BitConverter]::ToUInt32($b, $d + 12)) -ne 0; $d += 20) {
+        $n = & $toOffset $nameRva
+        [Text.Encoding]::ASCII.GetString($b, $n, [Array]::IndexOf($b, [byte]0, $n) - $n)
+    }
+}
+
+$id = "FocusInstallerCheck$PID"
+$name = "Focus installer check $PID"
+$version = (Select-String -Path 'crates\focus\Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$uninstallKeys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$entryKey = Join-Path $uninstallKeys "${id}_is1"
+$programs = [Environment]::GetFolderPath('Programs')
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+$shortcut = Join-Path $programs "$name.lnk"
+$app = Join-Path $Data 'app'
+$dataDir = Join-Path $Data 'data'
+
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $dataDir | Out-Null
+
+$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name" | Select-Object -Last 1
+"setup $setup $('{0:N1}' -f ((Get-Item $setup).Length / 1MB)) MB"
+
+function Get-Entries {
+    @(Get-ChildItem $programs, $desktop -Name) + @(Get-ChildItem $uninstallKeys -Name)
+}
+
+$exe = "$app\focus.exe"
+$replay = Join-Path $Data 'hide.json'
+
+# The icon setting persists in the data folder, so only the first launch toggles it off.
+function Start-HiddenFocus([bool]$turnIconOff) {
+    $steps = @(
+        @{ at = 0; wait = 'home-capture' }
+        if ($turnIconOff) { @{ at = 100; os = 'tray-menu'; item = 'toggle' } }
+        @{ at = 110; gone = 'icon' }
+        @{ at = 200; close = 'main' }
+        @{ at = 210; gone = 'main' }
+    )
+    [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject $steps -Compress), $utf8)
+    $psi = [Diagnostics.ProcessStartInfo]::new($exe)
+    foreach ($a in @('--data-dir', $dataDir, '--no-activate', '--replay', $replay, '--report-focus')) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.UseShellExecute = $false
+    $run = [pscustomobject]@{ Process = [Diagnostics.Process]::Start($psi); Lines = [Collections.Generic.List[string]]::new() }
+    $stderr = $run.Process.StandardError.ReadToEndAsync()
+    while ($true) {
+        $read = $run.Process.StandardOutput.ReadLineAsync()
+        if (-not $read.Wait(60000) -or $null -eq $read.Result) { throw "the replay stopped before the window hid: $($stderr.Result)" }
+        $run.Lines.Add($read.Result)
+        if ($read.Result -match "^replay step=$($steps.Count - 1) ") { break }
+    }
+    Start-Sleep -Milliseconds 300
+    $run
+}
+
+function Assert-Quit($run, [string]$by) {
+    $p = $run.Process
+    $quit = $p.WaitForExit(10000)
+    if (-not $quit) { Stop-Process -Id $p.Id -Force }
+    $p.WaitForExit()
+    Check ($quit -and $p.ExitCode -eq 0) "$by quit the running Focus with exit code 0 ($(if ($quit) { $p.ExitCode } else { 'still running' }))"
+    foreach ($line in $p.StandardOutput.ReadToEnd() -split "`r?`n") { if ($line) { $run.Lines.Add($line) } }
+    Check (@($run.Lines | Where-Object { $_ -like 'clock-offset=*' }).Count -eq 1) "Focus ran its quit hook when $by closed it, so the writer flushed before it exited"
+}
+
+$before = Get-Entries
+$focus = $null
+try {
+    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\install.log`""
+    Check ($p.ExitCode -eq 0) "setup exits 0 ($($p.ExitCode))"
+    $files = @(Get-ChildItem $app -Name | Sort-Object)
+    Check (($files -join ',') -eq 'focus.exe,unins000.dat,unins000.exe') "the install folder holds the exe and the uninstaller ($($files -join ','))"
+    $added = @(Get-Entries | Where-Object { $_ -notin $before })
+    Check (($added -join ',') -eq "$name.lnk,${id}_is1") "the setup adds only a Start menu shortcut and an uninstall entry, no desktop shortcut ($($added -join ','))"
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+    Check ($target -eq $exe) "the shortcut opens the installed exe ($target)"
+    $entry = Get-ItemProperty $entryKey -ErrorAction SilentlyContinue
+    Check ($entry -and $entry.DisplayName -eq "$name version $version" -and $entry.DisplayVersion -eq $version -and $entry.InstallLocation -eq "$app\" -and $entry.UninstallString -eq "`"$app\unins000.exe`"") "the uninstall entry names the app, the version from Cargo.toml, and the folder ($($entry.DisplayName); $($entry.DisplayVersion); $($entry.InstallLocation))"
+    $crt = @(Get-ImportedDlls $exe | Where-Object { $_ -match '^(vcruntime|msvcp)' })
+    Check ($crt.Count -eq 0) "the installed exe imports no VC++ redistributable DLL, which a clean PC lacks ($($crt -join ','))"
+
+    $stale = [DateTime]::new(2000, 1, 1)
+    (Get-Item $exe).LastWriteTime = $stale
+    $focus = Start-HiddenFocus $true
+    Check (-not $focus.Process.HasExited) "the installed Focus runs hidden to the tray with its icon off"
+
+    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\upgrade.log`""
+    Check ($p.ExitCode -eq 0) "setup over the running Focus exits 0 ($($p.ExitCode))"
+    Assert-Quit $focus 'setup'
+    $homeLine = @($focus.Lines | Where-Object { $_ -like 'home snapshot=*' })[0]
+    Check ($homeLine -match '^home snapshot=\d+ focused=true draft=0 ') "the installed exe opened on Home with the capture box focused ($homeLine)"
+    $pending = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ -and $_.Contains($app) })
+    Check ((Select-String -Path "$Data\upgrade.log" -SimpleMatch 'Need to restart Windows? No' -Quiet) -and $pending.Count -eq 0) "setup queued no replace for the next reboot ($($pending -join ','))"
+    $written = (Get-Item $exe).LastWriteTime
+    Check ($written -ne $stale -and (Get-FileHash $exe).Hash -eq (Get-FileHash 'target\release\focus.exe').Hash) "setup replaced the installed exe with the built one (written $written)"
+
+    $focus = Start-HiddenFocus $false
+    Check (-not $focus.Process.HasExited) "the upgraded Focus runs hidden to the tray with its icon off"
+    $p = Start-Process "$app\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$Data\uninstall.log`""
+    Check ($p.ExitCode -eq 0) "uninstall exits 0 ($($p.ExitCode))"
+    Assert-Quit $focus 'uninstall'
+    $rmFailures = @(Select-String -Path "$Data\uninstall.log" -SimpleMatch 'Restart Manager failed' | ForEach-Object { $_.Line.Trim() })
+    Check ($rmFailures.Count -eq 0) "the uninstall logged no Restart Manager failure ($($rmFailures -join '; '))"
+
+    $deadline = [DateTime]::Now.AddSeconds(15)
+    while ((Test-Path $app) -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Check (-not (Test-Path $app)) 'the install folder is gone'
+    Check (-not (Test-Path $shortcut)) 'the Start menu shortcut is gone'
+    Check (-not (Test-Path $entryKey)) 'the uninstall entry is gone'
+    $left = @(Get-Entries | Where-Object { $_ -notin $before })
+    Check ($left.Count -eq 0) "the uninstall leaves nothing in the Start menu, on the desktop, or among uninstall entries ($($left -join ','))"
+    Check (Test-Path (Join-Path $dataDir 'focus.db')) 'the data folder is kept'
+} finally {
+    if ($focus -and -not $focus.Process.HasExited) { Stop-Process -Id $focus.Process.Id -Force }
+    Remove-Item -Force $shortcut -ErrorAction SilentlyContinue
+    Remove-Item -Force (Join-Path $desktop "$name.lnk") -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $entryKey -ErrorAction SilentlyContinue
+}
+
+if ($script:failures) {
+    "check-installer: $script:failures failed, $script:passes passed. Logs in $Data"
+    exit 1
+}
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+"check-installer: all $script:passes passed"

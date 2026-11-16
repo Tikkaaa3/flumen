@@ -9,13 +9,14 @@ use focus_model::{
 };
 use focus_store::Writer;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, MouseButton, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, MouseButton, Role, SharedString,
+    Window, div, prelude::*, px,
 };
 
 use crate::capture::{self, Outcome, Sent};
 use crate::clock::Clock;
 use crate::focus_page::primary;
+use crate::keys;
 use crate::platform;
 use crate::replay::probe;
 use crate::report::{FocusReport, HomeSnapshot};
@@ -92,7 +93,9 @@ impl HomePage {
     ) -> Self {
         let draft = library.read(cx).capture_draft().to_owned();
         let capture = cx.new(|cx| {
-            let mut field = TextField::new("Write something\u{2026}", cx).multiline(BOX_ROWS);
+            let mut field = TextField::new("Write something\u{2026}", cx)
+                .named("Capture")
+                .multiline(BOX_ROWS);
             field.set_text(&draft, cx);
             field
         });
@@ -152,6 +155,11 @@ impl HomePage {
             page.focus_box(window, cx);
         }
         page
+    }
+
+    /// The capture box, which has the keys while the page shows.
+    pub fn keys(&self, cx: &App) -> FocusHandle {
+        self.capture.focus_handle(cx)
     }
 
     fn focus_box(&mut self, window: &mut Window, cx: &mut App) {
@@ -252,17 +260,21 @@ impl HomePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let link = inbox.filter(|count| *count > 0).map(|count| {
-            div()
-                .id("home-inbox")
-                .relative()
-                .flex_none()
-                .text_color(theme.accent)
-                .hover(|s| s.underline())
-                .child(probe("home-inbox", 0))
-                .child(format!("Open Inbox \u{b7} {count}"))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.change(cx, |library, now| library.open_space(SpaceId::INBOX, now))
-                }))
+            keys::tab_stop(
+                div().id("home-inbox"),
+                Role::Link,
+                format!("Open Inbox, {count}"),
+                theme,
+            )
+            .relative()
+            .flex_none()
+            .text_color(theme.accent)
+            .hover(|s| s.underline())
+            .child(probe("home-inbox", 0))
+            .child(format!("Open Inbox \u{b7} {count}"))
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.change(cx, |library, now| library.open_space(SpaceId::INBOX, now))
+            }))
         });
         let unread = matches!(self.status, Status::Unread(_));
         let said = div()
@@ -316,39 +328,44 @@ impl HomePage {
         }
         let hover = theme.hover;
         div()
+            .key_context(keys::ITEMS)
             .flex()
             .flex_col()
             .children(rows.iter().enumerate().map(|(ix, row)| {
                 let id = row.id;
-                div()
-                    .id(SharedString::from(format!("home-recent-{id}")))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .h(px(ROW))
-                    .px(px(12.))
-                    .rounded(px(6.))
-                    .hover(move |s| s.bg(hover))
-                    .child(probe("home-recent", ix))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .truncate()
-                            .child(row.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
-                            .child(format!("{} \u{b7} {}", row.layout, row.used)),
-                    )
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.change(cx, |library, now| library.open_space(id, now))
-                    }))
+                keys::tab_stop(
+                    div().id(SharedString::from(format!("home-recent-{id}"))),
+                    Role::Link,
+                    format!("{}, {}, {}", row.title, row.layout, row.used),
+                    theme,
+                )
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .h(px(ROW))
+                .px(px(12.))
+                .rounded(px(6.))
+                .hover(move |s| s.bg(hover))
+                .child(probe("home-recent", ix))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(14.))
+                        .truncate()
+                        .child(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child(format!("{} \u{b7} {}", row.layout, row.used)),
+                )
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.change(cx, |library, now| library.open_space(id, now))
+                }))
             }))
             .into_any_element()
     }
@@ -370,12 +387,17 @@ impl HomePage {
         }
         let list = rows.iter().enumerate().map(|(ix, row)| {
             let id = row.id;
-            let check = check_box(format!("home-check-{id}"), row.done, theme)
-                .child(probe("home-task-check", ix))
-                .when(row.read_only, |check| check.opacity(0.5))
-                .when(!row.read_only, |check| {
-                    check.on_click(cx.listener(move |page, _, _, cx| page.toggle(id, cx)))
-                });
+            let check = check_box(
+                format!("home-check-{id}"),
+                row.title.clone(),
+                row.done,
+                theme,
+            )
+            .child(probe("home-task-check", ix))
+            .when(row.read_only, |check| check.opacity(0.5))
+            .when(!row.read_only, |check| {
+                check.on_click(cx.listener(move |page, _, _, cx| page.toggle(id, cx)))
+            });
             div()
                 .flex()
                 .items_center()
@@ -397,27 +419,32 @@ impl HomePage {
         });
         let hover = theme.hover;
         let more = (more > 0).then(|| {
-            div()
-                .id("home-more")
-                .relative()
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .px(px(12.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                .child(probe("home-more", 0))
-                .child(format!("{more} more"))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.change(cx, |library, _| {
-                        library.set_tasks_view(TasksView::Today);
-                        library.navigate(Page::Tasks);
-                    })
-                }))
+            keys::tab_stop(
+                div().id("home-more"),
+                Role::Button,
+                format!("{more} more"),
+                theme,
+            )
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(theme.muted)
+            .hover(move |s| s.bg(hover))
+            .child(probe("home-more", 0))
+            .child(format!("{more} more"))
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.change(cx, |library, _| {
+                    library.set_tasks_view(TasksView::Today);
+                    library.navigate(Page::Tasks);
+                })
+            }))
         });
         div()
+            .key_context(keys::ITEMS)
             .flex()
             .flex_col()
             .children(list)
@@ -444,6 +471,10 @@ struct TodayRow {
 
 fn heading(text: &'static str, theme: &Theme) -> impl IntoElement {
     div()
+        .id(text)
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(text)
         .px(px(12.))
         .pb(px(6.))
         .text_size(px(12.))
@@ -545,6 +576,8 @@ impl Render for HomePage {
             );
         div()
             .id("home")
+            .role(Role::Main)
+            .aria_label("Home")
             .flex()
             .flex_col()
             .items_center()

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use focus_model::{
@@ -7,13 +7,14 @@ use focus_model::{
 };
 use focus_store::Writer;
 use gpui::{
-    Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, SharedString, Stateful,
-    Window, div, prelude::*, px, uniform_list,
+    Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, Role, ScrollStrategy,
+    SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::clock::Clock;
 use crate::editor::{DocumentEditor, MoveCapture, TOOLBAR_HEIGHT};
 use crate::focus_page::{minutes, mode_label};
+use crate::keys::{self, FocusNext, FocusPrev};
 use crate::loads::{self, LoadQueue};
 use crate::platform::{
     self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX, GLYPH_STAR, GLYPH_STAR_FILLED, PathAnswer,
@@ -35,7 +36,7 @@ mod review;
 mod row_menu;
 mod tags;
 
-use tags::{Carried, Control, Controls, Dismiss, FocusNext, FocusPrev, PickerFrom, Popover};
+use tags::{Carried, Control, Controls, Dismiss, PickerFrom, Popover};
 
 pub fn bind_keys(cx: &mut App) {
     tags::bind_keys(cx);
@@ -103,6 +104,13 @@ pub struct SpacesPage {
     /// The rows the list drew in its last frame. A row's popover and its
     /// `...` keep the keys only while their row draws.
     drawn: Vec<SpaceId>,
+    /// One tab stop per row, so a walk off the drawn rows can give the
+    /// keys to a row that draws once the list scrolls to it.
+    row_keys: HashMap<SpaceId, FocusHandle>,
+    /// What had the keys when the last frame was built, so the list
+    /// scrolls to a row only as the keys move into it.
+    focused: Option<FocusHandle>,
+    list_scroll: UniformListScrollHandle,
     /// Whether the last press on `+ Tag` or `...` came while its popover
     /// was open. That press closed it, so its click must not open it again.
     pressed_open: bool,
@@ -160,7 +168,7 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = cx.new(|cx| TextField::new("Untitled", cx));
+        let title = cx.new(|cx| TextField::new("Untitled", cx).named("Space name"));
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
             if let Some(home) = page.keys_home(cx) {
                 window.focus(&home, cx);
@@ -197,6 +205,9 @@ impl SpacesPage {
             filter: SpaceFilter::default(),
             popover: None,
             drawn: Vec::new(),
+            row_keys: HashMap::new(),
+            focused: None,
+            list_scroll: UniformListScrollHandle::new(),
             pressed_open: false,
             notice: None,
             answered_export: None,
@@ -221,6 +232,15 @@ impl SpacesPage {
         match self.reviewing {
             Some(_) => Some(self.review_focus.clone()),
             None => self.open_editor(cx).map(|editor| editor.focus_handle(cx)),
+        }
+    }
+
+    /// Where the keys go when the control that had them leaves the screen:
+    /// the list, or in an open Space where the header sends them.
+    pub fn keys_fallback(&self, cx: &App) -> Option<FocusHandle> {
+        match self.library.read(cx).ui().open_space() {
+            Some(_) => self.keys_home(cx),
+            None => Some(self.list_focus.clone()),
         }
     }
 
@@ -426,7 +446,8 @@ impl SpacesPage {
                         text_button("trash-toggle", toggle, theme)
                             .relative()
                             .child(probe("trash-toggle", 0))
-                            .on_click(cx.listener(|page, _, _, cx| {
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                window.focus(&page.list_focus, cx);
                                 page.showing_trash = !page.showing_trash;
                                 page.popover = None;
                                 page.notice = None;
@@ -457,42 +478,49 @@ impl SpacesPage {
         };
         let hover = theme.hover;
         div().px(px(8.)).child(
-            div()
-                .id("inbox-row")
-                .relative()
-                .child(probe("inbox-row", 0))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .h(px(ROW_HEIGHT))
-                .w_full()
-                .px(px(12.))
-                .rounded(px(6.))
-                .hover(move |s| s.bg(hover))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(16.))
-                        .text_color(theme.muted)
-                        .child(GLYPH_INBOX),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .child(div().text_size(px(14.)).child("Inbox"))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted)
-                                .child(holds),
-                        ),
-                )
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.edit(cx, |library, now| library.open_space(SpaceId::INBOX, now))
-                })),
+            self.row_stop(
+                keys::tab_stop(
+                    div().id("inbox-row"),
+                    Role::ListItem,
+                    format!("Inbox, {holds}"),
+                    theme,
+                ),
+                cx,
+            )
+            .relative()
+            .child(probe("inbox-row", 0))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .px(px(12.))
+            .rounded(px(6.))
+            .hover(move |s| s.bg(hover))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(16.))
+                    .text_color(theme.muted)
+                    .child(GLYPH_INBOX),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(div().text_size(px(14.)).child("Inbox"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .child(holds),
+                    ),
+            )
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.edit(cx, |library, now| library.open_space(SpaceId::INBOX, now))
+            })),
         )
     }
 
@@ -529,8 +557,9 @@ impl SpacesPage {
                 text_button("filter-clear", "Clear the picked tags".to_owned(), theme)
                     .relative()
                     .child(probe("filter-clear", 0))
-                    .on_click(cx.listener(|page, _, _, cx| {
+                    .on_click(cx.listener(|page, _, window, cx| {
                         page.filter.tags.clear();
+                        window.focus(&page.list_focus, cx);
                         cx.notify();
                     }))
             });
@@ -575,6 +604,8 @@ impl SpacesPage {
                     .collect()
             }),
         )
+        .track_scroll(&self.list_scroll)
+        .key_context(keys::ITEMS)
         .flex_1()
         .into_any_element()
     }
@@ -651,6 +682,7 @@ impl SpacesPage {
                 .into_any_element()
         };
         let renaming = self.row_rename_field(id);
+        let name = format!("{}, {}", row.title, layout_label(row.layout));
         let title = match renaming.clone() {
             Some(field) => self.row_rename(field, cx),
             None => div()
@@ -661,8 +693,18 @@ impl SpacesPage {
                 .child(probe("row-title", ix))
                 .into_any_element(),
         };
-        let line = div()
-            .id(SharedString::from(id.to_string()))
+        let keys = self.row_keys(id, cx);
+        let line = self
+            .row_stop(
+                keys::tab_stop(
+                    div().id(SharedString::from(id.to_string())),
+                    Role::ListItem,
+                    name,
+                    theme,
+                )
+                .track_focus(&keys),
+                cx,
+            )
             .group(row_menu::ROW_GROUP)
             .relative()
             .child(probe("space-row", ix))
@@ -798,6 +840,7 @@ impl SpacesPage {
                     .gap(px(12.))
                     .child(
                         button("back", "\u{2190}", theme)
+                            .aria_label("Back to the list")
                             .w(px(BACK_WIDTH))
                             .flex()
                             .justify_center()
@@ -987,14 +1030,19 @@ impl SpacesPage {
         });
         let rows = tasks.into_iter().enumerate().map(|(k, task)| {
             let id = task.id;
-            let check = check_box(format!("linked-check-{id}"), task.done, theme)
-                .child(probe("linked-check", k))
-                .when(task.read_only, |check| check.opacity(0.5))
-                .when(!task.read_only, |check| {
-                    check.on_click(cx.listener(move |page, _, _, cx| {
-                        page.tasks.update(cx, |tasks, cx| tasks.toggle_task(id, cx));
-                    }))
-                });
+            let check = keys::keep_keys_on_click(check_box(
+                format!("linked-check-{id}"),
+                task.title.clone(),
+                task.done,
+                theme,
+            ))
+            .child(probe("linked-check", k))
+            .when(task.read_only, |check| check.opacity(0.5))
+            .when(!task.read_only, |check| {
+                check.on_click(cx.listener(move |page, _, _, cx| {
+                    page.tasks.update(cx, |tasks, cx| tasks.toggle_task(id, cx));
+                }))
+            });
             div()
                 .flex()
                 .items_center()
@@ -1004,23 +1052,27 @@ impl SpacesPage {
                 .rounded(px(6.))
                 .child(check)
                 .child(
-                    div()
-                        .id(SharedString::from(format!("linked-task-{id}")))
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .py(px(2.))
-                        .text_size(px(13.))
-                        .truncate()
-                        .hover(move |s| s.underline())
-                        .when(task.done, |title| {
-                            title.line_through().text_color(theme.muted)
-                        })
-                        .child(probe("linked-task", k))
-                        .child(task.title)
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(ShowTask(id).boxed_clone(), cx)
-                        }),
+                    keys::keep_keys_on_click(keys::tab_stop(
+                        div().id(SharedString::from(format!("linked-task-{id}"))),
+                        Role::Link,
+                        task.title.clone(),
+                        theme,
+                    ))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .py(px(2.))
+                    .text_size(px(13.))
+                    .truncate()
+                    .hover(move |s| s.underline())
+                    .when(task.done, |title| {
+                        title.line_through().text_color(theme.muted)
+                    })
+                    .child(probe("linked-task", k))
+                    .child(task.title)
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(ShowTask(id).boxed_clone(), cx)
+                    }),
                 )
         });
         div()
@@ -1045,24 +1097,28 @@ impl SpacesPage {
                     .pb(px(6.))
                     .child(div().text_size(px(14.)).child("Linked"))
                     .child(
-                        div()
-                            .id("linked-close")
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.))
-                            .rounded(px(6.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(10.))
-                            .text_color(theme.muted)
-                            .hover(move |s| s.bg(hover))
-                            .child(GLYPH_CLOSE)
-                            .child(probe("linked-close", 0))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.linked_open.remove(&space);
-                                cx.notify();
-                            })),
+                        keys::keep_keys_on_click(keys::tab_stop(
+                            div().id("linked-close"),
+                            Role::Button,
+                            "Close Linked",
+                            theme,
+                        ))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded(px(6.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(10.))
+                        .text_color(theme.muted)
+                        .hover(move |s| s.bg(hover))
+                        .child(GLYPH_CLOSE)
+                        .child(probe("linked-close", 0))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.linked_open.remove(&space);
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -1144,31 +1200,40 @@ pub fn new_space_buttons(page: Entity<SpacesPage>, theme: &Theme) -> impl IntoEl
 
 fn button(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .text_size(px(13.))
-        .hover(move |s| s.bg(hover))
-        .child(label.into())
+    let label = label.into();
+    keys::keep_keys_on_click(keys::tab_stop(
+        div().id(id),
+        Role::Button,
+        label.clone(),
+        theme,
+    ))
+    .flex_none()
+    .px(px(12.))
+    .py(px(6.))
+    .rounded(px(6.))
+    .border_1()
+    .border_color(theme.border)
+    .bg(theme.surface)
+    .text_size(px(13.))
+    .hover(move |s| s.bg(hover))
+    .child(label)
 }
 
 fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(id)
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .text_color(theme.muted)
-        .hover(move |s| s.bg(hover))
-        .child(label)
+    keys::keep_keys_on_click(keys::tab_stop(
+        div().id(id),
+        Role::Button,
+        label.clone(),
+        theme,
+    ))
+    .px(px(8.))
+    .py(px(4.))
+    .rounded(px(6.))
+    .text_size(px(12.))
+    .text_color(theme.muted)
+    .hover(move |s| s.bg(hover))
+    .child(label)
 }
 
 /// A row of the list, read from its Space.
@@ -1217,18 +1282,88 @@ fn listed(
 }
 
 impl SpacesPage {
+    /// A list row, which the keys reach. A press on it that no control in
+    /// it took gives the keys to the list, as it did before rows were tab
+    /// stops.
+    fn row_stop(&self, row: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        row.on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|page, _, window, cx| {
+                if !window.default_prevented() {
+                    window.prevent_default();
+                    window.focus(&page.list_focus, cx);
+                }
+            }),
+        )
+    }
+
+    fn row_keys(&mut self, id: SpaceId, cx: &mut App) -> FocusHandle {
+        self.row_keys
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    fn row_has_keys(&self, id: SpaceId, window: &Window, cx: &App) -> bool {
+        self.row_keys
+            .get(&id)
+            .is_some_and(|keys| keys.contains_focused(window, cx))
+    }
+
     /// Moves the keys to the page's next or previous control. While the
     /// tag picker is open its field keeps them, as the picker's arrows
-    /// need it to.
+    /// need it to. The list draws only the rows in view, so a walk off the
+    /// last drawn row, or the first, scrolls on to the row past it.
     fn walk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.popover, Some(Popover::Picker { .. })) {
             return;
         }
+        let edge = match forward {
+            true => self.drawn.last(),
+            false => self.drawn.first(),
+        }
+        .copied()
+        .filter(|id| self.popover.is_none() && self.row_has_keys(*id, window, cx));
         if forward {
             window.focus_next(cx);
         } else {
             window.focus_prev(cx);
         }
+        let Some(edge) = edge else {
+            return;
+        };
+        if self
+            .drawn
+            .iter()
+            .any(|id| self.row_has_keys(*id, window, cx))
+        {
+            return;
+        }
+        let ids = listed(
+            self.showing_trash,
+            &self.filter,
+            self.library.read(cx),
+            Clock::now(cx),
+        );
+        let Some(ix) = ids.iter().position(|id| *id == edge).and_then(|ix| {
+            if forward {
+                ix.checked_add(1)
+            } else {
+                ix.checked_sub(1)
+            }
+        }) else {
+            return;
+        };
+        let Some(&id) = ids.get(ix) else {
+            return;
+        };
+        // Back into a row is onto its last control, its `...`.
+        let keys = match forward || self.showing_trash {
+            true => self.row_keys(id, cx),
+            false => self.controls.handle(Control::RowMore(id), cx),
+        };
+        self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        window.focus(&keys, cx);
     }
 
     fn observe_space_tags(&self, space: &Space, window: &Window, cx: &mut Context<Self>) {
@@ -1311,6 +1446,21 @@ impl Render for SpacesPage {
         // A tag no active Space carries has no chip to unpick it by.
         self.filter.tags.retain(|tag| carried.on_active(*tag));
         let ids = listed(self.showing_trash, &self.filter, library, now);
+        let drawn = &self.drawn;
+        self.row_keys
+            .retain(|id, keys| drawn.contains(id) || keys.is_focused(window));
+        let focused = window.focused(cx);
+        if focused != self.focused {
+            self.focused = focused;
+            let keys_in = self
+                .row_keys
+                .iter()
+                .find(|(_, keys)| keys.contains_focused(window, cx))
+                .and_then(|(id, _)| ids.iter().position(|row| row == id));
+            if let Some(ix) = keys_in {
+                self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        }
         let empty = ids.is_empty().then(|| self.empty_text(library, now));
         let inbox =
             (!self.showing_trash).then(|| library.document(SpaceId::INBOX).map(Document::captures));
@@ -1322,6 +1472,13 @@ impl Render for SpacesPage {
         }
         self.observe_list(&ids, empty, inbox, &carried, window, cx);
         div()
+            .id("spaces-list")
+            .role(Role::List)
+            .aria_label(if self.showing_trash {
+                "Trash"
+            } else {
+                "Spaces"
+            })
             .track_focus(&self.list_focus)
             .relative()
             .when(self.list_focus.is_focused(window), |page| {

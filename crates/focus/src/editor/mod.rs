@@ -35,8 +35,8 @@ use focus_model::{
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, ScrollEvent, Subscription, Window, actions, div, point,
-    prelude::*, px,
+    MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription, Window, actions,
+    div, point, prelude::*, px,
 };
 
 use crate::clock::Clock;
@@ -67,6 +67,13 @@ use surface::{
 pub use toolbar::HEIGHT as TOOLBAR_HEIGHT;
 
 const CONTEXT: &str = "Editor";
+/// The editor's context on a canvas with no caret, where `Tab` and
+/// `Shift+Tab` pick the boxes in turn.
+const NO_CARET: &str = "Editor NoCaret";
+/// How far `Alt+Left` and `Alt+Right` resize a box or an image, and with
+/// `Shift`.
+const RESIZE_STEP: f32 = 10.;
+const RESIZE_FAR: f32 = 50.;
 /// Shaping all 200 blocks of a 20-page document cold takes about 82 ms, so
 /// a frame measures ahead of the view at most this long.
 const MEASURE_BUDGET: Duration = Duration::from_millis(3);
@@ -141,8 +148,20 @@ actions!(
         SelectStrokeEraser,
         SelectLasso,
         TrackLine,
+        LineMenu,
+        PickNext,
+        PickPrev,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
+
+/// Widens a picked box or image by this many units, or narrows it when
+/// negative.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = editor, no_json)]
+pub struct Resize(f32);
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(CONTEXT);
@@ -190,6 +209,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-d", ToggleDraw, context),
         KeyBinding::new("escape", LeaveDraw, context),
         KeyBinding::new("ctrl-shift-t", TrackLine, context),
+        KeyBinding::new("shift-f10", LineMenu, context),
+        KeyBinding::new("menu", LineMenu, context),
+        KeyBinding::new("alt-left", Resize(-RESIZE_STEP), context),
+        KeyBinding::new("alt-right", Resize(RESIZE_STEP), context),
+        KeyBinding::new("alt-shift-left", Resize(-RESIZE_FAR), context),
+        KeyBinding::new("alt-shift-right", Resize(RESIZE_FAR), context),
+        KeyBinding::new("ctrl-=", ZoomIn, context),
+        KeyBinding::new("ctrl--", ZoomOut, context),
+        KeyBinding::new("ctrl-0", ZoomReset, context),
+        KeyBinding::new("tab", PickNext, Some("Editor && NoCaret")),
+        KeyBinding::new("shift-tab", PickPrev, Some("Editor && NoCaret")),
     ]);
 }
 
@@ -351,7 +381,7 @@ impl DocumentEditor {
         DocumentEditor {
             library,
             space,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             selection,
             affinity: Affinity::Downstream,
             goal_x: None,
@@ -1375,6 +1405,10 @@ impl DocumentEditor {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_none() {
+            self.canvas_enter(window, cx);
+            return;
+        }
         self.begin_input();
         self.apply(
             |doc, at| {
@@ -1387,8 +1421,20 @@ impl DocumentEditor {
         );
     }
 
-    fn horizontal(&mut self, dir: Dir, unit: Unit, select: bool, cx: &mut Context<Self>) {
+    /// With no caret, the arrows act on a canvas's pick or view, and `Shift`
+    /// goes further.
+    fn horizontal(
+        &mut self,
+        dir: Dir,
+        unit: Unit,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(selection) = self.selection else {
+            if unit == Unit::Grapheme {
+                self.canvas_arrow([dir.sign(), 0.], select, window, cx);
+            }
             return;
         };
         let doc = self.document(cx);
@@ -1404,6 +1450,7 @@ impl DocumentEditor {
 
     fn vertical(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(head) = self.selection.map(|selection| selection.head) else {
+            self.canvas_arrow([0., dir.sign()], select, window, cx);
             return;
         };
         let frame = self.fresh_frame(window, cx);
@@ -2074,41 +2121,53 @@ impl Render for DocumentEditor {
         // GPUI dispatches deferred content from where it was declared.
         // A press on the toolbar focuses that div, so the keys stay with
         // the editor.
+        let no_caret = self.canvas.is_some() && self.selection.is_none();
+        let caret_block: SharedString = self
+            .selection
+            .as_ref()
+            .filter(|_| window.is_a11y_active())
+            .and_then(|at| self.document(cx).block(at.head.block))
+            .map(|block| block.text().to_owned().into())
+            .unwrap_or_default();
         let keyed = div()
-            .key_context(CONTEXT)
+            .id("editor")
+            .role(Role::MultilineTextInput)
+            .aria_label(if self.canvas.is_some() {
+                "Canvas"
+            } else {
+                "Page"
+            })
+            .aria_value(caret_block)
+            .key_context(if no_caret { NO_CARET } else { CONTEXT })
             .track_focus(&self.focus)
             .relative()
             .size_full()
             .overflow_hidden()
             .flex()
             .flex_col()
-            .on_action(
-                cx.listener(|e, _: &Left, _, cx| {
-                    e.horizontal(Dir::Back, Unit::Grapheme, false, cx)
-                }),
-            )
-            .on_action(cx.listener(|e, _: &Right, _, cx| {
-                e.horizontal(Dir::Forward, Unit::Grapheme, false, cx)
+            .on_action(cx.listener(|e, _: &Left, w, cx| {
+                e.horizontal(Dir::Back, Unit::Grapheme, false, w, cx)
             }))
-            .on_action(
-                cx.listener(|e, _: &WordLeft, _, cx| {
-                    e.horizontal(Dir::Back, Unit::Word, false, cx)
-                }),
-            )
-            .on_action(cx.listener(|e, _: &WordRight, _, cx| {
-                e.horizontal(Dir::Forward, Unit::Word, false, cx)
+            .on_action(cx.listener(|e, _: &Right, w, cx| {
+                e.horizontal(Dir::Forward, Unit::Grapheme, false, w, cx)
             }))
-            .on_action(cx.listener(|e, _: &SelectLeft, _, cx| {
-                e.horizontal(Dir::Back, Unit::Grapheme, true, cx)
+            .on_action(cx.listener(|e, _: &WordLeft, w, cx| {
+                e.horizontal(Dir::Back, Unit::Word, false, w, cx)
             }))
-            .on_action(cx.listener(|e, _: &SelectRight, _, cx| {
-                e.horizontal(Dir::Forward, Unit::Grapheme, true, cx)
+            .on_action(cx.listener(|e, _: &WordRight, w, cx| {
+                e.horizontal(Dir::Forward, Unit::Word, false, w, cx)
             }))
-            .on_action(cx.listener(|e, _: &SelectWordLeft, _, cx| {
-                e.horizontal(Dir::Back, Unit::Word, true, cx)
+            .on_action(cx.listener(|e, _: &SelectLeft, w, cx| {
+                e.horizontal(Dir::Back, Unit::Grapheme, true, w, cx)
             }))
-            .on_action(cx.listener(|e, _: &SelectWordRight, _, cx| {
-                e.horizontal(Dir::Forward, Unit::Word, true, cx)
+            .on_action(cx.listener(|e, _: &SelectRight, w, cx| {
+                e.horizontal(Dir::Forward, Unit::Grapheme, true, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &SelectWordLeft, w, cx| {
+                e.horizontal(Dir::Back, Unit::Word, true, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &SelectWordRight, w, cx| {
+                e.horizontal(Dir::Forward, Unit::Word, true, w, cx)
             }))
             .on_action(cx.listener(|e, _: &Up, w, cx| e.vertical(Dir::Back, false, w, cx)))
             .on_action(cx.listener(|e, _: &Down, w, cx| e.vertical(Dir::Forward, false, w, cx)))
@@ -2187,6 +2246,13 @@ impl Render for DocumentEditor {
             )
             .on_action(cx.listener(|e, _: &SelectLasso, _, cx| e.choose(Tool::Lasso, cx)))
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
+            .on_action(cx.listener(|e, _: &LineMenu, window, cx| e.press_caret_control(window, cx)))
+            .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
+            .on_action(cx.listener(|e, _: &ZoomIn, _, cx| e.zoom_by_keys(Some(1), cx)))
+            .on_action(cx.listener(|e, _: &ZoomOut, _, cx| e.zoom_by_keys(Some(-1), cx)))
+            .on_action(cx.listener(|e, _: &ZoomReset, _, cx| e.zoom_by_keys(None, cx)))
+            .on_action(cx.listener(|e, _: &PickNext, w, cx| e.pick_in_turn(Dir::Forward, w, cx)))
+            .on_action(cx.listener(|e, _: &PickPrev, w, cx| e.pick_in_turn(Dir::Back, w, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
             .child(bar)
@@ -2211,10 +2277,10 @@ impl Render for DocumentEditor {
                     }))
                     .child(DocumentElement {
                         editor: cx.entity(),
-                    })
-                    .children(foot_status),
+                    }),
             );
-        // The popups place themselves from the document area's corner.
+        // The popups place themselves from the document area's corner. The
+        // foot's link sits there too, so `Enter` on it is not a new line.
         div().relative().size_full().child(keyed).child(
             div()
                 .absolute()
@@ -2222,6 +2288,7 @@ impl Render for DocumentEditor {
                 .left_0()
                 .right_0()
                 .bottom_0()
+                .children(foot_status)
                 .children(capture_menu)
                 .children(lang_menu),
         )

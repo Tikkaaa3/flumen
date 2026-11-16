@@ -13,13 +13,14 @@ use focus_store::{
     prepare_restore, read_backup_info, restart_self,
 };
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, Keystroke, PathPromptOptions,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Keystroke, PathPromptOptions, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 
 use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
 use crate::focus_page::{primary, secondary, switch_row};
+use crate::keys;
 use crate::picker::Dismissed;
 use crate::platform::{self, PathAnswer, Refusal};
 use crate::replay::{probe, probing};
@@ -375,9 +376,18 @@ pub struct SettingsPanel {
     jobs: Entity<SettingsJobs>,
     recorder: Recorder,
     _keys: Subscription,
+    /// Around the panel, so `Ctrl+,` can give it the keys and `Tab` and the
+    /// arrows go on to its first control.
+    focus: FocusHandle,
 }
 
 impl EventEmitter<Dismissed> for SettingsPanel {}
+
+impl Focusable for SettingsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl SettingsPanel {
     pub fn new(
@@ -399,6 +409,7 @@ impl SettingsPanel {
             jobs,
             recorder: Recorder::Idle,
             _keys: Self::watch_keys(window.window_handle(), cx),
+            focus: cx.focus_handle(),
         }
     }
     /// Ahead of every key binding, so `Ctrl+1` while recording is a
@@ -508,7 +519,7 @@ impl SettingsPanel {
         }
     }
 
-    fn normal(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn normal(&self, keys: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let companion = self.library.read(cx).companion();
         let enabled = companion.enabled();
         let listening = self.recorder != Recorder::Idle;
@@ -517,37 +528,44 @@ impl SettingsPanel {
             false => companion.hotkey().to_string().into(),
         };
         let hover = theme.hover;
-        let hotkey_row = div()
-            .id("settings-hotkey")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(32.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .child(probe("settings-hotkey", 0))
-            .child("Shortcut")
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(if listening {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
-                    .text_size(px(12.))
-                    .child(hotkey),
-            )
-            .map(|row| match enabled {
-                true => row
-                    .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(|panel, _, _, cx| panel.toggle_recording(cx))),
-                false => row.text_color(theme.muted),
-            });
+        let hotkey_row = keys::disabled(
+            keys::tab_stop(
+                div().id("settings-hotkey"),
+                Role::Button,
+                format!("Shortcut, {hotkey}"),
+                theme,
+            ),
+            !enabled,
+        )
+        .relative()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(px(32.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .child(probe("settings-hotkey", 0))
+        .child("Shortcut")
+        .child(
+            div()
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if listening {
+                    theme.accent
+                } else {
+                    theme.border
+                })
+                .text_size(px(12.))
+                .child(hotkey),
+        )
+        .map(|row| match enabled {
+            true => row
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|panel, _, _, cx| panel.toggle_recording(cx))),
+            false => row.text_color(theme.muted),
+        });
         let status = self.status(enabled, cx).map(|(text, problem)| {
             div()
                 .relative()
@@ -594,6 +612,12 @@ impl SettingsPanel {
             (busy, busy_text, notice)
         };
         div()
+            .id("settings")
+            .role(Role::Dialog)
+            .aria_label("Settings")
+            .track_focus(&self.focus)
+            .relative()
+            .when(keys, |panel| panel.child(probe("settings-keys", 0)))
             .w(px(280.))
             .flex()
             .flex_col()
@@ -614,24 +638,30 @@ impl SettingsPanel {
                     .child("Backup"),
             )
             .child(
-                secondary("settings-backup", "Back up now\u{2026}", theme)
-                    .w_full()
-                    .when(!busy, |button| {
-                        button.on_click(cx.listener(|panel, _, _, cx| {
-                            panel.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))
-                        }))
-                    })
-                    .when(busy, |button| button.text_color(theme.muted)),
+                keys::disabled(
+                    secondary("settings-backup", "Back up now\u{2026}", theme),
+                    busy,
+                )
+                .w_full()
+                .when(!busy, |button| {
+                    button.on_click(cx.listener(|panel, _, _, cx| {
+                        panel.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))
+                    }))
+                })
+                .when(busy, |button| button.text_color(theme.muted)),
             )
             .child(
-                secondary("settings-restore", "Restore from backup\u{2026}", theme)
-                    .w_full()
-                    .when(!busy, |button| {
-                        button.on_click(cx.listener(|panel, _, _, cx| {
-                            panel.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
-                        }))
-                    })
-                    .when(busy, |button| button.text_color(theme.muted)),
+                keys::disabled(
+                    secondary("settings-restore", "Restore from backup\u{2026}", theme),
+                    busy,
+                )
+                .w_full()
+                .when(!busy, |button| {
+                    button.on_click(cx.listener(|panel, _, _, cx| {
+                        panel.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
+                    }))
+                })
+                .when(busy, |button| button.text_color(theme.muted)),
             )
             .children(busy_text.map(|text| {
                 div()
@@ -658,6 +688,10 @@ impl SettingsPanel {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Focus".into());
         div()
+            .id("settings-confirm")
+            .role(Role::AlertDialog)
+            .aria_label("Restore this backup?")
+            .track_focus(&self.focus)
             .w(px(300.))
             .flex()
             .flex_col()
@@ -751,15 +785,16 @@ fn restore_reason(error: &RestoreError) -> String {
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
+        let keys = self.focus.contains_focused(window, cx);
         let confirm = match self.jobs.read(cx).mode() {
             Mode::Confirm { info, .. } => Some(*info),
             _ => None,
         };
         match confirm {
             Some(info) => self.confirm(info, &theme, cx).into_any_element(),
-            None => self.normal(&theme, cx).into_any_element(),
+            None => self.normal(keys, &theme, cx).into_any_element(),
         }
     }
 }

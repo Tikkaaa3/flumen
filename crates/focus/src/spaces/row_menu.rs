@@ -6,7 +6,7 @@
 use focus_model::{Space, SpaceId};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
-    MouseButton, SharedString, Window, div, prelude::*, px,
+    MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 
 use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
@@ -149,6 +149,9 @@ impl SpacesPage {
             div()
                 .id(SharedString::from(format!("row-more-{id}")))
                 .track_focus(&handle)
+                .role(Role::Button)
+                .aria_label("More")
+                .aria_expanded(open)
                 .key_context(ROW_MORE)
                 .relative()
                 .flex()
@@ -224,6 +227,9 @@ impl SpacesPage {
             })
             .collect();
         div()
+            .id("row-menu")
+            .role(Role::Menu)
+            .aria_label("Space")
             .flex()
             .flex_col()
             .w(px(190.))
@@ -276,7 +282,7 @@ impl SpacesPage {
             return;
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Untitled", cx).compact();
+            let mut field = TextField::new("Untitled", cx).named("Space name").compact();
             field.set_text(&title, cx);
             field
         });

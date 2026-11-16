@@ -108,6 +108,12 @@ $gates = @(
             'crates/focus/src/main.rs', 'crates/focus-store/examples/**') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
+    @{ Name = 'check-installer'; Run = 'beside'; Args = @()
+        Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1') }
+    @{ Name = 'check-keyboard'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
+    @{ Name = 'check-a11y'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus/src/**', 'scripts/check-a11y.ps1', 'scripts/a11y/**') }
     @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')
         Paths = @($editor, $spaces, 'scripts/compare-pages.ps1') }
     @{ Name = 'check-pages'; Run = 'session'; Args = @()

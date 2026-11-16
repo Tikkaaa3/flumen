@@ -2985,6 +2985,11 @@ impl CanvasView {
         self.clamp(viewport);
     }
 
+    /// Zooms to 100% around `around`.
+    pub fn actual_size(&mut self, around: Point<Pixels>, viewport: Bounds<Pixels>) {
+        self.zoom_to(1., around, viewport);
+    }
+
     /// Moves the zoom to its nearest step around `around`, as a pinch ends.
     pub fn snap(&mut self, around: Point<Pixels>, viewport: Bounds<Pixels>) {
         self.step(0, around, viewport);

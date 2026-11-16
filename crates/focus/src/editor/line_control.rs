@@ -220,6 +220,40 @@ impl DocumentEditor {
         }
     }
 
+    /// `Shift+F10` or the menu key: presses the control of the caret's line,
+    /// as a click on it does, so a capture's menu, a line's task, and a code
+    /// block's languages open from the keys.
+    pub(super) fn press_caret_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(frame), Some(head)) = (self.frame.clone(), self.selection.map(|s| s.head)) else {
+            return;
+        };
+        let Some(caret) = frame.index_of(head.block) else {
+            return;
+        };
+        let run = self
+            .captures
+            .as_ref()
+            .and_then(|_| self.document(cx).capture_at(caret));
+        let mut controls = self.line_controls(&frame, true, cx).controls;
+        controls.extend(self.code_labels(&frame, window, cx));
+        let pressed = controls.into_iter().find(|control| match control.kind {
+            Control::Capture => run.as_ref().is_some_and(|run| run.contains(&control.block)),
+            _ => control.block == caret,
+        });
+        let Some(control) = pressed else {
+            return;
+        };
+        self.press_control(&control, window, cx);
+        // A press on the button of an open menu closes it, and the editor
+        // keeps the keys.
+        if control.kind == Control::Capture
+            && let Some(captures) = &self.captures
+            && captures.pinned().is_some()
+        {
+            window.focus(&captures.keys, cx);
+        }
+    }
+
     /// `Ctrl+Shift+T`: tracks the caret's checklist line, or stops tracking
     /// it, which deletes its task.
     pub(super) fn toggle_tracked(&mut self, cx: &mut Context<Self>) {

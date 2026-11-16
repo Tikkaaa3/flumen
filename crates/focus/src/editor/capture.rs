@@ -10,14 +10,15 @@ use focus_model::{
     ToTask,
 };
 use gpui::{
-    Action, Anchor, AnyElement, App, Bounds, Context, Entity, Pixels, Point, SharedString, Window,
-    div, prelude::*, px,
+    Action, Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels,
+    Point, Role, SharedString, Window, div, prelude::*, px,
 };
 
 use super::DocumentEditor;
 use super::layout::Affinity;
 use super::line_control::{Control, LineControl, LineControls};
 use crate::clock::Clock;
+use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
 use crate::platform;
@@ -41,6 +42,9 @@ const PICKER_HEIGHT: f32 = 320.;
 /// What the editor holds for the Inbox, and for no other Space.
 pub(super) struct Captures {
     menu: Option<Menu>,
+    /// Around the menu's items, which `Shift+F10` gives the keys, so the
+    /// arrows reach the items.
+    pub(super) keys: FocusHandle,
     /// Moves a capture, loading the target's document first when it isn't
     /// in memory. The Spaces page holds it, so a move that waits outlives
     /// this editor.
@@ -155,6 +159,7 @@ impl Captures {
         .detach();
         Captures {
             menu: None,
+            keys: cx.focus_handle(),
             moves,
             origin: Point::default(),
         }
@@ -453,8 +458,7 @@ impl DocumentEditor {
     fn capture_items(&self, block: BlockId, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let hover = theme.hover;
         let item = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
+            keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
                 .relative()
                 .flex()
                 .items_center()
@@ -466,6 +470,19 @@ impl DocumentEditor {
                 .child(label)
         };
         div()
+            .id("capture-menu")
+            .role(Role::Menu)
+            .aria_label("Capture")
+            .when_some(self.captures.as_ref(), |items, captures| {
+                items.track_focus(&captures.keys)
+            })
+            // The menu sits outside the editor's key context.
+            .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    window.focus(&editor.focus, cx);
+                    editor.close_capture_menu(window, cx);
+                }
+            }))
             .w(px(MENU_WIDTH))
             .flex()
             .flex_col()
@@ -484,14 +501,18 @@ impl DocumentEditor {
                     cx.listener(|editor, _, window, cx| editor.pick_move_target(window, cx)),
                 ),
             )
-            .child(
-                item("capture-task", "Make it a task")
-                    .on_click(cx.listener(|editor, _, _, cx| editor.capture_into_task(cx))),
-            )
-            .child(
-                item("capture-delete", "Delete")
-                    .on_click(cx.listener(|editor, _, _, cx| editor.delete_capture(cx))),
-            )
+            .child(item("capture-task", "Make it a task").on_click(cx.listener(
+                |editor, _, window, cx| {
+                    window.focus(&editor.focus, cx);
+                    editor.capture_into_task(cx)
+                },
+            )))
+            .child(item("capture-delete", "Delete").on_click(cx.listener(
+                |editor, _, window, cx| {
+                    window.focus(&editor.focus, cx);
+                    editor.delete_capture(cx)
+                },
+            )))
             .into_any_element()
     }
 
@@ -500,8 +521,7 @@ impl DocumentEditor {
     pub(super) fn foot_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (did, _) = self.status.clone()?;
         let link = |label: &'static str| {
-            div()
-                .id("capture-status-link")
+            keys::tab_stop(div().id("capture-status-link"), Role::Link, label, theme)
                 .relative()
                 .flex_none()
                 .text_color(theme.accent)

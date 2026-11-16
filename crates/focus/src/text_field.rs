@@ -9,7 +9,7 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextRun, UTF16Selection,
+    MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString, Style, TextRun, UTF16Selection,
     UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -202,6 +202,9 @@ pub struct TextField {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    /// What a screen reader calls the field, when the placeholder says
+    /// what to type rather than what the field is.
+    name: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -245,9 +248,10 @@ impl EventEmitter<Cancelled> for TextField {}
 impl TextField {
     pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         TextField {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: SharedString::default(),
             placeholder: placeholder.into(),
+            name: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -267,6 +271,13 @@ impl TextField {
     pub fn multiline(self, max_rows: usize) -> Self {
         TextField {
             max_rows: Some(max_rows),
+            ..self
+        }
+    }
+
+    pub fn named(self, name: &'static str) -> Self {
+        TextField {
+            name: Some(name.into()),
             ..self
         }
     }
@@ -970,6 +981,19 @@ impl Render for TextField {
         let focused = self.focus_handle.is_focused(window);
         let multiline = self.max_rows.is_some();
         div()
+            .id("text-field")
+            .role(if multiline {
+                Role::MultilineTextInput
+            } else {
+                Role::TextInput
+            })
+            .aria_label(
+                self.name
+                    .clone()
+                    .unwrap_or_else(|| self.placeholder.clone()),
+            )
+            .aria_placeholder(self.placeholder.clone())
+            .aria_value(self.content.clone())
             .flex()
             .key_context(if multiline {
                 "TextField TextArea"

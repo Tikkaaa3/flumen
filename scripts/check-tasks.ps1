@@ -514,6 +514,13 @@ $other = Invoke-Focus (New-Data 'other' 'promote') (Save-Replay 'other' @(Key 'c
 $otherPanel = @($other.Linked)[-1]
 Check ($otherPanel.Space -eq 'Seeded Space 2' -and $otherPanel.Count -eq 0) "a Space nothing links to hides Linked ($($otherPanel.Line))"
 
+# A press on the Linked panel's controls leaves the keys with the editor.
+$panel = New-Data 'panel' 'promote'
+$steps = @(Key 'ctrl-2'; Wait 'space-trash'; Click 'space-linked'; Wait 'linked-check' 0; Click 'linked-check' 0; Pause 200; Text 'zq'; Click 'linked-close'; Pause 200; Text 'xy'; Pause 300)
+$run = Invoke-Focus $panel (Save-Replay 'panel' $steps)
+$typed = @(Get-Dump $panel | Where-Object { $_ -cmatch '^(check|done) \[\] "zqxyBuy bread"$' })
+Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1 -and $typed.Count -eq 1) "after a click on a Linked task's box, and after one on Close, what is typed goes into the Space ($($typed -join ' / '))"
+
 # A Linked panel longer than the window scrolls to its last task, which the
 # Space's sessions follow.
 $null = & "$examples\seed.exe" (Join-Path $Data 'many') --tasks 200

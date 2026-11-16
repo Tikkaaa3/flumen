@@ -2,7 +2,7 @@
 //! session works on, the settings behind the gear, and the history of
 //! sessions by day.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 
 use focus_model::{
@@ -10,11 +10,13 @@ use focus_model::{
     Timestamp,
 };
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
-    Stateful, Window, div, prelude::*, px, uniform_list,
+    Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Role,
+    ScrollStrategy, SharedString, Stateful, Toggled, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use crate::clock::Clock;
+use crate::keys;
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
 use crate::replay::{self, probe};
@@ -75,9 +77,19 @@ enum HistoryLine {
 pub struct FocusPage {
     library: Entity<AppLibrary>,
     focus: FocusHandle,
+    /// Around the settings menu, which takes the keys as it opens, so
+    /// `Tab` and the arrows go on to its first item.
+    popup_keys: FocusHandle,
     popup: Option<Popup>,
     /// The history as the last render read it, for the list to draw from.
     history: Vec<HistoryLine>,
+    history_scroll: UniformListScrollHandle,
+    /// One handle per session, around its chips, so the list can scroll
+    /// to the one the keys reach.
+    session_keys: HashMap<SessionId, FocusHandle>,
+    /// What had the keys when the last frame was built, so the history
+    /// scrolls to a session only as the keys move into it.
+    focused: Option<FocusHandle>,
 }
 
 /// One setting the gear's menu steps through.
@@ -312,8 +324,12 @@ impl FocusPage {
         FocusPage {
             library,
             focus: cx.focus_handle(),
+            popup_keys: cx.focus_handle(),
             popup: None,
             history: vec![],
+            history_scroll: UniformListScrollHandle::new(),
+            session_keys: HashMap::new(),
+            focused: None,
         }
     }
 
@@ -469,7 +485,8 @@ impl FocusPage {
                 div()
                     .relative()
                     .child(
-                        icon_button("focus-gear", GLYPH_SETTINGS, theme)
+                        icon_button("focus-gear", GLYPH_SETTINGS, "Timer settings", theme)
+                            .aria_expanded(settings_open)
                             .when(settings_open, |gear| gear.bg(theme.selected))
                             .child(probe("focus-gear", 0))
                             .on_click(cx.listener(|page, _, window, cx| {
@@ -477,8 +494,8 @@ impl FocusPage {
                                     Some(Popup::Settings) => None,
                                     _ => Some(Popup::Settings),
                                 };
-                                // So Escape closes the menu.
-                                window.focus(&page.focus, cx);
+                                // So Escape closes the menu, and Tab reaches its items.
+                                window.focus(&page.popup_keys, cx);
                                 cx.notify();
                             })),
                     )
@@ -496,7 +513,10 @@ impl FocusPage {
                 let stepper = |name: &'static str, glyph: &'static str, up: bool| {
                     let next = setting.step(value, up);
                     let disabled = next == value;
-                    text_button(name, glyph, theme)
+                    let verb = if up { "Increase" } else { "Decrease" };
+                    keys::disabled(text_button(name, glyph, theme), disabled)
+                        .aria_label(format!("{verb} {}", setting.label()))
+                        .aria_description(setting.unit(value))
                         .w(px(26.))
                         .justify_center()
                         .when(disabled, |button| button.text_color(theme.border))
@@ -558,6 +578,10 @@ impl FocusPage {
             }))
         };
         div()
+            .id("timer-settings")
+            .role(Role::Dialog)
+            .aria_label("Timer settings")
+            .track_focus(&self.popup_keys)
             .w(px(320.))
             .flex()
             .flex_col()
@@ -610,28 +634,33 @@ impl FocusPage {
             .map(|(k, each)| {
                 let selected = each == mode;
                 let hover = theme.hover;
-                div()
-                    .id(SharedString::from(format!("mode-{}", mode_key(each))))
-                    .relative()
-                    .px(px(14.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .when(selected, |tab| {
-                        tab.bg(theme.surface).border_color(theme.border)
-                    })
-                    .when(!selected, |tab| tab.text_color(theme.muted))
-                    .when(!selected && idle, |tab| tab.hover(move |s| s.bg(hover)))
-                    .when(!idle, |tab| tab.opacity(0.6))
-                    .child(probe("focus-mode", k))
-                    .child(mode_label(each))
-                    .when(idle, |tab| {
-                        tab.on_click(cx.listener(move |page, _, _, cx| {
-                            page.verb("mode", cx, |library, now| library.set_timer_mode(each, now))
-                        }))
-                    })
+                keys::tab_stop(
+                    div().id(SharedString::from(format!("mode-{}", mode_key(each)))),
+                    Role::Tab,
+                    mode_label(each),
+                    theme,
+                )
+                .aria_selected(selected)
+                .relative()
+                .px(px(14.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .when(selected, |tab| {
+                    tab.bg(theme.surface).border_color(theme.border)
+                })
+                .when(!selected, |tab| tab.text_color(theme.muted))
+                .when(!selected && idle, |tab| tab.hover(move |s| s.bg(hover)))
+                .when(!idle, |tab| tab.opacity(0.6))
+                .child(probe("focus-mode", k))
+                .child(mode_label(each))
+                .when(idle, |tab| {
+                    tab.on_click(cx.listener(move |page, _, _, cx| {
+                        page.verb("mode", cx, |library, now| library.set_timer_mode(each, now))
+                    }))
+                })
             })
             .collect();
         let buttons: Vec<AnyElement> = timer_controls(&face)
@@ -707,58 +736,66 @@ impl FocusPage {
             .collect();
         let hover = theme.hover;
         let task_button = match task {
-            Some((title, live)) => div()
-                .id("focus-task")
+            Some((title, live)) => keys::tab_stop(
+                div().id("focus-task"),
+                Role::Button,
+                format!("Task: {title}{}", if live { "" } else { ", deleted" }),
+                theme,
+            )
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .text_size(px(13.))
+            .hover(move |s| s.bg(hover))
+            .child(probe("focus-task", 0))
+            .child(
+                div()
+                    .max_w(px(260.))
+                    .truncate()
+                    .when(!live, |title| title.line_through().text_color(theme.muted))
+                    .child(title),
+            )
+            .when(!live, |chip| {
+                chip.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child("Deleted"),
+                )
+            })
+            .child(
+                keys::tab_stop(
+                    div().id("focus-task-clear"),
+                    Role::Button,
+                    "Clear the task",
+                    theme,
+                )
                 .relative()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .h(px(26.))
-                .pl(px(10.))
-                .pr(px(4.))
-                .rounded(px(13.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .text_size(px(13.))
+                .justify_center()
+                .size(px(18.))
+                .rounded(px(9.))
+                .font_family(CAPTION_FONT)
+                .text_size(px(8.))
+                .text_color(theme.muted)
                 .hover(move |s| s.bg(hover))
-                .child(probe("focus-task", 0))
-                .child(
-                    div()
-                        .max_w(px(260.))
-                        .truncate()
-                        .when(!live, |title| title.line_through().text_color(theme.muted))
-                        .child(title),
-                )
-                .when(!live, |chip| {
-                    chip.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.muted)
-                            .child("Deleted"),
-                    )
-                })
-                .child(
-                    div()
-                        .id("focus-task-clear")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded(px(9.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(8.))
-                        .text_color(theme.muted)
-                        .hover(move |s| s.bg(hover))
-                        .child(GLYPH_CLOSE)
-                        .child(probe("focus-task-clear", 0))
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            cx.stop_propagation();
-                            let spaces = page.library.read(cx).timer().picks().spaces().clone();
-                            page.set_picks(None, spaces, cx);
-                        })),
-                ),
+                .child(GLYPH_CLOSE)
+                .child(probe("focus-task-clear", 0))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    cx.stop_propagation();
+                    let spaces = page.library.read(cx).timer().picks().spaces().clone();
+                    page.set_picks(None, spaces, cx);
+                })),
+            ),
             None => text_button("focus-task", "Choose a task", theme)
                 .text_color(theme.accent)
                 .child(probe("focus-task", 0)),
@@ -805,7 +842,8 @@ impl FocusPage {
                         div()
                             .relative()
                             .child(
-                                icon_button("focus-spaces", GLYPH_LINK, theme)
+                                icon_button("focus-spaces", GLYPH_LINK, "Link Spaces", theme)
+                                    .aria_expanded(spaces_open)
                                     .when(spaces_open, |button| button.bg(theme.selected))
                                     .child(probe("focus-spaces", 0))
                                     .on_click(cx.listener(|page, _, window, cx| {
@@ -899,6 +937,9 @@ impl FocusPage {
             // inside it and scrolls when a session has more Spaces.
             let body = div()
                 .id(format!("history-more-list-{id}"))
+                .role(Role::List)
+                .aria_label("Spaces in this session")
+                .track_focus(&self.popup_keys)
                 .max_h(px(260.))
                 .overflow_y_scroll()
                 .flex()
@@ -928,26 +969,54 @@ impl FocusPage {
         div()
             .relative()
             .child(
-                chip_frame(format!("more-{id}"), theme)
-                    .when(open, |chip| chip.bg(theme.selected))
-                    .text_color(theme.muted)
-                    .child(probe("history-more", nth))
-                    .child(format!("+{hidden}"))
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        page.popup = match page.popup {
-                            Some(Popup::Chips(shown)) if shown == id => None,
-                            _ => Some(Popup::Chips(id)),
-                        };
-                        // So Escape closes it.
-                        window.focus(&page.focus, cx);
-                        cx.notify();
-                    })),
+                chip_frame(
+                    format!("more-{id}"),
+                    Role::Button,
+                    format!("{hidden} more Spaces"),
+                    theme,
+                )
+                .aria_expanded(open)
+                .when(open, |chip| chip.bg(theme.selected))
+                .text_color(theme.muted)
+                .child(probe("history-more", nth))
+                .child(format!("+{hidden}"))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.popup = match page.popup {
+                        Some(Popup::Chips(shown)) if shown == id => None,
+                        _ => Some(Popup::Chips(id)),
+                    };
+                    // So Escape closes it, and Tab reaches its chips.
+                    window.focus(&page.popup_keys, cx);
+                    cx.notify();
+                })),
             )
             .children(popup)
             .into_any_element()
     }
 
-    fn history_line(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// Scrolls the history to the session whose chip the keys moved to,
+    /// which can be a line cut by the list's edge.
+    fn reveal_keys(&mut self, window: &Window, cx: &App) {
+        let focused = window.focused(cx);
+        if focused == self.focused {
+            return;
+        }
+        self.focused = focused;
+        let keys_in = self
+            .session_keys
+            .iter()
+            .find(|(_, keys)| keys.contains_focused(window, cx))
+            .map(|(id, _)| *id);
+        let ix = self.history.iter().position(
+            |line| matches!(line, HistoryLine::Session { id, .. } if Some(*id) == keys_in),
+        );
+        if let Some(ix) = ix {
+            self.history_scroll
+                .scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn history_line(&mut self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let line = div()
             .flex()
             .items_center()
@@ -974,6 +1043,17 @@ impl FocusPage {
                 chips,
             } => line
                 .id(SharedString::from(format!("session-{id}")))
+                .track_focus(
+                    self.session_keys
+                        .entry(*id)
+                        .or_insert_with(|| cx.focus_handle()),
+                )
+                .role(Role::ListItem)
+                .aria_label(format!(
+                    "{time}, {focused}, {}, {}",
+                    mode_label(*mode),
+                    task.as_deref().unwrap_or("No task")
+                ))
                 .relative()
                 .rounded(px(6.))
                 .text_size(px(13.))
@@ -1051,8 +1131,8 @@ pub fn switch_row(
     theme: &Theme,
 ) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(name)
+    keys::tab_stop(div().id(name), Role::Switch, label, theme)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
         .flex()
         .items_center()
@@ -1082,8 +1162,7 @@ fn switch(on: bool, theme: &Theme) -> impl IntoElement {
 
 /// The filled button of a page's main action, with a probe named `id`.
 pub fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
+    keys::tab_stop(div().id(id), Role::Button, label, theme)
         .relative()
         .flex()
         .justify_center()
@@ -1104,8 +1183,7 @@ pub fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful
 /// The outlined button of a page's other actions, with a probe named `id`.
 pub fn secondary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(id)
+    keys::tab_stop(div().id(id), Role::Button, label, theme)
         .relative()
         .flex()
         .justify_center()
@@ -1122,10 +1200,14 @@ pub fn secondary(id: &'static str, label: &'static str, theme: &Theme) -> Statef
         .child(label)
 }
 
-fn icon_button(id: &'static str, glyph: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+fn icon_button(
+    id: &'static str,
+    glyph: &'static str,
+    name: &'static str,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(id)
+    keys::tab_stop(div().id(id), Role::Button, name, theme)
         .relative()
         .flex()
         .flex_none()
@@ -1142,8 +1224,7 @@ fn icon_button(id: &'static str, glyph: &'static str, theme: &Theme) -> Stateful
 
 fn text_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(id)
+    keys::tab_stop(div().id(id), Role::Button, label, theme)
         .relative()
         .flex()
         .items_center()
@@ -1162,7 +1243,7 @@ impl Focusable for FocusPage {
 }
 
 impl Render for FocusPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let now = Clock::now(cx);
         let library = self.library.read(cx);
@@ -1177,6 +1258,7 @@ impl Render for FocusPage {
             },
         );
         self.read_history(cx);
+        self.reveal_keys(window, cx);
         let count = self.history.len();
         let history: AnyElement = if count == 0 {
             div()
@@ -1195,12 +1277,16 @@ impl Render for FocusPage {
                     range.map(|ix| page.history_line(ix, &theme, cx)).collect()
                 }),
             )
+            .track_scroll(&self.history_scroll)
             .flex_1()
             .px(px(8.))
             .into_any_element()
         };
         div()
             .key_context(CONTEXT)
+            .id("focus-page")
+            .role(Role::Main)
+            .aria_label("Focus")
             .track_focus(&self.focus)
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.close_popup(window, cx)))
             .flex()

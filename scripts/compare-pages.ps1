@@ -88,7 +88,7 @@ function Invoke-Focus([string]$exe, [string]$dir, [string[]]$Extra = @()) {
 
 function Get-Kept([string[]]$lines) {
     @($lines |
-            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'clock-offset=*' } |
+            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'clock-offset=*' -and $_ -notlike 'probes-painted *' } |
             ForEach-Object { $_ -replace ':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '' })
 }
 

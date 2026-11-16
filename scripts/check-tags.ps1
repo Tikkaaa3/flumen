@@ -383,12 +383,12 @@ Check ((Get-Db $trash) -eq (Clean 1 2)) "the database is clean and holds one tag
 # The keys on the list: Tab from the list to the tabs and the chips, Enter
 # on a tab and on a chip.
 $walk = New-Data 'walk' 'made'
-$steps = @(Wait 'filter-tag' 1; Pause 200; Key 'tab'; Pause 100; Key 'tab'; Pause 100; Press 'enter'; Pause 200
+$steps = @(Wait 'filter-tag' 1; Pause 200; Key 'tab'; Pause 100; Key 'tab'; Pause 100; Key 'tab'; Pause 100; Key 'tab'; Pause 100; Key 'tab'; Pause 100; Press 'enter'; Pause 200
     Key 'tab'; Pause 100; Key 'tab'; Pause 100; Press 'enter'; Pause 200; Key 'tab'; Pause 100; Key 'tab'; Pause 100; Press 'enter'; Pause 300
     Key 'escape'; Pause 200)
 $run = Invoke-Focus $walk (Save-Replay 'walk' $steps)
 "  Lists, change by change:"; $run.Lists | ForEach-Object { "    $(Show-List $_)" }
-Check (Has-List $run 'spaces tab=all tags=[home, Work] rows=[Gamma* {home} | Beta* {Work} | Alpha {home,Work}] focus=tab:all') 'Tab from the list gives the keys to the first tab'
+Check (Has-List $run 'spaces tab=all tags=[home, Work] rows=[Gamma* {home} | Beta* {Work} | Alpha {home,Work}] focus=tab:all') 'Tab from the list, past Trash and the two New buttons, gives the keys to the first tab'
 Check (Has-List $run 'spaces tab=recent tags=[home, Work] rows=[Beta* {Work} | Gamma* {home}] focus=tab:recent') 'Enter on a tab shows it'
 Check (Has-List $run 'spaces tab=recent tags=[home+, Work] rows=[Gamma* {home}] focus=tag:"home"') 'Enter on a chip picks its tag'
 Check (Has-List $run 'spaces tab=recent tags=[home+, Work] rows=[Gamma* {home}] popover=manage focus=manage-rename:"home"') 'Enter on ... opens the tag list with the keys on its first Rename'
@@ -499,14 +499,14 @@ $steps = @(
     Key 'shift-f10'; Wait 'row-menu-star'; Key 'tab'; Press 'enter'; Wait 'spaces-list-keys'
     Key 'shift-tab'; Wait 'row-more-keys' 0
     RightClick 'space-row' 0; Wait 'row-menu-star'; Click 'row-menu-star'; Wait 'spaces-list-keys'
-    Key 'tab'
+    Key 'tab'; Key 'tab'; Key 'tab'; Key 'tab'
 )
 $run = Invoke-Focus $rowTabs (Save-Replay 'row-tabs' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Lists, change by change:"; $run.Lists | ForEach-Object { "    $(Show-List $_) trashed=$($_.Trashed)" }
 Check ($null -ne (Back-To-Back $run @('spaces tab=recent tags=[home, Work] rows=[Beta* {Work} | Gamma* {home}] popover=row-rename:"Gamma" focus=rename', 'spaces tab=recent tags=[home, Work] rows=[Omega* {home} | Beta* {Work}] focus=row-more:"Omega"'))) 'a rename from a row''s menu in Recent moves the row to the top, and its ... there has the keys'
 Check ($null -ne (Back-To-Back $run @('spaces tab=favorites tags=[home, Work] rows=[Omega* {home} | Beta* {Work}] popover=row-menu:"Beta":rename,unstar,tags,export,trash focus=row-item:star', 'spaces tab=favorites tags=[home, Work] rows=[Omega* {home}] focus=list', 'spaces tab=favorites tags=[home, Work] rows=[Omega* {home}] focus=row-more:"Omega"'))) 'in Favorites, Enter on Unstar takes the row out and gives the keys to the list, so Shift+Tab reaches the last row''s ...'
-Check ($null -ne (Back-To-Back $run @('spaces tab=favorites tags=[home, Work] rows=[Omega* {home}] popover=row-menu:"Omega":rename,unstar,tags,export,trash focus=row-item:rename', 'spaces tab=favorites tags=[home, Work] rows=[] empty=[No favorites yet. Star a Space to add it here.] focus=list', 'spaces tab=favorites tags=[home, Work] rows=[] empty=[No favorites yet. Star a Space to add it here.] focus=tab:all'))) 'and a click on Unstar does the same, so Tab reaches the first tab'
+Check (($null -ne (Back-To-Back $run @('spaces tab=favorites tags=[home, Work] rows=[Omega* {home}] popover=row-menu:"Omega":rename,unstar,tags,export,trash focus=row-item:rename', 'spaces tab=favorites tags=[home, Work] rows=[] empty=[No favorites yet. Star a Space to add it here.] focus=list'))) -and (After $run @('spaces tab=favorites tags=[home, Work] rows=[] empty=[No favorites yet. Star a Space to add it here.] focus=list', 'spaces tab=favorites tags=[home, Work] rows=[] empty=[No favorites yet. Star a Space to add it here.] focus=tab:all'))) 'and a click on Unstar does the same, so Tab past Trash and the two New buttons reaches the first tab'
 
 # A row's popover, or its ... with the keys, closes when the row scrolls out
 # of view, and gives the keys to the list.
@@ -520,7 +520,7 @@ $steps = @(
     RightClick 'space-row' 0; Wait 'row-menu-rename'; Click 'row-menu-rename'; Wait 'row-rename-field'; Text 'zzz'; Scroll 'space-row' 1 4; Wait 'spaces-list-keys'
     Scroll 'space-row' 8 -4; Wait 'space-row' 0
     Click 'row-more' 0; Wait 'row-menu-star'; Key 'escape'; Wait 'row-more-keys' 0; Scroll 'space-row' 1 4; Wait 'spaces-list-keys'
-    Key 'tab'
+    Key 'tab'; Key 'tab'; Key 'tab'; Key 'tab'
 )
 $run = Invoke-Focus $long (Save-Replay 'long' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
@@ -528,7 +528,7 @@ Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Cou
 $seeded = "spaces tab=all tags=[] rows=[$((20..1 | ForEach-Object { "Seeded Space $_ {}" }) -join ' | ')]"
 Check ($null -ne (Back-To-Back $run @("$seeded popover=row-menu:`"Seeded Space 20`":rename,star,tags,export,trash focus=row-item:rename", "$seeded focus=list"))) 'a row''s menu closes when a wheel scrolls its row out of view, and the list has the keys'
 Check ($null -ne (Back-To-Back $run @("$seeded popover=row-rename:`"Seeded Space 20`" focus=rename", "$seeded focus=list"))) 'so does its rename field, and the title stays'
-Check ($null -ne (Back-To-Back $run @("$seeded focus=row-more:`"Seeded Space 20`"", "$seeded focus=list", "$seeded focus=tab:all"))) 'and its ... gives the keys to the list, so Tab reaches the first tab'
+Check (($null -ne (Back-To-Back $run @("$seeded focus=row-more:`"Seeded Space 20`"", "$seeded focus=list"))) -and (After $run @("$seeded focus=list", "$seeded focus=tab:all"))) 'and its ... gives the keys to the list, so Tab past Trash and the two New buttons reaches the first tab'
 
 if ($Shots) {
     . "$PSScriptRoot\win.ps1"

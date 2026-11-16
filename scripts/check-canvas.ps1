@@ -340,7 +340,7 @@ $emptyDump = Get-Dump (Join-Path $Data 'empty')
 Check ($empty.Snapshots[0].Count -eq 0 -and (Near $empty.Snapshots[0].X -40) -and $empty.Snapshots[0].Zoom -eq 1) "an empty canvas opens at 100% with no boxes ($($empty.Snapshots[0].Line))"
 $canvasLines = @($emptyDump | Select-Object -Skip ([Array]::FindIndex([string[]]$emptyDump, [Predicate[string]] { param($l) $l -like 'space * canvas' }) + 1))
 Check ($canvasLines.Count -le 1 -and @($canvasLines | Where-Object { $_ -notlike 'view *' }).Count -eq 0) "with no caret, typing and Enter change nothing on it ($($canvasLines -join '; '))"
-Check ((@($empty.Snapshots | ForEach-Object { $_.Pointer }) -join ',') -eq 'idle,panning,idle') "Space with no caret readies a pan and letting go ends it ($(@($empty.Snapshots | ForEach-Object { $_.Pointer }) -join ','))"
+Check ((@($empty.Snapshots | ForEach-Object { $_.Pointer }) -join ',') -eq 'idle,pending,panning,idle') "Enter with no caret readies a box, Space then readies a pan, and letting go ends it ($(@($empty.Snapshots | ForEach-Object { $_.Pointer }) -join ','))"
 
 & "$examples\seed.exe" (Join-Path $Data 'dense') --canvas-dense 2000 | Out-Null
 $dense = Invoke-Focus (Join-Path $Data 'dense') (Save-Replay 'dense' @() -quitAfter 300)
@@ -502,7 +502,7 @@ $picks = Invoke-Text 'pick' @(
     Click 100 100; Text 'alpha beta'; Click 100 250; Text 'gamma delta'; Click 500 400; Text 'far away'; Key 'escape'
     Drag @(40, 40) @(480, 320)
     Drag @(200, 100) @(250, 150)
-    Key 'ctrl-z'; Key 'ctrl-y'; Key 'delete'; Key 'ctrl-z'; Key 'ctrl-y'; Key 'ctrl-z'; Key 'left'
+    Key 'ctrl-z'; Key 'ctrl-y'; Key 'delete'; Key 'ctrl-z'; Key 'ctrl-y'; Key 'ctrl-z'; Key 'home'
     Drag @(480, 380) @(560, 420)
 )
 $p = $picks.Snapshots

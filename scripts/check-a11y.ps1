@@ -1,0 +1,232 @@
+# Proves a screen reader hears each page's controls: reads the running
+# app's UI Automation tree, as Narrator does, with System.Windows.Automation.
+#   pwsh -File scripts/check-a11y.ps1 [-Data <dir>] [-Dump]
+# scripts/a11y/checks.psd1 lists the stops. Each runs its keys through
+# --replay, then holds while the check reads the tree. A stop passes when
+# every line of Has names an element of the window, by control type, name,
+# and states, Focus names the element UIA reports as focused, and
+# Description is the focused element's description. -Dump
+# prints each stop's tree, to write a new stop from.
+#
+# At every stop, every element UIA can focus must have a name, so a new
+# control without one fails on the pages the stops visit.
+#
+# AccessKit reports focus only while its window is active. The check never
+# takes the foreground: it posts WM_ACTIVATE to the app's own window, the
+# message Windows sends when it activates it. The launch passes
+# --no-activate and --no-companion like the other checks.
+param(
+    [string]$Exe = 'target\release\focus.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-a11y'),
+    [switch]$Dump
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+cargo build --release -q -p focus -p focus-store --bins --examples
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+$exePath = (Resolve-Path $Exe).Path
+$examples = Join-Path (Split-Path $exePath -Parent) 'examples'
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+if (-not ('A11yWin' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class A11yWin {
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("UIAutomationCore.dll")] public static extern int UiaGetPropertyValue(SafeHandle node, int id, [MarshalAs(UnmanagedType.Struct)] out object value);
+}
+'@
+}
+$WM_ACTIVATE = 0x0006
+$WA_ACTIVE = 1
+
+$script:failures = 0
+$script:passes = 0
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
+}
+
+$checks = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'a11y\checks.psd1')
+
+# A step is a key name, sent as a press and a release, type:<text>,
+# wait:<probe>[#n], pause:<ms>, or answer:<file>, as in check-keyboard.ps1.
+function Get-Steps([string]$token) {
+    if ($token -like 'type:*') { return , @{ text = $token.Substring(5) } }
+    if ($token -like 'wait:*') {
+        $name, $nth = $token.Substring(5) -split '#'
+        return , @{ wait = $name; nth = [int]$(if ($nth) { $nth } else { 0 }) }
+    }
+    if ($token -like 'pause:*') { return , @{ pause = [int]$token.Substring(6) } }
+    if ($token -like 'answer:*') { return , @{ answer = (Join-Path $Data $token.Substring(7)) } }
+    if ($token -notmatch '^[a-z0-9`,=\-]+$') { throw "not a key: $token" }
+    @(@{ key = $token; gap = 20 }, @{ release = $(if ($token -like "*--") { "-" } else { ($token -split "-")[-1] }) })
+}
+
+$Automation = [Windows.Automation.AutomationElement]
+
+function Get-State($el) {
+    $states = [Collections.Generic.List[string]]::new()
+    $c = $el.Current
+    if (-not $c.IsEnabled) { $states.Add('disabled') }
+    $pattern = $null
+    if ($el.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $states.Add($(if ($pattern.Current.ToggleState -eq 'On') { 'on' } else { 'off' }))
+    }
+    if ($el.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        $states.Add($(if ($pattern.Current.IsSelected) { 'selected' } else { 'unselected' }))
+    }
+    if ($el.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        $states.Add($(if ($pattern.Current.ExpandCollapseState -eq 'Expanded') { 'expanded' } else { 'collapsed' }))
+    }
+    if ($el.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        $states.Add("value=$($pattern.Current.Value)")
+    }
+    if ($c.HasKeyboardFocus) { $states.Add('focused') }
+    $states
+}
+
+# AccessKit gives a description as UIA's FullDescription, which the
+# managed client predates, so it is read from the element's own node.
+$UIA_FullDescriptionPropertyId = 30159
+$nodeOf = [Windows.Automation.AutomationElement].GetField('_hnode', [Reflection.BindingFlags]'NonPublic,Instance')
+function Get-Description($el) {
+    $value = $null
+    $hr = [A11yWin]::UiaGetPropertyValue($nodeOf.GetValue($el), $UIA_FullDescriptionPropertyId, [ref]$value)
+    if ($hr -eq 0 -and $value -is [string]) { $value }
+}
+
+function Get-Tree($window) {
+    $all = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+    foreach ($el in $all) {
+        try {
+            $c = $el.Current
+            [pscustomobject]@{
+                Type      = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                Name      = $c.Name
+                States    = @(Get-State $el)
+                Focusable = $c.IsKeyboardFocusable
+                Element   = $el
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    }
+}
+
+function Format-Element($e) { "$($e.Type) `"$($e.Name)`"$(if ($e.States) { ' ' + ($e.States -join ' ') })" }
+
+# 'Type "Name" state state' matches an element of that type and name that
+# shows every state listed. value= comes last and takes the rest, spaces
+# and all.
+function Test-Element($tree, [string]$want) {
+    if ($want -notmatch '^(\w+) "([^"]*)"((?: [a-z]+(?= |$))*)(?: (value=.*))?$') { throw "not an element: $want" }
+    $type, $name = $Matches[1], $Matches[2]
+    $states = @(@($Matches[3] -split ' ') + @($Matches[4]) | Where-Object { $_ })
+    @($tree | Where-Object {
+            $e = $_
+            $e.Type -eq $type -and $e.Name -eq $name -and -not @($states | Where-Object { $_ -notin $e.States })
+        }).Count -gt 0
+}
+
+$dir = Join-Path $Data 'run'
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $dir | Out-Null
+$seeded = & "$examples\seed.exe" $dir 2
+if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+"seed: $seeded"
+
+# Every stop's keys, then a hold the check reads the tree in. A stop's last
+# step is the release of its last key, or its last wait.
+$steps = [Collections.Generic.List[object]]::new()
+foreach ($s in @(Get-Steps 'ctrl-1') + @(Get-Steps 'wait:home-capture')) { $steps.Add($s) }
+$steps.Add(@{ pause = $checks.Settle })
+$lastStep = @{}
+foreach ($stop in $checks.Stops) {
+    foreach ($token in $stop.Keys) { foreach ($s in Get-Steps $token) { $steps.Add($s) } }
+    $lastStep[$stop.Name] = @($steps | Where-Object { -not $_.Contains('pause') }).Count - 1
+    $steps.Add(@{ pause = $checks.Hold })
+}
+$t = 0
+$timed = foreach ($s in $steps) {
+    if ($s.Contains('pause')) { $t += $s.pause; continue }
+    $gap = if ($s.Contains('gap')) { $s.gap } else { 120 }
+    $s.Remove('gap')
+    $s.at = $t; $t += $gap; $s
+}
+$timed = @($timed) + @{ at = $t + 300; quit = $true }
+$replay = Join-Path $Data 'a11y.json'
+[IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+
+$psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay)) { $psi.ArgumentList.Add($a) }
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.StandardOutputEncoding = $utf8
+$psi.UseShellExecute = $false
+$p = [Diagnostics.Process]::Start($psi)
+$stderr = $p.StandardError.ReadToEndAsync()
+# A wedged app fails the check rather than hold the gates.
+function Wait-Read($read, [int]$seconds, [string]$what) {
+    if (-not $read.Wait([TimeSpan]::FromSeconds($seconds))) { throw "focus $what for $seconds s" }
+    $read.Result
+}
+try {
+    $hwnd = [IntPtr]::Zero
+    $deadline = [DateTime]::Now.AddSeconds(30)
+    while ($hwnd -eq [IntPtr]::Zero -and [DateTime]::Now -lt $deadline -and -not $p.HasExited) {
+        Start-Sleep -Milliseconds 100
+        $p.Refresh()
+        $hwnd = $p.MainWindowHandle
+    }
+    if ($hwnd -eq [IntPtr]::Zero) { throw 'the main window never opened' }
+    $window = $Automation::FromHandle($hwnd)
+    [void][A11yWin]::PostMessage($hwnd, $WM_ACTIVATE, [IntPtr]$WA_ACTIVE, [IntPtr]::Zero)
+
+    foreach ($stop in $checks.Stops) {
+        $want = $lastStep[$stop.Name]
+        while ($true) {
+            $line = Wait-Read $p.StandardOutput.ReadLineAsync() 30 "ran no step before stop $($stop.Name)"
+            if ($null -eq $line) { throw "focus quit before stop $($stop.Name): $(Wait-Read $stderr 10 'kept stderr open')" }
+            if ($line -match '^replay step=(\d+) .*unix-ms=(\d+)' -and [int]$Matches[1] -ge $want) { $ran = [long]$Matches[2]; break }
+        }
+        # The step has run; its frame and the tree update follow it. The
+        # hold counts from when it ran, which can be before this read.
+        $holdEnds = $ran + $checks.Hold
+        do {
+            $tree = @(Get-Tree $window)
+            $focused = $tree | Where-Object { 'focused' -in $_.States } | Select-Object -First 1
+            $missing = @(@($stop.Has) | Where-Object { $_ -and -not (Test-Element $tree $_) })
+            $focusOk = -not $stop.Focus -or ($focused -and (Test-Element @($focused) $stop.Focus))
+            $described = if ($stop.Description -and $focused) { Get-Description $focused.Element }
+            $describedOk = -not $stop.Description -or $described -ceq $stop.Description
+            if (-not $missing -and $focusOk -and $describedOk) { break }
+            Start-Sleep -Milliseconds 50
+        } while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $holdEnds - 300)
+        $late = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $holdEnds
+        if ($late -gt 0) { Check $false "$($stop.Name): read the tree within the hold, not $late ms after it" }
+        if ($Dump) { "--- $($stop.Name)"; foreach ($e in $tree) { "  $(Format-Element $e)" } }
+        foreach ($m in $missing) { Check $false "$($stop.Name): $m" }
+        if (-not $missing) { Check $true "$($stop.Name): $(@($stop.Has | Where-Object { $_ }).Count) elements" }
+        if ($stop.Focus) {
+            Check $focusOk "$($stop.Name): focus on $($stop.Focus)$(if (-not $focusOk) { ', not ' + $(if ($focused) { Format-Element $focused } else { 'any element' }) })"
+        }
+        if ($stop.Description) {
+            $instead = if (-not $describedOk) { ", not [$described]" }
+            Check $describedOk "$($stop.Name): the focused element's description is [$($stop.Description)]$instead"
+        }
+        $unnamed = @($tree | Where-Object { $_.Focusable -and -not $_.Name })
+        Check ($unnamed.Count -eq 0) "$($stop.Name): every focusable element has a name$(if ($unnamed) { ': ' + (($unnamed | ForEach-Object { Format-Element $_ }) -join ', ') })"
+    }
+    if (-not $p.WaitForExit(60000)) { throw 'focus did not quit after the replay' }
+    $null = Wait-Read $p.StandardOutput.ReadToEndAsync() 10 'kept stdout open after quitting'
+    $err = (Wait-Read $stderr 10 'kept stderr open after quitting').Trim()
+    Check ($p.ExitCode -eq 0 -and -not $err) "the replay ran to the end (exit $($p.ExitCode)) $err"
+} finally {
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+}
+
+"$script:passes passed, $script:failures failed"
+if ($script:failures -gt 0) { exit 1 }

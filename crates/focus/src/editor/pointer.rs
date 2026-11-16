@@ -20,6 +20,7 @@ use gpui::{
 
 use super::ink::{OnScreen, Strokes};
 use super::layout::BlockStyle;
+use super::motion::Dir;
 use super::surface::{
     BoxPart, CanvasMarks, Drawable, Frame, Handle, InkOn, InkOrigin, PagePoint, PageRect, Shown,
 };
@@ -27,6 +28,9 @@ use super::{DocumentEditor, ink};
 
 /// How far a press must move, in window pixels, before it drags.
 const DRAG_THRESHOLD: f32 = 4.;
+/// How far an arrow key moves the pick, in canvas units, and with `Shift`.
+const NUDGE: f32 = 10.;
+const NUDGE_FAR: f32 = 50.;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Pointer {
@@ -1069,19 +1073,156 @@ impl DocumentEditor {
         true
     }
 
-    /// Any key but `Delete`, `Backspace`, `Esc`, and the undo and redo keys
-    /// drops the pick, before the key does what it always does. `Esc`
-    /// drops it itself, so in draw mode the first `Esc` keeps draw mode on.
+    /// An arrow key with no caret moves the pick `NUDGE` units in `dir`, or
+    /// `NUDGE_FAR`, committed as a drag that far is. With nothing picked it
+    /// pans the view.
+    pub(super) fn canvas_arrow(
+        &mut self,
+        dir: [f32; 2],
+        far: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.pointer().cloned() {
+            Some(Pointer::Selected { picked }) => {
+                let step = if far { NUDGE_FAR } else { NUDGE };
+                let from = PagePoint::new(0., 0.);
+                self.set_pointer(Pointer::Moving {
+                    picked,
+                    from,
+                    to: from.offset([dir[0] * step, dir[1] * step]),
+                    down: Point::default(),
+                    moved: true,
+                });
+                self.canvas_release(window, cx);
+            }
+            Some(Pointer::Idle | Pointer::Pending { .. }) => self.pan_by_keys(dir, far, cx),
+            _ => {}
+        }
+    }
+
+    /// Resizes a lone picked box by `by`, committed as a drag of its handle
+    /// that far is, within the widths the handle keeps.
+    pub(super) fn resize_pick(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
+            return;
+        };
+        let [id] = picked.boxes.iter().copied().collect::<Vec<_>>()[..] else {
+            return;
+        };
+        let frame = self.fresh_frame(window, cx);
+        let Some(column) = frame.boxes().iter().find(|column| column.id == id) else {
+            return;
+        };
+        let handle = if column.image {
+            Handle::Corner
+        } else {
+            Handle::Edge
+        };
+        let Some(start) = self.document(cx).textbox(id).map(TextBox::width) else {
+            return;
+        };
+        let widths = handle.widths();
+        self.set_pointer(Pointer::Resizing {
+            textbox: id,
+            handle,
+            from: 0.,
+            start,
+            width: (start + by).clamp(*widths.start(), *widths.end()),
+            then: Rest::Selected(picked),
+        });
+        self.canvas_release(window, cx);
+    }
+
+    /// `Tab` and `Shift+Tab` with no caret pick the box after or before the
+    /// pick, in the order their blocks run, or the first with nothing
+    /// picked, and show it. `Shift+Tab` with nothing picked goes on to leave
+    /// the editor.
+    pub(super) fn pick_in_turn(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let frame = self.fresh_frame(window, cx);
+        let boxes = frame.boxes();
+        let n = boxes.len();
+        let at = self.pointer().and_then(Pointer::picked).and_then(|picked| {
+            boxes
+                .iter()
+                .position(|column| picked.boxes.contains(&column.id))
+        });
+        let next = match (at, dir) {
+            _ if n == 0 => None,
+            (None, Dir::Back) => None,
+            (None, Dir::Forward) => Some(0),
+            (Some(ix), Dir::Forward) => Some((ix + 1) % n),
+            (Some(ix), Dir::Back) => Some((ix + n - 1) % n),
+        };
+        let Some(next) = next else {
+            cx.propagate();
+            return;
+        };
+        let (id, bounds) = (boxes[next].id, boxes[next].bounds);
+        self.set_pointer(Pointer::Selected {
+            picked: Picked::single(id),
+        });
+        self.on_canvas(cx, |canvas, viewport| {
+            canvas.view.reveal(PageRect::of(bounds), viewport)
+        });
+    }
+
+    /// `Enter` with no caret puts the caret at the end of a lone picked
+    /// text box. With nothing picked it waits at the view's centre for
+    /// typing to start a box there, as a click on empty canvas does.
+    pub(super) fn canvas_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.pointer().cloned() {
+            Some(Pointer::Idle | Pointer::Pending { .. }) => {
+                let at = self.view.to_page(self.view.viewport().center());
+                self.set_pointer(Pointer::Pending { at });
+            }
+            Some(Pointer::Selected { picked }) => {
+                let [id] = picked.boxes.iter().copied().collect::<Vec<_>>()[..] else {
+                    return;
+                };
+                let doc = self.document(cx);
+                let Some(last) = doc
+                    .box_blocks(id)
+                    .and_then(|blocks| doc.get(blocks.end.checked_sub(1)?))
+                else {
+                    return;
+                };
+                if last.kind().is_image() {
+                    return;
+                }
+                let end = Caret {
+                    block: last.id(),
+                    offset: last.text().len() as u32,
+                };
+                self.land_canvas(Selected::Text(Selection::caret(end)), cx);
+                self.reveal = true;
+                window.notify_text_input_changed(&self.focus);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Any key but those that act on the pick (`Delete`, `Backspace`,
+    /// `Esc`, the arrows, `Tab`, `Enter`, and the resize, zoom, undo, and
+    /// redo keys) drops the pick, before the key does what it always does.
+    /// `Esc` drops it itself, so in draw mode the first `Esc` keeps draw
+    /// mode on.
     pub(super) fn canvas_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
         if !matches!(self.pointer(), Some(Pointer::Selected { .. })) {
             return;
         }
         let modifiers = keystroke.modifiers;
-        let plain = !(modifiers.control || modifiers.alt || modifiers.platform);
-        let key = keystroke.key.as_str();
-        let acts_on_pick = plain && matches!(key, "delete" | "backspace" | "escape");
-        let history = modifiers.control && !modifiers.alt && matches!(key, "z" | "y");
-        if !(acts_on_pick || history) {
+        let (control, alt) = (modifiers.control, modifiers.alt);
+        let keeps = !modifiers.platform
+            && match keystroke.key.as_str() {
+                "delete" | "backspace" | "escape" | "tab" | "enter" => !(control || alt),
+                "left" | "right" | "up" | "down" => !control,
+                "z" | "y" => control && !alt,
+                "=" | "-" | "0" => control && !alt,
+                _ => false,
+            };
+        if !keeps {
             self.set_pointer(Pointer::Idle);
             cx.notify();
         }

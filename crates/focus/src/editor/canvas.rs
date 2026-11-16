@@ -25,6 +25,9 @@ use crate::report::{BoxLine, CanvasReport, CanvasSnapshot, Report, StrokeLine};
 
 /// How long the view must stay still before it is saved.
 const VIEW_SAVE_DELAY: Duration = Duration::from_millis(500);
+/// How far an arrow key pans, in window pixels, and with `Shift`.
+const PAN_STEP: f32 = 40.;
+const PAN_FAR: f32 = 200.;
 
 /// A canvas's view and what the pointer is doing on it.
 pub struct Canvas {
@@ -503,6 +506,26 @@ impl DocumentEditor {
         };
         self.library
             .update(cx, |library, _| library.set_view(space, view));
+    }
+
+    /// An arrow key with nothing picked shows more of the canvas that way,
+    /// `PAN_FAR` with `Shift`.
+    pub(super) fn pan_by_keys(&mut self, dir: [f32; 2], far: bool, cx: &mut Context<Self>) {
+        let step = if far { PAN_FAR } else { PAN_STEP };
+        self.on_canvas(cx, |canvas, viewport| {
+            canvas
+                .view
+                .pan(point(px(-dir[0] * step), px(-dir[1] * step)), viewport)
+        });
+    }
+
+    /// `Ctrl+=` and `Ctrl+-` zoom a step in or out around the view's
+    /// centre, and `Ctrl+0`, as `None`, goes back to 100%.
+    pub(super) fn zoom_by_keys(&mut self, steps: Option<i32>, cx: &mut Context<Self>) {
+        self.on_canvas(cx, |canvas, viewport| match steps {
+            Some(steps) => canvas.view.step(steps, viewport.center(), viewport),
+            None => canvas.view.actual_size(viewport.center(), viewport),
+        });
     }
 
     /// The wheel scrolls, `Shift`+wheel scrolls sideways, a touchpad pans

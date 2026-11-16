@@ -9,11 +9,13 @@ use focus_model::{
     TextRange,
 };
 use gpui::{
-    AnyElement, Bounds, Context, Hsla, Pixels, Render, Window, canvas, div, point, prelude::*, px,
+    AnyElement, Bounds, Context, Hsla, Pixels, Render, Role, Toggled, Window, canvas, div, point,
+    prelude::*, px,
 };
 
 use super::DocumentEditor;
 use super::ink::{DrawStyle, Tool};
+use crate::keys;
 use crate::platform::{CAPTION_FONT, MONO_FONT, UI_FONT};
 use crate::replay::probe;
 use crate::report::{ToolbarItemLine, ToolbarReport, ToolbarSnapshot};
@@ -460,6 +462,10 @@ fn button(
     let color = if lit { theme.text } else { theme.muted };
     div()
         .id(item.id)
+        .role(Role::Button)
+        .aria_label(item.tip)
+        .when(lit, |b| b.aria_toggled(Toggled::True))
+        .when_some(note, |b, note| b.aria_description(note))
         .relative()
         .flex()
         .items_center()
@@ -472,7 +478,7 @@ fn button(
         .rounded(px(6.))
         .text_color(color)
         .when(lit, |b| b.bg(theme.selected))
-        .when(inert, |b| b.opacity(0.4))
+        .when(inert, |b| keys::disabled(b.opacity(0.4), true))
         .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
         .when(!inert, |b| {
             b.on_click(

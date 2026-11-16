@@ -212,6 +212,20 @@ $captures = Read-Captures (Get-Dump $open)
 Check ((Ran $report 10) -and $hidden -and $mainsHidden -eq 0 -and $shown -and $mainsShown -eq 1) "with the main window hidden, Open Focus closes the popup and shows the main window ($mainsHidden then $mainsShown shown, $(Show-Run $report))"
 Check (($report.Events -join ' ') -like '*open-main*' -and ($captures -join ' | ') -ceq 'from the tray' -and ($report.States | Select-Object -Last 1).Text -like 'main=shown icon=shown popup=closed*') "the popup's text was saved on the way ($($captures -join ' | '); $($report.Events -join ' '))"
 
+# The popup by keys alone: Tab from the field reaches the Timer tab, Shift+Tab
+# its Start, and Esc still closes once Start gives way to Pause. Shift+Tab
+# from the field reaches Open Focus. GPUI presses a focused control when the
+# key comes up, so Enter there is a press and a release.
+function PopupRelease([string]$key) { @{ release = $key; window = 'popup' } }
+$byKeys = New-Data 'popup-keys-only'
+$report = Invoke-Popup $byKeys 'keys-only' (@((WaitIcon)) + (OpenPopup) + @(
+        (PopupText 'by keys'), (PopupKey 'tab'), (PopupKey 'tab'), (PopupKey 'enter'), (PopupRelease 'enter'), (PopupWait 'float-start'),
+        (PopupKey 'shift-tab'), (PopupKey 'enter'), (PopupRelease 'enter'), (PopupWait 'float-pause'), @{ pause = 300 }, (PopupKey 'escape'), (GonePopup), @{ pause = 300 }) + (OpenPopup) + @(
+        (PopupKey 'shift-tab'), (PopupKey 'enter'), (PopupRelease 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
+$captures = Read-Captures (Get-Dump $byKeys)
+Check ((Ran $report 22) -and (Get-Faces $report).State -contains 'running' -and (Get-Faces $report | Select-Object -Last 1).State -eq 'running') "Tab and Enter open the popup's timer and start it, and Esc closes it after Start gave way to Pause (faces $((Get-Faces $report).State -join ' '), $(Show-Run $report))"
+Check (($captures -join ' | ') -ceq 'by keys' -and ($report.Events -join ' ') -like '*dismiss-escape*open-main*') "Esc kept the text, and Shift+Tab then Enter pressed Open Focus ($($captures -join ' | '); $($report.Events -join ' '))"
+
 # On a monitor at another scale the popup opens beside the icon there, at
 # On a monitor at another scale the popup opens beside the icon there, at
 # that scale.

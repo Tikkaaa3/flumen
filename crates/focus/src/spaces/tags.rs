@@ -14,7 +14,8 @@ use focus_model::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    MouseButton, SharedString, Stateful, Subscription, Window, actions, div, prelude::*, px,
+    MouseButton, Role, SharedString, Stateful, Subscription, Toggled, Window, actions, div,
+    prelude::*, px,
 };
 
 use super::row_menu::RowItem;
@@ -28,12 +29,7 @@ use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 
-actions!(
-    spaces,
-    [
-        FocusNext, FocusPrev, Dismiss, RenameTag, DeleteTag, TagMenu, RowMenu
-    ]
-);
+actions!(spaces, [Dismiss, RenameTag, DeleteTag, TagMenu, RowMenu]);
 
 /// Around the open Space's header and the list, whose controls `Tab` walks.
 pub(super) const CONTROLS: &str = "SpaceControls";
@@ -46,14 +42,13 @@ pub(super) const ROW_MORE: &str = "SpaceRowMore";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("tab", FocusNext, Some(CONTROLS)),
-        KeyBinding::new("shift-tab", FocusPrev, Some(CONTROLS)),
         KeyBinding::new("escape", Dismiss, Some(CONTROLS)),
-        KeyBinding::new("shift-tab", FocusPrev, Some(BODY)),
         KeyBinding::new("f2", RenameTag, Some(CHIP)),
         KeyBinding::new("delete", DeleteTag, Some(CHIP)),
         KeyBinding::new("shift-f10", TagMenu, Some(CHIP)),
+        KeyBinding::new("menu", TagMenu, Some(CHIP)),
         KeyBinding::new("shift-f10", RowMenu, Some(ROW_MORE)),
+        KeyBinding::new("menu", RowMenu, Some(ROW_MORE)),
     ]);
 }
 
@@ -90,6 +85,8 @@ pub(super) enum Control {
     RowMore(SpaceId),
     /// An item of the open row menu.
     RowItem(RowItem),
+    /// The close button of an export's notice.
+    NoticeDismiss,
 }
 
 impl Control {
@@ -147,6 +144,7 @@ impl Control {
             Control::ConfirmDelete => "confirm-delete".into(),
             Control::RowMore(id) => format!("row-more:{}", space_name(library, id)),
             Control::RowItem(item) => format!("row-item:{}", item.key(false)),
+            Control::NoticeDismiss => "notice-dismiss".into(),
         }
     }
 }
@@ -426,6 +424,7 @@ fn tag_rows(library: &AppLibrary, space: SpaceId, query: &str) -> Listed {
 /// alone for.
 fn icon_control(
     id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
     handle: &FocusHandle,
     size: f32,
     theme: &Theme,
@@ -433,6 +432,8 @@ fn icon_control(
     let (hover, accent) = (theme.hover, theme.accent);
     div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(name)
         .track_focus(handle)
         .relative()
         .flex()
@@ -476,6 +477,8 @@ pub(super) fn menu_item(
     let (hover, selected) = (theme.hover, theme.selected);
     div()
         .id(id.into())
+        .role(Role::MenuItem)
+        .aria_label(label)
         .track_focus(handle)
         .relative()
         .flex()
@@ -498,6 +501,8 @@ fn popover_button(
     let (hover, accent) = (theme.hover, theme.accent);
     div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(label)
         .track_focus(handle)
         .relative()
         .px(px(12.))
@@ -523,7 +528,8 @@ impl SpacesPage {
         let id = space.id();
         let on = space.is_favorite();
         let handle = self.controls.handle(Control::Star, cx);
-        icon_control("space-star", &handle, 32., theme)
+        icon_control("space-star", "Favorite", &handle, 32., theme)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .text_size(px(16.))
             .text_color(if on { theme.accent } else { theme.muted })
             .child(if on { GLYPH_STAR_FILLED } else { GLYPH_STAR })
@@ -555,21 +561,29 @@ impl SpacesPage {
                 pill(format!("space-tag-{tag}"), theme)
                     .pr(px(3.))
                     .child(probe("space-tag", k))
-                    .child(div().max_w(px(220.)).truncate().child(name))
+                    .child(div().max_w(px(220.)).truncate().child(name.clone()))
                     .child(
-                        icon_control(format!("untag-{tag}"), &untag, 18., theme)
-                            .text_size(px(8.))
-                            .text_color(theme.muted)
-                            .child(GLYPH_CLOSE)
-                            .child(probe("space-untag", k))
-                            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        icon_control(
+                            format!("untag-{tag}"),
+                            format!("Remove the tag {name}"),
+                            &untag,
+                            18.,
+                            theme,
+                        )
+                        .text_size(px(8.))
+                        .text_color(theme.muted)
+                        .child(GLYPH_CLOSE)
+                        .child(probe("space-untag", k))
+                        .on_click(cx.listener(
+                            move |page, event: &ClickEvent, window, cx| {
                                 page.edit(cx, |library, _| {
                                     let _ = library.untag_space(id, tag);
                                 });
                                 if matches!(event, ClickEvent::Keyboard(_)) {
                                     page.controls.focus(Control::AddTag, window, cx);
                                 }
-                            })),
+                            },
+                        )),
                     )
                     .into_any_element()
             })
@@ -587,6 +601,9 @@ impl SpacesPage {
         let typed = picker.as_ref().map(|picker| typed_probe(picker, cx));
         let add_button = pill("space-add-tag", theme)
             .track_focus(&add)
+            .role(Role::Button)
+            .aria_label("Add a tag")
+            .aria_expanded(picker.is_some())
             .gap(px(6.))
             .px(px(9.))
             .text_color(theme.muted)
@@ -801,6 +818,9 @@ impl SpacesPage {
                 div()
                     .id(SharedString::from(format!("spaces-tab-{key}")))
                     .track_focus(&handle)
+                    .role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(selected)
                     .relative()
                     .px(px(14.))
                     .py(px(4.))
@@ -850,6 +870,9 @@ impl SpacesPage {
                 div()
                     .id("filter-manage")
                     .track_focus(&manage)
+                    .role(Role::Button)
+                    .aria_label("Manage tags")
+                    .aria_expanded(manage_open)
                     .relative()
                     .flex()
                     .items_center()
@@ -888,9 +911,9 @@ impl SpacesPage {
                     })),
             )
             .children(manage_popup);
+        let dismiss = self.controls.handle(Control::NoticeDismiss, cx);
         let notice = self.notice.as_ref().map(|notice| {
             let lasts = matches!(notice, Notice::Export(_));
-            let hover = theme.hover;
             div()
                 .relative()
                 .flex()
@@ -904,6 +927,9 @@ impl SpacesPage {
                     line.child(
                         div()
                             .id("notice-dismiss")
+                            .track_focus(&dismiss)
+                            .role(Role::Button)
+                            .aria_label("Dismiss the export notice")
                             .relative()
                             .flex()
                             .flex_none()
@@ -911,13 +937,19 @@ impl SpacesPage {
                             .justify_center()
                             .size(px(20.))
                             .rounded(px(4.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
                             .font_family(CAPTION_FONT)
                             .text_size(px(9.))
                             .hover(move |s| s.bg(hover))
+                            .focus_visible(move |s| s.border_color(accent))
                             .child(GLYPH_CLOSE)
                             .child(probe("notice-dismiss", 0))
-                            .on_click(cx.listener(|page, _, _, cx| {
+                            .on_click(cx.listener(|page, _, window, cx| {
                                 page.notice = None;
+                                if page.controls.focused(window) == Some(Control::NoticeDismiss) {
+                                    window.focus(&page.list_focus, cx);
+                                }
                                 cx.notify();
                             })),
                     )
@@ -1011,6 +1043,13 @@ impl SpacesPage {
             .child(
                 pill(format!("filter-tag-{tag}"), theme)
                     .track_focus(&handle)
+                    .role(Role::CheckBox)
+                    .aria_label(name.clone())
+                    .aria_toggled(if picked {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .key_context(CHIP)
                     .when(picked, |chip| {
                         chip.bg(selection).border_color(accent).text_color(accent)
@@ -1113,6 +1152,8 @@ impl SpacesPage {
                     div()
                         .id(SharedString::from(id))
                         .track_focus(handle)
+                        .role(Role::Button)
+                        .aria_label(label)
                         .relative()
                         .flex_none()
                         .px(px(8.))

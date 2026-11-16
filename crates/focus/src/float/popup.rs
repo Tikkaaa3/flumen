@@ -6,13 +6,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Role, SharedString,
+    Window, div, prelude::*, px,
 };
 
 use super::{Dismiss, FloatEvent, FloatSender, PopupView};
 use crate::clock::Clock;
 use crate::focus_page::{Verb, primary, secondary, timer_controls};
+use crate::keys;
 use crate::platform::PhysRect;
 use crate::replay::{self, probe};
 use crate::report::{FloatFace, FloatReport};
@@ -96,8 +97,11 @@ impl Popup {
             .detach();
         // Only the controller closes the popup, after it has kept the text.
         window.on_window_should_close(cx, |_, _| false);
-        let field =
-            cx.new(|cx| TextField::new("Write something\u{2026}", cx).multiline(FIELD_ROWS));
+        let field = cx.new(|cx| {
+            TextField::new("Write something\u{2026}", cx)
+                .named("Capture")
+                .multiline(FIELD_ROWS)
+        });
         let enter = dismiss.clone();
         cx.subscribe(&field, move |_, _, _: &Submitted, cx| {
             enter(Dismiss::Enter, cx)
@@ -114,6 +118,12 @@ impl Popup {
             } else if popup.was_active {
                 (popup.dismiss)(Dismiss::Away, cx);
             }
+        })
+        .detach();
+        // A button that had the keys gave way to another, as Pause does to
+        // Start break, so the view takes them back and Esc still closes.
+        cx.on_focus_lost(window, |popup: &mut Popup, window, cx| {
+            popup.show(popup.view.get(), window, cx)
         })
         .detach();
         cx.observe(&ticker, |_, _, cx| cx.notify()).detach();
@@ -156,8 +166,8 @@ impl Popup {
     ) -> AnyElement {
         let selected = self.view.get() == view;
         let hover = theme.hover;
-        div()
-            .id(id)
+        keys::tab_stop(div().id(id), Role::Tab, label, theme)
+            .aria_selected(selected)
             .relative()
             .px(px(12.))
             .py(px(3.))
@@ -289,11 +299,20 @@ impl Render for Popup {
         let hover = theme.hover;
         // In the capture view the field keeps the keyboard. A root that
         // tracked focus there would take it on any press beside the field.
-        stop_navigation(div())
+        keys::walk(stop_navigation(div()))
+            .id("float-popup")
+            .role(Role::Dialog)
+            .aria_label("Focus companion")
             .when(view == PopupView::Timer, |root| {
+                // A press on a timer button leaves the keys with the root, as
+                // before the buttons took them, so Escape still closes once
+                // the button gives way to another.
                 root.track_focus(&self.focus)
+                    .capture_any_mouse_down(cx.listener(|popup, _, window, cx| {
+                        window.prevent_default();
+                        window.focus(&popup.focus, cx);
+                    }))
             })
-            .key_context("FloatPopup")
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 // In the field, its own Escape closes the popup.
                 if event.keystroke.key == "escape" && !field_focused {
@@ -319,6 +338,9 @@ impl Render for Popup {
                     .justify_between()
                     .child(
                         div()
+                            .id("float-tabs")
+                            .role(Role::TabList)
+                            .aria_label("Views")
                             .flex()
                             .gap(px(2.))
                             .p(px(2.))
@@ -342,8 +364,7 @@ impl Render for Popup {
                             )),
                     )
                     .child(
-                        div()
-                            .id("float-open")
+                        keys::tab_stop(div().id("float-open"), Role::Link, "Open Focus", &theme)
                             .relative()
                             .px(px(10.))
                             .py(px(4.))

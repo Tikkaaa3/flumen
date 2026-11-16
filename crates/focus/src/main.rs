@@ -10,6 +10,7 @@ mod focus_page;
 mod highlight;
 mod home;
 mod images;
+mod keys;
 mod loads;
 mod picker;
 mod platform;
@@ -476,11 +477,15 @@ fn main() {
                     println!("{line}");
                 }
             }
+            if let Some(line) = replay::painted_line(cx) {
+                println!("{line}");
+            }
             println!("clock-offset={}", Clock::offset_ms(cx));
             async {}
         })
         .detach();
 
+        keys::bind_keys(cx);
         text_field::bind_keys(cx);
         tasks::bind_keys(cx);
         picker::bind_keys(cx);

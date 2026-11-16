@@ -3,7 +3,7 @@
 
 pub mod dates;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use focus_model::{
@@ -12,11 +12,12 @@ use focus_model::{
 use focus_store::Writer;
 use gpui::{
     Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    HoverListenerMode, KeyBinding, ScrollHandle, SharedString, Stateful, Subscription, Window,
-    actions, div, prelude::*, px,
+    HoverListenerMode, KeyBinding, Role, ScrollHandle, SharedString, Stateful, Subscription,
+    Toggled, Window, actions, div, prelude::*, px,
 };
 
 use crate::clock::Clock;
+use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
 use crate::platform::{
@@ -31,9 +32,11 @@ use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::timer_verb;
 
-actions!(tasks, [Dismiss, RenameSelected]);
+actions!(tasks, [Dismiss, RenameSelected, ClearDue]);
 
 const CONTEXT: &str = "Tasks";
+/// A task's due chip with the keys.
+const DUE_CHIP: &str = "DueChip";
 /// How long a checked task stays in its place with the pointer off it.
 const LINGER: Duration = Duration::from_secs(3);
 /// How long the status line offers to undo a delete.
@@ -47,6 +50,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
         KeyBinding::new("f2", RenameSelected, Some(CONTEXT)),
+        KeyBinding::new("delete", ClearDue, Some(DUE_CHIP)),
     ]);
 }
 
@@ -192,7 +196,11 @@ pub fn space_chip(
 ) -> AnyElement {
     let (chip_probe, restore_probe, nth) = probes;
     let space = chip.space;
-    let frame = chip_frame(format!("chip-{owner}-{space}"), theme)
+    let name = match chip.trashed {
+        true => format!("{}, in Trash", chip.title),
+        false => chip.title.to_string(),
+    };
+    let frame = chip_frame(format!("chip-{owner}-{space}"), Role::Link, name, theme)
         .child(probe(chip_probe, nth))
         .when(chip.line.is_some(), |frame| {
             frame.child(
@@ -232,22 +240,26 @@ pub fn space_chip(
         .child(div().text_size(px(11.)).child("In Trash"))
         .when(restore, |frame| {
             frame.child(
-                div()
-                    .id(SharedString::from(format!("restore-{owner}-{space}")))
-                    .relative()
-                    .px(px(6.))
-                    .rounded(px(8.))
-                    .text_color(theme.accent)
-                    .hover(|s| s.underline())
-                    .child(probe(restore_probe, nth))
-                    .child("Restore")
-                    .on_click(move |_, _, cx| {
-                        let now = Clock::now(cx);
-                        library.update(cx, |library, cx| {
-                            library.restore_space(space, now);
-                            cx.notify();
-                        });
-                    }),
+                keys::tab_stop(
+                    div().id(SharedString::from(format!("restore-{owner}-{space}"))),
+                    Role::Button,
+                    format!("Restore {}", chip.title),
+                    theme,
+                )
+                .relative()
+                .px(px(6.))
+                .rounded(px(8.))
+                .text_color(theme.accent)
+                .hover(|s| s.underline())
+                .child(probe(restore_probe, nth))
+                .child("Restore")
+                .on_click(move |_, _, cx| {
+                    let now = Clock::now(cx);
+                    library.update(cx, |library, cx| {
+                        library.restore_space(space, now);
+                        cx.notify();
+                    });
+                }),
             )
         })
         .into_any_element()
@@ -346,6 +358,17 @@ pub struct TasksPage {
     /// A task the next frame scrolls into view.
     reveal: Option<TaskId>,
     scroll: ScrollHandle,
+    /// One handle per row, around its controls, so a row shows its buttons
+    /// while the keys are on any of them, as it does under the pointer.
+    row_keys: HashMap<TaskId, FocusHandle>,
+    /// Around the date menu, which takes the keys as it opens, so `Tab` and
+    /// the arrows go on to its first item.
+    popup_keys: FocusHandle,
+    /// The row the keys were in when this frame was built.
+    keys_in: Option<TaskId>,
+    /// What had the keys when this frame was built, so the list scrolls to
+    /// a row only as the keys move into it.
+    focused: Option<FocusHandle>,
 }
 
 impl TasksPage {
@@ -402,6 +425,10 @@ impl TasksPage {
             highlight: None,
             reveal: None,
             scroll: ScrollHandle::new(),
+            row_keys: HashMap::new(),
+            popup_keys: cx.focus_handle(),
+            keys_in: None,
+            focused: None,
         }
     }
 
@@ -671,7 +698,7 @@ impl TasksPage {
             task: id,
             month: (shown.0, shown.1),
         });
-        window.focus(&self.focus, cx);
+        window.focus(&self.popup_keys, cx);
         cx.notify();
     }
 
@@ -761,8 +788,8 @@ impl TasksPage {
         let tabs = TasksView::ALL.into_iter().enumerate().map(|(k, each)| {
             let selected = each == view;
             let hover = theme.hover;
-            div()
-                .id(each.key())
+            keys::tab_stop(div().id(each.key()), Role::Tab, view_label(each), theme)
+                .aria_selected(selected)
                 .relative()
                 .px(px(14.))
                 .py(px(4.))
@@ -811,12 +838,12 @@ impl TasksPage {
         let read_only = row.trashed_line.is_some();
         let popup_here = self.popup.as_ref().is_some_and(|p| p.task() == id);
         let renaming = self.rename.as_ref().filter(|r| r.task == id);
-        let hovered = (self.hovered == Some(id) || popup_here) && renaming.is_none();
+        let hovered = self.hovered == Some(id) || self.keys_in == Some(id) || popup_here;
         let selected = self.selected == Some(id);
         let highlighted = self.highlight.is_some_and(|(task, _)| task == id);
         let hover = theme.hover;
 
-        let check = check_box(format!("check-{id}"), row.done, theme)
+        let check = check_box(format!("check-{id}"), row.title.clone(), row.done, theme)
             .when(read_only, |check| check.opacity(0.5))
             .when(!read_only, |check| {
                 check.on_click(cx.listener(move |page, _, _, cx| page.toggle_done(id, cx)))
@@ -836,47 +863,65 @@ impl TasksPage {
                 .child(rename.field.clone())
                 .child(probe("task-rename", 0))
                 .into_any_element(),
-            None => div()
-                .id(SharedString::from(format!("title-{id}")))
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .py(px(2.))
-                .text_size(px(14.))
-                .truncate()
-                .when(row.done, |title| {
-                    title.line_through().text_color(theme.muted)
-                })
-                .child(probe("task-title", ix))
-                .child(row.title.clone())
-                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                    if event.click_count() >= 2 {
-                        page.start_rename(id, window, cx);
-                    } else {
-                        page.selected = Some(id);
-                        window.focus(&page.focus, cx);
-                        cx.notify();
-                    }
-                }))
-                .into_any_element(),
+            None => keys::tab_stop(
+                div().id(SharedString::from(format!("title-{id}"))),
+                Role::ListItem,
+                row.title.clone(),
+                theme,
+            )
+            .aria_selected(self.selected == Some(id))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .py(px(2.))
+            .text_size(px(14.))
+            .truncate()
+            .when(row.done, |title| {
+                title.line_through().text_color(theme.muted)
+            })
+            .child(probe("task-title", ix))
+            .child(row.title.clone())
+            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                if event.click_count() >= 2 {
+                    page.start_rename(id, window, cx);
+                } else {
+                    page.selected = Some(id);
+                    window.focus(&page.focus, cx);
+                    cx.notify();
+                }
+            }))
+            .into_any_element(),
         };
 
         let due: Option<AnyElement> = match row.due {
             Some(due) => {
                 let overdue = row.overdue(today);
                 Some(
-                    chip_frame(format!("due-{id}"), theme)
-                        .when(overdue, |chip| {
-                            chip.bg(theme.warning)
-                                .border_color(theme.warning)
-                                .text_color(theme.warning_text)
-                        })
-                        .child(probe("task-due", ix))
-                        .child(dates::chip(due, today))
-                        .on_click(cx.listener(move |page, _, window, cx| {
-                            page.open_date_menu(id, window, cx)
-                        }))
-                        .into_any_element(),
+                    chip_frame(
+                        format!("due-{id}"),
+                        Role::Button,
+                        format!(
+                            "Due {}{}",
+                            dates::chip(due, today),
+                            if overdue { ", overdue" } else { "" }
+                        ),
+                        theme,
+                    )
+                    .when(overdue, |chip| {
+                        chip.bg(theme.warning)
+                            .border_color(theme.warning)
+                            .text_color(theme.warning_text)
+                    })
+                    .child(probe("task-due", ix))
+                    .child(dates::chip(due, today))
+                    .on_click(
+                        cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
+                    )
+                    .key_context(DUE_CHIP)
+                    .on_action(
+                        cx.listener(move |page, _: &ClearDue, _, cx| page.set_due(id, None, cx)),
+                    )
+                    .into_any_element(),
                 )
             }
             None => None,
@@ -897,39 +942,41 @@ impl TasksPage {
             })
             .collect();
 
-        let date_button = (hovered && row.due.is_none()).then(|| {
-            icon_button(format!("due-{id}"), GLYPH_CALENDAR, theme)
-                .child(probe("task-due", ix))
-                .on_click(
-                    cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
-                )
+        // The buttons are there while hidden, so the chips never shift under
+        // the pointer, and `Tab` reaches them in the same order whether or
+        // not their row has shown them yet.
+        let button = |name: &str, glyph, label, probe_name| {
+            icon_button(format!("{name}-{id}"), glyph, label, theme)
+                .when(hovered, |button| button.child(probe(probe_name, ix)))
+        };
+        let date_button = row.due.is_none().then(|| {
+            button("due", GLYPH_CALENDAR, "Set a due date", "task-due").on_click(
+                cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
+            )
         });
-        // The buttons keep their room while hidden, so the chips never
-        // shift under the pointer.
         let actions = div()
             .flex()
             .flex_none()
             .justify_end()
             .gap(px(2.))
             .w(px(106.))
-            .when(hovered, |actions| {
+            .when(!hovered, |actions| actions.opacity(0.))
+            .when(renaming.is_none(), |actions| {
                 actions
                     .children(date_button)
                     .child(
-                        icon_button(format!("focus-{id}"), GLYPH_PLAY, theme)
-                            .child(probe("task-focus", ix))
+                        button("focus", GLYPH_PLAY, "Focus on this task", "task-focus")
                             .on_click(cx.listener(move |page, _, _, cx| page.focus_on(id, cx))),
                     )
                     .child(
-                        icon_button(format!("link-{id}"), GLYPH_LINK, theme)
-                            .child(probe("task-link", ix))
-                            .on_click(cx.listener(move |page, _, window, cx| {
+                        button("link", GLYPH_LINK, "Link a Space", "task-link").on_click(
+                            cx.listener(move |page, _, window, cx| {
                                 page.open_picker(id, window, cx)
-                            })),
+                            }),
+                        ),
                     )
                     .child(
-                        icon_button(format!("delete-{id}"), GLYPH_DELETE, theme)
-                            .child(probe("task-delete", ix))
+                        button("delete", GLYPH_DELETE, "Delete the task", "task-delete")
                             .on_click(cx.listener(move |page, _, _, cx| page.delete(id, cx))),
                     )
             });
@@ -950,6 +997,9 @@ impl TasksPage {
 
         div()
             .id(SharedString::from(format!("task-{id}")))
+            .role(Role::Group)
+            .aria_label(row.title.clone())
+            .when_some(self.row_keys.get(&id), |row, keys| row.track_focus(keys))
             .relative()
             .flex()
             .items_center()
@@ -1028,7 +1078,7 @@ impl TasksPage {
         ]
         .into_iter()
         .map(|(name, label, day)| {
-            menu_item(name, theme)
+            menu_item(name, label, theme)
                 .justify_between()
                 .child(probe(name, 0))
                 .child(label)
@@ -1036,8 +1086,8 @@ impl TasksPage {
                 .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
         });
         let step = |name: &'static str, glyph: &'static str, by: i32| {
-            div()
-                .id(name)
+            let label = if by < 0 { "Last month" } else { "Next month" };
+            keys::tab_stop(div().id(name), Role::Button, label, theme)
                 .relative()
                 .flex()
                 .items_center()
@@ -1071,30 +1121,39 @@ impl TasksPage {
                 };
                 let picked = due == Some(day);
                 let date = day.civil().2;
-                div()
-                    .id(SharedString::from(format!("day-{}", day.days())))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(32.))
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .when(day == today && !picked, |cell| {
-                        cell.border_1().border_color(theme.accent)
-                    })
-                    .when(picked, |cell| {
-                        cell.bg(theme.accent).text_color(theme.on_accent)
-                    })
-                    .when(!picked, |cell| cell.hover(|s| s.bg(theme.hover)))
-                    .child(probe("date-day", date as usize - 1))
-                    .child(date.to_string())
-                    .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
-                    .into_any_element()
+                keys::tab_stop(
+                    div().id(SharedString::from(format!("day-{}", day.days()))),
+                    Role::MenuItem,
+                    format!("{date} {}", dates::month_name(month)),
+                    theme,
+                )
+                .aria_selected(picked)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(32.))
+                .h(px(28.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .when(day == today && !picked, |cell| {
+                    cell.border_1().border_color(theme.accent)
+                })
+                .when(picked, |cell| {
+                    cell.bg(theme.accent).text_color(theme.on_accent)
+                })
+                .when(!picked, |cell| cell.hover(|s| s.bg(theme.hover)))
+                .child(probe("date-day", date as usize - 1))
+                .child(date.to_string())
+                .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
+                .into_any_element()
             }))
         });
         div()
+            .id("date-menu")
+            .role(Role::Menu)
+            .aria_label("Due date")
+            .track_focus(&self.popup_keys)
             .w(px(236.))
             .flex()
             .flex_col()
@@ -1115,7 +1174,7 @@ impl TasksPage {
             .child(div().flex().flex_col().px(px(4.)).children(weeks))
             .child(separator(theme))
             .child(
-                menu_item("date-clear", theme)
+                menu_item("date-clear", "Clear", theme)
                     .text_color(if due.is_some() {
                         theme.text
                     } else {
@@ -1174,33 +1233,47 @@ impl TasksPage {
 
 /// A task's box, checked or not, as the Tasks page and the Linked panel
 /// show it.
-pub fn check_box(id: String, done: bool, theme: &Theme) -> Stateful<gpui::Div> {
-    div()
-        .id(SharedString::from(id))
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(18.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if done { theme.accent } else { theme.muted })
-        .when(done, |check| {
-            check.bg(theme.accent).child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.on_accent)
-                    .child(GLYPH_CHECK),
-            )
-        })
+pub fn check_box(
+    id: String,
+    name: impl Into<SharedString>,
+    done: bool,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    keys::tab_stop(
+        div().id(SharedString::from(id)),
+        Role::CheckBox,
+        name,
+        theme,
+    )
+    .aria_toggled(if done { Toggled::True } else { Toggled::False })
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .size(px(18.))
+    .rounded(px(4.))
+    .border_1()
+    .border_color(if done { theme.accent } else { theme.muted })
+    .when(done, |check| {
+        check.bg(theme.accent).child(
+            div()
+                .font_family(CAPTION_FONT)
+                .text_size(px(11.))
+                .text_color(theme.on_accent)
+                .child(GLYPH_CHECK),
+        )
+    })
 }
 
-pub fn chip_frame(id: String, theme: &Theme) -> Stateful<gpui::Div> {
+pub fn chip_frame(
+    id: String,
+    role: Role,
+    name: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(SharedString::from(id))
+    keys::tab_stop(div().id(SharedString::from(id)), role, name, theme)
         .relative()
         .flex()
         .flex_none()
@@ -1215,10 +1288,14 @@ pub fn chip_frame(id: String, theme: &Theme) -> Stateful<gpui::Div> {
         .hover(move |s| s.bg(hover))
 }
 
-fn icon_button(id: String, glyph: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+fn icon_button(
+    id: String,
+    glyph: &'static str,
+    name: &'static str,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(SharedString::from(id))
+    keys::tab_stop(div().id(SharedString::from(id)), Role::Button, name, theme)
         .relative()
         .flex()
         .flex_none()
@@ -1235,8 +1312,7 @@ fn icon_button(id: String, glyph: &'static str, theme: &Theme) -> Stateful<gpui:
 
 fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(SharedString::from(id))
+    keys::tab_stop(div().id(SharedString::from(id)), Role::Button, label, theme)
         .relative()
         .flex_none()
         .px(px(8.))
@@ -1248,14 +1324,17 @@ fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui:
         .child(label)
 }
 
-fn menu_item(id: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    menu_item_id(id.into(), theme)
+fn menu_item(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    menu_item_id(id.into(), label, theme)
 }
 
-fn menu_item_id(id: SharedString, theme: &Theme) -> Stateful<gpui::Div> {
+fn menu_item_id(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
     let hover = theme.hover;
-    div()
-        .id(id)
+    keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
         .relative()
         .flex()
         .items_center()
@@ -1276,13 +1355,30 @@ impl Focusable for TasksPage {
 }
 
 impl Render for TasksPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let today = Clock::today(cx);
         let view = self.library.read(cx).ui().tasks_view();
         let (rows, done) = self.rows(today, cx);
         let done_count = done.as_ref().map(Vec::len);
         let shown_done = done.filter(|_| self.done_open).unwrap_or_default();
+        let ids: HashSet<TaskId> = rows.iter().chain(&shown_done).map(|row| row.id).collect();
+        self.row_keys.retain(|id, _| ids.contains(id));
+        for id in &ids {
+            self.row_keys
+                .entry(*id)
+                .or_insert_with(|| cx.focus_handle());
+        }
+        self.keys_in = self
+            .row_keys
+            .iter()
+            .find(|(_, keys)| keys.contains_focused(window, cx))
+            .map(|(id, _)| *id);
+        let focused = window.focused(cx);
+        if focused != self.focused {
+            self.focused = focused;
+            self.reveal = self.reveal.or(self.keys_in);
+        }
 
         let mut report_rows: Vec<TaskLine> = rows.iter().map(|row| row.report(today)).collect();
         report_rows.extend(shown_done.iter().map(|row| TaskLine {
@@ -1347,32 +1443,37 @@ impl Render for TasksPage {
         let done_group = done_count.filter(|count| *count > 0).map(|count| {
             let open = self.done_open;
             let hover = theme.hover;
-            div()
-                .id("tasks-done")
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .mt(px(12.))
-                .mx(px(10.))
-                .px(px(8.))
-                .h(px(28.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                .child(probe("tasks-done", 0))
-                .child(
-                    div()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(9.))
-                        .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
-                )
-                .child(format!("Done \u{00b7} {count}"))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.done_open = !page.done_open;
-                    cx.notify();
-                }))
+            keys::tab_stop(
+                div().id("tasks-done"),
+                Role::Button,
+                format!("Done tasks, {count}"),
+                &theme,
+            )
+            .aria_expanded(open)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mt(px(12.))
+            .mx(px(10.))
+            .px(px(8.))
+            .h(px(28.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(theme.muted)
+            .hover(move |s| s.bg(hover))
+            .child(probe("tasks-done", 0))
+            .child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(9.))
+                    .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
+            )
+            .child(format!("Done \u{00b7} {count}"))
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.done_open = !page.done_open;
+                cx.notify();
+            }))
         });
         let first_done = rows.len();
         let before_done = before_list + list.len() + 1 + usize::from(done_group.is_some());
@@ -1395,6 +1496,9 @@ impl Render for TasksPage {
 
         div()
             .key_context(CONTEXT)
+            .id("tasks-page")
+            .role(Role::Main)
+            .aria_label("Tasks")
             .track_focus(&self.focus)
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
                 if page.popup.take().is_none() {
@@ -1417,6 +1521,7 @@ impl Render for TasksPage {
             .child(
                 div()
                     .id("tasks-list")
+                    .key_context(keys::ITEMS)
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()

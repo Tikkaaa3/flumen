@@ -18,6 +18,16 @@ pub enum Dir {
     Forward,
 }
 
+impl Dir {
+    /// -1 back, 1 forward, along an axis.
+    pub fn sign(self) -> f32 {
+        match self {
+            Dir::Back => -1.,
+            Dir::Forward => 1.,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Unit {
     Grapheme,

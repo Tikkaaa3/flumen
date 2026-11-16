@@ -14,8 +14,8 @@ use focus_model::{Layout, SpaceId, TagName, TaskId};
 use focus_store::{Hit, HitAt, SearchError, Snippet, Writer, query_words, tag_term, typing_tag};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    KeyBinding, ScrollHandle, SharedString, StyledText, Window, actions, deferred, div, prelude::*,
-    px,
+    KeyBinding, Role, ScrollHandle, SharedString, StyledText, Window, actions, deferred, div,
+    prelude::*, px,
 };
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -57,6 +57,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SearchUp, Some(CONTEXT)),
         KeyBinding::new("down", SearchDown, Some(CONTEXT)),
         KeyBinding::new("tab", CompleteTag, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", SearchUp, Some(CONTEXT)),
     ]);
 }
 
@@ -759,6 +760,9 @@ impl Render for SearchOverlay {
                 let target = row.target;
                 div()
                     .id(("search-row", k))
+                    .role(Role::ListBoxOption)
+                    .aria_label(row.title.text.clone())
+                    .aria_selected(k == self.selected)
                     .relative()
                     .flex()
                     .flex_none()
@@ -823,6 +827,9 @@ impl Render for SearchOverlay {
             .map(|(k, name)| {
                 div()
                     .id(("search-tag", k))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.as_str().to_owned())
+                    .aria_selected(k == tags.selected)
                     .relative()
                     .flex()
                     .flex_none()
@@ -857,9 +864,11 @@ impl Render for SearchOverlay {
             .key_context(CONTEXT)
             .on_action(cx.listener(|search, _: &SearchUp, _, cx| search.move_selection(-1, cx)))
             .on_action(cx.listener(|search, _: &SearchDown, _, cx| search.move_selection(1, cx)))
+            // `Tab` and `Shift+Tab` stay in the field, so the search never
+            // stays open without the keys.
             .on_action(cx.listener(|search, _: &CompleteTag, _, cx| {
                 if !search.complete_tag(None, cx) {
-                    cx.propagate();
+                    search.move_selection(1, cx);
                 }
             }))
             .occlude()
@@ -905,6 +914,8 @@ impl Render for SearchOverlay {
                     .child(
                         div()
                             .id("search-tags")
+                            .role(Role::ListBox)
+                            .aria_label("Tags")
                             .flex()
                             .flex_col()
                             .gap(px(ROW_GAP))
@@ -927,6 +938,8 @@ impl Render for SearchOverlay {
             .child(
                 div()
                     .id("search-rows")
+                    .role(Role::ListBox)
+                    .aria_label("Results")
                     .flex()
                     .flex_col()
                     .gap(px(ROW_GAP))

@@ -5,14 +5,15 @@ use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
 use focus_store::{HitAt, StoreEvent, Writer};
 use gpui::{
     Action, Anchor, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    Pixels, Point, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, size,
+    Pixels, Point, Role, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, size,
 };
 
 use crate::editor::DocumentEditor;
 use crate::float::{Float, Launch};
 use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
 use crate::home::HomePage;
+use crate::keys;
 use crate::picker::{Dismissed, popup_frame};
 use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
 use crate::replay;
@@ -49,6 +50,8 @@ pub struct Startup {
 #[action(namespace = focus, no_json)]
 pub struct Navigate(pub Page);
 
+actions!(shell, [ToggleSettings]);
+
 /// Goes to a task on the Tasks page, scrolls it into view, and highlights
 /// it for a moment.
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -83,6 +86,7 @@ pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
             .zip(PAGE_KEYS)
             .map(|(page, (keys, _))| KeyBinding::new(keys, Navigate(page), None)),
     );
+    cx.bind_keys([KeyBinding::new("ctrl-,", ToggleSettings, None)]);
     cx.on_action(move |Navigate(page): &Navigate, cx| {
         library.update(cx, |library, cx| {
             library.navigate(*page);
@@ -185,10 +189,15 @@ pub struct Shell {
     /// down. When that press was on the gear, its click must not open the
     /// popover again.
     settings_closed_at: Option<Point<Pixels>>,
+    /// What had the keys when `Ctrl+,` opened the popover, which gets them
+    /// back when it closes.
+    settings_keys_from: Option<FocusHandle>,
     /// The `Ctrl+K` search, while it is open.
     search: Option<Entity<SearchOverlay>>,
     store: Writer,
     save: SaveHealth,
+    /// The page shown when the library last changed.
+    page: Page,
 }
 
 impl Shell {
@@ -201,6 +210,49 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&library, window, |shell, library, window, cx| {
+            let page = library.read(cx).ui().page();
+            if page != shell.page {
+                shell.page = page;
+                // Once the page has painted, after its own observers, which may
+                // give it the keys. A next-frame callback runs before that
+                // frame draws, so the check waits one frame more.
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, Self::keys_to_page)
+                });
+            }
+        })
+        .detach();
+        cx.defer_in(window, Self::keys_to_page);
+        // A control that had the keys left the screen, as a deleted task's
+        // buttons or a closed popover's do. Its nearest focusable ancestor
+        // takes them, else the page.
+        cx.on_focus_lost(window, |shell, window, cx| {
+            let page = shell.library.read(cx).ui().page();
+            if page == Page::Spaces {
+                // The page's own deferred handlers say where its keys go,
+                // and this is for when none did. GPUI draws no frame for a
+                // focus change made in this listener, so theirs must come
+                // first or they would find the keys already given.
+                let target = shell.spaces.read(cx).keys_fallback(cx);
+                cx.defer_in(window, move |_, window, cx| {
+                    if let Some(target) = target
+                        && window.focused(cx).is_none()
+                    {
+                        window.focus(&target, cx);
+                    }
+                });
+                return;
+            }
+            let target = window.focus_lost_restore_target(cx).or_else(|| match page {
+                Page::Home => Some(shell.home.read(cx).keys(cx)),
+                _ => shell.page_keys(cx),
+            });
+            if let Some(target) = target {
+                window.focus(&target, cx);
+            }
+        })
+        .detach();
         // GPUI handles WM_SETTINGCHANGE, so this fires when Windows switches
         // between light and dark. Every window draws from the one `Theme`.
         cx.observe_window_appearance(window, |_, window, cx| {
@@ -286,6 +338,7 @@ impl Shell {
         })
         .detach();
         replay::start(window, cx);
+        let page = library.read(cx).ui().page();
         Shell {
             library,
             home,
@@ -297,9 +350,30 @@ impl Shell {
             settings: None,
             settings_jobs,
             settings_closed_at: None,
+            settings_keys_from: None,
             search: None,
             store,
             save: SaveHealth::Saving,
+            page,
+        }
+    }
+
+    /// Gives the shown page the keys unless something on it has them, so
+    /// `Tab` and the page's own keys work after a page change. Home and
+    /// Spaces take the keys themselves when they show.
+    fn keys_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(keys) = self.page_keys(cx)
+            && !keys.contains_focused(window, cx)
+        {
+            window.focus(&keys, cx);
+        }
+    }
+
+    fn page_keys(&self, cx: &App) -> Option<FocusHandle> {
+        match self.library.read(cx).ui().page() {
+            Page::Tasks => Some(self.tasks.focus_handle(cx)),
+            Page::Focus => Some(self.focus.focus_handle(cx)),
+            Page::Home | Page::Spaces => None,
         }
     }
 
@@ -390,19 +464,46 @@ impl Shell {
         cx.notify();
     }
 
+    /// The gear's keyboard way, `Ctrl+,`.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_jobs.read(cx).restoring() {
+            return;
+        }
+        match self.settings.take() {
+            Some(_) => {
+                if let Some(from) = self.settings_keys_from.take() {
+                    window.focus(&from, cx);
+                }
+            }
+            None => {
+                let from = window.focused(cx);
+                self.open_settings(window, cx);
+                self.settings_keys_from = from;
+                if let Some(panel) = &self.settings {
+                    window.focus(&panel.focus_handle(cx), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// The popover behind the rail's gear, open or already open.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
+        self.settings_keys_from = None;
         let (library, float, jobs) = (
             self.library.clone(),
             self.float.clone(),
             self.settings_jobs.clone(),
         );
         let panel = cx.new(|cx| SettingsPanel::new(library, float, jobs, window, cx));
-        cx.subscribe(&panel, |shell, _, _: &Dismissed, cx| {
+        cx.subscribe_in(&panel, window, |shell, _, _: &Dismissed, window, cx| {
             shell.settings = None;
+            if let Some(from) = shell.settings_keys_from.take() {
+                window.focus(&from, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -448,6 +549,9 @@ impl Shell {
             .child(
                 div()
                     .id("rail-gear")
+                    .role(Role::Button)
+                    .aria_label("Settings")
+                    .aria_expanded(open)
                     .relative()
                     .child(replay::probe("rail-gear", 0))
                     .flex()
@@ -470,6 +574,9 @@ impl Shell {
     fn rail(&self, current: Page, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = theme.hover;
         div()
+            .id("rail")
+            .role(Role::TabList)
+            .aria_label("Pages")
             .flex()
             .flex_col()
             .flex_none()
@@ -486,6 +593,9 @@ impl Shell {
                     let selected = page == current;
                     div()
                         .id(page.key())
+                        .role(Role::Tab)
+                        .aria_label(page.label())
+                        .aria_selected(selected)
                         .relative()
                         .child(replay::probe("rail", ix))
                         .flex()
@@ -539,7 +649,10 @@ impl Render for Shell {
         if self.search.is_none() {
             FocusReport::observe_search(cx, SearchSnapshot::default());
         }
-        div()
+        keys::walk(div())
+            .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
+                shell.toggle_settings(window, cx)
+            }))
             .relative()
             .size_full()
             .flex()

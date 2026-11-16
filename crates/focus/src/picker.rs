@@ -5,11 +5,12 @@
 
 use focus_model::{CodeLang, Day, Space, SpaceId, TagId, TaskId};
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, SharedString,
-    Window, actions, anchored, deferred, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, Role,
+    SharedString, Toggled, Window, actions, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::clock::Clock;
+use crate::keys;
 use crate::platform::{self, CAPTION_FONT, GLYPH_CHECK};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
@@ -28,6 +29,10 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", PickUp, Some(CONTEXT)),
         KeyBinding::new("down", PickDown, Some(CONTEXT)),
+        // `Tab` stays in the field too, so the popup never stays open
+        // without the keys.
+        KeyBinding::new("tab", PickDown, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", PickUp, Some(CONTEXT)),
     ]);
 }
 
@@ -171,6 +176,10 @@ impl Render for Picker {
             let checked = row.checked;
             div()
                 .id(SharedString::from(format!("pick-{key:?}")))
+                .role(Role::ListBoxOption)
+                .aria_label(row.title.clone())
+                .aria_selected(k == self.pick)
+                .when(checked, |item| item.aria_toggled(Toggled::True))
                 .relative()
                 .flex()
                 .items_center()
@@ -254,6 +263,7 @@ pub fn popup_frame<V: 'static>(
     close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> AnyElement {
     let menu = div()
+        .key_context(keys::ITEMS)
         .occlude()
         .map(|menu| match anchor.is_bottom() {
             true => menu.mb(px(4.)),

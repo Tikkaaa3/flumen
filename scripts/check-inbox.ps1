@@ -325,6 +325,14 @@ $run = Invoke-Focus $outside (Save-Replay 'outside' $steps)
 $typed = @(Get-Section (Get-Dump $outside) 'space "Inbox" inbox captures=10' | Where-Object { $_ -like '*q*' })
 Check ((Ran $run $steps) -and $run.Inbox[-1].Menu -eq '-' -and ($typed -join ' / ') -cmatch '^p \[\] "qolder thought" captured \d+$') "a press outside the picker closes it, and a letter typed then, with no click in the page, is in the Inbox's file ($($typed -join ' / '))"
 
+# Shift+F10 on the capture whose menu the mouse opened closes it, and the
+# editor keeps the keys.
+$toggle = New-Data 'toggle' 'base'
+$steps = @(Open-Inbox; Click 'capture-button' 0; Wait 'capture-task'; Pause 200; Key 'shift-f10'; Pause 200; Text 'q'; Pause 300)
+$run = Invoke-Focus $toggle (Save-Replay 'toggle' $steps)
+$typed = @(Get-Section (Get-Dump $toggle) 'space "Inbox" inbox captures=10' | Where-Object { $_ -like '*q*' })
+Check ((Ran $run $steps) -and $run.Inbox[-1].Menu -eq '-' -and $typed.Count -eq 1) "Shift+F10 closes a capture menu the mouse opened, and a letter typed then is in the Inbox's file (menu $($run.Inbox[-1].Menu): $($typed -join ' / '))"
+
 # The picker has the keys: Ctrl+D, Ctrl+Enter, Ctrl+Shift+T, Ctrl+Z, and
 # Ctrl+Backspace don't reach the checklist line the caret is on behind it,
 # which was typed in this run, so a Ctrl+Z that reached it would undo it.

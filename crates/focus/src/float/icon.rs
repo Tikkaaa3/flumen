@@ -7,7 +7,7 @@ use std::f32::consts::TAU;
 use focus_model::{Phase, State};
 use gpui::{
     Context, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
-    Pixels, Point, Window, canvas, div, point, prelude::*, px,
+    Pixels, Point, Role, Window, canvas, div, point, prelude::*, px,
 };
 
 use super::{FloatEvent, FloatSender};
@@ -122,6 +122,10 @@ impl Render for IconView {
             },
         );
         stop_navigation(div())
+            .id("float-icon-root")
+            .role(Role::Button)
+            .aria_label("Focus companion")
+            .aria_description(face.title())
             .track_focus(&self.focus)
             .relative()
             .size_full()

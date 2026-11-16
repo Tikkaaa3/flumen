@@ -89,6 +89,10 @@
 //! steps left passes, and any other step left fails, so a replay that
 //! closes the app ends `close`, then `gone main`.
 //!
+//! `{"answer": <path>}` answers the next backup, restore, or export picker
+//! with that path, or with `{"fails": "<error>"}`, and presses nothing, so a
+//! key step can press the button.
+//!
 //! `backup` opens the rail's settings and presses **Back up now…** with the
 //! save picker answered by its path, then waits for the backup to finish and
 //! fails the replay if it failed. With `"nowait": true` it returns once the
@@ -110,11 +114,13 @@
 //! handled it. `tray-menu` with `quit`, like `quit`, must be the last step.
 //!
 //! Each step prints a line with the wall clock once it has run, so a script
-//! can time a kill. A step that fails prints `replay step=<n> <kind>
+//! can time a kill. When the app quits it prints `probes-painted names=`,
+//! every probe that painted in the run, comma-separated, which
+//! `scripts/check-keyboard.ps1` compares with its inventory. A step that fails prints `replay step=<n> <kind>
 //! failed: <reason>` to stderr, and the app quits with exit code 3.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -227,6 +233,9 @@ enum Event {
     /// Answers the Spaces page's export picker, then clicks the open row
     /// menu's Export item.
     Export(PathAnswer),
+    /// Answers the next backup, restore, or export picker and presses
+    /// nothing, so a key can press the button.
+    Answer(PathAnswer),
     Blur,
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
@@ -280,6 +289,7 @@ impl Event {
             Event::Backup(..) => "backup",
             Event::Restore(_) => "restore",
             Event::Export(_) => "export",
+            Event::Answer(_) => "answer",
             Event::Blur => "blur",
             Event::Click(..) => "click",
             Event::Hover(_) => "hover",
@@ -312,7 +322,7 @@ impl Event {
             | Event::Restore(_)
             | Event::Blur => &["window"],
             Event::Backup(..) => &["window", "nowait"],
-            Event::Export(_) => &[],
+            Event::Export(_) | Event::Answer(_) => &[],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
             Event::Scroll(..) => &["nth", "notches", "window"],
@@ -399,6 +409,8 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Restore(parse_answer(path, "restore")?)
     } else if let Some(path) = step.get("export") {
         Event::Export(parse_answer(path, "export")?)
+    } else if let Some(path) = step.get("answer") {
+        Event::Answer(parse_answer(path, "answer")?)
     } else if step.get("blur").is_some() {
         Event::Blur
     } else if step.get("click").is_some() {
@@ -451,7 +463,7 @@ fn parse_step(step: &Value) -> Result<Step, String> {
     } else {
         return Err(
             "no down, move, up, key, hold, repeat, release, text, action, backup, \
-             restore, export, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
+             restore, export, answer, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
              wait, advance, stray, close, gone, os, or quit"
                 .into(),
         );
@@ -539,6 +551,9 @@ pub struct Probes {
     windows: HashMap<Target, AnyWindowHandle>,
     /// Every target a window registered as in this run, open or not.
     opened: HashSet<Target>,
+    /// Every probe name that painted in this run, which a check compares
+    /// with the controls it knows.
+    seen: BTreeSet<&'static str>,
 }
 
 struct Painted {
@@ -594,6 +609,14 @@ pub fn probe(name: &'static str, nth: usize) -> impl IntoElement {
     .size_full()
 }
 
+/// The line naming every probe that painted in this run, for the report
+/// printed at quit.
+pub fn painted_line(cx: &App) -> Option<String> {
+    let probes = cx.try_global::<Probes>()?;
+    let names: Vec<&str> = probes.seen.iter().copied().collect();
+    Some(format!("probes-painted names={}", names.join(",")))
+}
+
 /// Whether probes register, which is only while a replay runs.
 pub fn probing(cx: &App) -> bool {
     cx.has_global::<Probes>()
@@ -623,6 +646,7 @@ pub fn register_probe(
             cx.global_mut::<Probes>().pressed.push((name, nth));
         }
     });
+    cx.global_mut::<Probes>().seen.insert(name);
     cx.global_mut::<Probes>().painted.push(Painted {
         window: window.window_handle().window_id(),
         name,
@@ -930,6 +954,12 @@ async fn one_step(
         }),
         Event::Backup(path, wait) => backup_step(path, wait, shell, cx).await,
         Event::Restore(path) => restore_step(path, shell, cx).await,
+        Event::Answer(path) => shell
+            .update(cx, |shell, cx| {
+                shell.answer_picker(path.clone(), cx);
+                shell.answer_export(path, cx);
+            })
+            .map_err(|_| "the main window is not open".to_owned()),
         Event::Export(path) => {
             shell
                 .update(cx, |shell, cx| shell.answer_export(path, cx))
@@ -1515,7 +1545,7 @@ mod tests {
         assert_eq!(
             bad(r#"[{"at": 1}]"#),
             "step 0: no down, move, up, key, hold, repeat, release, text, action, backup, \
-             restore, export, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
+             restore, export, answer, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
              wait, advance, stray, close, gone, os, or quit"
         );
         assert_eq!(

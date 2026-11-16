@@ -7,11 +7,11 @@
 
 use focus_model::{Document, Face, Grade, Review, Side, SpaceId};
 use gpui::{
-    AnyElement, App, Context, KeyBinding, KeyDownEvent, SharedString, Window, actions, div,
+    AnyElement, App, Context, KeyBinding, KeyDownEvent, Role, SharedString, Window, actions, div,
     prelude::*, px,
 };
 
-use super::{FocusPrev, SpacesPage, button};
+use super::{FocusNext, FocusPrev, SpacesPage, button};
 use crate::clock::Clock;
 use crate::replay::probe;
 use crate::report::{FocusReport, ReviewProgress, ReviewShows, ReviewSnapshot};
@@ -165,7 +165,7 @@ impl SpacesPage {
         let reviewing = self.reviewing.as_mut()?;
         let library = self.library.read(cx);
         let doc = library.document(reviewing.space)?;
-        let body = match reviewing.review.face(doc) {
+        let (body, shown) = match reviewing.review.face(doc) {
             Face::Card {
                 side,
                 question,
@@ -175,16 +175,29 @@ impl SpacesPage {
                 total: _,
             } => {
                 let (question, answer) = (question.to_owned(), answer.to_owned());
-                card_face(side, &question, &answer, left, again, theme, cx)
+                let shown = match side {
+                    Side::Question => question.clone(),
+                    Side::Answer => format!("{question}\nAnswer: {answer}"),
+                };
+                (
+                    card_face(side, &question, &answer, left, again, theme, cx),
+                    shown,
+                )
             }
             Face::Finished {
                 total,
                 needed_again,
-            } => end_face(total, needed_again, theme, cx),
+            } => {
+                let done = done_text(total, needed_again);
+                (end_face(done.clone(), theme, cx), done)
+            }
         };
         Some(
             div()
-                .id("review")
+                .id("review-overlay")
+                .role(Role::Dialog)
+                .aria_label("Review")
+                .aria_description(shown)
                 .track_focus(&self.review_focus)
                 .key_context(CONTEXT)
                 .on_key_down(cx.listener(Self::review_key))
@@ -193,6 +206,7 @@ impl SpacesPage {
                 )
                 // The keys stay here until the review closes.
                 .on_action(|_: &FocusPrev, _, _| {})
+                .on_action(|_: &FocusNext, _, _| {})
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|page, _, window, cx| window.focus(&page.review_focus, cx)),
@@ -355,12 +369,7 @@ fn card_face(
         .into_any_element()
 }
 
-fn end_face(
-    total: u32,
-    needed_again: u32,
-    theme: &Theme,
-    cx: &mut Context<SpacesPage>,
-) -> AnyElement {
+fn done_text(total: u32, needed_again: u32) -> String {
     let cards = match total {
         1 => "1 card".to_owned(),
         n => format!("{n} cards"),
@@ -369,16 +378,16 @@ fn end_face(
         0 => "none needed Again".to_owned(),
         n => format!("{n} needed Again"),
     };
+    format!("Done. {cards}, {again}.")
+}
+
+fn end_face(done: String, theme: &Theme, cx: &mut Context<SpacesPage>) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .items_center()
         .gap(px(20.))
-        .child(
-            div()
-                .text_size(px(22.))
-                .child(format!("Done. {cards}, {again}.")),
-        )
+        .child(div().text_size(px(22.)).child(done))
         .child(
             div()
                 .flex()
