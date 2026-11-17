@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -129,6 +129,7 @@ fn key(change: &Change) -> Key {
         Change::IconPlace(place) => Key::IconPlace(place.monitor().clone()),
         Change::Tag(tag) => Key::Tag(tag.id()),
         Change::TagRemoved { id } => Key::Tag(*id),
+        Change::SpaceRemoved { id } => Key::Space(*id),
     }
 }
 
@@ -170,7 +171,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::Companion(_)
         | Change::IconPlace(_)
         | Change::Tag(_)
-        | Change::TagRemoved { .. } => false,
+        | Change::TagRemoved { .. }
+        | Change::SpaceRemoved { .. } => false,
     }
 }
 
@@ -196,6 +198,10 @@ struct Storage {
     idle: Duration,
     health: Health,
     events: async_channel::Sender<StoreEvent>,
+    /// Notes removed for good this session. Ids are never reused, so a row
+    /// naming one is dropped. Only empty scratch notes are removed, so it
+    /// stays small.
+    removed_spaces: HashSet<SpaceId>,
     #[cfg(test)]
     fail_commits: u32,
     #[cfg(test)]
@@ -221,6 +227,7 @@ pub(crate) fn run(
         idle: IDLE,
         health: Health::Saving,
         events,
+        removed_spaces: HashSet::new(),
         #[cfg(test)]
         fail_commits: 0,
         #[cfg(test)]
@@ -283,6 +290,20 @@ impl Storage {
                 }
                 self.pending_batches += 1;
                 for change in changes {
+                    // A removed note's rows go with it. A row still pending
+                    // for it, or one sent after, would be written after the
+                    // delete and fail the deferred foreign key at commit,
+                    // and the batch would then fail on every retry.
+                    if let Change::SpaceRemoved { id } = change {
+                        self.pending.retain(|_, pending| !names_space(pending, id));
+                        self.removed_spaces.insert(id);
+                    } else if self
+                        .removed_spaces
+                        .iter()
+                        .any(|&id| names_space(&change, id))
+                    {
+                        continue;
+                    }
                     self.pending.insert(key(&change), change);
                 }
             }
@@ -554,6 +575,36 @@ mod tests {
             vec![Some("Title 499".to_owned())],
             "the last title is stored"
         );
+    }
+
+    #[test]
+    fn a_removed_note_takes_its_pending_rows_and_later_ones_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        writer.set_window(Duration::from_secs(3600));
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let gone = library.create_space(Layout::Pages, Timestamp::now());
+        let kept = library.create_space(Layout::Pages, Timestamp::now());
+        writer.flush(Duration::from_secs(2)).unwrap();
+
+        // A row for the note waits in the batch when it is removed, and
+        // another arrives after. Written after the delete, either would fail
+        // the deferred foreign key and every retry of the batch.
+        let mut sink = writer.clone();
+        let row = |last| Change::Block(block(gone, last, BlockKind::Paragraph, "x", &[]));
+        sink.persist(vec![row(1)]);
+        sink.persist(vec![Change::SpaceRemoved { id: gone }]);
+        sink.persist(vec![row(2)]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+        library.rename_space(kept, "Still saving", Timestamp::now());
+        writer.flush(Duration::from_secs(2)).unwrap();
+
+        drop((library, sink, writer));
+        let (_, snapshot) = crate::start(path).wait().unwrap();
+        assert!(snapshot.spaces.iter().all(|s| s.id() != gone));
+        let kept = snapshot.spaces.iter().find(|s| s.id() == kept).unwrap();
+        assert_eq!(kept.title().map(|t| t.as_str()), Some("Still saving"));
     }
 
     #[test]

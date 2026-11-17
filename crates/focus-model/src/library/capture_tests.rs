@@ -145,7 +145,7 @@ fn lib(inbox: Option<Document>) -> Lib {
                 space(canvas(), Layout::Canvas, Lifecycle::Active),
                 space(trashed(), Layout::Pages, Lifecycle::Trashed { at: t(0) }),
             ],
-            ui: UiState::new(Page::Home, None),
+            ui: UiState::new(Page::Focus, None),
             inbox_document: inbox,
             ..Snapshot::default()
         },

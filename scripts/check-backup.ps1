@@ -233,7 +233,6 @@ $steps = @(
     @{ wait = 'settings-restore-confirm' }
     @{ click = 'settings-restore-cancel' }
     @{ wait = 'settings-restore' }
-    @{ key = 'ctrl-2' }
     @{ wait = 'space-row' }
 )
 $run = Invoke-Focus $dir (Save-Replay 'cancel' $steps) -Extra '--report-focus'
@@ -247,7 +246,8 @@ Check (((Data-Lines (Get-Dump $dir)) -join "`n") -ceq ((Data-Lines $changedDump)
 Check (($afterSiblings -join ',') -ceq ($siblings -join ',') -and -not (Test-Path (Join-Path $dir 'restore-pending'))) "Cancel left no -before-restore- or staging folder and no restore-pending marker ($($afterSiblings -join ', '))"
 $cancelLine = @($run | Where-Object { $_ -cmatch '^replay step=2 click unix-ms=\d+$' })
 $cancelAt = if ($cancelLine.Count -eq 1 -and $cancelLine[0] -cmatch '(\d+)$') { [long]$Matches[1] } else { [long]::MaxValue }
-$shown = Shown-Titles $run 'spaces-list' 'spaces-row' $cancelAt
+# The notes bar shows the whole time, so the last list it drew is what it lists.
+$shown = Shown-Titles $run 'spaces-list' 'spaces-row'
 Check ($shown -and $shown -ceq (Dump-Titles $changedDump 'space')) "after Cancel the app still lists the current Spaces, not the backup's ($($shown -replace "`n", ', '))"
 
 # Restore through Settings, confirm the dialog, and let the app restart.
@@ -288,7 +288,6 @@ Check ($keptDb -like 'integrity=ok*' -and $keptDb -notlike '*missing-images=*') 
 # must show the backup's Spaces, tasks, and images.
 $again = Join-Path $Data 'after restore.zip'
 $steps = @(
-    @{ key = 'ctrl-2' }
     @{ wait = 'space-row' }
     @{ key = 'ctrl-4' }
     @{ wait = 'task-row' }

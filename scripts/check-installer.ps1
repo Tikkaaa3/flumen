@@ -73,7 +73,7 @@ $replay = Join-Path $Data 'hide.json'
 # The icon setting persists in the data folder, so only the first launch toggles it off.
 function Start-HiddenFocus([bool]$turnIconOff) {
     $steps = @(
-        @{ at = 0; wait = 'home-capture' }
+        @{ at = 0; wait = 'note-name' }
         if ($turnIconOff) { @{ at = 100; os = 'tray-menu'; item = 'toggle' } }
         @{ at = 110; gone = 'icon' }
         @{ at = 200; close = 'main' }
@@ -132,8 +132,8 @@ try {
     $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\upgrade.log`""
     Check ($p.ExitCode -eq 0) "setup over the running Focus exits 0 ($($p.ExitCode))"
     Assert-Quit $focus 'setup'
-    $homeLine = @($focus.Lines | Where-Object { $_ -like 'home snapshot=*' })[0]
-    Check ($homeLine -match '^home snapshot=\d+ focused=true draft=0 ') "the installed exe opened on Home with the capture box focused ($homeLine)"
+    $homeLine = @($focus.Lines | Where-Object { $_ -like 'space-tags snapshot=*' })[0]
+    Check ($homeLine -match '^space-tags snapshot=\d+ space="Untitled" .* focus=editor ') "the installed exe opened on a new scratch note with the caret in it ($homeLine)"
     $pending = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ -and $_.Contains($app) })
     Check ((Select-String -Path "$Data\upgrade.log" -SimpleMatch 'Need to restart Windows? No' -Quiet) -and $pending.Count -eq 0) "setup queued no replace for the next reboot ($($pending -join ','))"
     $written = (Get-Item $exe).LastWriteTime

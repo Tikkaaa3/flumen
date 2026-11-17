@@ -8,7 +8,6 @@ mod error_window;
 mod float;
 mod focus_page;
 mod highlight;
-mod home;
 mod images;
 mod keys;
 mod loads;
@@ -58,7 +57,6 @@ struct Args {
     no_activate: bool,
     no_companion: bool,
     hotkey_taken: Vec<Hotkey>,
-    forget_inbox: bool,
     slow_loads: Option<Duration>,
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
@@ -92,10 +90,7 @@ impl Args {
     /// registration refuse that hotkey, such as `Ctrl+Alt+N`, as Windows
     /// does when another app holds it. `--replay <file>` feeds the steps
     /// in a JSON file to the window after its first frame, and quits with
-    /// exit code 3 when one fails (see `replay.rs`). `--forget-inbox` starts
-    /// without the Inbox's document in memory, as a launch whose read of
-    /// it failed does, so a check can capture into an Inbox that has to
-    /// load first. `--slow-loads <ms>` makes every document take that much
+    /// exit code 3 when one fails (see `replay.rs`). `--slow-loads <ms>` makes every document take that much
     /// longer to load, so a check can act while one loads.
     /// `--clock-offset <ms>`
     /// moves the app's
@@ -117,7 +112,6 @@ impl Args {
         let mut no_activate = false;
         let mut no_companion = false;
         let mut hotkey_taken = Vec::new();
-        let mut forget_inbox = false;
         let mut slow_loads = None;
         let mut replay = None;
         let mut appearance = None;
@@ -153,7 +147,6 @@ impl Args {
                         .ok_or("--hotkey-taken needs a hotkey such as Ctrl+Alt+N")?;
                     hotkey_taken.push(hotkey);
                 }
-                Some("--forget-inbox") => forget_inbox = true,
                 Some("--slow-loads") => {
                     let ms: u64 = args
                         .next()
@@ -207,7 +200,6 @@ impl Args {
             no_activate,
             no_companion,
             hotkey_taken,
-            forget_inbox,
             slow_loads,
             replay,
             appearance,
@@ -412,16 +404,13 @@ fn main() {
         }
 
         let app_ready = started.elapsed();
-        let (writer, mut snapshot) = match storage.wait() {
+        let (writer, snapshot) = match storage.wait() {
             Ok(opened) => opened,
             Err(error) => return error_window::open(error, &args.data_dir, cx),
         };
         let (unused_images, unused_bytes) = writer.remove_unused_images(&args.data_dir);
         if unused_images > 0 {
             println!("orphan-images removed={unused_images} bytes={unused_bytes}");
-        }
-        if args.forget_inbox {
-            snapshot.inbox_document = None;
         }
         let storage_ready = started.elapsed();
 

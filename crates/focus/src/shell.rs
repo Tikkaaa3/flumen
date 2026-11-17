@@ -9,10 +9,10 @@ use gpui::{
     actions, div, prelude::*, px, size,
 };
 
+use crate::clock::Clock;
 use crate::editor::DocumentEditor;
 use crate::float::{Float, Launch};
 use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
-use crate::home::HomePage;
 use crate::keys;
 use crate::picker::{Dismissed, popup_frame};
 use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
@@ -20,7 +20,7 @@ use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
 use crate::settings::{SettingsJobs, SettingsPanel};
-use crate::spaces::{Landing, SpacesPage};
+use crate::spaces::{Landing, NoteMenu, SpacesPage};
 use crate::tabs::{self, View, Workspace};
 use crate::tasks::TasksPage;
 use crate::theme::Theme;
@@ -50,7 +50,7 @@ pub struct Startup {
 #[action(namespace = focus, no_json)]
 pub struct Navigate(pub Page);
 
-actions!(shell, [ToggleSettings]);
+actions!(shell, [ToggleSettings, NewScratch, ToggleNotes, ShowNotes]);
 
 /// Goes to a task on the Tasks page, scrolls it into view, and highlights
 /// it for a moment.
@@ -66,26 +66,58 @@ pub struct OpenLine {
     pub block: BlockId,
 }
 
-/// The shortcut for each entry of `Page::ALL`, in the same order. The array
-/// length ties it to the page list at compile time.
-const PAGE_KEYS: [(&str, &str); Page::ALL.len()] = [
-    ("ctrl-1", "Ctrl+1"),
-    ("ctrl-2", "Ctrl+2"),
-    ("ctrl-3", "Ctrl+3"),
-    ("ctrl-4", "Ctrl+4"),
+/// An entry of the rail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rail {
+    /// Starts a new scratch note in a new tab.
+    Scratch,
+    /// Opens or folds the notes bar.
+    Notes,
+    Page(Page),
+}
+
+/// The rail, top to bottom, with each entry's name, shortcut, and glyph.
+/// `Ctrl+1` to `Ctrl+4` follow this order.
+const RAIL: [(Rail, &str, &str, &str, &str); 4] = [
+    (
+        Rail::Scratch,
+        "rail-scratch",
+        "Scratch",
+        "Ctrl+1",
+        "\u{E70B}",
+    ),
+    (Rail::Notes, "rail-notes", "Notes", "Ctrl+2", "\u{E8FD}"),
+    (
+        Rail::Page(Page::Focus),
+        "focus",
+        "Focus",
+        "Ctrl+3",
+        "\u{E916}",
+    ),
+    (
+        Rail::Page(Page::Tasks),
+        "tasks",
+        "Tasks",
+        "Ctrl+4",
+        "\u{E9D5}",
+    ),
 ];
 
-/// Binds `Ctrl+1` to `Ctrl+4` and handles `Navigate` at the app level. An
-/// app-level handler runs wherever focus is, including in the rename field
-/// and after a focused element leaves the screen, when GPUI dispatches from
-/// the root node and a view's own listeners would be skipped.
+/// Binds `Ctrl+1` to `Ctrl+4` and `Ctrl+N`, and handles `Navigate` at the
+/// app level. An app-level handler runs wherever focus is, including in the
+/// rename field and after a focused element leaves the screen, when GPUI
+/// dispatches from the root node and a view's own listeners would be
+/// skipped.
 pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
-    cx.bind_keys(
-        Page::ALL
-            .into_iter()
-            .zip(PAGE_KEYS)
-            .map(|(page, (keys, _))| KeyBinding::new(keys, Navigate(page), None)),
-    );
+    cx.bind_keys([
+        KeyBinding::new("ctrl-1", NewScratch, None),
+        KeyBinding::new("ctrl-n", NewScratch, None),
+        // The key's own action, so the bar it opens takes the keys, as a
+        // click on Notes doesn't.
+        KeyBinding::new("ctrl-2", ShowNotes, None),
+        KeyBinding::new("ctrl-3", Navigate(Page::Focus), None),
+        KeyBinding::new("ctrl-4", Navigate(Page::Tasks), None),
+    ]);
     cx.bind_keys([KeyBinding::new("ctrl-,", ToggleSettings, None)]);
     cx.on_action(move |Navigate(page): &Navigate, cx| {
         library.update(cx, |library, cx| {
@@ -96,12 +128,15 @@ pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
 }
 
 /// For the root of a window that is not the main window. `Ctrl+1` to
-/// `Ctrl+4` and `Ctrl+K` belong to the main window, so they stop here
-/// before the app-level handlers change its page or open its search out of
-/// sight.
+/// `Ctrl+4`, `Ctrl+N`, and `Ctrl+K` belong to the main window, so they stop
+/// here before the app-level handlers change its page or open its search
+/// out of sight.
 pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
     tabs::stop_tab_keys(element)
         .on_action(|_: &Navigate, _, _| {})
+        .on_action(|_: &NewScratch, _, _| {})
+        .on_action(|_: &ToggleNotes, _, _| {})
+        .on_action(|_: &ShowNotes, _, _| {})
         .on_action(|_: &ToggleSearch, _, _| {})
 }
 
@@ -176,7 +211,7 @@ pub struct Shell {
     library: Entity<AppLibrary>,
     /// The tabs, the side pane, and every open note's editor.
     workspace: Entity<Workspace>,
-    home: Entity<HomePage>,
+    /// The notes bar and the open note's page.
     spaces: Entity<SpacesPage>,
     tasks: Entity<TasksPage>,
     focus: Entity<FocusPage>,
@@ -231,6 +266,12 @@ impl Shell {
         // takes them, else the page.
         cx.on_focus_lost(window, |shell, window, cx| {
             let page = shell.library.read(cx).ui().page();
+            // A focusable ancestor of what left, such as the settings
+            // popover around its confirm, keeps the keys where they were.
+            if let Some(target) = window.focus_lost_restore_target(cx) {
+                window.focus(&target, cx);
+                return;
+            }
             if shell.workspace.read(cx).view(cx) == View::NewTab {
                 let keys = shell.workspace.read(cx).new_tab_keys();
                 window.focus(&keys, cx);
@@ -251,10 +292,9 @@ impl Shell {
                 });
                 return;
             }
-            let target = window.focus_lost_restore_target(cx).or_else(|| match page {
-                Page::Home => Some(shell.home.read(cx).keys(cx)),
-                _ => shell.page_keys(cx),
-            });
+            let target = window
+                .focus_lost_restore_target(cx)
+                .or_else(|| shell.page_keys(cx));
             if let Some(target) = target {
                 window.focus(&target, cx);
             }
@@ -267,8 +307,8 @@ impl Shell {
             cx.refresh_windows();
         })
         .detach();
-        // Before the Spaces page, so a note opened anywhere has its tab,
-        // or is shown where it already is, before that page follows it.
+        // Before the notes bar, so a note opened anywhere has its tab, or is
+        // shown where it already is, before the note's page follows it.
         let workspace = cx.new(|cx| {
             Workspace::new(
                 library.clone(),
@@ -291,18 +331,6 @@ impl Shell {
         });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
-        // Made after the Spaces page, so on Home the capture box has the
-        // focus the list took for itself.
-        let home = cx.new(|cx| {
-            HomePage::new(
-                library.clone(),
-                writer.clone(),
-                tasks.clone(),
-                spaces.clone(),
-                window,
-                cx,
-            )
-        });
         // App-level, as `Navigate` is, so the editor and the Linked panel
         // reach the Tasks page, and the Tasks page the editor, wherever
         // focus is.
@@ -316,16 +344,7 @@ impl Shell {
                 page.open_at(line.space, Landing::LineEnd(line.block), cx)
             });
         });
-        let float = cx.new(|cx| {
-            Float::new(
-                library.clone(),
-                writer.clone(),
-                ticker.clone(),
-                launch,
-                window,
-                cx,
-            )
-        });
+        let float = cx.new(|cx| Float::new(library.clone(), ticker.clone(), launch, window, cx));
         // App-level, so it works wherever the keys are in this window, and
         // the companion's roots can stop it. The key's dispatch holds this
         // window, so the search opens once that dispatch is over.
@@ -368,7 +387,6 @@ impl Shell {
         Shell {
             library,
             workspace,
-            home,
             spaces,
             tasks,
             focus,
@@ -386,8 +404,8 @@ impl Shell {
     }
 
     /// Gives the shown page the keys unless something on it has them, so
-    /// `Tab` and the page's own keys work after a page change. Home and
-    /// Spaces take the keys themselves when they show.
+    /// `Tab` and the page's own keys work after a page change. A note's
+    /// page gives its editor the keys itself.
     fn keys_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(keys) = self.page_keys(cx)
             && !keys.contains_focused(window, cx)
@@ -401,7 +419,7 @@ impl Shell {
             View::Page(Page::Tasks) => Some(self.tasks.focus_handle(cx)),
             View::Page(Page::Focus) => Some(self.focus.focus_handle(cx)),
             View::NewTab => Some(self.workspace.read(cx).new_tab_keys()),
-            View::Page(Page::Home | Page::Spaces) | View::Note(_) => None,
+            View::Page(Page::Spaces) | View::Note(_) => None,
         }
     }
 
@@ -454,11 +472,14 @@ impl Shell {
         }
     }
 
-    /// What the app keeps and lets go of before it quits: where an open
-    /// canvas is viewed, then the companion's tray icon and hotkey.
+    /// What the app keeps and lets go of before it quits: scratch notes
+    /// left empty go, where an open canvas is viewed is kept, then the
+    /// companion's tray icon and hotkey.
     pub fn before_quit(&self, cx: &mut App) {
-        self.workspace
-            .update(cx, |workspace, cx| workspace.before_quit(cx));
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.discard_empty_scratches(cx);
+            workspace.before_quit(cx)
+        });
         self.float.update(cx, |float, cx| float.before_quit(cx));
     }
 
@@ -476,7 +497,7 @@ impl Shell {
         self.workspace.update(cx, act);
     }
 
-    /// Hands the Spaces page what a replayed `export` step answers, as the
+    /// Hands the notes bar what a replayed `export` step answers, as the
     /// save picker would.
     pub fn answer_export(&self, picked: PathAnswer, cx: &mut App) {
         self.spaces.update(cx, |page, _| page.answer_export(picked));
@@ -606,6 +627,51 @@ impl Shell {
             .children(popover)
     }
 
+    /// `Ctrl+1` and `Ctrl+N`: a new note page tagged scratch, in a new tab,
+    /// with the caret in it, every time.
+    fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            library.create_scratch(now);
+            cx.notify();
+        });
+        // Once the tabs and the note's page have followed the library.
+        cx.defer_in(window, |shell, window, cx| {
+            if let Some(editor) = shell.spaces.read(cx).open_editor(cx) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        });
+    }
+
+    /// `Ctrl+2` and Notes on the rail. While a note or the new tab page
+    /// shows, it opens the notes bar, or folds it away while it is open.
+    /// From the Focus or Tasks page it shows the active tab again, with the
+    /// bar open, so the keyboard has a way back to the notes. A bar `Ctrl+2`
+    /// opens takes the keys; a click on Notes leaves them where they are.
+    fn toggle_notes(&mut self, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.workspace.read(cx).bar_open();
+        let on_page = matches!(
+            self.workspace.read(cx).view(cx),
+            View::Page(Page::Focus | Page::Tasks)
+        );
+        self.workspace.update(cx, |workspace, cx| {
+            if on_page {
+                workspace.set_bar_open(true, cx);
+                workspace.back_to_tabs(window, cx);
+            } else {
+                let open = workspace.bar_open();
+                workspace.set_bar_open(!open, cx);
+            }
+        });
+        if by_key && !was_open && !on_page {
+            // Once the bar has drawn, so its focus handle is in the tree.
+            cx.defer_in(window, |shell, window, cx| {
+                let keys = shell.spaces.read(cx).bar_keys();
+                window.focus(&keys, cx);
+            });
+        }
+    }
+
     fn rail(
         &self,
         current: Option<Page>,
@@ -613,6 +679,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let hover = theme.hover;
+        let bar_open = self.workspace.read(cx).bar_open();
         div()
             .id("rail")
             .role(Role::TabList)
@@ -620,42 +687,55 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(184.))
+            .items_center()
+            .w(px(52.))
             .h_full()
-            .gap(px(2.))
-            .px(px(8.))
-            .py(px(12.))
+            .gap(px(4.))
+            .py(px(10.))
             .bg(theme.chrome)
             .border_r_1()
             .border_color(theme.border)
-            .children(Page::ALL.into_iter().zip(PAGE_KEYS).enumerate().map(
-                |(ix, (page, (_, hint)))| {
-                    let selected = Some(page) == current;
-                    div()
-                        .id(page.key())
-                        .role(Role::Tab)
-                        .aria_label(page.label())
-                        .aria_selected(selected)
-                        .relative()
-                        .child(replay::probe("rail", ix))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .h(px(34.))
-                        .px(px(12.))
-                        .rounded(px(6.))
-                        .text_size(px(14.))
-                        .when(selected, |item| item.bg(theme.selected))
-                        .when(!selected, |item| {
-                            item.text_color(theme.muted).hover(move |s| s.bg(hover))
-                        })
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(Navigate(page).boxed_clone(), cx)
-                        })
-                        .child(page.label())
-                        .child(div().text_size(px(11.)).text_color(theme.muted).child(hint))
-                },
-            ))
+            .children(
+                RAIL.into_iter()
+                    .enumerate()
+                    .map(|(ix, (entry, id, label, hint, glyph))| {
+                        let selected = match entry {
+                            Rail::Scratch => false,
+                            Rail::Notes => bar_open,
+                            Rail::Page(page) => Some(page) == current,
+                        };
+                        div()
+                            .id(id)
+                            .role(Role::Tab)
+                            .aria_label(format!("{label} ({hint})"))
+                            .aria_selected(selected)
+                            .when(entry == Rail::Notes, |item| item.aria_expanded(bar_open))
+                            .relative()
+                            .child(replay::probe("rail", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(36.))
+                            .rounded(px(8.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(16.))
+                            .when(selected, |item| {
+                                item.bg(theme.selected).text_color(theme.text)
+                            })
+                            .when(!selected, |item| {
+                                item.text_color(theme.muted).hover(move |s| s.bg(hover))
+                            })
+                            .on_click(move |_, window, cx| {
+                                let action = match entry {
+                                    Rail::Scratch => NewScratch.boxed_clone(),
+                                    Rail::Notes => ToggleNotes.boxed_clone(),
+                                    Rail::Page(page) => Navigate(page).boxed_clone(),
+                                };
+                                window.dispatch_action(action, cx)
+                            })
+                            .child(glyph)
+                    }),
+            )
             .child(div().flex_1())
             .child(self.rail_foot(theme, cx))
     }
@@ -690,14 +770,18 @@ impl Render for Shell {
         }
         let view = self.workspace.read(cx).view(cx);
         let body = match view {
-            View::Page(Page::Home) => self.home.clone().into_any_element(),
             View::Page(Page::Focus) => self.focus.clone().into_any_element(),
             View::Page(Page::Tasks) => self.tasks.clone().into_any_element(),
-            View::Page(Page::Spaces) | View::Note(_) => self.spaces.clone().into_any_element(),
-            View::NewTab => self
+            View::Note(_) => self.spaces.clone().into_any_element(),
+            View::Page(Page::Spaces) | View::NewTab => self
                 .workspace
                 .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
         };
+        let bar = self
+            .workspace
+            .read(cx)
+            .bar_open()
+            .then(|| self.spaces.update(cx, |page, cx| page.bar(window, cx)));
         let content = match view {
             View::Note(_) | View::NewTab => self
                 .workspace
@@ -714,6 +798,23 @@ impl Render for Shell {
         keys::walk(div())
             .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
                 shell.toggle_settings(window, cx)
+            }))
+            .on_action(
+                cx.listener(|shell, _: &NewScratch, window, cx| shell.new_scratch(window, cx)),
+            )
+            .on_action(cx.listener(|shell, _: &ToggleNotes, window, cx| {
+                shell.toggle_notes(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|shell, _: &ShowNotes, window, cx| {
+                    shell.toggle_notes(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|shell, menu: &NoteMenu, window, cx| {
+                let (space, item) = (menu.space, menu.item);
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.pick_note_item(space, item, window, cx));
             }))
             // A page chosen from the rail or its keys takes the content
             // area from the tabs, then the app-level handler goes there.
@@ -766,6 +867,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(self.rail(current, &theme, cx))
+                    .children(bar)
                     .child(content),
             )
             .children(self.search.clone())

@@ -117,8 +117,8 @@ if ($intake) {
     Check ($listed.Count -eq 6 -and (Test-Path $notes)) "seed --image-files writes six images, each listed with its SHA-256, and a text file ($($listed.Count) of $($made.Count) lines match)"
 
     $pages = @(
-        Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-        Text 'Shots'; Pause 300; Key 'enter'; Pause 300
+        Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+        Click 'note-name'; Text 'Shots'; Pause 300; Key 'enter'; Pause 300
         Text 'hello world'; foreach ($i in 1..6) { Key 'left' }
         @{ paste = @{ image = $png } }
         @{ paste = @{ bitmap = $bmp } }
@@ -179,8 +179,8 @@ if ($intake) {
     Check ($lastPieces.Count -eq 7 -and @($lastPieces | Where-Object { $_ -cmatch 'paint=ready$' }).Count -ge 1 -and @($lastPieces | Where-Object { $_ -cmatch 'paint=(missing|undecodable)$' }).Count -eq 0) "the images on Pages paint from their stored files, none missing ($(@($lastPieces | Where-Object { $_ -cmatch 'paint=ready$' }).Count) of $($lastPieces.Count) ready, the rest out of view)"
 
     $board = @(
-        Key 'ctrl-2'; Key 'ctrl-2'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'space-trash'
-        Text 'Board'; Pause 300; Key 'enter'; Pause 300
+        Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
+        Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
         @{ paste = @{ image = $png } }
         @{ drop = @($gif); over = @{ x = 900; y = 120 } }
         @{ down = @{ x = 40; y = 60 } }; @{ up = @{ x = 40; y = 60 } }

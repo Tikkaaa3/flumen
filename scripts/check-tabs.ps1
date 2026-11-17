@@ -40,7 +40,7 @@ function Read-Report([string[]]$lines) {
     $switches = @()
     $draws = @()
     foreach ($line in $lines) {
-        if ($line -match "^tabs snapshot=\d+ view=(\S+) tabs=\[(.*)\] active=(\d+) side=(-|$q) keys=(\w+) unix-ms=\d+$") {
+        if ($line -match "^tabs snapshot=\d+ view=(\S+) tabs=\[(.*)\] active=(\d+) side=(-|$q) keys=(\w+) bar=\w+ unix-ms=\d+$") {
             $names = @([regex]::Matches($Matches[2], $q) | ForEach-Object { $_.Groups[1].Value })
             $tabs.Add([pscustomobject]@{
                     View = $Matches[1]; Tabs = $names; Active = [int]$Matches[3]
@@ -108,10 +108,9 @@ if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 # The list shows the newest first: Seeded Space 5 to 1.
 $names = 5..1 | ForEach-Object { "Seeded Space $_" }
 $steps = @(
-    # 1. Five notes from the list, each into its own tab.
-    Key 'ctrl-2'
-    foreach ($ix in 0..4) { Wait 'space-row' $ix; Click 'space-row' $ix; Wait 'space-trash'; Pause 150; Key 'ctrl-2' }
-    Wait 'space-row'; Click 'tab' 4; Wait 'space-trash'; Pause 200
+    # 1. Five notes from the notes bar, each into its own tab.
+    foreach ($ix in 0..4) { Wait 'space-row' $ix; Click 'space-row' $ix; Wait 'note-name'; Pause 150 }
+    Wait 'space-row'; Click 'tab' 4; Wait 'note-name'; Pause 200
     # 2. The active tab, the fifth, one place left.
     Key 'ctrl-shift-pageup'; Pause 200
     # 3. The first tab closed by its x, the active one by Ctrl+W, and both back.
@@ -124,14 +123,14 @@ $steps = @(
     # 6. The Tasks page hides the side pane, and a click on a tab brings it back.
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200; Click 'tab' 0; Wait 'side-name'; Pause 300
     # 7. Another note to the side from its row's menu.
-    Key 'ctrl-2'; Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-side'; Click 'row-menu-side'; Wait 'side-name'; Pause 300
+    Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-side'; Click 'row-menu-side'; Wait 'side-name'; Pause 300
     # 8. The new tab page, then back to a note.
-    Key 'ctrl-t'; Wait 'new-tab-open'; Pause 200; Click 'tab' 0; Wait 'space-trash'; Pause 400
+    Key 'ctrl-t'; Wait 'new-tab-open'; Pause 200; Click 'tab' 0; Wait 'note-name'; Pause 400
 )
 $run = Invoke-Focus $dir (Save-Replay 'tabs' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $t = $run.Tabs
-Check (Has $run { $_.View -eq 'note' -and ($_.Tabs -join '|') -ceq ($names -join '|') -and $_.Active -eq 4 }) "five notes opened from the list each get a tab, in the order they opened"
+Check (Has $run { $_.View -eq 'note' -and ($_.Tabs -join '|') -ceq ($names -join '|') -and $_.Active -eq 4 }) "five notes opened from the notes bar each get a tab, in the order they opened"
 $moved = @($names[0..2]) + $names[4] + $names[3]
 Check (Has $run { ($_.Tabs -join '|') -ceq ($moved -join '|') -and $_.Active -eq 3 }) "Ctrl+Shift+Page Up moves the active tab one place left ($($moved -join ', '))"
 $closed = @($names[1..2]) + $names[3]
@@ -165,8 +164,8 @@ foreach ($k in 1..2) {
     if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 }
 $switch = @(
-    Key 'ctrl-2'; Wait 'space-row' 0; Click 'space-row' 0; Wait 'space-trash'; Pause 1500
-    Key 'ctrl-2'; Wait 'space-row' 1; Click 'space-row' 1; Wait 'space-trash'; Pause 1500
+    Wait 'space-row' 0; Click 'space-row' 0; Wait 'note-name'; Pause 1500
+    Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'; Pause 1500
     foreach ($k in 1..8) { Key 'ctrl-tab'; Pause 400 }
 )
 $measured = Invoke-Focus $speed (Save-Replay 'speed' $switch) @('--report-latency')

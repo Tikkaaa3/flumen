@@ -17,6 +17,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_search.sql"),
     include_str!("../migrations/0010_cards.sql"),
     include_str!("../migrations/0011_images.sql"),
+    include_str!("../migrations/0012_notes.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -121,6 +122,8 @@ mod tests {
             BTreeSet::new(),
         )
         .unwrap()
+        // Migration 12 has every untitled note follow its first line.
+        .with_auto_title(title.is_none())
     }
 
     fn opened(space: Space, at: i64) -> Space {
@@ -136,6 +139,7 @@ mod tests {
             space.tags().clone(),
         )
         .unwrap()
+        .with_auto_title(space.auto_title())
     }
 
     /// The Inbox as migration 6 inserts it, last changed at `updated`.
@@ -254,7 +258,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11 => {
+            11..=12 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -342,7 +346,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11 => {
+            11..=12 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -364,7 +368,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=11 => vec![
+            6..=12 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -519,10 +523,10 @@ mod tests {
             ..Snapshot::default()
         };
         match version {
-            // A file with no Space of its own opens on Home.
+            // A file with no Space of its own opens on Home, which 2.0 reads as the tabs.
             0 => Snapshot {
                 spaces: vec![inbox(0)],
-                ui: UiState::new(Page::Home, None),
+                ui: UiState::new(Page::Spaces, None),
                 ..Snapshot::default()
             },
             1 => rows(Page::Tasks, Some(id(0x0a)), 0),
@@ -551,6 +555,13 @@ mod tests {
                     ..expected(6)
                 }
             }
+            12 => {
+                let mut snapshot = expected(11);
+                snapshot.tags[1] = snapshot.tags[1]
+                    .clone()
+                    .with_color(Some(focus_model::TagColor::Teal));
+                snapshot
+            }
             // Migration 9 adds the search indexes and no rows, and migrations 10
             // and 11 none.
             8..=11 => {
@@ -568,6 +579,7 @@ mod tests {
                         tags.iter().map(|n| row(0x70, *n)).collect(),
                     )
                     .unwrap()
+                    .with_auto_title(space.auto_title())
                 };
                 snapshot.spaces[0] = starred(&snapshot.spaces[0], &[1, 2]);
                 snapshot.spaces[1] = starred(&snapshot.spaces[1], &[1]);
@@ -1266,7 +1278,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 11
+                supported: 12
             }),
             "a newer version is refused"
         );

@@ -113,7 +113,6 @@ pub const GLYPH_LEFT: &str = "\u{E76B}";
 pub const GLYPH_RIGHT: &str = "\u{E76C}";
 pub const GLYPH_DOWN: &str = "\u{E70D}";
 pub const GLYPH_PLAY: &str = "\u{E768}";
-pub const GLYPH_INBOX: &str = "\u{E896}";
 pub const GLYPH_MORE: &str = "\u{E712}";
 pub const GLYPH_ADD: &str = "\u{E710}";
 pub const GLYPH_STAR: &str = "\u{E734}";

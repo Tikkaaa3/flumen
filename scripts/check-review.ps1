@@ -205,7 +205,7 @@ $steps = @(
     (Text 'z')
 ) + $drag + @(
     (Click 'space-review'), (Wait 'review-card'), (Key 'space'), (Wait 'review-got-it')
-    (Key 'ctrl-1'), (Key 'ctrl-2'), (Wait 'space-review')
+    (Key 'ctrl-4'), (Wait 'tasks-add'), (Click 'tab' 0), (Wait 'space-review')
 )
 $before = Get-Dump $keysData
 $run = Invoke-Focus $keysData (Save-Replay 'keys' $steps)
@@ -213,17 +213,18 @@ $after = Get-Dump $keysData
 Check (Ran $run $steps) "the keys replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
 $states = @($run.Reviews | ForEach-Object State) -join ','
-Check ($states -ceq 'closed,question,closed,question,answer,closed') "Esc closes the review, and going to Home and back ends the second ($states)"
+Check ($states -ceq 'closed,question,closed,question,answer,closed') "Esc closes the review, and going to Tasks and back ends the second ($states)"
 $typed = @($after | Where-Object { $_ -clike '*abcz*' })
 Check ($typed.Count -eq 1 -and (($after -join "`n").Replace('abcz', '') -ceq ($before -join "`n"))) "Ctrl+Z, Ctrl+D, and typing reach no editor while the review is open, and after Esc the editor types again and a drag draws nothing: the only change is abcz ($($typed -join '; '))"
 
 # Closing a header popover gives the keys back to the review, not to the
-# editor under it: Space and 1 after `+ Tag` and Esc flip and grade.
+# editor under it: Space and 1 after the link button's picker and Esc flip
+# and grade.
 $tagData = Join-Path $Data 'tag'
 Copy-Item -Recurse $deck $tagData
 $steps = @(
     (Wait 'space-review'), (Click 'space-review'), (Wait 'review-card')
-    (Click 'space-add-tag'), (Wait 'tag-picker-field'), (Key 'escape')
+    (Click 'note-link'), (Wait 'link-picker-field'), (Key 'escape')
     (Key 'space'), (Key '1')
 )
 $before = Get-Dump $tagData

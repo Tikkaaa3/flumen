@@ -520,6 +520,7 @@ impl Rows {
                 | Change::Prefs(_)
                 | Change::Tag(_)
                 | Change::TagRemoved { .. }
+                | Change::SpaceRemoved { .. }
                 | Change::CaptureDraft(_)
                 | Change::Companion(_)
                 | Change::IconPlace(_) => {}

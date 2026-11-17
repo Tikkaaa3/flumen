@@ -117,8 +117,8 @@ $dir = Join-Path $Data 'cards'
 
 $long = (1..40 | ForEach-Object { "Line $_ of a question long enough to wrap onto rows of its own." }) -join ' '
 $pages = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Deck'; Pause 300; Key 'enter'; Pause 300
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Click 'note-name'; Text 'Deck'; Pause 300; Key 'enter'; Pause 300
     Text '?? What is WAL?'; Key 'enter'; Text 'Write-ahead log'; Key 'enter'; Key 'enter'; Text 'After the card'
     Key 'enter'; Text '?? Second'; Key 'enter'; Pause 300; Key 'enter'
     Text '?? '; Pause 300; Key 'ctrl-z'; Pause 300
@@ -155,8 +155,8 @@ Check ($again.Cards.Count -ge 1 -and ($again.Cards[-1] -join "`n") -ceq ($last -
 
 Copy-Item -Recurse $dir (Join-Path $Data 'deck')
 $canvas = @(
-    Key 'ctrl-2'; Key 'ctrl-2'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'space-trash'
-    Text 'Board'; Pause 300; Key 'enter'; Pause 300
+    Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
+    Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     Press 200 160; Text '?? Canvas question'; Key 'enter'; Text 'Canvas answer'; Pause 300; Key 'escape'
 )
 $run = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)

@@ -378,7 +378,7 @@ Check ($covered.Code -eq 3 -and $covered.Reason -match 'step=\d+ click failed: t
 # with Restore.
 $trash = Invoke-Focus $work (Save-Replay 'trash' @(
         Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-chip' 0; Click 'task-chip' 0
-        Wait 'space-trash'; Click 'space-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Pause 300; Click 'task-chip-restore' 0; Wait 'task-chip' 1))
+        Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Pause 300; Click 'task-chip-restore' 0; Wait 'task-chip' 1))
 $first = $final.Rows[0].Links[0].Space
 $trashed = @($trash.Snapshots | Where-Object { $_.View -eq 'all' -and $_.Rows[0].Links[0].Trashed })[0]
 $restored = $trash.Snapshots[-1]
@@ -416,7 +416,7 @@ $twiceRow = (Last-View $twice 'all').Rows[0]
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'check [] "Tracked line 0"' }).Count -eq 1 -and $twiceRow.Title -eq 'Tracked line 0' -and -not $twiceRow.Done) "two clicks on its box while its document loads check it and uncheck it again ($(Show-Row $twiceRow))"
 $check = Invoke-Focus $line (Save-Replay 'check' @(
         Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0; Pause 500
-        Click 'task-chip' 0; Wait 'space-trash'; Click 'space-trash'; Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount))
+        Click 'task-chip' 0; Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount))
 $lineDump = Get-Dump $line
 Check (@($lineDump | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 0) 'the trashed Space leaves the dump of active Spaces'
 $readOnly = @($check.Snapshots | Where-Object { $_.Rows | Where-Object { $_.Title -eq 'Tracked line 0' -and $_.ReadOnly } })[0]
@@ -433,7 +433,7 @@ Check ((Get-Db $line) -eq 'integrity=ok foreign-key-problems=0 task-problems=0')
 $promote = New-Data 'promote' 'spaces'
 $enters = @(1..40 | ForEach-Object { Key 'enter' })
 $steps = @(
-    Key 'ctrl-2'; Wait 'space-row' 2; Click 'space-row' 2; Wait 'space-trash'
+    Wait 'space-row' 2; Click 'space-row' 2; Wait 'note-name'
     Text '[] Buy bread'; Key 'enter'; Text 'Call the bank'; Key 'enter'; Text 'Water the plants'
     Key 'enter'; Key 'backspace'; $enters; Text '[] Post the letter'; Key 'ctrl-shift-enter'; Key 'ctrl-home'
     Hover 'check-line' 1; Wait 'line-button' 1; Click 'line-button' 1
@@ -444,13 +444,13 @@ $steps = @(
     (Mark 'chip' (Click 'task-chip' 0)); Wait 'line-mark' 43
     Click 'space-linked'; Wait 'linked-task' 3; Click 'linked-check' 0; Pause 200
     Click 'linked-task' 3; Wait 'tasks-add'; Pause 200
-    Key 'ctrl-2'; Wait 'space-trash'; Press 1 13; Wait 'line-mark' 1; Key 'shift-down'; Key 'shift-end'; Key 'delete'; Pause 200
+    Key 'ctrl-2'; Wait 'note-name'; Press 1 13; Wait 'line-mark' 1; Key 'shift-down'; Key 'shift-end'; Key 'delete'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200
-    Key 'ctrl-2'; Wait 'space-trash'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2
+    Key 'ctrl-2'; Wait 'note-name'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200
-    Key 'ctrl-2'; Wait 'space-trash'; Press 2 0; Key 'backspace'; Pause 200
+    Key 'ctrl-2'; Wait 'note-name'; Press 2 0; Key 'backspace'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200
-    Key 'ctrl-2'; Wait 'space-trash'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2; Press 2 16; Key 'ctrl-shift-enter'; Pause 200
+    Key 'ctrl-2'; Wait 'note-name'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2; Press 2 16; Key 'ctrl-shift-enter'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'
 )
 $run = Invoke-Focus $promote (Save-Replay 'promote' $steps)
@@ -510,13 +510,13 @@ $marked = @($mark.Snapshots | Where-Object { $_.Highlight -ne '-' })
 $markedTitles = @($marked | ForEach-Object { $_.Rows[[int]$_.Highlight].Title }) | Select-Object -Unique
 Check ($marked.Count -ge 1 -and $marked[0].View -eq 'all' -and $marked[0].Group -eq 'open:3' -and ($markedTitles -join ',') -ceq 'Call the bank') "a click on a tracked line's mark opens Tasks with exactly its task highlighted, in the opened Done group ($($marked[0].Line); highlighted $($markedTitles -join ','))"
 
-$other = Invoke-Focus (New-Data 'other' 'promote') (Save-Replay 'other' @(Key 'ctrl-2'; Key 'ctrl-2'; Wait 'space-row' 1; Click 'space-row' 1; Wait 'space-trash'))
+$other = Invoke-Focus (New-Data 'other' 'promote') (Save-Replay 'other' @(Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'))
 $otherPanel = @($other.Linked)[-1]
 Check ($otherPanel.Space -eq 'Seeded Space 2' -and $otherPanel.Count -eq 0) "a Space nothing links to hides Linked ($($otherPanel.Line))"
 
 # A press on the Linked panel's controls leaves the keys with the editor.
 $panel = New-Data 'panel' 'promote'
-$steps = @(Key 'ctrl-2'; Wait 'space-trash'; Click 'space-linked'; Wait 'linked-check' 0; Click 'linked-check' 0; Pause 200; Text 'zq'; Click 'linked-close'; Pause 200; Text 'xy'; Pause 300)
+$steps = @(Key 'ctrl-2'; Wait 'note-name'; Click 'space-linked'; Wait 'linked-check' 0; Click 'linked-check' 0; Pause 200; Text 'zq'; Click 'linked-close'; Pause 200; Text 'xy'; Pause 300)
 $run = Invoke-Focus $panel (Save-Replay 'panel' $steps)
 $typed = @(Get-Dump $panel | Where-Object { $_ -cmatch '^(check|done) \[\] "zqxyBuy bread"$' })
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1 -and $typed.Count -eq 1) "after a click on a Linked task's box, and after one on Close, what is typed goes into the Space ($($typed -join ' / '))"
@@ -528,7 +528,7 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding 200 tasks failed' }
 $manyLinked = @(Get-Dump (Join-Path $Data 'many') | Where-Object { $_ -match '^task (open|done) .*"Linked Space 5"\]$' }).Count
 $lastRow = $manyLinked - 1
 $manySessions = @(Get-Dump (Join-Path $Data 'many') | Where-Object { $_ -match '^session \w+ (completed|stopped) .*"Linked Space 5".*\]$' }).Count
-$openPanel = @(Key 'ctrl-2'; Wait 'space-row' 0; Click 'space-row' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task' 0)
+$openPanel = @(Wait 'space-row' 0; Click 'space-row' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task' 0)
 $unscrolled = Invoke-Failing (Join-Path $Data 'many') (Save-Replay 'linked-unscrolled' @($openPanel; Wait 'linked-task' $lastRow))
 Check ($manyLinked -ge 15 -and $unscrolled.Code -eq 3 -and $unscrolled.Reason -match "wait failed: linked-task $lastRow did not paint") "the last of Linked Space 5's $manyLinked tasks is past the bottom of its panel (exit $($unscrolled.Code): $($unscrolled.Reason))"
 $scrolled = Invoke-Focus (Join-Path $Data 'many') (Save-Replay 'linked-scrolled' @($openPanel; @{ scroll = 'linked-task'; nth = 0; notches = 5 }; Wait 'linked-task' $lastRow; Click 'linked-task' $lastRow; Wait 'tasks-view' 2))
@@ -539,7 +539,7 @@ Check ($scrolledPanel.Space -eq 'Linked Space 5' -and $scrolledPanel.Count -eq $
 # Promotion on a canvas, which opens at launch here.
 $canvas = New-Data 'canvas' 'spaces'
 $canvasSteps = @(
-    Wait 'space-trash'; Press-View 240 160; Text '[] Feed the cat'
+    Wait 'note-name'; Press-View 240 160; Text '[] Feed the cat'
     Hover 'check-line' 0; Wait 'line-button' 0; Click 'line-button' 0
     Key 'enter'; Text 'Fix the tap'; Key 'ctrl-shift-enter'; Press-Box 0; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-check' 0; Click 'task-check' 0; Hover 'tasks-add'; Pause 3300
@@ -559,7 +559,7 @@ Check (($canvasDump -join "`n") -ceq (@('done [] "Feed the cat"', 'done [] "Fix 
 # remove, and a click on empty canvas, where typing would start a box.
 $reveal = New-Data 'canvas-reveal' 'canvas'
 $null = Invoke-Focus $reveal (Save-Replay 'canvas-reveal' @(
-        Wait 'space-trash'; Press-View 240 400; Text 'Box A'; Key 'escape'
+        Wait 'note-name'; Press-View 240 400; Text 'Box A'; Key 'escape'
         @{ down = [ordered]@{ x = 200; y = 370 } }; @{ move = [ordered]@{ x = 400; y = 405 } }; @{ move = [ordered]@{ x = 600; y = 440 } }; @{ up = [ordered]@{ x = 600; y = 440 } }
         Click 'rail' 3; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'line-mark' 1; Key 'delete'; Pause 200
         Press-View 700 560
@@ -590,13 +590,13 @@ if ($Shots) {
                 , @('upcoming', @(Click 'tasks-view' 1; Wait 'tasks-add'))
                 , @('date-menu', @(Click 'tasks-view' 2; Wait 'task-due' 0; Click 'task-due' 0; Wait 'date-today'))
                 , @('picker', @(Click 'tasks-view' 2; Hover 'task-row' 0; Wait 'task-link' 0; Click 'task-link' 0; Wait 'picker-field'; Text 'seeded'))
-                , @('trashed-chip', @(Click 'tasks-view' 2; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'space-trash'; Click 'space-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Hover 'tasks-add'))
+                , @('trashed-chip', @(Click 'tasks-view' 2; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Hover 'tasks-add'))
             )) {
             Save-Shot 'shots' "tasks-$($shot[0])" $theme (@(Key 'ctrl-4'; Wait 'tasks-add') + $shot[1])
         }
         Save-Shot 'promote' 'space-button' $theme @(Key 'ctrl-2'; Wait 'line-mark' 0; Press 3 0; Hover 'check-line' 2; Wait 'line-button' 2)
-        Save-Shot 'promote' 'space-linked' $theme @(Key 'ctrl-2'; Wait 'space-linked'; Press 3 0; Click 'space-linked'; Wait 'linked-task' 2; Hover 'space-trash')
-        Save-Shot 'canvas' 'canvas-marks' $theme @(Wait 'line-mark' 1; Hover 'space-trash')
+        Save-Shot 'promote' 'space-linked' $theme @(Key 'ctrl-2'; Wait 'space-linked'; Press 3 0; Click 'space-linked'; Wait 'linked-task' 2; Hover 'note-name')
+        Save-Shot 'canvas' 'canvas-marks' $theme @(Wait 'line-mark' 1; Hover 'note-name')
     }
     "screenshots: $Shots"
 }

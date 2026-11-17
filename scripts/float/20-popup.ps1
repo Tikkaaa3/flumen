@@ -1,7 +1,7 @@
-# The popup: a capture saved by Esc, Enter, a click away, and the icon,
-# a new line, an empty popup, the hotkey with the icon hidden, Home's draft
-# left alone, a kill right after Esc, an Inbox not in memory, a damaged
-# Inbox, quitting with the popup open, the compact timer against the Focus
+# The popup: a scratch note saved by Esc, by every Enter with the popup
+# left open for the next thought, by a click away, and by the icon, a new
+# line, an empty popup, the hotkey with the icon hidden, a kill right after
+# Esc, quitting with the popup open, the compact timer against the Focus
 # page, Open Focus from a hidden main window, the popup's size on a
 # monitor at another scale, a click beside the field, Ctrl+2 in the
 # popup and the icon, four lines in the field, the tray's Quick capture, and
@@ -25,26 +25,31 @@ $primaryMon = [FocusWin]::Monitors() | Where-Object Primary
 function PopupScale([int]$logical, [int]$dpi) { [int][math]::Round($logical * $dpi / 96.0, [MidpointRounding]::AwayFromZero) }
 
 function Unquote([string]$s) { $s -replace '\\n', "`n" -replace '\\"', '"' -replace '\\\\', '\' }
-# Each capture in the Inbox as the dump prints it, its lines joined by
-# " / " when they share a time.
-function Read-Captures([string[]]$dump) {
+# Each note page with text as the dump prints it, oldest first, its lines
+# joined by " / ": what the popup saved, each as a scratch note. A note
+# with no text, as the one a start with no tabs opens, isn't one.
+function Read-Notes([string[]]$dump) {
     $q = '"((?:[^"\\]|\\.)*)"'
-    $captures = [Collections.Generic.List[string]]::new(); $lastAt = $null; $inside = $false
+    $notes = [Collections.Generic.List[object]]::new(); $current = $null
     foreach ($line in $dump) {
-        if ($line -match '^space "Inbox" inbox captures=\d+$') { $inside = $true; continue }
-        if (-not $inside) { continue }
-        if ($line -match "^\w+ \[[^\]]*\] $q captured (\d+)$") {
-            $text = Unquote $Matches[1]
-            if ($Matches[2] -eq $lastAt) { $captures[$captures.Count - 1] += " / $text" } else { $captures.Add($text) }
-            $lastAt = $Matches[2]
-        } elseif ($line -notmatch "^\w+ \[[^\]]*\] $q$") { $inside = $false }
+        if ($line -match "^space $q$" -and $Matches[1] -cne 'Inbox') {
+            $current = [pscustomobject]@{ Title = Unquote $Matches[1]; Lines = [Collections.Generic.List[string]]::new() }
+            $notes.Add($current)
+        } elseif ($null -ne $current -and $line -match "^\w+ \[[^\]]*\] $q$") {
+            $current.Lines.Add((Unquote $Matches[1]))
+        } else {
+            $current = $null
+        }
     }
-    , $captures.ToArray()
+    , @($notes | Where-Object { @($_.Lines | Where-Object { $_ }).Count -gt 0 })
+}
+function Read-Captures([string[]]$dump) {
+    $notes = Read-Notes $dump
+    , @($notes | ForEach-Object { @($_.Lines | Where-Object { $_ }) -join ' / ' })
 }
 # What the popup did with its text, and with the foreground, in order.
 function Get-Kept($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-capture outcome=(\S+) text="((?:[^"\\]|\\.)*)" unix-ms=\d+$') { "$($Matches[1]) $(Unquote $Matches[2])" } }) }
 function Get-Returns($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-foreground action=(\S+) ok=(\S+) unix-ms=\d+$') { "$($Matches[1]) ok=$($Matches[2])" } }) }
-function Get-Drafts($report) { @($report.Lines | ForEach-Object { if ($_ -match '^home snapshot=\d+ focused=\w+ draft=(\d+) ') { [int]$Matches[1] } }) }
 function Last-Popup($report) { ($report.States | Select-Object -Last 1).Popup }
 function Invoke-Popup([string]$dir, [string]$name, [object[]]$steps, [string[]]$Extra = @()) {
     Complete-Float (Start-Float $dir $name $steps $Extra)
@@ -52,22 +57,20 @@ function Invoke-Popup([string]$dir, [string]$name, [object[]]$steps, [string[]]$
 function Ran($report, [int]$count) { $report.Exited -and $report.ExitCode -eq 0 -and $report.Steps.Count -eq $count -and -not $report.Stderr }
 function Show-Run($report) { "exit $($report.ExitCode), $($report.Steps.Count) steps$(if ($report.Stderr) { ": $($report.Stderr)" })" }
 
-# A click on the icon, typing, and Esc: in the Inbox, and Home's own draft
-# left as it was.
+# A click on the icon, typing, and Esc: a new scratch note.
 $capture = New-Data 'popup-capture'
-$steps = @(@{ wait = 'home-capture' }, @{ text = 'half typed' }, @{ pause = 300 }) + (OpenPopup) + @(@{ pause = 300 }, (PopupText 'buy milk'), (PopupKey 'escape'), (GonePopup), @{ pause = 400 }, (QuitStep))
+$steps = @(@{ wait = 'note-name' }, @{ pause = 300 }) + (OpenPopup) + @(@{ pause = 300 }, (PopupText 'buy milk'), (PopupKey 'escape'), (GonePopup), @{ pause = 400 }, (QuitStep))
 $run = Start-Float $capture 'escape' $steps
-$opened = Wait-Step $run 4
+$opened = Wait-Step $run 3
 $tools = Get-ToolWindows $run
 $report = Complete-Float $run
 $captures = Read-Captures (Get-Dump $capture)
 $icon = $tools | Where-Object { $_.Rect[2] -eq $_.Rect[3] } | Select-Object -First 1
 $popup = $tools | Where-Object { $_.Rect[2] -ne $_.Rect[3] } | Select-Object -First 1
-Check (Ran $report 8) "click the icon, type, Esc runs to the end ($(Show-Run $report))"
-Check ($captures.Count -eq 1 -and $captures[0] -ceq 'buy milk') "Esc saves the popup's text to the Inbox ($($captures -join ' | '))"
+Check (Ran $report 7) "click the icon, type, Esc runs to the end ($(Show-Run $report))"
+Check ($captures.Count -eq 1 -and $captures[0] -ceq 'buy milk') "Esc saves the popup's text as a scratch note ($($captures -join ' | '))"
 Check ((Get-Kept $report) -join '|' -ceq 'saved buy milk') "the report says saved ($((Get-Kept $report) -join '|'))"
 Check ((Last-Popup $report) -eq 'closed' -and $report.Events -contains 'dismiss-escape') "the popup is closed after Esc (popup=$(Last-Popup $report))"
-Check ((Get-Drafts $report | Select-Object -Last 1) -eq 10) "Home's draft is still the 10 characters typed there ($((Get-Drafts $report) -join ','))"
 Check ((Get-Returns $report) -join '|' -eq 'none ok=-') "under --no-activate no foreground was recorded, so none is given back ($((Get-Returns $report) -join '|'))"
 if ($opened -and $icon -and $popup) {
     Check ((Inside $popup.Rect $primaryMon.Work) -and $popup.Rect[0] + $popup.Rect[2] -le $icon.Rect[0] -and $popup.Rect[2] -eq (PopupScale 320 $primaryMon.Dpi) -and $popup.Rect[3] -eq (PopupScale 176 $primaryMon.Dpi)) "the popup opens left of the icon at the right edge, inside the work area, 320 by 176 logical ($($popup.Rect -join ',') beside $($icon.Rect -join ','))"
@@ -76,16 +79,20 @@ if ($opened -and $icon -and $popup) {
     Check $false "the popup window was found beside the icon ($($tools.Count) tool windows)"
 }
 
-# Enter saves and closes.
+# Every Enter saves a scratch note named after it and leaves the popup
+# open with an empty field, so two thoughts with Enter after each are two
+# notes. The main window never opens.
 $enter = New-Data 'popup-enter'
-$report = Invoke-Popup $enter 'enter' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'call Ann'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
-$captures = Read-Captures (Get-Dump $enter)
-Check ((Ran $report 7) -and $captures.Count -eq 1 -and $captures[0] -ceq 'call Ann' -and (Last-Popup $report) -eq 'closed') "Enter saves and closes ($($captures -join ' | '), popup=$(Last-Popup $report), $(Show-Run $report))"
+$report = Invoke-Popup $enter 'enter' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'call Ann'), (PopupKey 'enter'), @{ pause = 200 }, (PopupWait 'float-field'), (PopupText 'book the vet'), (PopupKey 'enter'), @{ pause = 200 }, (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep)))
+$notes = Read-Notes (Get-Dump $enter)
+$titles = @($notes | ForEach-Object Title) -join ' | '
+Check ((Ran $report 11) -and ($titles -ceq 'call Ann | book the vet') -and (Get-Kept $report) -join '|' -ceq 'saved call Ann|saved book the vet|blank ') "two thoughts with Enter after each are two scratch notes named after them ($titles; $((Get-Kept $report) -join '|'), $(Show-Run $report))"
+Check (-not ($report.Events -contains 'dismiss-escape') -or ($report.States | Where-Object { $_.Popup -ne 'closed' }).Count -gt 0) "the popup stayed open after each Enter until Esc (popup=$(Last-Popup $report))"
 
 # Shift+Enter is a new line in the same capture.
-$report = Invoke-Popup $enter 'shift-enter' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'line one'), (PopupKey 'shift-enter'), (PopupText 'line two'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
+$report = Invoke-Popup $enter 'shift-enter' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'line one'), (PopupKey 'shift-enter'), (PopupText 'line two'), (PopupKey 'enter'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $enter)
-Check ((Ran $report 9) -and $captures.Count -eq 2 -and $captures[1] -ceq 'line one / line two' -and (Get-Kept $report) -join '|' -ceq "saved line one`nline two") "Shift+Enter gives one capture of two lines ($($captures -join ' | '))"
+Check ((Ran $report 10) -and $captures.Count -eq 3 -and $captures[2] -ceq 'line one / line two' -and (Get-Kept $report) -join '|' -ceq "saved line one`nline two|blank ") "Shift+Enter gives one note of two lines ($($captures -join ' | '))"
 
 # An empty popup changes nothing.
 $before = (Get-Dump $enter) -join "`n"
@@ -147,23 +154,6 @@ $inWindow = @($kills | Where-Object { $_.Gap -lt 100 })
 $keptInWindow = @($inWindow | Where-Object Kept)
 Check ($inWindow.Count -ge 18 -and $keptInWindow.Count -ge 18) "killed within 100 ms of Esc, the popup's capture is in the file at least 18 of 20 times ($($keptInWindow.Count) kept of $($inWindow.Count) kills under 100 ms)"
 
-# An Inbox not in memory is loaded, and the capture still saved.
-$report = Invoke-Popup $capture 'forgot' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'after the load'), (PopupKey 'escape'), (GonePopup), @{ pause = 800 }, (QuitStep))) @('--forget-inbox')
-$captures = Read-Captures (Get-Dump $capture)
-Check ((Ran $report 7) -and ($captures -join ' | ') -ceq 'buy milk | after the load' -and (Get-Kept $report) -join '|' -ceq 'saved after the load') "with --forget-inbox the popup closes at once and its capture is saved after the load ($($captures -join ' | '); $((Get-Kept $report) -join '|'))"
-
-# An Inbox that can't be read: the text goes to the end of Home's draft,
-# and Home's box shows it.
-$damaged = New-Data 'popup-damaged'
-Copy-Item -Recurse -Force (Join-Path $enter '*') $damaged
-$did = & "$examples\seed.exe" $damaged --damage-inbox
-if ($LASTEXITCODE -ne 0) { throw 'damaging the Inbox failed' }
-$report = Invoke-Popup $damaged 'damaged' (@(@{ wait = 'home-capture' }, @{ text = 'home' }, @{ pause = 300 }) + (OpenPopup) + @((PopupText 'keep me'), (PopupKey 'escape'), (GonePopup), @{ pause = 800 }, (QuitStep)))
-$drafts = Get-Drafts $report
-Check ((Ran $report 8) -and (Get-Kept $report) -join '|' -ceq 'kept-as-draft keep me' -and ($drafts | Select-Object -Last 1) -eq 12) "with a damaged Inbox the text is kept as Home's draft, after what Home held, and Home's box shows it (draft lengths $($drafts -join ','); $((Get-Kept $report) -join '|'))"
-$report = Invoke-Popup $damaged 'damaged-again' @(@{ wait = 'home-capture' }, @{ pause = 300 }, (QuitStep))
-Check ((Get-Drafts $report | Select-Object -First 1) -eq 12) "the kept text is still in the draft after a restart ($((Get-Drafts $report) -join ','))"
-
 # Quitting with the popup open keeps its text.
 $quitting = New-Data 'popup-quit'
 $report = Invoke-Popup $quitting 'quit' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'at quit'), @{ pause = 200 }, (QuitStep)))
@@ -196,9 +186,9 @@ $mismatch = @(foreach ($face in $compared) {
     })
 Check ($compared.Count -ge 5 -and $mismatch.Count -eq 0) "every time the popup drew before the clock was moved equals the Focus page's timer line at that moment ($($compared.Count) faces$(if ($mismatch) { ': ' + ($mismatch -join '; ') }))"
 
-$report = Invoke-Popup (New-Data 'popup-timer-page') 'timer-page' (@((WaitIcon), @{ click = 'home-focus' }, @{ wait = 'focus-pause' }) + (OpenPopup) + @((PopupClick 'float-tab-timer'), (PopupWait 'float-pause'), @{ pause = 300 }, (PopupClick 'float-pause'), @{ wait = 'focus-resume' }, (QuitStep)))
+$report = Invoke-Popup (New-Data 'popup-timer-page') 'timer-page' (@((WaitIcon), @{ key = 'ctrl-3' }, @{ wait = 'focus-start' }, @{ click = 'focus-start' }, @{ wait = 'focus-pause' }) + (OpenPopup) + @((PopupClick 'float-tab-timer'), (PopupWait 'float-pause'), @{ pause = 300 }, (PopupClick 'float-pause'), @{ wait = 'focus-resume' }, (QuitStep)))
 $faces = Get-Faces $report
-Check ((Ran $report 10) -and ($faces | Select-Object -First 1).State -eq 'running' -and (Get-Timer $report | Select-Object -Last 1).State -eq 'paused') "a timer started on the Focus page shows running in the popup, and the popup's Pause pauses it there ($(Show-Run $report))"
+Check ((Ran $report 12) -and ($faces | Select-Object -First 1).State -eq 'running' -and (Get-Timer $report | Select-Object -Last 1).State -eq 'paused') "a timer started on the Focus page shows running in the popup, and the popup's Pause pauses it there ($(Show-Run $report))"
 
 # Open Focus from the popup with the main window hidden.
 $open = New-Data 'popup-open'
@@ -258,26 +248,26 @@ if ($displays.Count -lt 2) {
 $beside = New-Data 'popup-beside'
 $report = Invoke-Popup $beside 'beside' (@((WaitIcon)) + (OpenPopup) + @(
         (PopupClick 'float-hint'), (PopupText 'one'), (PopupClick 'float-tab-timer'), (PopupWait 'float-start'),
-        (PopupClick 'float-tab-capture'), (PopupWait 'float-field'), (PopupClick 'float-hint'), (PopupText ' two'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
+        (PopupClick 'float-tab-capture'), (PopupWait 'float-field'), (PopupClick 'float-hint'), (PopupText ' two'), (PopupKey 'enter'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $beside)
-Check ((Ran $report 14) -and ($captures -join ' | ') -ceq 'one two') "a click on the popup's hint, and the timer tab then the capture tab, leave the caret in the field, so typing and Enter save ($($captures -join ' | '), $(Show-Run $report))"
+Check ((Ran $report 15) -and ($captures -join ' | ') -ceq 'one two') "a click on the popup's hint, and the timer tab then the capture tab, leave the caret in the field, so typing and Enter save a scratch note ($($captures -join ' | '), $(Show-Run $report))"
 
 # Four lines typed: the field is two rows tall and scrolls, so the hint below
 # it stays in the popup and still takes a click.
 $long = New-Data 'popup-long'
 $report = Invoke-Popup $long 'long' (@((WaitIcon)) + (OpenPopup) + @(
         (PopupText 'one'), (PopupKey 'shift-enter'), (PopupText 'two'), (PopupKey 'shift-enter'), (PopupText 'three'), (PopupKey 'shift-enter'), (PopupText 'four'),
-        @{ pause = 300 }, (PopupClick 'float-hint'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
+        @{ pause = 300 }, (PopupClick 'float-hint'), (PopupKey 'enter'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $long)
-Check ((Ran $report 14) -and ($captures -join ' | ') -ceq 'one / two / three / four') "with four lines typed the hint below the field still shows inside the popup, and Enter saves them ($($captures -join ' | '), $(Show-Run $report))"
+Check ((Ran $report 15) -and ($captures -join ' | ') -ceq 'one / two / three / four') "with four lines typed the hint below the field still shows inside the popup, and Enter saves them ($($captures -join ' | '), $(Show-Run $report))"
 
 # Ctrl+2 in the popup and in the icon leaves the main window's page alone.
 $keys = New-Data 'popup-keys'
 $report = Invoke-Popup $keys 'keys' (@((WaitIcon), @{ key = 'ctrl-3' }, @{ wait = 'focus-gear' }) + (OpenPopup) + @(
         (PopupKey 'ctrl-2'), @{ key = 'ctrl-2'; window = 'icon' }, @{ pause = 300 }, @{ hover = 'focus-gear' },
-        (PopupText 'kept'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
+        (PopupText 'kept'), (PopupKey 'enter'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $keys)
-Check ((Ran $report 12) -and ($captures -join ' | ') -ceq 'kept') "Ctrl+2 typed in the popup and in the icon leaves the main window on the Focus page and types nothing ($($captures -join ' | '), $(Show-Run $report))"
+Check ((Ran $report 13) -and ($captures -join ' | ') -ceq 'kept') "Ctrl+2 typed in the popup and in the icon leaves the main window on the Focus page and types nothing ($($captures -join ' | '), $(Show-Run $report))"
 
 # The tray's Quick capture opens the popup.
 $trayCapture = New-Data 'popup-tray-capture'

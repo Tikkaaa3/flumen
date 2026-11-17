@@ -1040,7 +1040,7 @@ fn captures_and_what_was_done_with_them_come_back_after_a_restart() {
         )
         .unwrap();
     library.set_capture_draft("half typed");
-    library.navigate(Page::Spaces);
+    library.close_space();
     writer.flush(Duration::from_secs(2)).unwrap();
     drop((library, writer));
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-11-11. That the Inbox replaces a separate Scratchpad was agreed on 2026-11-07.
+Superseded on 2026-11-17 by [0011](0011-scratch-notes-replace-the-inbox.md): scratch notes replace the Inbox in Focus 2.0. Accepted on 2026-11-11. That the Inbox replaces a separate Scratchpad was agreed on 2026-11-07.
 
 ## Context
 

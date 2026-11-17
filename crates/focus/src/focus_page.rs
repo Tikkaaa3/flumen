@@ -401,8 +401,8 @@ impl FocusPage {
         let library = self.library.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find a Space",
-                "No Space matches.",
+                "Find a note",
+                "No note matches.",
                 ("picker-field", "picker-item"),
                 move |query, cx| {
                     let library = library.read(cx);

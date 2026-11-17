@@ -20,7 +20,7 @@ use gpui::{
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-use crate::platform::{CAPTION_FONT, GLYPH_INBOX};
+use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
 use crate::report::{FocusReport, SearchRowLine, SearchSnapshot};
 use crate::shell::AppLibrary;
@@ -408,7 +408,11 @@ impl SearchOverlay {
                 .iter()
                 .filter_map(|hit| match hit {
                     Hit::Space { space, at, snippet } => {
-                        let space = library.space(*space).filter(|space| space.is_active())?;
+                        // The Inbox's text stays in the file until M19 moves it
+                        // into scratch notes, and no search shows it.
+                        let space = library
+                            .space(*space)
+                            .filter(|space| space.is_active() && !space.is_inbox())?;
                         let title = display_title(space);
                         let kind = Kind::of_space(space.id(), space.layout());
                         let (title, detail) = match at {
@@ -459,7 +463,7 @@ impl SearchOverlay {
     /// What the list says in place of rows, when it lists none.
     fn empty_text(&self) -> String {
         match &self.searches.shown {
-            Shown::Recent => "No Spaces yet.".into(),
+            Shown::Recent => "No notes yet.".into(),
             Shown::Hits { query, .. } => {
                 format!("Nothing matches \u{201c}{}\u{201d}.", query.trim())
             }
@@ -570,14 +574,12 @@ fn tag_marked(name: &TagName, typed: &str) -> Marked {
 enum Kind {
     Pages,
     Canvas,
-    Inbox,
     Task { done: bool },
 }
 
 impl Kind {
-    fn of_space(space: SpaceId, layout: Layout) -> Kind {
+    fn of_space(_space: SpaceId, layout: Layout) -> Kind {
         match layout {
-            _ if space == SpaceId::INBOX => Kind::Inbox,
             Layout::Pages => Kind::Pages,
             Layout::Canvas => Kind::Canvas,
         }
@@ -587,7 +589,6 @@ impl Kind {
         match self {
             Kind::Pages => "pages",
             Kind::Canvas => "canvas",
-            Kind::Inbox => "inbox",
             Kind::Task { .. } => "task",
         }
     }
@@ -596,7 +597,6 @@ impl Kind {
         match self {
             Kind::Pages => GLYPH_PAGES,
             Kind::Canvas => GLYPH_CANVAS,
-            Kind::Inbox => GLYPH_INBOX,
             Kind::Task { done: false } => GLYPH_TASK,
             Kind::Task { done: true } => GLYPH_TASK_DONE,
         }

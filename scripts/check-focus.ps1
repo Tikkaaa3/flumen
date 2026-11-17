@@ -222,6 +222,7 @@ function New-Data([string]$name, [string]$from) {
 }
 
 function Click([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth; clicks = 1 } }
+function RightClick([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth; button = 'right' } }
 function Hover([string]$probe, [int]$nth = 0) { @{ hover = $probe; nth = $nth } }
 function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
 function Key([string]$key) { @{ key = $key } }
@@ -398,7 +399,8 @@ $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus1' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
     Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus2' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
     (Mark 'done' (Advance '25m')); Wait 'focus-next'; Pause 300
-    Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0; Click 'space-trash'; Open-Focus; Wait 'history-restore' 0; Pause 200
+    Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0
+    Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Open-Focus; Wait 'history-restore' 0; Pause 200
     (Mark 'restore' (Click 'history-restore' 0)); Wait 'history-chip' 0; Pause 200
 )
 $run = Invoke-Focus $links (Save-Replay 'links' $steps)
@@ -430,7 +432,8 @@ $steps = @(
     Open-Focus; Click 'focus-spaces'; Wait 'picker-field'
     Text 'space 1'; Key 'enter'; Key 'ctrl-a'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'
     Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'history-more' 0
-    Click 'history-more' 0; Wait 'history-more-chip' 2; Click 'history-more-chip' 2; Wait 'space-trash'; Click 'space-trash'
+    Click 'history-more' 0; Wait 'history-more-chip' 2; Click 'history-more-chip' 2; Wait 'note-name'
+    Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'
     Open-Focus; Click 'history-more' 0; Wait 'history-more-restore' 2; (Mark 'restore' (Click 'history-more-restore' 2)); Pause 200
 )
 $run = Invoke-Focus $chips (Save-Replay 'chips' $steps)

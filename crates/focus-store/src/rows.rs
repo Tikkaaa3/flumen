@@ -8,7 +8,7 @@ use focus_model::{
     FocusSession, HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash, ImageWidth,
     InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark,
     MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, Phase, Picks, PixelSize, Prefs, SessionId,
-    Snapshot, Space, SpaceId, State, Stroke, StrokeId, Tag, TagId, TagName, Task, TaskId,
+    Snapshot, Space, SpaceId, State, Stroke, StrokeId, Tag, TagColor, TagId, TagName, Task, TaskId,
     TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -350,14 +350,16 @@ pub(crate) fn warm(conn: &Connection) -> rusqlite::Result<()> {
 
 commit_statements! {
     SPACE_UPSERT = "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at,
-                                    favorite)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                    favorite, auto_title)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      updated_at = excluded.updated_at,
                      trashed_at = excluded.trashed_at,
                      opened_at = excluded.opened_at,
-                     favorite = excluded.favorite";
+                     favorite = excluded.favorite,
+                     auto_title = excluded.auto_title";
+    SPACE_DELETE = "DELETE FROM space WHERE id = ?1";
     SPACE_TAGS_CLEAR = "DELETE FROM space_tag WHERE space = ?1";
     SPACE_TAG_INSERT = "INSERT INTO space_tag (space, tag) VALUES (?1, ?2)";
     UI_UPSERT = "INSERT INTO ui_state (id, page, open_space, tasks_view) VALUES (1, ?1, ?2, ?3)
@@ -473,8 +475,8 @@ commit_statements! {
                      x = excluded.x,
                      y = excluded.y,
                      placed_at = excluded.placed_at";
-    TAG_UPSERT = "INSERT INTO tag (id, name, created_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (id) DO UPDATE SET name = excluded.name";
+    TAG_UPSERT = "INSERT INTO tag (id, name, created_at, color) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color";
     TAG_DELETE = "DELETE FROM tag WHERE id = ?1";
 }
 
@@ -499,6 +501,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 trashed_at,
                 space.opened_at().map(Timestamp::as_millis),
                 space.is_favorite(),
+                space.auto_title(),
             ])?;
             conn.prepare_cached(SPACE_TAGS_CLEAR)?
                 .execute(params![space.id().to_bytes()])?;
@@ -683,10 +686,17 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 tag.id().to_bytes(),
                 tag.name().as_str(),
                 tag.created_at().as_millis(),
+                tag.picked_color().map(TagColor::key),
             ])?;
         }
         Change::TagRemoved { id } => {
             conn.prepare_cached(TAG_DELETE)?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::SpaceRemoved { id } => {
+            // Its blocks, strokes, boxes, tags, and search rows go by
+            // cascade and trigger.
+            conn.prepare_cached(SPACE_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
     }
@@ -700,7 +710,8 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
     let mut carried = load_space_tags(conn, &tags)?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite
+            "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite,
+                    auto_title
              FROM space",
         )
         .map_err(sql_error)?;
@@ -784,7 +795,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
 fn load_tags(conn: &Connection) -> Result<BTreeMap<TagId, Tag>, OpenError> {
     let tags = rows_of(
         conn,
-        "SELECT id, name, created_at FROM tag ORDER BY id",
+        "SELECT id, name, created_at, color FROM tag ORDER BY id",
         tag_from_row,
     )?;
     let mut keys = BTreeMap::new();
@@ -811,7 +822,13 @@ fn tag_from_row(row: &Row) -> Result<Tag, OpenError> {
         _ => return Err(bad(format!("name {text:?} is not a tag name"))),
     };
     let created_at = Timestamp::from_millis(row.get(2).map_err(column)?);
-    Ok(Tag::from_stored(id, name, created_at))
+    let color = match row.get::<_, Option<String>>(3).map_err(column)? {
+        None => None,
+        Some(key) => {
+            Some(TagColor::from_key(&key).ok_or_else(|| bad(format!("unknown color {key:?}")))?)
+        }
+    };
+    Ok(Tag::from_stored(id, name, created_at).with_color(color))
 }
 
 /// Each Space's tags. A row that names a missing tag is `Corrupt`.
@@ -1159,6 +1176,7 @@ fn space_from_row(
         .map_err(column)?
         .map(Timestamp::from_millis);
     let favorite: bool = row.get(7).map_err(column)?;
+    let auto_title: bool = row.get(8).map_err(column)?;
     let tags = carried.remove(&id).unwrap_or_default();
     let inbox_fits = id != SpaceId::INBOX
         || (layout == Layout::Pages
@@ -1168,6 +1186,7 @@ fn space_from_row(
     Space::from_stored(
         id, layout, title, lifecycle, created_at, updated_at, opened_at, favorite, tags,
     )
+    .map(|space| space.with_auto_title(auto_title))
     .ok_or_else(|| {
         bad(if inbox_fits {
             "a time comes before created_at".into()

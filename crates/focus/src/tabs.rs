@@ -1,11 +1,13 @@
 //! The tabs in the title bar, the side pane, and the new tab page.
 //!
-//! `Workspace` owns `Tabs`, the editor of every open note, and the file
-//! that brings the tabs back on the next start. The library's open Space is
-//! the main pane's note: a tab's click opens its note there, and a note
-//! opened anywhere else (the list, Home, the search, a link) gets a tab, or
-//! shows the one it has. Each open note keeps its editor while its tab is
-//! open, so going back to a tab lays nothing out again.
+//! `Workspace` owns `Tabs`, the editor of every open note, whether the notes
+//! bar is open, and the file that brings them back on the next start. The
+//! library's open Space is the main pane's note: a tab's click opens its
+//! note there, and a note opened anywhere else (the notes bar, the search, a
+//! link) gets a tab, or shows the one it has. Each open note keeps its
+//! editor while its tab is open, so going back to a tab lays nothing out
+//! again. A scratch note left empty is removed as its tab closes and as the
+//! app quits.
 
 mod state;
 
@@ -13,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use focus_model::{Layout, Page, SpaceId};
+use focus_model::{Layout, Page, Review, Space, SpaceId};
 use focus_store::Writer;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
@@ -32,7 +34,7 @@ use crate::replay::probe;
 use crate::report::{FocusReport, Report, TabsSnapshot};
 use crate::search::ToggleSearch;
 use crate::shell::AppLibrary;
-use crate::spaces::display_title;
+use crate::spaces::{NoteItem, NoteMenu, display_title};
 use crate::theme::Theme;
 use crate::titlebar;
 
@@ -65,8 +67,8 @@ const DIVIDER_STEP: f32 = 24.;
 /// writes once.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const FILE: &str = "tabs.json";
-/// The key in the tabs file that says the new tab page showed.
-const NEW_TAB_SHOWN: &str = "new_tab_shown";
+/// The key in the tabs file that says whether the notes bar was open.
+const NOTES_BAR: &str = "notes_bar";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -165,13 +167,10 @@ pub struct Workspace {
     editors: HashMap<SpaceId, Entity<DocumentEditor>>,
     loading: HashSet<SpaceId>,
     failed: HashMap<SpaceId, String>,
-    /// The Inbox's captures on their way out, held here so one that waits
-    /// for its target's document still moves when the Inbox's tab closes.
+    /// What an editor's capture menu hands on; no editor shows one in 2.0.
     moves: Entity<LoadQueue<MoveCapture>>,
-    /// Whether the content area shows the new tab page, which the library's
-    /// state can't say: the Spaces page with no open Space is also the
-    /// list.
-    new_tab_shown: bool,
+    /// Whether the notes bar shows beside the content.
+    bar_open: bool,
     keyed: Pane,
     menu: Option<Menu>,
     strip_scroll: ScrollHandle,
@@ -193,24 +192,39 @@ impl Workspace {
     ) -> Self {
         let file = data_dir.join(FILE);
         let read = std::fs::read_to_string(&file).ok();
-        let lib = library.read(cx);
-        let live = |id: SpaceId| lib.space(id).is_some_and(|space| space.is_active());
         let saved: Option<serde_json::Value> = read
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok());
-        let mut tabs = match &saved {
-            Some(value) => Tabs::from_json(value, live),
-            None => Tabs::default(),
+        let mut tabs = {
+            let lib = library.read(cx);
+            let live = |id: SpaceId| lib.space(id).is_some_and(Space::is_active);
+            match &saved {
+                Some(value) => Tabs::from_json(value, live),
+                None => Tabs::default(),
+            }
         };
-        // Only a start that left the new tab page showing opens on it: the
-        // Spaces page with no open Space is the list otherwise.
-        let left_on_new_tab = saved
+        let bar_open = saved
             .as_ref()
-            .and_then(|value| value.get(NEW_TAB_SHOWN))
+            .and_then(|value| value.get(NOTES_BAR))
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
+        // With no tabs to bring back and no note left open, the app opens on
+        // a new scratch note with the caret in it, so typing at once lands
+        // in a note.
+        let had_open = {
+            let lib = library.read(cx);
+            lib.ui()
+                .open_space()
+                .is_some_and(|id| lib.space(id).is_some_and(Space::is_active))
+        };
+        if tabs.notes().next().is_none() && !had_open {
+            let now = Clock::now(cx);
+            library.update(cx, |library, _| library.create_scratch(now));
+        }
+        let lib = library.read(cx);
+        let live = |id: SpaceId| lib.space(id).is_some_and(Space::is_active);
         let ui = *lib.ui();
-        let mut new_tab_shown = false;
+        let mut reopen = None;
         if ui.page() == Page::Spaces {
             match ui.open_space().filter(|id| live(*id)) {
                 Some(id) => {
@@ -219,7 +233,8 @@ impl Workspace {
                     }
                     tabs.open(id);
                 }
-                None => new_tab_shown = left_on_new_tab && tabs.active() == Tab::New,
+                // The active tab's note shows, or the new tab page.
+                None => reopen = tabs.active().note(),
             }
         }
         cx.observe_in(&library, window, Self::follow).detach();
@@ -235,7 +250,7 @@ impl Workspace {
             loading: HashSet::new(),
             failed: HashMap::new(),
             moves,
-            new_tab_shown,
+            bar_open,
             keyed: Pane::Main,
             menu: None,
             strip_scroll: ScrollHandle::new(),
@@ -244,18 +259,37 @@ impl Workspace {
             side_keys: cx.focus_handle(),
             switched_at: None,
         };
+        if let Some(id) = reopen {
+            let now = Clock::now(cx);
+            workspace
+                .library
+                .update(cx, |library, _| library.open_space(id, now));
+        }
         workspace.ensure_side(window, cx);
         workspace.save(cx);
         workspace
     }
 
-    /// What the content area shows.
+    /// What the content area shows. The tabs with no note open are the new
+    /// tab page.
     pub fn view(&self, cx: &App) -> View {
         let ui = self.library.read(cx).ui();
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) => View::Note(id),
-            (Page::Spaces, None) if self.new_tab_shown => View::NewTab,
+            (Page::Spaces, None) => View::NewTab,
             (page, _) => View::Page(page),
+        }
+    }
+
+    pub fn bar_open(&self) -> bool {
+        self.bar_open
+    }
+
+    /// Opens or folds the notes bar, which the next start brings back.
+    pub fn set_bar_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.bar_open != open {
+            self.bar_open = open;
+            self.changed(cx);
         }
     }
 
@@ -340,10 +374,8 @@ impl Workspace {
         let live = |id: SpaceId| lib.space(id).is_some_and(|space| space.is_active());
         let dropped = self.tabs.retain(live);
         let mut changed = dropped;
-        let new_tab_shown = self.new_tab_shown;
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) => {
-                self.new_tab_shown = false;
                 if self.tabs.place(id) == Some(Place::Side) {
                     // Opened again where it already is: the main pane keeps
                     // its note, and the side pane takes the keys.
@@ -359,12 +391,17 @@ impl Workspace {
                     changed = true;
                 }
             }
-            // The list shows, as it did before tabs when the open note
-            // went to the Trash.
-            (Page::Spaces, None) => {}
-            _ => self.new_tab_shown = false,
+            // The open note left, as one moved to the Trash does: the tab
+            // that took its place shows, or the new tab page.
+            (Page::Spaces, None) if self.tabs.active().note().is_some() => {
+                cx.defer_in(window, |workspace, window, cx| {
+                    if workspace.view(cx) == View::NewTab {
+                        workspace.show_active(window, cx);
+                    }
+                });
+            }
+            _ => {}
         }
-        changed |= new_tab_shown != self.new_tab_shown;
         self.drop_closed(cx);
         let open: HashSet<SpaceId> = self.tabs.notes().collect();
         self.failed.retain(|id, _| open.contains(id));
@@ -397,9 +434,8 @@ impl Workspace {
                 });
             }
             Tab::New => {
-                self.new_tab_shown = true;
                 self.library.update(cx, |library, cx| {
-                    library.navigate(Page::Spaces);
+                    library.close_space();
                     cx.notify();
                 });
                 window.focus(&self.new_tab_keys, cx);
@@ -408,9 +444,14 @@ impl Workspace {
         self.changed(cx);
     }
 
+    /// Shows the active tab again, as a click on it does, from the Focus or
+    /// Tasks page.
+    pub fn back_to_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_active(window, cx);
+    }
+
     /// The rail chose a page, which takes the content area from the tabs.
     pub fn page_chosen(&mut self, cx: &mut Context<Self>) {
-        self.new_tab_shown = false;
         self.menu = None;
         self.changed(cx);
     }
@@ -422,13 +463,62 @@ impl Workspace {
 
     pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let active = ix == self.tabs.active_index();
+        let note = self.tabs.tabs().get(ix).and_then(|tab| tab.note());
         self.tabs.close(ix);
         if active && self.tabs_shown(cx) {
             self.show_active(window, cx);
         } else {
             self.changed(cx);
         }
+        if let Some(note) = note {
+            self.discard_if_empty(note, cx);
+        }
         self.drop_closed(cx);
+    }
+
+    /// Whether an image is still being stored for `note`. Its note looks
+    /// empty until the image lands, so it must not be removed meanwhile.
+    fn storing_images(&self, note: SpaceId, cx: &App) -> bool {
+        self.editors
+            .get(&note)
+            .is_some_and(|editor| editor.read(cx).intake_pending())
+    }
+
+    /// Removes `note` when it is a scratch note left empty, so the Scratch
+    /// button leaves no empty notes behind.
+    fn discard_if_empty(&mut self, note: SpaceId, cx: &mut Context<Self>) {
+        if self.tabs.place(note).is_some() || self.storing_images(note, cx) {
+            return;
+        }
+        self.library.update(cx, |library, cx| {
+            if library.discard_empty_scratch(note) {
+                cx.notify();
+            }
+        });
+    }
+
+    /// As the app quits: every scratch note left empty in a tab goes, and
+    /// the tabs file forgets it.
+    pub fn discard_empty_scratches(&mut self, cx: &mut Context<Self>) {
+        let notes: Vec<SpaceId> = self
+            .tabs
+            .notes()
+            .filter(|&note| !self.storing_images(note, cx))
+            .collect();
+        let mut gone = false;
+        self.library.update(cx, |library, cx| {
+            for note in notes {
+                gone |= library.discard_empty_scratch(note);
+            }
+            if gone {
+                cx.notify();
+            }
+        });
+        if gone {
+            let library = self.library.read(cx);
+            let live = |id: SpaceId| library.space(id).is_some_and(Space::is_active);
+            self.tabs.retain(live);
+        }
     }
 
     /// `Ctrl+W`: closes the side pane while it holds the keys, else the
@@ -510,6 +600,7 @@ impl Workspace {
 
     pub fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.close_side();
+        self.menu = None;
         self.keyed = Pane::Main;
         self.changed(cx);
         self.focus_main(window, cx);
@@ -609,7 +700,7 @@ impl Workspace {
     pub fn write(&mut self) {
         self.save = None;
         let mut value = self.tabs.to_json();
-        value[NEW_TAB_SHOWN] = self.new_tab_shown.into();
+        value[NOTES_BAR] = self.bar_open.into();
         let text = value.to_string();
         if text == self.written {
             return;
@@ -685,6 +776,7 @@ impl Workspace {
             side,
             view,
             keys,
+            bar: self.bar_open,
         });
     }
 
@@ -924,12 +1016,22 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A tab's right-click menu: open its note to the side, or close it.
+    /// A tab's right-click menu: open its note to the side, star it,
+    /// export it, study its cards, move it to the Trash, or close the tab.
     fn menu_element(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let ix = menu.tab;
         let tab = *self.tabs.tabs().get(ix)?;
         let hover = theme.hover;
+        let library = self.library.read(cx);
+        let starred = tab
+            .note()
+            .and_then(|note| library.space(note))
+            .is_some_and(Space::is_favorite);
+        let cards = tab
+            .note()
+            .and_then(|note| library.document(note))
+            .is_some_and(|doc| Review::cards(doc).next().is_some());
         let item = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -950,6 +1052,37 @@ impl Workspace {
                     move |workspace, _, window, cx| workspace.open_to_side(note, window, cx),
                 ))
             });
+        let note_items: Vec<AnyElement> = tab
+            .note()
+            .map(|note| {
+                let items: &[(NoteItem, &'static str)] = &[
+                    (NoteItem::Star, "tab-menu-star"),
+                    (NoteItem::Export, "tab-menu-export"),
+                    (NoteItem::Study, "tab-menu-study"),
+                    (NoteItem::Trash, "tab-menu-trash"),
+                ];
+                items
+                    .iter()
+                    .filter(|(each, _)| *each != NoteItem::Study || cards)
+                    .map(|&(each, id)| {
+                        item(id, each.label(starred))
+                            .on_click(cx.listener(move |workspace, _, window, cx| {
+                                workspace.menu = None;
+                                cx.notify();
+                                window.dispatch_action(
+                                    NoteMenu {
+                                        space: note,
+                                        item: each,
+                                    }
+                                    .boxed_clone(),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let close = item("tab-menu-close", "Close tab").on_click(cx.listener(
             move |workspace, _, window, cx| {
                 workspace.menu = None;
@@ -980,6 +1113,7 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .children(side)
+                            .children(note_items)
                             .child(close),
                     ),
             )

@@ -44,6 +44,8 @@ pub enum PickKey {
     /// Make a tag of the text in the field.
     NewTag,
     Lang(CodeLang),
+    /// Make a task named after the note the picker links.
+    NewTask,
 }
 
 pub struct PickRow {
@@ -287,10 +289,9 @@ pub fn popup_frame<V: 'static>(
     .into_any_element()
 }
 
-/// The Inbox and then the active Spaces, newest first, whose title holds
-/// `query`, ignoring case, each checked when `checked` says so. An untitled
-/// Space shows its layout and the day it was made. The Inbox is always
-/// named, so it shows neither.
+/// The active notes, newest first, whose name holds `query`, ignoring
+/// case, each checked when `checked` says so. An untitled note shows its
+/// kind and the day it was made.
 pub fn space_rows(
     library: &AppLibrary,
     query: &str,
@@ -300,15 +301,15 @@ pub fn space_rows(
     let today = Clock::today(cx);
     let query = query.trim().to_lowercase();
     library
-        .space(SpaceId::INBOX)
-        .into_iter()
-        .chain(library.active())
+        .active()
         .filter(|space| titled(space, &query))
         .take(ROWS)
         .map(|space: &Space| PickRow {
             key: PickKey::Space(space.id()),
             title: display_title(space),
-            detail: (space.title().is_none() && !space.is_inbox())
+            detail: space
+                .title()
+                .is_none()
                 .then(|| untitled_detail(space, today)),
             checked: checked(space.id()),
         })

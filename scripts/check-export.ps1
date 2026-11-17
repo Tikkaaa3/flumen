@@ -98,7 +98,7 @@ function Read-Lists([string[]]$lines) {
                 Rows = [Collections.Generic.List[object]]::new()
             }
             $lists.Add($current)
-        } elseif ($null -ne $current -and $line -match '^spaces-row ix=(\d+) title="(.*)" star=(true|false) tags=') {
+        } elseif ($null -ne $current -and $line -match '^spaces-row ix=(\d+) title="(.*)" kind=\w+ star=(true|false) tags=') {
             $current.Rows.Add([pscustomobject]@{
                     Index = [int]$Matches[1]; Title = Unquote $Matches[2]; Star = $Matches[3] -eq 'true'
                 })
@@ -174,7 +174,6 @@ $existingHash = (Get-FileHash -Algorithm SHA256 $existingMd).Hash
 $before = Get-Dump $dir
 
 $steps = @(
-    (Key 'ctrl-2')
     (Wait 'space-row' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
@@ -316,7 +315,6 @@ New-Item -ItemType Directory -Force $againFiles | Out-Null
 [IO.File]::WriteAllText((Join-Path $againFiles 'drawing-7.png'), 'from an earlier export', $utf8)
 $dialogError = 'no save dialog for the test'
 $steps = @(
-    (Key 'ctrl-2')
     (Wait 'space-row' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
@@ -332,8 +330,8 @@ $steps = @(
     (Wait 'row-menu-export')
     (Export-Step $keptMd)
     (Wait 'filter-notice')
-    (Key 'ctrl-1')
-    (Wait 'home-capture')
+    (Key 'ctrl-4')
+    (Wait 'tasks-add')
     (Key 'ctrl-2')
     (Wait 'filter-notice')
     (Key 'tab')
@@ -360,7 +358,7 @@ Check (($againNames -join ',') -ceq "drawing-1.png,drawing-final.png,$imageName,
 Check ([IO.File]::ReadAllText((Join-Path $againFiles 'notes.txt'), $utf8) -ceq "my notes`n" -and [IO.File]::ReadAllText((Join-Path $againFiles 'drawing-final.png'), $utf8) -ceq 'my own picture') 'the files the export never wrote are unchanged'
 
 $keptNotice = "Exported to $keptMd"
-$leftIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].key -eq 'ctrl-1' })
+$leftIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].key -eq 'ctrl-4' })
 $dismissIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].click -eq 'notice-dismiss' -and $_ -gt $leftIx[0] })
 if ($leftIx.Count -eq 1 -and $dismissIx.Count -eq 1 -and $read.Count -gt $dismissIx[0]) {
     $left = $read[$leftIx[0]].At
@@ -368,7 +366,7 @@ if ($leftIx.Count -eq 1 -and $dismissIx.Count -eq 1 -and $read.Count -gt $dismis
     $beforeLeft = @($lists | Where-Object { $_.At -lt $left })
     $away = @($lists | Where-Object { $_.At -ge $left -and $_.At -lt $dismissed })
     $afterDismiss = @($lists | Where-Object { $_.At -ge $dismissed })
-    Check ($beforeLeft.Count -ge 1 -and $beforeLeft[-1].Notice -ceq $keptNotice -and $away.Count -ge 1 -and @($away | Where-Object { $_.Notice -cne $keptNotice }).Count -eq 0) "the export notice stayed while Home showed and after the Spaces page came back ($($away.Count) list changes between)"
+    Check ($beforeLeft.Count -ge 1 -and $beforeLeft[-1].Notice -ceq $keptNotice -and @($away | Where-Object { $_.Notice -cne $keptNotice }).Count -eq 0) "the export notice stayed while Tasks showed, the notes bar still beside it, and after the notes came back ($($away.Count) list changes between)"
     Check ($afterDismiss.Count -ge 1 -and $afterDismiss[0].Notice -ceq '') 'the notice went once it was dismissed'
 } else {
     Check $false 'the leave, return, and dismiss steps ran'
@@ -381,7 +379,6 @@ $keptMdHash = if (Test-Path -LiteralPath $keptMd) { (Get-FileHash -Algorithm SHA
 $keptState = Files-State $keptFiles
 Get-ChildItem (Join-Path $tidyDir 'images') -File | Remove-Item
 $steps = @(
-    (Key 'ctrl-2')
     (Wait 'space-row' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')

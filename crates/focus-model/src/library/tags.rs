@@ -65,16 +65,16 @@ impl Tags {
         held
     }
 
-    fn get(&self, id: TagId) -> Option<&Tag> {
+    pub(super) fn get(&self, id: TagId) -> Option<&Tag> {
         self.by_id.get(&id)
     }
 
-    fn find(&self, key: &TagKey) -> Option<TagId> {
+    pub(super) fn find(&self, key: &TagKey) -> Option<TagId> {
         self.by_key.get(key).copied()
     }
 
     /// Adds the tag, or replaces the one with its id.
-    fn insert(&mut self, tag: Tag) {
+    pub(super) fn insert(&mut self, tag: Tag) {
         if let Some(old) = self.by_id.get(&tag.id()) {
             self.by_key.remove(&old.key());
         }
@@ -82,13 +82,13 @@ impl Tags {
         self.by_id.insert(tag.id(), tag);
     }
 
-    fn remove(&mut self, id: TagId) {
+    pub(super) fn remove(&mut self, id: TagId) {
         if let Some(tag) = self.by_id.remove(&id) {
             self.by_key.remove(&tag.key());
         }
     }
 
-    fn ids(&self) -> impl Iterator<Item = TagId> + '_ {
+    pub(super) fn ids(&self) -> impl Iterator<Item = TagId> + '_ {
         self.by_id.keys().copied()
     }
 }
@@ -150,6 +150,9 @@ impl<P: Persist> Library<P> {
             }
         };
         self.change(space, &mut batch, |space| space.add_tag(tag));
+        if !batch.is_empty() && self.scratch_tag() != Some(tag) {
+            self.unscratch(space, &mut batch);
+        }
         self.commit(batch);
         Ok(tag)
     }

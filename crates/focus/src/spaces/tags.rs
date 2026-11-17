@@ -1,16 +1,14 @@
-//! Tags and the star on the Spaces page: the open Space's star and tag row
-//! with its picker, the list's filter row, and renaming and deleting a tag
-//! from that row.
+//! Tags in the notes bar: a row's tag picker, the filter panel with its
+//! toggles and a chip per tag, and renaming, recolouring, and deleting a
+//! tag from its chip.
 //!
-//! The page's controls take the keys by `Tab` and `Shift+Tab` and act on
-//! `Enter` or `Space`. A press of the mouse on a control of the open Space
-//! leaves the keys where they were, so a click on the star never takes
-//! them from the editor.
+//! The bar's controls take the keys by `Tab` and `Shift+Tab` and act on
+//! `Enter` or `Space`.
 
 use std::collections::{BTreeSet, HashMap};
 
 use focus_model::{
-    Renamed, Space, SpaceId, SpacesView, TAG_NAME_MAX, Tag, TagId, TagName, TagNameError,
+    Layout, Renamed, Space, SpaceId, TAG_NAME_MAX, Tag, TagColor, TagId, TagName, TagNameError,
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -18,12 +16,10 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::row_menu::RowItem;
-use super::{Notice, SpacesPage, display_title};
+use super::row_menu::NoteItem;
+use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{
-    CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE, GLYPH_MORE, GLYPH_STAR, GLYPH_STAR_FILLED,
-};
+use crate::platform::{CAPTION_FONT, GLYPH_CHECK, GLYPH_MORE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -52,30 +48,30 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The tabs of the filter row, with their labels and report keys.
-pub(super) const TABS: [(SpacesView, &str, &str); 3] = [
-    (SpacesView::All, "All", "all"),
-    (SpacesView::Recent, "Recent", "recent"),
-    (SpacesView::Favorites, "Favorites", "favorites"),
-];
-
-pub(super) fn tab_key(view: SpacesView) -> &'static str {
-    TABS.iter()
-        .find(|(each, ..)| *each == view)
-        .map_or("all", |(.., key)| key)
-}
-
-/// A control of the Spaces page that takes the keys.
+/// A control of the notes bar or the open note's header that takes the
+/// keys.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Control {
-    /// A tab, by its place in `TABS`.
-    Tab(usize),
-    Filter(TagId),
+    /// The bar's top row.
+    Search,
+    Sort,
+    Filter,
+    Plus,
+    /// An item of the sort or `+` menu, by its place.
+    MenuItem(usize),
+    /// A toggle of the filter panel, by its place in `TOGGLES`.
+    Toggle(usize),
+    /// The open note's link button.
+    Link,
+    /// The open note's `...`, and an item of its menu by its place.
+    NoteMore,
+    NoteMenuItem(usize),
+    Chip(TagId),
     Manage,
-    Star,
-    Untag(TagId),
-    AddTag,
     MenuRename,
+    /// A colour of a tag's menu, by its place in `TagColor::ALL`, or past
+    /// them the one its name gives.
+    Swatch(usize),
     MenuDelete,
     ManageRename(TagId),
     ManageDelete(TagId),
@@ -84,7 +80,7 @@ pub(super) enum Control {
     /// A row's `...`.
     RowMore(SpaceId),
     /// An item of the open row menu.
-    RowItem(RowItem),
+    RowItem(NoteItem),
     /// The close button of an export's notice.
     NoticeDismiss,
 }
@@ -92,10 +88,9 @@ pub(super) enum Control {
 impl Control {
     fn tag(self) -> Option<TagId> {
         match self {
-            Control::Filter(tag)
-            | Control::Untag(tag)
-            | Control::ManageRename(tag)
-            | Control::ManageDelete(tag) => Some(tag),
+            Control::Chip(tag) | Control::ManageRename(tag) | Control::ManageDelete(tag) => {
+                Some(tag)
+            }
             _ => None,
         }
     }
@@ -114,6 +109,9 @@ impl Control {
             self,
             Control::MenuRename
                 | Control::MenuDelete
+                | Control::MenuItem(_)
+                | Control::NoteMenuItem(_)
+                | Control::Swatch(_)
                 | Control::ManageRename(_)
                 | Control::ManageDelete(_)
                 | Control::KeepTag
@@ -130,13 +128,22 @@ impl Control {
                 .map_or("?".to_owned(), |tag| format!("{:?}", tag.name().as_str()))
         };
         match self {
-            Control::Tab(k) => format!("tab:{}", TABS[k].2),
-            Control::Filter(id) => format!("tag:{}", tag(id)),
+            Control::Search => "search".into(),
+            Control::Sort => "sort".into(),
+            Control::Filter => "filter".into(),
+            Control::Plus => "new".into(),
+            Control::MenuItem(k) => format!("menu-item:{k}"),
+            Control::Toggle(k) => format!("toggle:{}", TOGGLES[k].1),
+            Control::Link => "link".into(),
+            Control::NoteMore => "note-more".into(),
+            Control::NoteMenuItem(k) => format!("note-item:{k}"),
+            Control::Chip(id) => format!("tag:{}", tag(id)),
             Control::Manage => "manage".into(),
-            Control::Star => "star".into(),
-            Control::Untag(id) => format!("untag:{}", tag(id)),
-            Control::AddTag => "add-tag".into(),
             Control::MenuRename => "menu-rename".into(),
+            Control::Swatch(k) => format!(
+                "swatch:{}",
+                TagColor::ALL.get(k).map_or("auto", |color| color.key())
+            ),
             Control::MenuDelete => "menu-delete".into(),
             Control::ManageRename(id) => format!("manage-rename:{}", tag(id)),
             Control::ManageDelete(id) => format!("manage-delete:{}", tag(id)),
@@ -200,9 +207,6 @@ fn space_name(library: &AppLibrary, id: SpaceId) -> String {
 
 /// Where a tag picker opened from, which is where the keys go back to.
 pub(super) enum PickerFrom {
-    /// The open Space's `+ Tag`, and whether a key opened it, so that
-    /// closing it gives the keys back to `+ Tag` and not to the editor.
-    AddTag { by_key: bool },
     /// A row's menu, so the picker stands at the row and closing it gives
     /// the keys to the row's `...`.
     Row,
@@ -237,6 +241,19 @@ pub(super) enum Popover {
         field: Entity<TextField>,
         _blur: Subscription,
     },
+    /// The bar's sort menu.
+    Sort,
+    /// The bar's `+` menu.
+    Plus,
+    /// The open note's task picker, from its link button, and whether a
+    /// key opened it, so closing it gives the keys back to the button.
+    Link {
+        picker: Entity<Picker>,
+        space: SpaceId,
+        by_key: bool,
+    },
+    /// The open note's menu, from its `...`.
+    NoteMenu(SpaceId),
 }
 
 impl Popover {
@@ -290,19 +307,18 @@ impl Popover {
                 .map_or("?".to_owned(), |tag| format!("{:?}", tag.name().as_str()))
         };
         match self {
-            Popover::Picker {
-                space,
-                from: PickerFrom::Row,
-                ..
-            } => format!("row-tags:{}", space_name(library, *space)),
-            Popover::Picker { .. } => "picker".into(),
+            Popover::Picker { space, .. } => format!("row-tags:{}", space_name(library, *space)),
+            Popover::Sort => "sort".into(),
+            Popover::Plus => "new".into(),
+            Popover::Link { space, .. } => format!("link:{}", space_name(library, *space)),
+            Popover::NoteMenu(space) => format!("note-menu:{}", space_name(library, *space)),
             Popover::Menu(tag) => format!("menu:{}", name(*tag)),
             Popover::Manage => "manage".into(),
             Popover::Rename { tag, .. } => format!("rename:{}", name(*tag)),
             Popover::Delete(tag) => format!("delete:{}:{}", name(*tag), carried.all(*tag)),
             Popover::RowMenu(space) => {
                 let starred = library.space(*space).is_some_and(Space::is_favorite);
-                let items: Vec<&str> = RowItem::ALL.iter().map(|item| item.key(starred)).collect();
+                let items: Vec<&str> = NoteItem::ROW.iter().map(|item| item.key(starred)).collect();
                 format!(
                     "row-menu:{}:{}",
                     space_name(library, *space),
@@ -316,7 +332,7 @@ impl Popover {
     }
 }
 
-/// How many Spaces carry each tag: the active ones, and every one with the
+/// How many notes carry each tag: the active ones, and every one with the
 /// Trash's too.
 #[derive(Default)]
 pub(super) struct Carried(HashMap<TagId, (usize, usize)>);
@@ -338,6 +354,15 @@ impl Carried {
     /// one.
     pub(super) fn on_active(&self, tag: TagId) -> bool {
         self.0.get(&tag).is_some_and(|(active, _)| *active > 0)
+    }
+
+    /// Whether a note the bar can list carries the tag: an active one, or
+    /// in the Trash a trashed one.
+    pub(super) fn on(&self, tag: TagId, trash: bool) -> bool {
+        match trash {
+            false => self.on_active(tag),
+            true => self.0.get(&tag).is_some_and(|(active, all)| all > active),
+        }
     }
 
     pub(super) fn all(&self, tag: TagId) -> usize {
@@ -420,36 +445,6 @@ fn tag_rows(library: &AppLibrary, space: SpaceId, query: &str) -> Listed {
         .into()
 }
 
-/// A round control of the open Space, which a mouse press leaves the keys
-/// alone for.
-fn icon_control(
-    id: impl Into<SharedString>,
-    name: impl Into<SharedString>,
-    handle: &FocusHandle,
-    size: f32,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
-    let (hover, accent) = (theme.hover, theme.accent);
-    div()
-        .id(id.into())
-        .role(Role::Button)
-        .aria_label(name)
-        .track_focus(handle)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded(px(size / 2.))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .font_family(CAPTION_FONT)
-        .hover(move |s| s.bg(hover))
-        .focus_visible(move |s| s.border_color(accent))
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-}
-
 /// A pill holding a tag's name.
 fn pill(id: impl Into<SharedString>, theme: &Theme) -> Stateful<gpui::Div> {
     div()
@@ -518,136 +513,6 @@ fn popover_button(
 }
 
 impl SpacesPage {
-    /// The open Space's star: filled when it is a favorite.
-    pub(super) fn star(
-        &mut self,
-        space: &Space,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = space.id();
-        let on = space.is_favorite();
-        let handle = self.controls.handle(Control::Star, cx);
-        icon_control("space-star", "Favorite", &handle, 32., theme)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .text_size(px(16.))
-            .text_color(if on { theme.accent } else { theme.muted })
-            .child(if on { GLYPH_STAR_FILLED } else { GLYPH_STAR })
-            .child(probe("space-star", 0))
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.edit(cx, |library, _| {
-                    let _ = library.set_favorite(id, !on);
-                })
-            }))
-            .into_any_element()
-    }
-
-    /// The chips of the open Space's tags, each with an x, and `+ Tag`
-    /// with the picker under it while it is open.
-    pub(super) fn tag_row(
-        &mut self,
-        space: &Space,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = space.id();
-        let tags = tag_names(self.library.read(cx), space, &BTreeSet::new());
-        let hover = theme.hover;
-        let chips: Vec<AnyElement> = tags
-            .into_iter()
-            .enumerate()
-            .map(|(k, (tag, name))| {
-                let untag = self.controls.handle(Control::Untag(tag), cx);
-                pill(format!("space-tag-{tag}"), theme)
-                    .pr(px(3.))
-                    .child(probe("space-tag", k))
-                    .child(div().max_w(px(220.)).truncate().child(name.clone()))
-                    .child(
-                        icon_control(
-                            format!("untag-{tag}"),
-                            format!("Remove the tag {name}"),
-                            &untag,
-                            18.,
-                            theme,
-                        )
-                        .text_size(px(8.))
-                        .text_color(theme.muted)
-                        .child(GLYPH_CLOSE)
-                        .child(probe("space-untag", k))
-                        .on_click(cx.listener(
-                            move |page, event: &ClickEvent, window, cx| {
-                                page.edit(cx, |library, _| {
-                                    let _ = library.untag_space(id, tag);
-                                });
-                                if matches!(event, ClickEvent::Keyboard(_)) {
-                                    page.controls.focus(Control::AddTag, window, cx);
-                                }
-                            },
-                        )),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        let add = self.controls.handle(Control::AddTag, cx);
-        let accent = theme.accent;
-        let picker = match &self.popover {
-            Some(Popover::Picker {
-                picker,
-                from: PickerFrom::AddTag { .. },
-                ..
-            }) => Some(picker.clone()),
-            _ => None,
-        };
-        let typed = picker.as_ref().map(|picker| typed_probe(picker, cx));
-        let add_button = pill("space-add-tag", theme)
-            .track_focus(&add)
-            .role(Role::Button)
-            .aria_label("Add a tag")
-            .aria_expanded(picker.is_some())
-            .gap(px(6.))
-            .px(px(9.))
-            .text_color(theme.muted)
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(accent))
-            .when(picker.is_some(), |button| button.bg(theme.selected))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
-                page.pressed_open = matches!(page.popover, Some(Popover::Picker { .. }));
-            }))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(10.))
-                    .child(GLYPH_ADD),
-            )
-            .child("Tag")
-            .child(probe("space-add-tag", 0))
-            .children(typed)
-            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                let by_key = matches!(event, ClickEvent::Keyboard(_));
-                if by_key || !page.pressed_open {
-                    page.open_tag_picker(id, PickerFrom::AddTag { by_key }, window, cx);
-                }
-            }));
-        let popup = picker.map(|picker| {
-            div().absolute().top_full().left_0().child(popup_frame(
-                picker.into_any_element(),
-                Anchor::TopLeft,
-                theme,
-                cx,
-                |page, window, cx| page.close_popover(false, window, cx),
-            ))
-        });
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .children(chips)
-            .child(div().relative().child(add_button).children(popup))
-            .into_any_element()
-    }
-
     pub(super) fn open_tag_picker(
         &mut self,
         space: SpaceId,
@@ -680,7 +545,7 @@ impl SpacesPage {
                 }
                 PickKey::Tag(tag) => page.library.read(cx).tag(tag).map(|tag| tag.name().clone()),
                 PickKey::NewTag => TagName::parse(picker.read(cx).query(cx)).ok(),
-                PickKey::Space(_) | PickKey::Task(_) | PickKey::Lang(_) => None,
+                PickKey::Space(_) | PickKey::Task(_) | PickKey::Lang(_) | PickKey::NewTask => None,
             };
             if let Some(name) = name {
                 page.edit(cx, |library, now| {
@@ -718,14 +583,11 @@ impl SpacesPage {
         };
         cx.notify();
         let back = match &popover {
-            Popover::Picker {
-                from: PickerFrom::AddTag { by_key: true },
-                ..
-            } => Some(Control::AddTag),
-            Popover::Picker {
-                from: PickerFrom::AddTag { by_key: false },
-                ..
-            } => None,
+            Popover::Sort => Some(Control::Sort),
+            Popover::Plus => Some(Control::Plus),
+            Popover::Link { by_key: true, .. } => Some(Control::Link),
+            Popover::Link { by_key: false, .. } => None,
+            Popover::NoteMenu(_) => Some(Control::NoteMore),
             Popover::Picker {
                 space,
                 from: PickerFrom::Row,
@@ -735,7 +597,7 @@ impl SpacesPage {
             | Popover::RowRename { space, .. } => Some(Control::RowMore(*space)),
             Popover::Manage => Some(Control::Manage),
             Popover::Menu(tag) | Popover::Rename { tag, .. } | Popover::Delete(tag) => {
-                Some(Control::Filter(*tag))
+                Some(Control::Chip(*tag))
             }
         };
         let home = self.keys_home(cx);
@@ -755,7 +617,7 @@ impl SpacesPage {
         // the closed picker's or field's would keep them.
         let field = popover.field().map(|field| field.focus_handle(cx));
         let picker = match popover {
-            Popover::Picker { picker, .. } => Some(picker),
+            Popover::Picker { picker, .. } | Popover::Link { picker, .. } => Some(picker),
             _ => None,
         };
         cx.defer_in(window, move |page, window, cx| {
@@ -781,66 +643,83 @@ impl SpacesPage {
         }
     }
 
-    /// The tags the filter row has a chip for: the ones an active Space
-    /// carries, and the one being renamed or deleted from the tag list,
-    /// whose field or confirm stands at its chip.
+    /// The tags the filter panel has a chip for: the ones a note the bar
+    /// can list carries, and the one being renamed or deleted from the tag
+    /// list, whose field or confirm stands at its chip.
     pub(super) fn chip_tags<'a>(
         &self,
         library: &'a AppLibrary,
         carried: &'a Carried,
     ) -> impl Iterator<Item = &'a Tag> {
         let open = self.popover.as_ref().and_then(Popover::chip);
+        let trash = self.filter.trash;
         library
             .tags()
-            .filter(move |tag| carried.on_active(tag.id()) || open == Some(tag.id()))
+            .filter(move |tag| carried.on(tag.id(), trash) || open == Some(tag.id()))
     }
 
-    /// The tabs, a chip per tag, and `...`, with what a rename or a delete
-    /// said under them.
-    pub(super) fn filter_row(
+    /// The filter panel under the bar's top row: a toggle for each kind,
+    /// Favorites, Scratch, and Trash, then a chip per tag and `...`. Every
+    /// picked toggle and chip narrows the list, so they combine.
+    pub(super) fn filter_panel(
         &mut self,
         carried: &Carried,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tags: Vec<(TagId, SharedString)> = self
+        let tags: Vec<(TagId, SharedString, TagColor)> = self
             .chip_tags(self.library.read(cx), carried)
-            .map(|tag| (tag.id(), tag.name().as_str().to_owned().into()))
+            .map(|tag| (tag.id(), tag.name().as_str().to_owned().into(), tag.color()))
             .collect();
-        let (hover, accent) = (theme.hover, theme.accent);
-        let view = self.filter.view;
-        let tabs: Vec<AnyElement> = TABS
+        let (hover, accent, selection) = (theme.hover, theme.accent, theme.selection);
+        let filter = &self.filter;
+        let on = [
+            filter.kind == Some(Layout::Pages),
+            filter.kind == Some(Layout::Canvas),
+            filter.favorites,
+            filter.scratch,
+            filter.trash,
+        ];
+        let toggles: Vec<AnyElement> = TOGGLES
             .into_iter()
             .enumerate()
-            .map(|(k, (each, label, key))| {
-                let handle = self.controls.handle(Control::Tab(k), cx);
-                let selected = each == view;
-                div()
-                    .id(SharedString::from(format!("spaces-tab-{key}")))
+            .map(|(k, (label, key))| {
+                let handle = self.controls.handle(Control::Toggle(k), cx);
+                let picked = on[k];
+                pill(SharedString::from(format!("filter-{key}")), theme)
                     .track_focus(&handle)
-                    .role(Role::Tab)
+                    .role(Role::CheckBox)
                     .aria_label(label)
-                    .aria_selected(selected)
-                    .relative()
-                    .px(px(14.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .when(selected, |tab| {
-                        tab.bg(theme.surface).border_color(theme.border)
+                    .aria_toggled(if picked {
+                        Toggled::True
+                    } else {
+                        Toggled::False
                     })
-                    .when(!selected, |tab| {
-                        tab.text_color(theme.muted).hover(move |s| s.bg(hover))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .text_size(px(11.))
+                    .when(picked, |chip| {
+                        chip.bg(selection).border_color(accent).text_color(accent)
+                    })
+                    .when(!picked, |chip| {
+                        chip.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
                     .focus_visible(move |s| s.border_color(accent))
-                    .child(probe("spaces-tab", k))
-                    .when(selected, |tab| tab.child(probe("spaces-tab-selected", k)))
+                    .child(probe("filter-toggle", k))
                     .child(label)
                     .on_click(cx.listener(move |page, _, _, cx| {
-                        page.filter.view = each;
+                        let filter = &mut page.filter;
+                        match k {
+                            0 | 1 => {
+                                let kind = [Layout::Pages, Layout::Canvas][k];
+                                filter.kind = (filter.kind != Some(kind)).then_some(kind);
+                            }
+                            2 => filter.favorites = !filter.favorites,
+                            3 => filter.scratch = !filter.scratch,
+                            _ => filter.trash = !filter.trash,
+                        }
                         page.notice = None;
+                        page.popover = None;
                         cx.notify();
                     }))
                     .into_any_element()
@@ -849,7 +728,9 @@ impl SpacesPage {
         let chips: Vec<AnyElement> = tags
             .into_iter()
             .enumerate()
-            .map(|(k, (tag, name))| self.filter_chip(k, tag, name, carried, theme, cx))
+            .map(|(k, (tag, name, color))| {
+                self.filter_chip(k, tag, name, color, carried, theme, cx)
+            })
             .collect();
         // A tag only the Trash carries has no chip, but `...` still lists it.
         let has_tags = self.library.read(cx).tags().next().is_some();
@@ -866,6 +747,7 @@ impl SpacesPage {
         });
         let more = div()
             .relative()
+            .flex_none()
             .child(
                 div()
                     .id("filter-manage")
@@ -877,12 +759,12 @@ impl SpacesPage {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.))
+                    .size(px(22.))
                     .rounded(px(6.))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .font_family(CAPTION_FONT)
-                    .text_size(px(14.))
+                    .text_size(px(12.))
                     .text_color(theme.muted)
                     .hover(move |s| s.bg(hover))
                     .when(manage_open, |more| more.bg(theme.selected))
@@ -911,73 +793,21 @@ impl SpacesPage {
                     })),
             )
             .children(manage_popup);
-        let dismiss = self.controls.handle(Control::NoticeDismiss, cx);
-        let notice = self.notice.as_ref().map(|notice| {
-            let lasts = matches!(notice, Notice::Export(_));
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .child(probe("filter-notice", 0))
-                .child(notice.text().to_owned())
-                .when(lasts, |line| {
-                    line.child(
-                        div()
-                            .id("notice-dismiss")
-                            .track_focus(&dismiss)
-                            .role(Role::Button)
-                            .aria_label("Dismiss the export notice")
-                            .relative()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(20.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(9.))
-                            .hover(move |s| s.bg(hover))
-                            .focus_visible(move |s| s.border_color(accent))
-                            .child(GLYPH_CLOSE)
-                            .child(probe("notice-dismiss", 0))
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.notice = None;
-                                if page.controls.focused(window) == Some(Control::NoticeDismiss) {
-                                    window.focus(&page.list_focus, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-        });
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(2.))
-                            .p(px(2.))
-                            .rounded(px(8.))
-                            .bg(theme.chrome)
-                            .border_1()
-                            .border_color(theme.border)
-                            .children(tabs),
-                    )
-                    .when(has_tags, |row| {
-                        row.child(
+            .flex_none()
+            .gap(px(6.))
+            .px(px(10.))
+            .pb(px(8.))
+            .child(div().flex().flex_wrap().gap(px(4.)).children(toggles))
+            .when(has_tags, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(4.))
+                        .child(
                             div()
                                 .relative()
                                 .flex()
@@ -985,22 +815,23 @@ impl SpacesPage {
                                 .min_w_0()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(4.))
                                 .child(probe("filter-chips", chips.len()))
                                 .children(chips),
                         )
-                        .child(more)
-                    }),
-            )
-            .children(notice)
+                        .child(more),
+                )
+            })
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn filter_chip(
         &mut self,
         k: usize,
         tag: TagId,
         name: SharedString,
+        color: TagColor,
         carried: &Carried,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -1019,9 +850,10 @@ impl SpacesPage {
                 .child(probe("tag-rename-field", 0))
                 .into_any_element();
         }
-        let handle = self.controls.handle(Control::Filter(tag), cx);
+        let handle = self.controls.handle(Control::Chip(tag), cx);
         let picked = self.filter.tags.contains(&tag);
-        let (hover, accent, selection) = (theme.hover, theme.accent, theme.selection);
+        let accent = theme.accent;
+        let (fill, text) = theme.tag(color);
         let popup = match &self.popover {
             Some(Popover::Menu(at)) if *at == tag => Some(self.chip_menu(theme, cx)),
             Some(Popover::Delete(at)) if *at == tag => {
@@ -1051,13 +883,25 @@ impl SpacesPage {
                         Toggled::False
                     })
                     .key_context(CHIP)
-                    .when(picked, |chip| {
-                        chip.bg(selection).border_color(accent).text_color(accent)
-                    })
-                    .when(!picked, |chip| chip.hover(move |s| s.bg(hover)))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .text_size(px(11.))
+                    .bg(fill)
+                    .text_color(text)
+                    .border_color(fill)
+                    .when(picked, |chip| chip.border_color(text))
+                    .when(!picked, |chip| chip.opacity(0.85).hover(|s| s.opacity(1.)))
                     .focus_visible(move |s| s.border_color(accent))
+                    .when(picked, |chip| {
+                        chip.child(
+                            div()
+                                .font_family(CAPTION_FONT)
+                                .text_size(px(8.))
+                                .child(GLYPH_CHECK),
+                        )
+                    })
                     .child(probe("filter-tag", k))
-                    .child(div().max_w(px(160.)).truncate().child(name))
+                    .child(div().max_w(px(140.)).truncate().child(name))
                     .on_click(cx.listener(move |page, _, _, cx| {
                         if !page.filter.tags.remove(&tag) {
                             page.filter.tags.insert(tag);
@@ -1099,12 +943,62 @@ impl SpacesPage {
         let Some(tag) = self.popover.as_ref().and_then(Popover::chip) else {
             return div().into_any_element();
         };
+        let (picked, auto) = self
+            .library
+            .read(cx)
+            .tag(tag)
+            .map_or((None, TagColor::Blue), |tag| {
+                (tag.picked_color(), TagColor::from_name(&tag.key()))
+            });
         let rename = self.controls.handle(Control::MenuRename, cx);
         let delete = self.controls.handle(Control::MenuDelete, cx);
+        let accent = theme.accent;
+        let swatches: Vec<AnyElement> = TagColor::ALL
+            .into_iter()
+            .map(Some)
+            .chain([None])
+            .enumerate()
+            .map(|(k, color)| {
+                let handle = self.controls.handle(Control::Swatch(k), cx);
+                let shown = color.unwrap_or(auto);
+                let (fill, text) = theme.tag(shown);
+                let on = picked == color;
+                let label = match color {
+                    Some(color) => color.label(),
+                    None => "From its name",
+                };
+                div()
+                    .id(SharedString::from(format!("tag-swatch-{k}")))
+                    .track_focus(&handle)
+                    .role(Role::RadioButton)
+                    .aria_label(label)
+                    .aria_selected(on)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(10.))
+                    .bg(fill)
+                    .border_2()
+                    .border_color(if on { text } else { fill })
+                    .focus_visible(move |s| s.border_color(accent))
+                    .text_size(px(9.))
+                    .text_color(text)
+                    .when(color.is_none(), |swatch| swatch.child("A"))
+                    .child(probe("tag-swatch", k))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.edit(cx, |library, _| {
+                            let _ = library.set_tag_color(tag, color);
+                        });
+                    }))
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
-            .w(px(160.))
+            .w(px(200.))
             .gap(px(2.))
             .child(
                 menu_item("tag-menu-rename", "Rename", &rename, theme)
@@ -1119,6 +1013,26 @@ impl SpacesPage {
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.ask_delete(tag, window, cx)),
                     ),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child("Colour"),
+            )
+            .child(
+                div()
+                    .id("tag-swatches")
+                    .role(Role::RadioGroup)
+                    .aria_label("Colour")
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .children(swatches),
             )
             .into_any_element()
     }
@@ -1181,8 +1095,8 @@ impl SpacesPage {
                             .text_size(px(12.))
                             .text_color(theme.muted)
                             .child(match count {
-                                1 => "1 Space".to_owned(),
-                                n => format!("{n} Spaces"),
+                                1 => "1 note".to_owned(),
+                                n => format!("{n} notes"),
                             }),
                     )
                     .child(
@@ -1234,8 +1148,8 @@ impl SpacesPage {
             .tag(tag)
             .map_or(String::new(), |tag| tag.name().as_str().to_owned());
         let carried = match count {
-            1 => "1 Space carries it. It keeps everything else.".to_owned(),
-            n => format!("{n} Spaces carry it. They keep everything else."),
+            1 => "1 note carries it. It keeps everything else.".to_owned(),
+            n => format!("{n} notes carry it. They keep everything else."),
         };
         let keep = self.controls.handle(Control::KeepTag, cx);
         let delete = self.controls.handle(Control::ConfirmDelete, cx);
@@ -1395,7 +1309,7 @@ impl SpacesPage {
                 into
             }
         };
-        self.controls.focus(Control::Filter(survivor), window, cx);
+        self.controls.focus(Control::Chip(survivor), window, cx);
         cx.notify();
     }
 }

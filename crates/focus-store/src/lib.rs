@@ -7,6 +7,8 @@ mod images;
 mod migrate;
 #[cfg(test)]
 mod migrate_walk_tests;
+#[cfg(test)]
+mod notes_tests;
 mod open;
 mod rows;
 mod search;

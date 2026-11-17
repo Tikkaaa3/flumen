@@ -79,6 +79,11 @@ pub enum Change {
     TagRemoved {
         id: TagId,
     },
+    /// Keyed like `Space`: an empty scratch note removed for good. Each of
+    /// its block rows is removed in the same batch.
+    SpaceRemoved {
+        id: SpaceId,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -267,18 +272,33 @@ impl<P: Persist> Library<P> {
         id
     }
 
-    /// Blank text makes the Space untitled. A trashed Space can't be renamed,
-    /// and neither can the Inbox.
+    /// Naming a note fixes its name, so it no longer follows the first
+    /// line, and takes the scratch tag off. Blank text hands the name back
+    /// to the first line. A trashed Space can't be renamed, and neither can
+    /// the Inbox.
     pub fn rename_space(&mut self, id: SpaceId, text: &str, now: Timestamp) {
         let title = Title::parse(text);
+        let fixed = title.is_some();
         let mut batch = vec![];
         self.change(id, &mut batch, |space| {
-            if space.is_inbox() || !space.is_active() || space.title() == title.as_ref() {
+            if space.is_inbox() || !space.is_active() {
                 return false;
+            }
+            let follows = space.set_auto_title(!fixed);
+            if space.title() == title.as_ref() {
+                return follows;
             }
             space.set_title(title, now);
             true
         });
+        if batch.is_empty() {
+            return;
+        }
+        if fixed {
+            self.unscratch(id, &mut batch);
+        } else {
+            self.retitle_loaded(id, &mut batch);
+        }
         self.commit(batch);
     }
 
@@ -330,16 +350,18 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Going to Spaces while Spaces already shows an open Space closes it,
-    /// which brings back the list. From another page the open Space stays.
+    /// Shows `page`. The open Space stays, so going back to the tabs shows
+    /// it again.
     pub fn navigate(&mut self, page: Page) {
-        let open = if page == Page::Spaces && self.ui.page() == Page::Spaces {
-            None
-        } else {
-            self.ui.open_space()
-        };
         let mut batch = vec![];
-        self.set_ui(self.ui.showing(page, open), &mut batch);
+        self.set_ui(self.ui.showing(page, self.ui.open_space()), &mut batch);
+        self.commit(batch);
+    }
+
+    /// Shows the tabs with no note open, as the new tab page does.
+    pub fn close_space(&mut self) {
+        let mut batch = vec![];
+        self.set_ui(self.ui.showing(Page::Spaces, None), &mut batch);
         self.commit(batch);
     }
 
@@ -420,6 +442,7 @@ impl<P: Persist> Library<P> {
         }
         let mut batch = vec![];
         self.tasks.check(&document, now, &mut batch);
+        notes::retitle(&mut self.spaces, &document, &mut batch);
         self.documents.insert(space, Loaded::new(document));
         self.commit(batch);
     }
@@ -465,7 +488,7 @@ impl<P: Persist> Library<P> {
             return Some(selected);
         }
         let mut batch = changes(document, &records, tasks, now);
-        touch(spaces, space, now, &mut batch);
+        notes::touched(spaces, document, now, &mut batch);
         sink.persist(batch);
         history.record(document, records, at, selected.clone(), applied.class, now);
 
@@ -476,7 +499,7 @@ impl<P: Persist> Library<P> {
             let shortcut = apply_shortcut(&mut tx, head, kind);
             let records = tx.finish();
             let mut batch = changes(document, &records, tasks, now);
-            touch(spaces, space, now, &mut batch);
+            notes::touched(spaces, document, now, &mut batch);
             sink.persist(batch);
             history.record(
                 document,
@@ -543,7 +566,7 @@ impl<P: Persist> Library<P> {
         let records = tx.finish();
         if !records.is_empty() {
             let mut batch = changes(document, &records, tasks, now);
-            touch(spaces, space, now, &mut batch);
+            notes::touched(spaces, document, now, &mut batch);
             sink.persist(batch);
         }
         let restored = step.restore.clone();
@@ -644,12 +667,14 @@ mod capture;
 mod companion;
 mod focus;
 mod links;
+mod notes;
 mod tags;
 mod tasks;
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::Chime;
 use links::Links;
+pub use notes::{FIRST_LINE_MAX, NoteFilter, NoteSort, SCRATCH_TAG, first_line};
 use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;
@@ -674,6 +699,8 @@ mod history_tests;
 mod image_tests;
 #[cfg(test)]
 mod ink_tests;
+#[cfg(test)]
+mod notes_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
@@ -700,6 +727,8 @@ mod tests {
         updated: i64,
     ) -> Space {
         let title = title.map(|text| Title::parse(text).unwrap());
+        // A note no one named follows its first line.
+        let auto = title.is_none();
         Space::from_stored(
             id,
             layout,
@@ -712,6 +741,7 @@ mod tests {
             BTreeSet::new(),
         )
         .unwrap()
+        .with_auto_title(auto)
     }
 
     fn opened(space: Space, at: i64) -> Space {
@@ -727,6 +757,7 @@ mod tests {
             space.tags().clone(),
         )
         .unwrap()
+        .with_auto_title(space.auto_title())
     }
 
     fn empty() -> Library<Vec<Vec<Change>>> {
@@ -1060,11 +1091,11 @@ mod tests {
         let first = lib.create_space(Layout::Pages, t(1));
         let second = lib.create_space(Layout::Pages, t(2));
         lib.trash_space(second, t(3));
-        lib.navigate(Page::Home);
+        lib.navigate(Page::Focus);
         recorded(&mut lib);
 
         lib.open_space(second, t(4));
-        lib.navigate(Page::Home);
+        lib.navigate(Page::Focus);
 
         assert_eq!(
             recorded(&mut lib),
@@ -1105,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn navigating_to_spaces_from_spaces_closes_the_open_space() {
+    fn going_back_to_the_tabs_keeps_the_open_space_until_it_is_closed() {
         let mut lib = empty();
         let id = lib.create_space(Layout::Canvas, t(1));
         lib.navigate(Page::Tasks);
@@ -1120,19 +1151,14 @@ mod tests {
         );
 
         lib.navigate(Page::Spaces);
+        assert_eq!(recorded(&mut lib), Vec::<Vec<Change>>::new(), "and stays");
+
+        lib.close_space();
 
         assert_eq!(
             recorded(&mut lib),
             vec![vec![Change::Ui(UiState::new(Page::Spaces, None))]],
-            "from Spaces the open Space closes in one batch"
-        );
-
-        lib.navigate(Page::Spaces);
-
-        assert_eq!(
-            recorded(&mut lib),
-            Vec::<Vec<Change>>::new(),
-            "the list again records nothing"
+            "closing it records the closed session"
         );
     }
 

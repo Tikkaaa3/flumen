@@ -46,8 +46,9 @@ pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, Ta
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use library::{
-    CaptureFrom, Captured, Change, Chime, Library, MoveError, NeedsDocument, Persist,
-    RECENT_WINDOW_MS, Refused, Renamed, Snapshot, SpaceFilter, SpacesView, ToTask,
+    CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError, NeedsDocument,
+    NoteFilter, NoteSort, Persist, RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG, Snapshot,
+    SpaceFilter, SpacesView, ToTask, first_line,
 };
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
@@ -56,7 +57,7 @@ pub use prefs::Prefs;
 pub use review::{Face, Grade, Review, Side};
 pub use session::{Ending, FocusSession, Mode};
 pub use space::{Layout, Lifecycle, Space, Title};
-pub use tag::{TAG_NAME_MAX, Tag, TagKey, TagName, TagNameError};
+pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{TextBox, TextBoxError};
 pub use time::Timestamp;

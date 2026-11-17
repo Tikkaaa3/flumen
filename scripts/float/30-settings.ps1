@@ -19,7 +19,7 @@ $run = Start-Float $gear 'gear-twice' (@($iconUp) + (Open-Settings) + @(@{ click
 $report = Complete-Float $run
 Check (Test-Unpainted $report 4 'settings-companion') "rail-gear opens the popover and a second click on it closes it, without opening it again ($($report.ExitCode): $($report.Stderr))"
 
-$run = Start-Float $gear 'gear-outside' (@($iconUp) + (Open-Settings) + @(@{ click = 'rail'; nth = 0 }, @{ pause = 300 }, @{ click = 'settings-companion' }))
+$run = Start-Float $gear 'gear-outside' (@($iconUp) + (Open-Settings) + @(@{ click = 'rail'; nth = 3 }, @{ pause = 300 }, @{ click = 'settings-companion' }))
 $report = Complete-Float $run
 Check (Test-Unpainted $report 4 'settings-companion') "a click outside the popover closes it ($($report.ExitCode): $($report.Stderr))"
 
@@ -45,12 +45,12 @@ $run = Start-Float $keys 'record-again' (@($iconUp, @{ key = 'ctrl-3' }, @{ wait
         @{ click = 'settings-hotkey' }, @{ key = 'ctrl-1' }, @{ pause = 300 }, @{ hover = 'focus-gear' },
         @{ click = 'settings-hotkey' }, @{ key = 'k' }, @{ wait = 'settings-hotkey-refused' },
         @{ key = 'escape' }, @{ pause = 300 }, @{ hover = 'settings-companion' },
-        @{ key = 'escape' }, @{ key = 'ctrl-1' }, @{ wait = 'home-capture' }, @{ quit = $true }))
+        @{ key = 'escape' }, @{ key = 'ctrl-1' }, @{ wait = 'note-name' }, @{ quit = $true }))
 $report = Complete-Float $run
 $first = $report.States | Select-Object -First 1
 $last = $report.States | Select-Object -Last 1
 Check ($first.Hotkey -eq 'Ctrl+Shift+K') "a restart keeps the recorded hotkey ($($first.Text))"
-Check ($report.ExitCode -eq 0 -and $report.Steps.Count -eq 17 -and -not $report.Stderr) "while recording, Ctrl+1 stays on the Focus page, K alone is refused, and Escape ends recording with the popover open; then Escape closes it and Ctrl+1 goes Home ($($report.ExitCode), $($report.Steps.Count) of 17 steps) $($report.Stderr)"
+Check ($report.ExitCode -eq 0 -and $report.Steps.Count -eq 17 -and -not $report.Stderr) "while recording, Ctrl+1 stays on the Focus page, K alone is refused, and Escape ends recording with the popover open; then Escape closes it and Ctrl+1 starts a scratch note ($($report.ExitCode), $($report.Steps.Count) of 17 steps) $($report.Stderr)"
 Check ($last.Hotkey -eq 'Ctrl+1' -and @(Get-Dump $keys | Where-Object { $_ -eq 'companion on icon shown hotkey Ctrl+1' }).Count -eq 1) "Ctrl+1 is the recorded hotkey and the refused K changed nothing ($($last.Text); $(Get-Dump $keys | Where-Object { $_ -like 'companion *' }))"
 
 # A hotkey another app holds is kept, and the popover says so.

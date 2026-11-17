@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::{Dismiss, FloatEvent, FloatSender, PopupView};
+use crate::capture;
 use crate::clock::Clock;
 use crate::focus_page::{Verb, primary, secondary, timer_controls};
 use crate::keys;
@@ -102,10 +103,19 @@ impl Popup {
                 .named("Capture")
                 .multiline(FIELD_ROWS)
         });
-        let enter = dismiss.clone();
-        cx.subscribe(&field, move |_, _, _: &Submitted, cx| {
-            enter(Dismiss::Enter, cx)
-        })
+        // Every Enter saves what was typed as a scratch note and leaves the
+        // popup open for the next thought. `Shift+Enter` breaks the line.
+        cx.subscribe_in(
+            &field,
+            window,
+            |popup: &mut Popup, field, _: &Submitted, window, cx| {
+                let text = field.read(cx).text().to_owned();
+                capture::keep(&text, &popup.library, cx);
+                field.update(cx, |field, cx| field.set_text("", cx));
+                // Enter let go of the keys; the next thought types here.
+                window.focus(&field.focus_handle(cx), cx);
+            },
+        )
         .detach();
         let escape = dismiss.clone();
         cx.subscribe(&field, move |_, _, _: &Cancelled, cx| {

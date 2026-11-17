@@ -184,8 +184,8 @@ $dir = Join-Path $Data 'toolbar'
 # What one press of each block button gives a line.
 $kinds = [ordered]@{ heading = 'h1'; list = 'bullet'; checklist = 'check'; code = 'code:plain'; card = 'card' }
 $pages = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Bar'; Pause 300; Key 'enter'; Pause 300
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Click 'note-name'; Text 'Bar'; Pause 300; Key 'enter'; Pause 300
     foreach ($k in $kinds.Keys) { Text "$k text"; Key 'enter'; Key 'enter' }
     Text 'lit line'; Key 'enter'; Text 'one'; Key 'enter'; Text 'two'; Key 'enter'; Text 'three'; Key 'enter'; Text 'undo me'; Key 'enter'
     Text 'cycle h'; Key 'enter'; Text 'cycle l'; Key 'enter'
@@ -261,8 +261,8 @@ Check (@($run.Tips | Where-Object { $_ -cnotin $wantTips }).Count -eq 0) "every 
 Copy-Item -Recurse $dir (Join-Path $Data 'bar')
 
 $canvas = @(
-    Key 'ctrl-2'; Key 'ctrl-2'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'space-trash'
-    Text 'Board'; Pause 300; Key 'enter'; Pause 300
+    Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
+    Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     Hover 'bar-hand'; Pause 700; Hover 'bar-draw'; Pause 700
     Click 'bar-text-tool'; Pause 200; Hover 'bar-heading'; Pause 700
     Click 'bar-heading'; Click 'bar-bold'; Text 'x'; Pause 200
@@ -286,8 +286,8 @@ $boxed = @(Space-Lines (Get-Dump $dir) 'Board')
 Check ($boxed.Count -eq 2 -and $boxed[0] -like 'box *' -and $boxed[1] -ceq 'h1 [] "boxed!"') "an inert press does nothing, and a press in a box acts on the box's line ($($boxed -join ' | '))"
 
 $code = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Marks'; Pause 300; Key 'enter'; Pause 300; Key 'enter'; Key 'enter'
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Click 'note-name'; Text 'Marks'; Pause 300; Key 'enter'; Pause 300; Key 'enter'; Key 'enter'
     Click 'bar-text-tool'; Pause 200
     Key 'ctrl-home'; Key 'shift-down'; Key 'shift-down'; Pause 200
     Key 'ctrl-end'; Click 'bar-code'; Text 'let'; Hover 'bar-bold'; Pause 700
@@ -314,8 +314,8 @@ $allRows = @(
     Click 'bar-done'; Pause 200
 )
 $narrow = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Narrow'; Pause 300; Key 'enter'; Pause 300
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Click 'note-name'; Text 'Narrow'; Pause 300; Key 'enter'; Pause 300
     $allRows | ForEach-Object { $_.Clone() }
     Text '[] milk'; Key 'ctrl-shift-enter'; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task'; Pause 200
     $allRows | ForEach-Object { $_.Clone() }
@@ -329,8 +329,8 @@ $smallSwitches = @(for ($i = 0; $i -lt $smallRows.Count; $i++) { if ($i -eq 0 -o
 Check (($smallSwitches -join ',') -ceq 'main,text,main,draw,main,text,main,draw,main') "Text, Draw, and Done swap the row at the minimum window, with Linked closed and open ($($smallSwitches -join ','))"
 
 $ime = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Ime'; Pause 300; Key 'enter'; Pause 300; Click 'bar-text-tool'; Pause 200; Text 'ab'
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Click 'note-name'; Text 'Ime'; Pause 300; Key 'enter'; Pause 300; Click 'bar-text-tool'; Pause 200; Text 'ab'
     @{ compose = "$([char]0x304B)$([char]0x306A)"; selected = @(2, 2) }
     Click 'bar-heading'; Click 'bar-bold'
     @{ commit = "$([char]0x304B)$([char]0x306A)" }

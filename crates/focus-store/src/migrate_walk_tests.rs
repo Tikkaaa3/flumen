@@ -749,6 +749,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vn(),
                 if v >= 6 { vi(2100) } else { vn() },
                 favorite.clone(),
+                // Migration 12: a titled note keeps its name.
+                vi(0),
             ],
             vec![
                 vb(&canvas),
@@ -759,6 +761,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vi(3000),
                 vn(),
                 favorite,
+                // Migration 12: an untitled note follows its first line.
+                vi(1),
             ],
             vec![
                 vb(&inbox),
@@ -768,6 +772,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vi(0),
                 vn(),
                 vn(),
+                vi(0),
                 vi(0),
             ],
         ],
@@ -1287,8 +1292,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     let (tags, space_tags) = if v >= 8 {
         (
             vec![
-                vec![vb(&id(0x70, 1)), vt("Work"), vi(8000)],
-                vec![vb(&id(0x70, 2)), vt("Études"), vi(8100)],
+                vec![vb(&id(0x70, 1)), vt("Work"), vi(8000), vn()],
+                vec![vb(&id(0x70, 2)), vt("Études"), vi(8100), vn()],
             ],
             vec![
                 vec![vb(&pages), vb(&id(0x70, 1))],

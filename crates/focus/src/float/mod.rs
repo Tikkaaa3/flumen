@@ -15,7 +15,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use focus_model::{Companion, Hotkey, MonitorKey};
-use focus_store::Writer;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, Render, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
@@ -67,7 +66,6 @@ impl FloatEvent {
             FloatEvent::DragEnded(_) => "drag-ended",
             FloatEvent::IconClicked => "icon-click",
             FloatEvent::MainCloseAsked => "close-main",
-            FloatEvent::Dismiss(Dismiss::Enter) => "dismiss-enter",
             FloatEvent::Dismiss(Dismiss::Escape) => "dismiss-escape",
             FloatEvent::Dismiss(Dismiss::Away) => "dismiss-away",
             FloatEvent::Dismiss(Dismiss::Toggle) => "dismiss-toggle",
@@ -95,7 +93,6 @@ impl From<OsEvent> for FloatEvent {
 /// How the popup closes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dismiss {
-    Enter,
     Escape,
     /// The user went to another window, so the foreground stays there.
     Away,
@@ -242,7 +239,6 @@ struct PopupWindow {
 
 pub struct Float {
     library: Entity<AppLibrary>,
-    store: Writer,
     ticker: Entity<Ticker>,
     /// The main window, which lives as long as the process while the
     /// companion is on.
@@ -273,7 +269,6 @@ impl Float {
     /// draws its first frame, so the companion never delays launch.
     pub fn new(
         library: Entity<AppLibrary>,
-        store: Writer,
         ticker: Entity<Ticker>,
         launch: Launch,
         window: &mut Window,
@@ -342,7 +337,6 @@ impl Float {
         Float {
             seen: library.read(cx).companion(),
             library,
-            store,
             ticker,
             main: Hwnd::of(window),
             companion_allowed: launch.companion,
@@ -739,9 +733,9 @@ impl Float {
                 text
             })
             .unwrap_or_default();
-        capture::keep(text, &self.library, &self.store, cx);
+        capture::keep(&text, &self.library, cx);
         match how {
-            Dismiss::Enter | Dismiss::Escape | Dismiss::Toggle => match popup.prev {
+            Dismiss::Escape | Dismiss::Toggle => match popup.prev {
                 Some(prev) => {
                     out.push(Effect::Foreground(prev));
                     self.returning = true;
@@ -771,7 +765,7 @@ impl Float {
             return;
         };
         if let Ok(text) = popup.handle.read(cx).map(|popup| popup.text(cx)) {
-            capture::keep_now(&text, &self.library, cx);
+            capture::keep(&text, &self.library, cx);
         }
     }
 
@@ -1013,7 +1007,6 @@ mod tests {
     #[test]
     fn every_event_has_its_own_report_name() {
         let dismissals = [
-            Dismiss::Enter,
             Dismiss::Escape,
             Dismiss::Away,
             Dismiss::Toggle,

@@ -262,6 +262,7 @@ impl<P: Persist> Library<P> {
         batch.extend(changes(&target.document, &arrived, tasks, now));
         touch(spaces, SpaceId::INBOX, now, &mut batch);
         touch(spaces, to, now, &mut batch);
+        super::notes::retitle(spaces, &target.document, &mut batch);
         sink.persist(batch);
         taken.record(inbox, now);
         // As a step, the arrival could be undone and then dropped from redo

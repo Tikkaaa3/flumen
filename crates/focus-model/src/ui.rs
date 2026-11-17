@@ -1,37 +1,38 @@
 use crate::id::SpaceId;
 
-/// The four pages, in navigation order.
+/// What the content area shows: a note in a tab, or the Focus or Tasks page.
+/// Home and the Spaces page are gone in 2.0; `Spaces` is now the tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    Home,
     Spaces,
     Focus,
     Tasks,
 }
 
 impl Page {
-    /// The only list of pages. The navigation rail, the `Ctrl+1` to `Ctrl+4`
-    /// bindings, and the stored page name all derive from it.
-    pub const ALL: [Page; 4] = [Page::Home, Page::Spaces, Page::Focus, Page::Tasks];
+    /// Every page, and the stored page name derives from it.
+    pub const ALL: [Page; 3] = [Page::Spaces, Page::Focus, Page::Tasks];
 
     /// The stable name stored in the database.
     pub fn key(self) -> &'static str {
         match self {
-            Page::Home => "home",
             Page::Spaces => "spaces",
             Page::Focus => "focus",
             Page::Tasks => "tasks",
         }
     }
 
+    /// A 1.0 file left on Home opens on the tabs, where Home's notes are.
     pub fn from_key(key: &str) -> Option<Page> {
-        Page::ALL.into_iter().find(|page| page.key() == key)
+        match key {
+            "home" => Some(Page::Spaces),
+            _ => Page::ALL.into_iter().find(|page| page.key() == key),
+        }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Page::Home => "Home",
-            Page::Spaces => "Spaces",
+            Page::Spaces => "Notes",
             Page::Focus => "Focus",
             Page::Tasks => "Tasks",
         }
@@ -132,8 +133,13 @@ mod tests {
         }
         assert_eq!(
             Page::ALL.map(Page::key),
-            ["home", "spaces", "focus", "tasks"],
-            "stored names match the migration's CHECK list"
+            ["spaces", "focus", "tasks"],
+            "stored names are in the migration's CHECK list"
+        );
+        assert_eq!(
+            Page::from_key("home"),
+            Some(Page::Spaces),
+            "a 1.0 file on Home"
         );
         assert_eq!(Page::from_key("inbox"), None, "unknown names are rejected");
     }

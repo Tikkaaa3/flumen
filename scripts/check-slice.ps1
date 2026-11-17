@@ -135,8 +135,8 @@ New-Item -ItemType Directory -Force $Data | Out-Null
 $dir = Join-Path $Data 'slice'
 
 $steps = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Trip'; Pause 300; Key 'enter'; Pause 300
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Click 'note-name'; Text 'Trip'; Pause 300; Key 'enter'; Pause 300
     Text '[] Pack the tent'; Key 'enter'; Key 'backspace'; Text 'The lake is an hour from the station.'
     Key 'ctrl-d'
     @{ down = (At-Char 1 4 0 4) }; @{ move = (At-Char 1 8 0 22) }; @{ move = (At-Char 1 12 0 4) }; @{ move = (At-Char 1 16 0 22) }; @{ up = (At-Char 1 20 0 4) }
@@ -146,7 +146,8 @@ $steps = @(
     Hover 'task-row' 1; Wait 'task-link' 1; Click 'task-link' 1; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
     Hover 'task-row' 1; Wait 'task-focus' 1; Click 'task-focus' 1; Wait 'focus-pause'; Pause 1200
     @{ advance = '25m' }; Wait 'focus-next'; Pause 300
-    Key 'ctrl-2'; Wait 'space-trash'; Press 0 0 -17; Pause 200
+    # Tab 0 is the scratch note a start with no tabs opens; Trip is tab 1.
+    Click 'tab' 1; Wait 'note-name'; Press 0 0 -17; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
 )
 $first = Invoke-Focus $dir (Save-Replay 'first' $steps)
@@ -167,7 +168,8 @@ $offset = $first.Offset
 Check ($offset -ge 1500000) "the first launch printed its clock offset ($offset)"
 $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
-    Key 'ctrl-2'; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0; Pause 200
+    # The empty scratch note went as the first launch quit, so Trip is tab 0.
+    Click 'tab' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0; Pause 200
     Key 'ctrl-3'; Wait 'history-row' 0; Pause 300
 )
 $again = Invoke-Focus $dir (Save-Replay 'again' $steps) @('--clock-offset', "$offset", '--report-ink')

@@ -1,23 +1,31 @@
+//! The notes bar beside the content, with its search, sort, filter, and
+//! `+`, and the open note's page: its name at the top with the link button,
+//! Study, and the Linked panel, over its editor.
+//!
+//! The code keeps the 1.0 names: a note is a Space, a note space is the
+//! Canvas layout, and a note page is the Pages layout.
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use focus_model::{
-    BlockId, Document, Layout, Page, Space, SpaceFilter, SpaceId, SpacesView, TagId, TaskId,
-    Timestamp,
+    BlockId, Layout, NoteFilter, NoteSort, Page, Space, SpaceId, TagId, TaskId, Timestamp,
 };
 use focus_store::Writer;
 use gpui::{
-    Action, AnyElement, App, Context, Entity, FocusHandle, Focusable, Role, ScrollStrategy,
-    SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Role,
+    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    uniform_list,
 };
 
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
 use crate::focus_page::{minutes, mode_label};
 use crate::keys::{self, FocusNext, FocusPrev};
-
+use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::platform::{
-    self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX, GLYPH_STAR, GLYPH_STAR_FILLED, PathAnswer,
+    self, CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE, GLYPH_LINK, GLYPH_STAR, GLYPH_STAR_FILLED,
+    PathAnswer,
 };
 use crate::replay::probe;
 use crate::report::{
@@ -28,7 +36,7 @@ use crate::shell::{AppLibrary, ShowTask};
 use crate::tabs::Workspace;
 use crate::tasks::dates;
 use crate::tasks::{TasksPage, check_box};
-use crate::text_field::{Edited, Submitted, TextField};
+use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::mode_key;
 
@@ -37,65 +45,83 @@ mod review;
 mod row_menu;
 mod tags;
 
-use tags::{Carried, Control, Controls, Dismiss, PickerFrom, Popover};
+pub use row_menu::{NoteItem, NoteMenu};
+use tags::{Carried, Control, Controls, Dismiss, Popover};
 
 pub fn bind_keys(cx: &mut App) {
     tags::bind_keys(cx);
     review::bind_keys(cx);
 }
 
-const ROW_HEIGHT: f32 = 52.;
-/// The most tag chips a row of the list shows before "+n".
-const ROW_CHIPS: usize = 3;
+/// The notes bar's width.
+pub const BAR_WIDTH: f32 = 252.;
+const ROW_HEIGHT: f32 = 32.;
+/// The most tag chips a row of the bar shows before "+n".
+const ROW_CHIPS: usize = 2;
 const LINKED_WIDTH: f32 = 280.;
+/// The glyphs of the bar's top row.
+const GLYPH_SEARCH: &str = "\u{E721}";
+const GLYPH_SORT: &str = "\u{E8CB}";
+const GLYPH_FILTER: &str = "\u{E71C}";
+/// A note page's and a note space's icons.
+const GLYPH_PAGE: &str = "\u{E8A5}";
+const GLYPH_CANVAS: &str = "\u{E809}";
 
+/// A note's kind as the bar and the pickers say it.
 pub fn layout_label(layout: Layout) -> &'static str {
     match layout {
-        Layout::Pages => "Pages",
-        Layout::Canvas => "Canvas",
+        Layout::Pages => "Note page",
+        Layout::Canvas => "Note space",
     }
 }
 
-pub fn display_title(space: &Space) -> SharedString {
-    if space.is_inbox() {
-        return "Inbox".into();
+pub fn layout_glyph(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Pages => GLYPH_PAGE,
+        Layout::Canvas => GLYPH_CANVAS,
     }
+}
+
+/// A note's name, or "Untitled" while it has none.
+pub fn display_title(space: &Space) -> SharedString {
     match space.title() {
         Some(title) => title.as_str().to_owned().into(),
         None => "Untitled".into(),
     }
 }
 
-/// The list of Spaces and the Trash, or the open Space in their place.
+/// The notes bar and the open note's page.
 pub struct SpacesPage {
     library: Entity<AppLibrary>,
+    /// The open note's name at the top of its page.
     title: Entity<TextField>,
-    /// The Space whose title the field shows. The field is only reset when
-    /// the open Space changes, so trimming never fights the typing.
+    /// The note whose name the field shows.
     title_shows: Option<SpaceId>,
-    showing_trash: bool,
-    /// Whether the Spaces page was the one shown when the library last
-    /// changed, so coming back from another page gives the editor the keys.
+    /// Whether a note showed when the library last changed, so coming back
+    /// from another page gives the editor the keys.
     shown: bool,
+    /// The bar's keys when no control in it has them.
     list_focus: FocusHandle,
     store: Writer,
-    /// The tabs, which hold the editor of every open note, so its caret
-    /// and view survive going to another tab and back.
+    /// The tabs, which hold the editor of every open note.
     workspace: Entity<Workspace>,
-    /// Checks and unchecks the Linked panel's tasks, loading a line's
-    /// document when it isn't in memory.
+    /// Checks and unchecks the Linked panel's tasks.
     tasks: Entity<TasksPage>,
-    /// The Spaces whose Linked panel is open, for the session.
+    /// The notes whose Linked panel is open, for the session.
     linked_open: HashSet<SpaceId>,
-    /// Where the caret goes once this Space's editor is open.
+    /// Where the caret goes once this note's editor is open.
     landing: Option<(SpaceId, Landing)>,
-    /// The open Space's card review, while its overlay shows.
+    /// The open note's card review, while its overlay shows.
     reviewing: Option<review::Reviewing>,
     review_focus: FocusHandle,
-    /// The list's tab and picked tags, for the session.
-    filter: SpaceFilter,
+    /// What the bar lists, and in what order, for the session.
+    filter: NoteFilter,
+    /// The bar's name search, while it is open.
+    search: Option<Entity<TextField>>,
+    /// Whether the bar shows its filter panel.
+    filter_open: bool,
     popover: Option<Popover>,
-    /// The rows the list drew in its last frame. A row's popover and its
+    /// The rows the bar drew in its last frame. A row's popover and its
     /// `...` keep the keys only while their row draws.
     drawn: Vec<SpaceId>,
     /// One tab stop per row, so a walk off the drawn rows can give the
@@ -105,10 +131,11 @@ pub struct SpacesPage {
     /// scrolls to a row only as the keys move into it.
     focused: Option<FocusHandle>,
     list_scroll: UniformListScrollHandle,
-    /// Whether the last press on `+ Tag` or `...` came while its popover
-    /// was open. That press closed it, so its click must not open it again.
+    /// Whether the last press on a control that opens a popover came while
+    /// its popover was open. That press closed it, so its click must not
+    /// open it again.
     pressed_open: bool,
-    /// What the line under the filter row says.
+    /// What the line under the bar's top row says.
     notice: Option<Notice>,
     /// What a replayed export step answers the save picker with.
     answered_export: Option<PathAnswer>,
@@ -118,8 +145,8 @@ pub struct SpacesPage {
     controls: Controls,
 }
 
-/// The line under the filter row. A brief one goes when the page or the open
-/// Space changes. An export's says where a file went, or why it didn't, so it
+/// The line under the bar's top row. A brief one goes when the open note
+/// changes. An export's says where a file went, or why it didn't, so it
 /// stays until it is dismissed or replaced.
 enum Notice {
     Brief(String),
@@ -134,17 +161,25 @@ impl Notice {
     }
 }
 
-/// Where the caret goes in a Space opened to show something in it.
+/// Where the caret goes in a note opened to show something in it.
 pub enum Landing {
     /// The end of a tracked line, as `OpenLine` asks.
     LineEnd(BlockId),
     /// The first word of `block` that a word of `query` begins, as a search
     /// hit asks, or the block's start when none does.
     Match { block: BlockId, query: String },
-    /// Where the editor already has it, as opening the Space from the list
-    /// leaves it.
+    /// Where the editor already has it.
     Open,
 }
+
+/// The filter panel's toggles, with their labels and report keys.
+pub(crate) const TOGGLES: [(&str, &str); 5] = [
+    ("Note pages", "pages"),
+    ("Note spaces", "spaces"),
+    ("Favorites", "favorites"),
+    ("Scratch", "scratch"),
+    ("Trash", "trash"),
+];
 
 impl SpacesPage {
     pub fn new(
@@ -155,7 +190,7 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = cx.new(|cx| TextField::new("Untitled", cx).named("Space name"));
+        let title = cx.new(|cx| TextField::new("Untitled", cx).named("Note name"));
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
             if let Some(home) = page.keys_home(cx) {
                 window.focus(&home, cx);
@@ -176,7 +211,6 @@ impl SpacesPage {
             library,
             title,
             title_shows: None,
-            showing_trash: false,
             shown: false,
             list_focus: cx.focus_handle(),
             store,
@@ -186,7 +220,9 @@ impl SpacesPage {
             landing: None,
             reviewing: None,
             review_focus: cx.focus_handle(),
-            filter: SpaceFilter::default(),
+            filter: NoteFilter::default(),
+            search: None,
+            filter_open: false,
             popover: None,
             drawn: Vec::new(),
             row_keys: HashMap::new(),
@@ -203,7 +239,7 @@ impl SpacesPage {
     }
 
     /// Where the keys go back to when the header lets them go: the review
-    /// while one is open, else the open Space's editor.
+    /// while one is open, else the open note's editor.
     fn keys_home(&self, cx: &App) -> Option<FocusHandle> {
         match self.reviewing {
             Some(_) => Some(self.review_focus.clone()),
@@ -212,74 +248,74 @@ impl SpacesPage {
     }
 
     /// Where the keys go when the control that had them leaves the screen:
-    /// the list, or in an open Space where the header sends them.
+    /// the open note's editor, else the bar.
     pub fn keys_fallback(&self, cx: &App) -> Option<FocusHandle> {
-        match self.library.read(cx).ui().open_space() {
-            Some(_) => self.keys_home(cx),
-            None => Some(self.list_focus.clone()),
-        }
+        self.keys_home(cx).or_else(|| Some(self.list_focus.clone()))
     }
 
-    /// The open Space's editor, when the page shows it.
+    /// The bar's own keys, which `Ctrl+2` gives it as it opens.
+    pub fn bar_keys(&self) -> FocusHandle {
+        self.list_focus.clone()
+    }
+
+    /// The open note's editor, when a note shows.
     pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
         let open = self.library.read(cx).ui().open_space()?;
         self.workspace.read(cx).editor(open)
     }
 
-    /// The editor of the note the page showed when the library last
-    /// changed, which may have left the screen since.
+    /// The editor of the note shown when the library last changed, which
+    /// may have left the screen since.
     fn shown_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
         self.workspace.read(cx).editor(self.title_shows?)
     }
 
-    /// Follows the open Space. Closing it hands focus to the list, so keys
-    /// don't stay with an editor that has left the screen, and saves where
-    /// a canvas was viewed.
+    /// Follows the open note, and keeps the name field on its name while
+    /// the field doesn't have the keys.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ui = self.library.read(cx).ui();
-        let (open, shown) = (ui.open_space(), ui.page() == Page::Spaces);
+        let (open, shown) = (
+            ui.open_space(),
+            ui.page() == Page::Spaces && ui.open_space().is_some(),
+        );
         let arrived = shown && !self.shown;
         self.shown = shown;
         let changed = open != self.title_shows;
         if (changed || !shown)
             && let Some(editor) = self.shown_editor(cx)
         {
-            // A menu left open would be there on the way back, pinned to
-            // a capture that may have gone.
+            // A menu left open would be there on the way back.
             editor.update(cx, |editor, cx| {
                 editor.close_capture_menu(window, cx);
             });
         }
         if changed || !shown {
-            self.popover = None;
+            if matches!(
+                self.popover,
+                Some(Popover::Link { .. } | Popover::NoteMenu(_))
+            ) {
+                self.popover = None;
+            }
             if let Some(Notice::Brief(_)) = self.notice {
                 self.notice = None;
             }
             self.reviewing = None;
         }
-        if changed {
-            if let Some(editor) = self.shown_editor(cx) {
-                editor.update(cx, |editor, cx| {
-                    editor.save_view(cx);
-                    editor.end_drag();
-                });
-            }
-            self.sync_title(open, cx);
-            if open.is_none() {
-                window.focus(&self.list_focus, cx);
-            }
+        if changed && let Some(editor) = self.shown_editor(cx) {
+            editor.update(cx, |editor, cx| {
+                editor.save_view(cx);
+                editor.end_drag();
+            });
         }
-        if arrived && open.is_none() {
-            window.focus(&self.list_focus, cx);
-        }
+        self.sync_title(open, changed, window, cx);
         self.sync_editor(changed || arrived, window, cx);
         self.place_landing(window, cx);
         cx.notify();
     }
 
-    /// Opens `space` on this page and, once its editor is open, puts the
-    /// caret where `landing` says and gives the editor the keys. A document
-    /// not in memory loads first, as opening the Space loads it.
+    /// Opens `space` and, once its editor is open, puts the caret where
+    /// `landing` says and gives the editor the keys. A document not in
+    /// memory loads first, as opening the note loads it.
     pub fn open_at(&mut self, space: SpaceId, landing: Landing, cx: &mut Context<Self>) {
         self.landing = Some((space, landing));
         self.reviewing = None;
@@ -319,10 +355,10 @@ impl SpacesPage {
         window.focus(&editor.focus_handle(cx), cx);
     }
 
-    /// Keeps `editor` on the open Space, loading its document first when it
+    /// Keeps the open note's editor, loading its document first when it
     /// isn't in memory. An editor that appears, new, reopened, or shown
-    /// again after another page, takes focus unless the title field has
-    /// it, as it does right after creating a Space.
+    /// again after another page, takes the keys unless the name field has
+    /// them, as it does while a note is renamed.
     fn sync_editor(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ui = self.library.read(cx).ui();
         let (Some(id), Page::Spaces) = (ui.open_space(), ui.page()) else {
@@ -341,13 +377,27 @@ impl SpacesPage {
         }
     }
 
-    fn sync_title(&mut self, open: Option<SpaceId>, cx: &mut Context<Self>) {
+    /// Shows the open note's name in the field: at once for another note,
+    /// and for the same one only while the field doesn't have the keys, so
+    /// a name that follows the first line never fights the typing.
+    fn sync_title(
+        &mut self,
+        open: Option<SpaceId>,
+        changed: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.title_shows = open;
+        if !changed && self.title.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let text = open
             .and_then(|id| self.library.read(cx).space(id))
             .and_then(Space::title)
             .map_or(String::new(), |title| title.as_str().to_owned());
-        self.title.update(cx, |field, cx| field.set_text(&text, cx));
+        if self.title.read(cx).text() != text {
+            self.title.update(cx, |field, cx| field.set_text(&text, cx));
+        }
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppLibrary, Timestamp)) {
@@ -358,146 +408,446 @@ impl SpacesPage {
         });
     }
 
-    /// Makes a Space, opens it on this page, and puts the caret in its
-    /// title.
-    fn create(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
-        self.showing_trash = false;
+    /// Opens `id` in its tab, or shows the tab it has, and gives its editor
+    /// the keys, as a click on its row in the bar does. A note already open
+    /// takes them too, so a click on its row always lands in it.
+    fn open_note(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, |library, now| library.open_space(id, now));
+        cx.defer_in(window, move |page, window, cx| {
+            if page.library.read(cx).ui().open_space() == Some(id)
+                && let Some(editor) = page.open_editor(cx)
+            {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        });
+    }
+
+    /// Makes a note from the bar's `+` and opens it in a tab with the caret
+    /// in it.
+    fn create(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.popover = None;
+        self.filter.trash = false;
         self.edit(cx, |library, now| {
             library.create_space(layout, now);
         });
-        window.focus(&self.title.focus_handle(cx), cx);
     }
 
-    fn list_header(
-        &mut self,
-        trashed: usize,
-        carried: &Carried,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let toggle = if self.showing_trash {
-            "Back to Spaces".to_owned()
-        } else {
-            format!("Trash ({trashed})")
-        };
+    /// The bar: its top row, the search field and filter panel while they
+    /// are open, any notice, then a row per note.
+    pub fn bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.global::<Theme>();
+        let library = self.library.read(cx);
+        self.controls.forget_gone(library);
+        if self
+            .popover
+            .as_ref()
+            .and_then(Popover::chip)
+            .is_some_and(|tag| library.tag(tag).is_none())
+        {
+            self.popover = None;
+        }
+        let carried = Carried::count(library);
+        // A tag no listed note carries has no chip to unpick it by.
+        let trash = self.filter.trash;
+        self.filter
+            .tags
+            .retain(|tag| carried.on(*tag, trash) || library.tag(*tag).is_some());
+        let ids = listed(&self.filter, library);
+        let drawn = &self.drawn;
+        self.row_keys
+            .retain(|id, keys| drawn.contains(id) || keys.is_focused(window));
+        let focused = window.focused(cx);
+        if focused != self.focused {
+            self.focused = focused;
+            let keys_in = self
+                .row_keys
+                .iter()
+                .find(|(_, keys)| keys.contains_focused(window, cx))
+                .and_then(|(id, _)| ids.iter().position(|row| row == id));
+            if let Some(ix) = keys_in {
+                self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        }
+        let empty = ids.is_empty().then(|| self.empty_text(library));
+        self.drawn.clear();
+        if self.popover.as_ref().and_then(Popover::row).is_some()
+            || matches!(self.controls.focused(window), Some(Control::RowMore(_)))
+        {
+            cx.defer_in(window, Self::leave_undrawn_row);
+        }
+        self.observe_list(&ids, empty, &carried, window, cx);
+        let top = self.bar_top(&theme, cx);
+        let search = self.search.clone().map(|field| {
+            div()
+                .relative()
+                .px(px(10.))
+                .pb(px(6.))
+                .child(field)
+                .child(probe("notes-search-field", 0))
+        });
+        let panel = self
+            .filter_open
+            .then(|| self.filter_panel(&carried, &theme, cx));
+        let notice = self.notice_line(&theme, cx);
+        let list = self.list(ids, empty, &theme, cx);
         div()
+            .id("notes-bar")
+            .role(Role::Navigation)
+            .aria_label("Notes")
+            .track_focus(&self.list_focus)
+            .relative()
+            .when(self.list_focus.is_focused(window), |bar| {
+                bar.child(probe("spaces-list-keys", 0))
+            })
+            .key_context(tags::CONTROLS)
+            .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
+            .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(20.)).child(if self.showing_trash {
-                        "Trash"
-                    } else {
-                        "Spaces"
-                    }))
-                    .child(
-                        text_button("trash-toggle", toggle, theme)
-                            .relative()
-                            .child(probe("trash-toggle", 0))
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                window.focus(&page.list_focus, cx);
-                                page.showing_trash = !page.showing_trash;
-                                page.popover = None;
-                                page.notice = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(!self.showing_trash, |header| {
-                header
-                    .child(new_space_buttons(cx.entity(), theme))
-                    .child(self.filter_row(carried, theme, cx))
-            })
+            .flex_none()
+            .w(px(BAR_WIDTH))
+            .h_full()
+            .pb(px(6.))
+            .bg(theme.chrome)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(probe("notes-bar", 0))
+            .child(top)
+            .children(search)
+            .children(panel)
+            .children(notice)
+            .child(list)
+            .into_any_element()
     }
 
-    /// The Inbox's row, pinned above the list of Spaces, with how many
-    /// captures it holds once its document is in memory.
-    fn inbox_row(
-        &self,
-        captures: Option<usize>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let holds = match captures {
-            None => String::new(),
-            Some(0) => "No captures".to_owned(),
-            Some(1) => "1 capture".to_owned(),
-            Some(count) => format!("{count} captures"),
-        };
-        let hover = theme.hover;
-        div().px(px(8.)).child(
-            self.row_stop(
-                keys::tab_stop(
-                    div().id("inbox-row"),
-                    Role::ListItem,
-                    format!("Inbox, {holds}"),
-                    theme,
-                ),
+    /// "Notes", then search, sort, filter, and `+`.
+    fn bar_top(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let sort_open = matches!(self.popover, Some(Popover::Sort));
+        let plus_open = matches!(self.popover, Some(Popover::Plus));
+        let search = self
+            .bar_button(
+                Control::Search,
+                "notes-search",
+                "Search notes",
+                GLYPH_SEARCH,
+                theme,
                 cx,
             )
-            .relative()
-            .child(probe("inbox-row", 0))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .px(px(12.))
-            .rounded(px(6.))
-            .hover(move |s| s.bg(hover))
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(16.))
-                    .text_color(theme.muted)
-                    .child(GLYPH_INBOX),
+            .when(self.search.is_some(), |b| b.bg(theme.selected))
+            .on_click(cx.listener(|page, _, window, cx| page.toggle_search(window, cx)));
+        let sort_menu = sort_open.then(|| self.sort_menu(theme, cx));
+        let sort = self
+            .bar_button(
+                Control::Sort,
+                "notes-sort",
+                "Sort notes",
+                GLYPH_SORT,
+                theme,
+                cx,
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(div().text_size(px(14.)).child("Inbox"))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
-                            .child(holds),
-                    ),
+            .aria_expanded(sort_open)
+            .when(sort_open, |b| b.bg(theme.selected))
+            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
+                page.pressed_open = matches!(page.popover, Some(Popover::Sort));
+            }))
+            .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
+                page.open_bar_menu(Popover::Sort, event, window, cx)
+            }));
+        let filter = self
+            .bar_button(
+                Control::Filter,
+                "notes-filter",
+                "Filter notes",
+                GLYPH_FILTER,
+                theme,
+                cx,
             )
+            .aria_expanded(self.filter_open)
+            .when(self.filter_open || self.filter.narrows(), |b| {
+                b.bg(theme.selected)
+            })
             .on_click(cx.listener(|page, _, _, cx| {
-                page.edit(cx, |library, now| library.open_space(SpaceId::INBOX, now))
-            })),
+                page.filter_open = !page.filter_open;
+                page.popover = None;
+                cx.notify();
+            }));
+        let plus_menu = plus_open.then(|| self.plus_menu(theme, cx));
+        let plus = self
+            .bar_button(Control::Plus, "notes-new", "New note", GLYPH_ADD, theme, cx)
+            .aria_expanded(plus_open)
+            .text_size(px(11.))
+            .when(plus_open, |b| b.bg(theme.selected))
+            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
+                page.pressed_open = matches!(page.popover, Some(Popover::Plus));
+            }))
+            .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
+                page.open_bar_menu(Popover::Plus, event, window, cx)
+            }));
+        let popup = |body: AnyElement, cx: &mut Context<Self>| {
+            div().absolute().top_full().right_0().child(popup_frame(
+                body,
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        };
+        let sort_popup = sort_menu.map(|body| popup(body, cx));
+        let plus_popup = plus_menu.map(|body| popup(body, cx));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .h(px(40.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .text_color(theme.muted)
+                    .child(if self.filter.trash { "Trash" } else { "Notes" }),
+            )
+            .child(search)
+            .child(div().relative().child(sort).children(sort_popup))
+            .child(filter)
+            .child(div().relative().child(plus).children(plus_popup))
+            .into_any_element()
+    }
+
+    fn bar_button(
+        &mut self,
+        control: Control,
+        id: &'static str,
+        label: &'static str,
+        glyph: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let handle = self.controls.handle(control, cx);
+        let (hover, accent) = (theme.hover, theme.accent);
+        div()
+            .id(id)
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label(label)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .font_family(CAPTION_FONT)
+            .text_size(px(13.))
+            .text_color(theme.muted)
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .child(glyph)
+            .child(probe(id, 0))
+    }
+
+    fn open_bar_menu(
+        &mut self,
+        which: Popover,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same = matches!(
+            (&self.popover, &which),
+            (Some(Popover::Sort), Popover::Sort) | (Some(Popover::Plus), Popover::Plus)
+        );
+        if same {
+            self.close_popover(true, window, cx);
+            return;
+        }
+        if self.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
+            return;
+        }
+        self.popover = Some(which);
+        self.notice = None;
+        self.controls.focus(Control::MenuItem(0), window, cx);
+        cx.notify();
+    }
+
+    fn sort_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let sort = self.filter.sort;
+        let items: Vec<AnyElement> = NoteSort::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(k, each)| {
+                let handle = self.controls.handle(Control::MenuItem(k), cx);
+                let id = SharedString::from(format!("notes-sort-{}", each.key()));
+                tags::menu_item(id, each.label(), &handle, theme)
+                    .aria_selected(each == sort)
+                    .gap(px(8.))
+                    .child(probe("notes-sort-item", k))
+                    .when(each == sort, |item| {
+                        item.child(
+                            div()
+                                .font_family(CAPTION_FONT)
+                                .text_size(px(10.))
+                                .text_color(theme.accent)
+                                .child(platform::GLYPH_CHECK),
+                        )
+                    })
+                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        page.filter.sort = each;
+                        let by_key = matches!(event, ClickEvent::Keyboard(_));
+                        page.close_popover(by_key, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("notes-sort-menu")
+            .role(Role::Menu)
+            .aria_label("Sort")
+            .flex()
+            .flex_col()
+            .w(px(170.))
+            .gap(px(2.))
+            .children(items)
+            .into_any_element()
+    }
+
+    fn plus_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let item =
+            |page: &mut Self, k: usize, id: &'static str, label, layout, cx: &mut Context<Self>| {
+                let handle = page.controls.handle(Control::MenuItem(k), cx);
+                tags::menu_item(id, label, &handle, theme)
+                    .child(probe(id, 0))
+                    .on_click(cx.listener(move |page, _, _, cx| page.create(layout, cx)))
+                    .into_any_element()
+            };
+        let space = item(self, 0, "new-canvas", "New note space", Layout::Canvas, cx);
+        let page = item(self, 1, "new-pages", "New note page", Layout::Pages, cx);
+        div()
+            .id("notes-new-menu")
+            .role(Role::Menu)
+            .aria_label("New note")
+            .flex()
+            .flex_col()
+            .w(px(170.))
+            .gap(px(2.))
+            .child(space)
+            .child(page)
+            .into_any_element()
+    }
+
+    /// Opens the name search with the keys in it, or closes it and lists
+    /// every note again.
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            self.filter.query.clear();
+            self.controls.focus(Control::Search, window, cx);
+            cx.notify();
+            return;
+        }
+        let field = cx.new(|cx| {
+            TextField::new("Find a note", cx)
+                .named("Find a note")
+                .compact()
+        });
+        cx.subscribe(&field, |page, _, Edited(text), cx| {
+            page.filter.query = text.to_string();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
+            page.toggle_search(window, cx)
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |page, _, _: &Submitted, window, cx| {
+            // Enter opens the first note listed.
+            let first = listed(&page.filter, page.library.read(cx)).first().copied();
+            if let Some(first) = first
+                && !page.filter.trash
+            {
+                page.open_note(first, window, cx);
+            } else {
+                window.focus(&page.list_focus, cx);
+            }
+        })
+        .detach();
+        window.focus(&field.focus_handle(cx), cx);
+        self.search = Some(field);
+        cx.notify();
+    }
+
+    fn notice_line(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.notice.as_ref()?;
+        let lasts = matches!(notice, Notice::Export(_));
+        let text = notice.text().to_owned();
+        let dismiss = self.controls.handle(Control::NoticeDismiss, cx);
+        let (hover, accent) = (theme.hover, theme.accent);
+        Some(
+            div()
+                .relative()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .px(px(12.))
+                .pb(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(probe("filter-notice", 0))
+                .child(div().flex_1().min_w_0().child(text))
+                .when(lasts, |line| {
+                    line.child(
+                        div()
+                            .id("notice-dismiss")
+                            .track_focus(&dismiss)
+                            .role(Role::Button)
+                            .aria_label("Dismiss the export notice")
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(9.))
+                            .hover(move |s| s.bg(hover))
+                            .focus_visible(move |s| s.border_color(accent))
+                            .child(GLYPH_CLOSE)
+                            .child(probe("notice-dismiss", 0))
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.notice = None;
+                                if page.controls.focused(window) == Some(Control::NoticeDismiss) {
+                                    window.focus(&page.list_focus, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element(),
         )
     }
 
-    /// What the list says when it lists nothing: why its tab is empty, or
-    /// when the tab has Spaces, that none carries every picked tag.
-    fn empty_text(&self, library: &AppLibrary, now: Timestamp) -> &'static str {
-        let tab = SpaceFilter {
-            view: self.filter.view,
-            tags: Default::default(),
-        };
-        if self.showing_trash {
+    /// What the bar says when it lists nothing.
+    fn empty_text(&self, library: &AppLibrary) -> &'static str {
+        if self.filter.trash && !self.filter.narrows_beyond_trash() {
             "The Trash is empty."
-        } else if library.active().next().is_none() {
-            "No Spaces yet. Create one above."
-        } else if !library.spaces(&tab, now).is_empty() {
-            "No Spaces here carry every picked tag."
-        } else if self.filter.view == SpacesView::Favorites {
-            "No favorites yet. Star a Space to add it here."
+        } else if library.notes(&NoteFilter::default()).is_empty() && !self.filter.trash {
+            "No notes yet. Make one with +."
+        } else if !self.filter.query.trim().is_empty() {
+            "No note's name holds that."
         } else {
-            "No Spaces used in the last 14 days."
+            "No notes match the filters."
         }
     }
 
-    /// The listed Spaces, `ids`, of which it only reads the rows in view.
+    /// The listed notes, `ids`, of which it only reads the rows in view.
     fn list(
         &self,
         ids: Rc<[SpaceId]>,
@@ -506,23 +856,24 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(empty) = empty {
-            let clear = (!self.showing_trash && !self.filter.tags.is_empty()).then(|| {
-                text_button("filter-clear", "Clear the picked tags".to_owned(), theme)
+            let clear = self.filter.narrows().then(|| {
+                text_button("filter-clear", "Clear the filters".to_owned(), theme)
                     .relative()
                     .child(probe("filter-clear", 0))
                     .on_click(cx.listener(|page, _, window, cx| {
-                        page.filter.tags.clear();
+                        page.clear_filters();
                         window.focus(&page.list_focus, cx);
                         cx.notify();
                     }))
             });
             return div()
                 .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(16.))
+                .flex_col()
+                .items_start()
+                .gap(px(4.))
+                .px(px(12.))
                 .py(px(8.))
-                .text_size(px(13.))
+                .text_size(px(12.))
                 .text_color(theme.muted)
                 .child(
                     div()
@@ -533,7 +884,7 @@ impl SpacesPage {
                 .children(clear)
                 .into_any_element();
         }
-        let showing_trash = self.showing_trash;
+        let trash = self.filter.trash;
         uniform_list(
             "spaces",
             ids.len(),
@@ -553,7 +904,7 @@ impl SpacesPage {
                     .collect();
                 rows.into_iter()
                     .enumerate()
-                    .map(|(k, row)| page.row(first + k, row, showing_trash, &theme, window, cx))
+                    .map(|(k, row)| page.row(first + k, row, trash, &theme, window, cx))
                     .collect()
             }),
         )
@@ -563,11 +914,24 @@ impl SpacesPage {
         .into_any_element()
     }
 
+    pub(crate) fn clear_filters(&mut self) {
+        let sort = self.filter.sort;
+        let query = std::mem::take(&mut self.filter.query);
+        self.filter = NoteFilter {
+            sort,
+            query,
+            ..NoteFilter::default()
+        };
+        if self.search.is_none() {
+            self.filter.query.clear();
+        }
+    }
+
     fn row(
         &mut self,
         ix: usize,
         row: RowData,
-        showing_trash: bool,
+        trash: bool,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -580,73 +944,48 @@ impl SpacesPage {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
-            .children(row.tags.into_iter().take(ROW_CHIPS).map(|name| {
+            .gap(px(3.))
+            .children(row.tags.into_iter().take(ROW_CHIPS).map(|(name, color)| {
+                let (fill, text) = theme.tag(color);
                 div()
                     .flex_none()
-                    .max_w(px(120.))
-                    .h(px(20.))
-                    .px(px(8.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_size(px(11.))
-                    .line_height(px(18.))
-                    .text_color(theme.muted)
+                    .max_w(px(64.))
+                    .h(px(16.))
+                    .px(px(5.))
+                    .rounded(px(8.))
+                    .bg(fill)
+                    .text_size(px(10.))
+                    .line_height(px(16.))
+                    .text_color(text)
                     .truncate()
                     .child(name)
             }))
             .when(more > 0, |chips| {
                 chips.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(10.))
                         .text_color(theme.muted)
                         .child(format!("+{more}")),
                 )
             });
-        let star = row.star;
-        let row_star = div()
-            .id(SharedString::from(format!("star-{id}")))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded(px(14.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(14.))
-            .text_color(if star { theme.accent } else { theme.muted })
-            .when(star || !showing_trash, |s| {
-                s.child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR })
-            });
-        let row_star = if showing_trash {
-            row_star.into_any_element()
-        } else {
-            row_star
-                .hover(move |s| s.bg(hover))
-                .child(probe("row-star", ix))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.stop_propagation();
-                    page.edit(cx, |library, _| {
-                        let _ = library.set_favorite(id, !star);
-                    })
-                }))
-                .into_any_element()
-        };
         let renaming = self.row_rename_field(id);
-        let name = format!("{}, {}", row.title, layout_label(row.layout));
+        let kind = layout_label(row.layout);
+        let name = format!("{}, {kind}", row.title);
         let title = match renaming.clone() {
             Some(field) => self.row_rename(field, cx),
             None => div()
                 .relative()
-                .text_size(px(14.))
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
                 .truncate()
                 .child(row.title)
                 .child(probe("row-title", ix))
                 .into_any_element(),
         };
         let keys = self.row_keys(id, cx);
+        let open = self.library.read(cx).ui().open_space() == Some(id)
+            && self.library.read(cx).ui().page() == Page::Spaces;
         let line = self
             .row_stop(
                 keys::tab_stop(
@@ -663,35 +1002,88 @@ impl SpacesPage {
             .child(probe("space-row", ix))
             .flex()
             .items_center()
-            .gap(px(12.))
+            .gap(px(6.))
             .h(px(ROW_HEIGHT))
             .w_full()
-            .px(px(12.))
+            .pl(px(8.))
+            .pr(px(2.))
             .rounded(px(6.))
+            .when(open, |line| line.bg(theme.selected))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(title)
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
-                            .child(layout_label(row.layout)),
-                    ),
+                    .flex_none()
+                    .w(px(16.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(layout_glyph(row.layout)),
             )
+            .child(title)
             .child(chips)
-            .child(row_star);
-        let line = if showing_trash {
-            line.child(button("restore", "Restore", theme).on_click(cx.listener(
-                move |page, _, _, cx| page.edit(cx, |library, now| library.restore_space(id, now)),
-            )))
+            .when(row.linked, |line| {
+                line.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(GLYPH_LINK)
+                        .child(probe("row-linked", ix)),
+                )
+            });
+        // Filled while the note is starred, and on a row the pointer is
+        // over a click stars it without opening it.
+        let star = row.star;
+        let muted = theme.muted;
+        let row_star = div()
+            .id(SharedString::from(format!("star-{id}")))
+            .role(Role::Button)
+            .aria_label(if star { "Unstar" } else { "Star" })
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded(px(4.))
+            .font_family(CAPTION_FONT)
+            .text_size(px(10.))
+            .text_color(if star {
+                theme.accent
+            } else {
+                gpui::transparent_black()
+            })
+            .when(!star, |s| {
+                s.group_hover(row_menu::ROW_GROUP, move |s| s.text_color(muted))
+            })
+            .child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR });
+        let row_star = match trash {
+            true => row_star.into_any_element(),
+            false => row_star
+                .hover(move |s| s.bg(hover))
+                .child(probe("row-star", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    page.edit(cx, |library, _| {
+                        let _ = library.set_favorite(id, !star);
+                    })
+                }))
+                .into_any_element(),
+        };
+        let line = line.child(row_star);
+        let line = if trash {
+            line.child(
+                button("restore", "Restore", theme)
+                    .relative()
+                    .child(probe("row-restore", ix))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.edit(cx, |library, now| library.restore_space(id, now))
+                    })),
+            )
         } else {
             line.hover(move |s| s.bg(hover))
-                .child(self.row_more(ix, id, star, theme, window, cx))
+                .child(self.row_more(ix, id, row.star, theme, window, cx))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |page, _, window, cx| {
@@ -701,12 +1093,12 @@ impl SpacesPage {
                     }),
                 )
                 .when(renaming.is_none(), |line| {
-                    line.on_click(cx.listener(move |page, _, _, cx| {
-                        page.edit(cx, |library, now| library.open_space(id, now))
-                    }))
+                    line.on_click(
+                        cx.listener(move |page, _, window, cx| page.open_note(id, window, cx)),
+                    )
                 })
         };
-        div().px(px(8.)).child(line).into_any_element()
+        div().px(px(6.)).child(line).into_any_element()
     }
 
     fn open_space_panel(
@@ -717,6 +1109,15 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = space.id();
+        // Typing doesn't always tell the library's observers, so the name
+        // that follows the first line catches up as the page draws.
+        if self.title_shows == Some(id) && !self.title.focus_handle(cx).is_focused(window) {
+            let name = space.title().map_or("", |title| title.as_str());
+            if self.title.read(cx).text() != name {
+                let name = name.to_owned();
+                self.title.update(cx, |field, cx| field.set_text(&name, cx));
+            }
+        }
         self.observe_space_tags(space, window, cx);
         let linked = self.linked_tasks(id, cx);
         let sessions = self.linked_sessions(id, cx);
@@ -753,8 +1154,6 @@ impl SpacesPage {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .border_t_1()
-                .border_color(theme.border)
                 .bg(theme.surface)
                 .child(editor)
                 .into_any_element(),
@@ -769,72 +1168,54 @@ impl SpacesPage {
                 theme,
             ),
         };
-        let taggable = !space.is_inbox();
-        let star = taggable.then(|| self.star(space, theme, cx));
         let review = self.review_button(id, display_title(space).to_string(), theme, cx);
         let overlay = self.review_overlay(theme, cx);
-        let tag_row = taggable.then(|| div().child(self.tag_row(space, theme, cx)));
+        let link = self.link_button(id, theme, cx);
+        let more = self.note_more(space, theme, cx);
         let header = div()
             .key_context(tags::CONTROLS)
             .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
             .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
             .flex()
-            .flex_col()
-            .gap(px(4.))
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
             .px(px(16.))
-            .pb(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(if space.is_inbox() {
-                        // Where the title field's text is, in its size.
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(11.))
-                            .py(px(7.))
-                            .text_size(px(20.))
-                            .line_height(px(28.))
-                            .child(probe("inbox-title", 0))
-                            .child("Inbox")
-                    } else {
-                        div().flex_1().min_w_0().child(self.title.clone())
-                    })
-                    .children(star)
-                    .children(review)
-                    .when(count > 0, |header| {
-                        header.child(
-                            button("linked", "Linked", theme)
-                                .relative()
-                                .flex()
-                                .gap(px(6.))
-                                .when(open, |button| button.bg(theme.selected))
-                                .child(div().text_color(theme.muted).child(count.to_string()))
-                                .child(probe("space-linked", 0))
-                                .on_click(cx.listener(move |page, _, _, cx| {
-                                    if !page.linked_open.remove(&id) {
-                                        page.linked_open.insert(id);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!space.is_inbox(), |header| {
-                        header.child(
-                            button("trash-open", "Move to Trash", theme)
-                                .relative()
-                                .child(probe("space-trash", 0))
-                                .on_click(cx.listener(move |page, _, _, cx| {
-                                    page.edit(cx, |library, now| library.trash_space(id, now))
-                                })),
-                        )
-                    }),
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(520.))
+                    .child(self.title.clone())
+                    .child(probe("note-name", 0)),
             )
-            .children(tag_row);
+            .child(link)
+            .child(div().flex_1())
+            .children(review)
+            .when(count > 0, |header| {
+                header.child(
+                    button("linked", "Linked", theme)
+                        .relative()
+                        .flex()
+                        .gap(px(6.))
+                        .when(open, |button| button.bg(theme.selected))
+                        .child(div().text_color(theme.muted).child(count.to_string()))
+                        .child(probe("space-linked", 0))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            if !page.linked_open.remove(&id) {
+                                page.linked_open.insert(id);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(more);
         div()
             .flex()
             .flex_col()
@@ -854,9 +1235,7 @@ impl SpacesPage {
                     .child(body)
                     .when(open, |row| {
                         // It floats over the document, so opening it never
-                        // refits a Pages sheet to a narrower view, and
-                        // starts below the editor's toolbar, which stays
-                        // whole.
+                        // refits a note page to a narrower view.
                         row.child(
                             div()
                                 .absolute()
@@ -874,7 +1253,257 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    /// What the Linked panel lists for a Space: the live tasks that link to
+    /// The link icon beside the name: the task picker, with a new task
+    /// named after the note at its top, links the note to the task picked.
+    fn link_button(&mut self, space: SpaceId, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let handle = self.controls.handle(Control::Link, cx);
+        let picker = match &self.popover {
+            Some(Popover::Link {
+                picker, space: at, ..
+            }) if *at == space => Some(picker.clone()),
+            _ => None,
+        };
+        let (hover, accent) = (theme.hover, theme.accent);
+        let button = div()
+            .id("note-link")
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label("Link this note to a task")
+            .aria_expanded(picker.is_some())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .font_family(CAPTION_FONT)
+            .text_size(px(14.))
+            .text_color(theme.muted)
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .when(picker.is_some(), |b| b.bg(theme.selected))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
+                page.pressed_open = matches!(page.popover, Some(Popover::Link { .. }));
+            }))
+            .child(GLYPH_LINK)
+            .child(probe("note-link", 0))
+            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                let by_key = matches!(event, ClickEvent::Keyboard(_));
+                if matches!(page.popover, Some(Popover::Link { .. })) {
+                    page.close_popover(true, window, cx);
+                } else if by_key || !page.pressed_open {
+                    page.open_link_picker(space, by_key, window, cx);
+                }
+            }));
+        let popup = picker.map(|picker| {
+            div().absolute().top_full().left_0().child(popup_frame(
+                picker.into_any_element(),
+                Anchor::TopLeft,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .children(popup)
+            .into_any_element()
+    }
+
+    /// The task picker the link button opens: "New task named after this
+    /// note", then the open tasks, each checked when it links the note.
+    pub(crate) fn open_link_picker(
+        &mut self,
+        space: SpaceId,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = self.library.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                "Find a task",
+                "No open task matches.",
+                ("link-picker-field", "link-picker-item"),
+                move |query, cx| {
+                    let library = library.read(cx);
+                    let linked: BTreeSet<TaskId> = library
+                        .tasks_linking(space)
+                        .into_iter()
+                        .map(|task| task.id())
+                        .collect();
+                    let new = PickRow {
+                        key: PickKey::NewTask,
+                        title: "New task named after this note".into(),
+                        detail: None,
+                        checked: false,
+                    };
+                    std::iter::once(new)
+                        .chain(library.pick_tasks(query).into_iter().map(|task| PickRow {
+                            key: PickKey::Task(task.id()),
+                            title: task.display_title().trim().to_owned().into(),
+                            detail: None,
+                            checked: linked.contains(&task.id()),
+                        }))
+                        .collect::<Vec<_>>()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &picker,
+            window,
+            move |page, _, picked: &Picked, window, cx| {
+                match picked.key {
+                    PickKey::NewTask => {
+                        let name = page
+                            .library
+                            .read(cx)
+                            .space(space)
+                            .map(display_title)
+                            .unwrap_or_default();
+                        page.edit(cx, |library, now| {
+                            if let Some(task) = library.add_task(&name, None, now) {
+                                library.link_task(task, space);
+                            }
+                        });
+                    }
+                    PickKey::Task(task) if picked.checked => {
+                        page.edit(cx, |library, _| library.unlink_task(task, space))
+                    }
+                    PickKey::Task(task) => {
+                        page.edit(cx, |library, _| library.link_task(task, space))
+                    }
+                    _ => {}
+                }
+                page.close_popover(true, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
+            page.close_popover(true, window, cx);
+        })
+        .detach();
+        self.popover = Some(Popover::Link {
+            picker,
+            space,
+            by_key,
+        });
+        cx.notify();
+    }
+
+    /// The `...` at the right of the note's header, with its menu under it
+    /// while it is open: Star, Tags, Export, Study, Open to the side, and
+    /// Move to Trash. Tags opens the picker at the note's row in the bar.
+    fn note_more(&mut self, space: &Space, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = space.id();
+        let handle = self.controls.handle(Control::NoteMore, cx);
+        let open = matches!(self.popover, Some(Popover::NoteMenu(at)) if at == id);
+        let (hover, accent) = (theme.hover, theme.accent);
+        let menu = open.then(|| {
+            let starred = space.is_favorite();
+            let cards = self
+                .library
+                .read(cx)
+                .document(id)
+                .is_some_and(|doc| focus_model::Review::cards(doc).next().is_some());
+            let items: Vec<AnyElement> = [
+                (NoteItem::Star, "note-menu-star"),
+                (NoteItem::Tags, "note-menu-tags"),
+                (NoteItem::Export, "note-menu-export"),
+                (NoteItem::Study, "note-menu-study"),
+                (NoteItem::Side, "note-menu-side"),
+                (NoteItem::Trash, "note-menu-trash"),
+            ]
+            .into_iter()
+            .filter(|(item, _)| *item != NoteItem::Study || cards)
+            .enumerate()
+            .map(|(k, (item, probe_name))| {
+                let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
+                tags::menu_item(probe_name, item.label(starred), &handle, theme)
+                    .child(probe(probe_name, 0))
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        // The keys go back to the `...`, unless the item
+                        // sends them somewhere itself.
+                        page.close_popover(true, window, cx);
+                        page.pick_note_item(id, item, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+            div().absolute().top_full().right_0().child(popup_frame(
+                div()
+                    .id("note-menu")
+                    .role(Role::Menu)
+                    .aria_label("Note")
+                    .flex()
+                    .flex_col()
+                    .w(px(200.))
+                    .gap(px(2.))
+                    .children(items)
+                    .into_any_element(),
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
+        let button = div()
+            .id("note-more")
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label("More")
+            .aria_expanded(open)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .font_family(CAPTION_FONT)
+            .text_size(px(14.))
+            .text_color(theme.muted)
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .when(open, |b| b.bg(theme.selected))
+            .child(platform::GLYPH_MORE)
+            .child(probe("note-more", 0))
+            .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
+                page.pressed_open = matches!(page.popover, Some(Popover::NoteMenu(at)) if at == id);
+            }))
+            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                if matches!(page.popover, Some(Popover::NoteMenu(_))) {
+                    page.close_popover(true, window, cx);
+                    return;
+                }
+                if page.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
+                    return;
+                }
+                page.popover = Some(Popover::NoteMenu(id));
+                page.controls.focus(Control::NoteMenuItem(0), window, cx);
+                cx.notify();
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .children(menu)
+            .into_any_element()
+    }
+
+    /// What the Linked panel lists for a note: the live tasks that link to
     /// it, oldest first.
     fn linked_tasks(&self, space: SpaceId, cx: &App) -> Vec<LinkedTask> {
         let library = self.library.read(cx);
@@ -892,7 +1521,7 @@ impl SpacesPage {
             .collect()
     }
 
-    /// What the Linked panel lists of a Space's sessions: the ended ones
+    /// What the Linked panel lists of a note's sessions: the ended ones
     /// that link to it, newest first.
     fn linked_sessions(&self, space: SpaceId, cx: &App) -> Vec<LinkedSession> {
         let today = Clock::today(cx);
@@ -920,7 +1549,7 @@ impl SpacesPage {
     }
 
     /// The panel over the document's right side: the tasks that link to
-    /// the Space, with their boxes, then its sessions.
+    /// the note, with their boxes, then its sessions.
     fn linked_panel(
         &self,
         space: SpaceId,
@@ -1092,7 +1721,7 @@ struct LinkedTask {
     id: TaskId,
     title: SharedString,
     done: bool,
-    /// Joined to a line in a trashed Space, so its box can't change.
+    /// Joined to a line in a trashed note, so its box can't change.
     read_only: bool,
 }
 
@@ -1104,37 +1733,10 @@ fn card(label: &'static str, note: SharedString, theme: &Theme) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
         .bg(theme.surface)
         .child(div().text_size(px(18.)).child(label))
         .child(div().text_size(px(13.)).text_color(theme.muted).child(note))
         .into_any_element()
-}
-
-/// The two buttons that make a Space, as the Spaces list shows them and
-/// Home does while there is no Space.
-pub fn new_space_buttons(page: Entity<SpacesPage>, theme: &Theme) -> impl IntoElement {
-    let new = |id, label, layout| {
-        let page = page.clone();
-        button(id, label, theme).on_click(move |_, window, cx| {
-            page.update(cx, |page, cx| page.create(layout, window, cx))
-        })
-    };
-    div()
-        .flex()
-        .gap(px(8.))
-        .child(
-            new("new-pages", "New Pages Space", Layout::Pages)
-                .relative()
-                .child(probe("new-pages", 0)),
-        )
-        .child(
-            new("new-canvas", "New Canvas Space", Layout::Canvas)
-                .relative()
-                .child(probe("new-canvas", 0)),
-        )
 }
 
 fn button(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<gpui::Div> {
@@ -1147,13 +1749,13 @@ fn button(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> St
         theme,
     ))
     .flex_none()
-    .px(px(12.))
-    .py(px(6.))
+    .px(px(10.))
+    .py(px(4.))
     .rounded(px(6.))
     .border_1()
     .border_color(theme.border)
     .bg(theme.surface)
-    .text_size(px(13.))
+    .text_size(px(12.))
     .hover(move |s| s.bg(hover))
     .child(label)
 }
@@ -1175,13 +1777,16 @@ fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui:
     .child(label)
 }
 
-/// A row of the list, read from its Space.
+/// A row of the bar, read from its note.
 struct RowData {
     id: SpaceId,
     title: SharedString,
     layout: Layout,
     star: bool,
-    tags: Vec<SharedString>,
+    /// Each tag's name and colour.
+    tags: Vec<(SharedString, focus_model::TagColor)>,
+    /// Whether a task or a session links to it.
+    linked: bool,
 }
 
 impl RowData {
@@ -1195,35 +1800,42 @@ impl RowData {
             star: space.is_favorite(),
             tags: tags::tag_names(library, space, picked)
                 .into_iter()
-                .map(|(_, name)| name)
+                .map(|(id, name)| {
+                    let color = library
+                        .tag(id)
+                        .map_or(focus_model::TagColor::Blue, |tag| tag.color());
+                    (name, color)
+                })
                 .collect(),
+            linked: !library.tasks_linking(space.id()).is_empty()
+                || !library.sessions_linking(space.id()).is_empty(),
         }
     }
 }
 
-/// The Spaces the list shows: the Trash's, or the active ones `filter`
-/// keeps.
-fn listed(
-    trash: bool,
-    filter: &SpaceFilter,
-    library: &AppLibrary,
-    now: Timestamp,
-) -> Rc<[SpaceId]> {
-    if trash {
-        library.trashed().map(Space::id).collect()
-    } else {
-        library
-            .spaces(filter, now)
-            .into_iter()
-            .map(Space::id)
-            .collect()
+/// The notes the bar lists for `filter`.
+fn listed(filter: &NoteFilter, library: &AppLibrary) -> Rc<[SpaceId]> {
+    library.notes(filter).into_iter().map(Space::id).collect()
+}
+
+trait NarrowsBeyondTrash {
+    fn narrows_beyond_trash(&self) -> bool;
+}
+
+impl NarrowsBeyondTrash for NoteFilter {
+    /// Whether anything but the Trash toggle and the order narrows it.
+    fn narrows_beyond_trash(&self) -> bool {
+        NoteFilter {
+            trash: false,
+            ..self.clone()
+        }
+        .narrows()
     }
 }
 
 impl SpacesPage {
-    /// A list row, which the keys reach. A press on it that no control in
-    /// it took gives the keys to the list, as it did before rows were tab
-    /// stops.
+    /// A row of the bar, which the keys reach. A press on it that no
+    /// control in it took gives the keys to the bar.
     fn row_stop(&self, row: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         row.on_mouse_down(
             gpui::MouseButton::Left,
@@ -1249,12 +1861,15 @@ impl SpacesPage {
             .is_some_and(|keys| keys.contains_focused(window, cx))
     }
 
-    /// Moves the keys to the page's next or previous control. While the
-    /// tag picker is open its field keeps them, as the picker's arrows
-    /// need it to. The list draws only the rows in view, so a walk off the
-    /// last drawn row, or the first, scrolls on to the row past it.
+    /// Moves the keys to the next or previous control. While a picker is
+    /// open its field keeps them, as the picker's arrows need it to. The
+    /// list draws only the rows in view, so a walk off the last drawn row,
+    /// or the first, scrolls on to the row past it.
     fn walk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.popover, Some(Popover::Picker { .. })) {
+        if matches!(
+            self.popover,
+            Some(Popover::Picker { .. } | Popover::Link { .. })
+        ) {
             return;
         }
         let edge = match forward {
@@ -1278,12 +1893,7 @@ impl SpacesPage {
         {
             return;
         }
-        let ids = listed(
-            self.showing_trash,
-            &self.filter,
-            self.library.read(cx),
-            Clock::now(cx),
-        );
+        let ids = listed(&self.filter, self.library.read(cx));
         let Some(ix) = ids.iter().position(|id| *id == edge).and_then(|ix| {
             if forward {
                 ix.checked_add(1)
@@ -1297,7 +1907,7 @@ impl SpacesPage {
             return;
         };
         // Back into a row is onto its last control, its `...`.
-        let keys = match forward || self.showing_trash {
+        let keys = match forward || self.filter.trash {
             true => self.row_keys(id, cx),
             false => self.controls.handle(Control::RowMore(id), cx),
         };
@@ -1311,11 +1921,7 @@ impl SpacesPage {
         }
         let library = self.library.read(cx);
         let picker = match &self.popover {
-            Some(Popover::Picker {
-                picker,
-                from: PickerFrom::AddTag { .. },
-                ..
-            }) => Some(picker.read(cx)),
+            Some(Popover::Link { picker, .. }) => Some(picker.read(cx)),
             _ => None,
         };
         let focus = if picker.is_some_and(|picker| picker.is_focused(window, cx)) {
@@ -1334,7 +1940,7 @@ impl SpacesPage {
         };
         let snapshot = SpaceTagsSnapshot {
             space: display_title(space).to_string(),
-            row: !space.is_inbox(),
+            row: false,
             star: space.is_favorite(),
             tags: tags::tag_names(library, space, &BTreeSet::new())
                 .into_iter()
@@ -1355,97 +1961,12 @@ impl SpacesPage {
         };
         FocusReport::observe_space_tags(cx, snapshot);
     }
-}
 
-impl Render for SpacesPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
-        let library = self.library.read(cx);
-        self.controls.forget_gone(library);
-        if self
-            .popover
-            .as_ref()
-            .and_then(Popover::chip)
-            .is_some_and(|tag| library.tag(tag).is_none())
-        {
-            self.popover = None;
-        }
-        let trashed = library.trashed().count();
-        let open = library
-            .ui()
-            .open_space()
-            .and_then(|id| library.space(id))
-            .cloned();
-        if let Some(space) = open {
-            return self.open_space_panel(&space, &theme, window, cx);
-        }
-        let now = Clock::now(cx);
-        let carried = Carried::count(library);
-        // A tag no active Space carries has no chip to unpick it by.
-        self.filter.tags.retain(|tag| carried.on_active(*tag));
-        let ids = listed(self.showing_trash, &self.filter, library, now);
-        let drawn = &self.drawn;
-        self.row_keys
-            .retain(|id, keys| drawn.contains(id) || keys.is_focused(window));
-        let focused = window.focused(cx);
-        if focused != self.focused {
-            self.focused = focused;
-            let keys_in = self
-                .row_keys
-                .iter()
-                .find(|(_, keys)| keys.contains_focused(window, cx))
-                .and_then(|(id, _)| ids.iter().position(|row| row == id));
-            if let Some(ix) = keys_in {
-                self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            }
-        }
-        let empty = ids.is_empty().then(|| self.empty_text(library, now));
-        let inbox =
-            (!self.showing_trash).then(|| library.document(SpaceId::INBOX).map(Document::captures));
-        self.drawn.clear();
-        if self.popover.as_ref().and_then(Popover::row).is_some()
-            || matches!(self.controls.focused(window), Some(Control::RowMore(_)))
-        {
-            cx.defer_in(window, Self::leave_undrawn_row);
-        }
-        self.observe_list(&ids, empty, inbox, &carried, window, cx);
-        div()
-            .id("spaces-list")
-            .role(Role::List)
-            .aria_label(if self.showing_trash {
-                "Trash"
-            } else {
-                "Spaces"
-            })
-            .track_focus(&self.list_focus)
-            .relative()
-            .when(self.list_focus.is_focused(window), |page| {
-                page.child(probe("spaces-list-keys", 0))
-            })
-            .key_context(tags::CONTROLS)
-            .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
-            .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
-            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pb(px(8.))
-            .child(self.list_header(trashed, &carried, &theme, cx))
-            .children(inbox.map(|captures| self.inbox_row(captures, &theme, cx)))
-            .child(self.list(ids, empty, &theme, cx))
-            .into_any_element()
-    }
-}
-
-impl SpacesPage {
-    /// Tells `--report-focus` what the list shows, every row of it.
+    /// Tells `--report-focus` what the bar shows, every row of it.
     fn observe_list(
         &self,
         ids: &[SpaceId],
         empty: Option<&'static str>,
-        inbox: Option<Option<usize>>,
         carried: &Carried,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1465,6 +1986,12 @@ impl SpacesPage {
             .is_some_and(|field| field.focus_handle(cx).is_focused(window))
         {
             "rename".to_owned()
+        } else if self
+            .search
+            .as_ref()
+            .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+        {
+            "search".to_owned()
         } else if picker.is_some_and(|picker| picker.is_focused(window, cx)) {
             "picker".to_owned()
         } else {
@@ -1472,23 +1999,32 @@ impl SpacesPage {
                 .focus_name(window, library)
                 .unwrap_or("-".to_owned())
         };
+        let filter = &self.filter;
         let snapshot = SpacesSnapshot {
-            trash: self.showing_trash,
+            trash: filter.trash,
             trashed: library.trashed().count(),
-            inbox,
-            tab: (!self.showing_trash).then(|| tags::tab_key(self.filter.view)),
-            tags: if self.showing_trash {
-                vec![]
-            } else {
-                self.chip_tags(library, carried)
-                    .map(|tag| {
-                        (
-                            tag.name().as_str().to_owned(),
-                            self.filter.tags.contains(&tag.id()),
-                        )
-                    })
-                    .collect()
-            },
+            sort: filter.sort.key(),
+            filter: format!(
+                "kind={} favorites={} scratch={} query={:?}",
+                match filter.kind {
+                    None => "-",
+                    Some(Layout::Pages) => "pages",
+                    Some(Layout::Canvas) => "spaces",
+                },
+                filter.favorites,
+                filter.scratch,
+                filter.query
+            ),
+            tags: self
+                .chip_tags(library, carried)
+                .map(|tag| {
+                    (
+                        tag.name().as_str().to_owned(),
+                        self.filter.tags.contains(&tag.id()),
+                        tag.color().key(),
+                    )
+                })
+                .collect(),
             rows: ids
                 .iter()
                 .filter_map(|id| library.space(*id))
@@ -1496,8 +2032,13 @@ impl SpacesPage {
                     let row = RowData::read(space, library, &self.filter.tags);
                     SpaceRowLine {
                         title: row.title.to_string(),
+                        kind: match row.layout {
+                            Layout::Pages => "page",
+                            Layout::Canvas => "space",
+                        },
                         star: row.star,
-                        tags: row.tags.iter().map(ToString::to_string).collect(),
+                        tags: row.tags.iter().map(|(name, _)| name.to_string()).collect(),
+                        linked: row.linked,
                     }
                 })
                 .collect(),
@@ -1521,5 +2062,22 @@ impl SpacesPage {
             focus,
         };
         FocusReport::observe_spaces(cx, snapshot);
+    }
+}
+
+impl Render for SpacesPage {
+    /// The open note's page. The bar is drawn by `bar`, beside it.
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let library = self.library.read(cx);
+        let open = library
+            .ui()
+            .open_space()
+            .and_then(|id| library.space(id))
+            .cloned();
+        match open {
+            Some(space) => self.open_space_panel(&space, &theme, window, cx),
+            None => div().flex_1().into_any_element(),
+        }
     }
 }

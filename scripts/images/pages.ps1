@@ -97,12 +97,11 @@ function Read-Report([string[]]$lines) {
 
 function New-Replay {
     $script:steps = [Collections.Generic.List[object]]::new(); $script:t = 0
-    # The seed opens its canvas last, so the Images Space is the list's
+    # The seed opens its canvas last, so the Images Space is the notes bar's
     # second row.
-    Add-Step @{ key = 'ctrl-2' } 120
     Add-Step @{ wait = 'space-row'; nth = 1 } 120
     Add-Step @{ click = 'space-row'; nth = 1; clicks = 1 } 120
-    Add-Step @{ wait = 'space-trash'; nth = 0 } 900
+    Add-Step @{ wait = 'note-name'; nth = 0 } 900
 }
 function Add-Step($step, [int]$then) { $step.at = $script:t; $script:steps.Add($step); $script:t += $then }
 function At-Char([int]$block, [int]$offset, [double]$dx, [double]$dy) { [ordered]@{ block = $block; offset = $offset; dx = $dx; dy = $dy } }

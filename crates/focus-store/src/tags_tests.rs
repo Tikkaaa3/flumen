@@ -248,7 +248,7 @@ fn a_file_with_runs_of_spaces_in_a_title_and_a_tag_name_still_opens() {
     drop((library, writer));
     let conn = Connection::open(&path).unwrap();
     conn.execute(
-        "UPDATE space SET title = 'Q3  plan' WHERE id = ?1",
+        "UPDATE space SET title = 'Q3  plan', auto_title = 0 WHERE id = ?1",
         params![space.to_bytes()],
     )
     .unwrap();

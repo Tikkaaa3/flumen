@@ -73,11 +73,7 @@ $gates = @(
     @{ Name = 'check-focus'; Run = 'beside'; Long = $true; Args = @()
         Paths = @($timer, $tasks, $spaces, 'scripts/check-focus.ps1') }
     @{ Name = 'check-slice'; Run = 'beside'; Args = @()
-        Paths = @($editor, $spaces, $tasks, $timer, 'crates/focus/src/home.rs', 'scripts/check-slice.ps1') }
-    @{ Name = 'check-home'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus/src/home.rs', 'crates/focus/src/capture.rs', $timer, $tasks, $spaces, 'scripts/check-home.ps1') }
-    @{ Name = 'check-inbox'; Run = 'beside'; Long = $true; Args = @()
-        Paths = @($editor, $spaces, $tasks, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-inbox.ps1') }
+        Paths = @($editor, $spaces, $tasks, $timer, 'scripts/check-slice.ps1') }
     @{ Name = 'check-tags'; Run = 'beside'; Args = @()
         Paths = @($spaces, $editor, 'crates/focus/src/picker.rs', 'scripts/check-tags.ps1') }
     @{ Name = 'check-cards'; Run = 'beside'; Args = @()
@@ -85,11 +81,13 @@ $gates = @(
     @{ Name = 'check-review'; Run = 'beside'; Args = @()
         Paths = @($spaces, $editor, 'scripts/check-review.ps1') }
     @{ Name = 'check-search'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'crates/focus/src/home.rs', 'scripts/check-search.ps1') }
+        Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'scripts/check-search.ps1') }
     @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
-        Paths = @($float, $timer, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
+        Paths = @($float, $timer, 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
     @{ Name = 'check-tabs'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-tabs.ps1') }
+    @{ Name = 'check-notes'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, $tasks, 'crates/focus/src/capture.rs', 'scripts/check-notes.ps1') }
     @{ Name = 'check-toolbar'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-toolbar.ps1') }
     @{ Name = 'check-images'; Run = 'beside'; Args = @()
@@ -123,8 +121,6 @@ $gates = @(
         Paths = @($editor, 'scripts/check-pages.ps1') }
     @{ Name = 'check-paging'; Run = 'session'; Args = @()
         Paths = @($editor, 'scripts/check-paging.ps1') }
-    @{ Name = 'check-fold'; Run = 'session'; Args = @()
-        Paths = @($spaces, 'crates/focus/src/shell.rs', 'scripts/check-fold.ps1') }
     @{ Name = 'check-float-real'; Run = 'session'; Args = @()
         Paths = @($float, 'crates/focus/src/platform/**', 'scripts/check-float-real.ps1') }
     @{ Name = 'measure-typing'; Run = 'session'; Args = @()

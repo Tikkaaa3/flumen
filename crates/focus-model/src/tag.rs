@@ -56,11 +56,84 @@ impl TagName {
     }
 }
 
+/// A tag chip's colour, from a calm fixed palette the theme draws in light
+/// and dark.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TagColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+}
+
+impl TagColor {
+    /// The palette, in the order the swatch picker shows it.
+    pub const ALL: [TagColor; 8] = [
+        TagColor::Red,
+        TagColor::Orange,
+        TagColor::Yellow,
+        TagColor::Green,
+        TagColor::Teal,
+        TagColor::Blue,
+        TagColor::Purple,
+        TagColor::Pink,
+    ];
+
+    /// The stable name stored in the database.
+    pub fn key(self) -> &'static str {
+        match self {
+            TagColor::Red => "red",
+            TagColor::Orange => "orange",
+            TagColor::Yellow => "yellow",
+            TagColor::Green => "green",
+            TagColor::Teal => "teal",
+            TagColor::Blue => "blue",
+            TagColor::Purple => "purple",
+            TagColor::Pink => "pink",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TagColor> {
+        TagColor::ALL.into_iter().find(|color| color.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TagColor::Red => "Red",
+            TagColor::Orange => "Orange",
+            TagColor::Yellow => "Yellow",
+            TagColor::Green => "Green",
+            TagColor::Teal => "Teal",
+            TagColor::Blue => "Blue",
+            TagColor::Purple => "Purple",
+            TagColor::Pink => "Pink",
+        }
+    }
+
+    /// The colour a tag takes from its name until one is picked: the same
+    /// for names that differ only in case, and the same on every run.
+    pub fn from_name(key: &TagKey) -> TagColor {
+        // FNV-1a, which is stable across runs and builds, unlike std's
+        // hasher.
+        let hash = key.0.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        TagColor::ALL[hash as usize % TagColor::ALL.len()]
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Tag {
     id: TagId,
     name: TagName,
     created_at: Timestamp,
+    /// The colour picked for it, or `None` while it takes one from its
+    /// name.
+    color: Option<TagColor>,
 }
 
 impl Tag {
@@ -69,7 +142,14 @@ impl Tag {
             id,
             name,
             created_at,
+            color: None,
         }
+    }
+
+    /// The same tag with `color` picked, or with none so it takes one from
+    /// its name.
+    pub fn with_color(self, color: Option<TagColor>) -> Tag {
+        Tag { color, ..self }
     }
 
     pub(crate) fn new(name: TagName, now: Timestamp) -> Tag {
@@ -90,6 +170,22 @@ impl Tag {
 
     pub fn created_at(&self) -> Timestamp {
         self.created_at
+    }
+
+    /// The colour picked for it, if one was.
+    pub fn picked_color(&self) -> Option<TagColor> {
+        self.color
+    }
+
+    /// The colour its chips show: the picked one, else its name's.
+    pub fn color(&self) -> TagColor {
+        self.color
+            .unwrap_or_else(|| TagColor::from_name(&self.key()))
+    }
+
+    /// True when it changed.
+    pub(crate) fn set_color(&mut self, color: Option<TagColor>) -> bool {
+        std::mem::replace(&mut self.color, color) != color
     }
 
     pub(crate) fn rename(&mut self, name: TagName) {
@@ -161,6 +257,43 @@ mod tests {
             TagName::from_stored(&"é".repeat(41)),
             Err(TagNameError::TooLong)
         );
+    }
+
+    #[test]
+    fn a_tag_takes_a_steady_colour_from_its_name_until_one_is_picked() {
+        let tag = |text| {
+            Tag::from_stored(
+                TagId::from_bytes(&[1; 16]).unwrap(),
+                TagName::parse(text).unwrap(),
+                Timestamp::from_millis(0),
+            )
+        };
+        assert_eq!(
+            tag("Work").color(),
+            tag("WORK").color(),
+            "case doesn't count"
+        );
+        assert_eq!(
+            TagColor::from_name(&TagName::parse("Work").unwrap().key()),
+            tag("Work").color(),
+            "the same name gives the same colour"
+        );
+        let names = [
+            "work", "home", "study", "scratch", "ideas", "books", "music", "travel",
+        ];
+        let colors: std::collections::HashSet<TagColor> =
+            names.iter().map(|name| tag(name).color()).collect();
+        assert!(
+            colors.len() > 2,
+            "names spread over the palette: {colors:?}"
+        );
+        let picked = tag("Work").with_color(Some(TagColor::Teal));
+        assert_eq!(picked.color(), TagColor::Teal);
+        assert_eq!(picked.picked_color(), Some(TagColor::Teal));
+        for color in TagColor::ALL {
+            assert_eq!(TagColor::from_key(color.key()), Some(color));
+        }
+        assert_eq!(TagColor::from_key("grey"), None);
     }
 
     #[test]

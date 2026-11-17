@@ -82,6 +82,9 @@ pub struct Space {
     opened_at: Option<Timestamp>,
     favorite: bool,
     tags: BTreeSet<TagId>,
+    /// Whether its title follows the first line of its text. A new note's
+    /// does until it is renamed, which fixes the name.
+    auto_title: bool,
 }
 
 impl Space {
@@ -118,7 +121,24 @@ impl Space {
             opened_at,
             favorite,
             tags,
+            auto_title: false,
         })
+    }
+
+    /// The same Space with its title following its first line, or fixed.
+    /// A stored Space's title is fixed unless its row says otherwise. The
+    /// Inbox's never follows.
+    pub fn with_auto_title(self, auto_title: bool) -> Space {
+        Space {
+            auto_title: auto_title && !self.is_inbox(),
+            ..self
+        }
+    }
+
+    /// Whether its title follows the first line of its text, as a note no
+    /// one has named does.
+    pub fn auto_title(&self) -> bool {
+        self.auto_title
     }
 
     pub fn id(&self) -> SpaceId {
@@ -185,7 +205,25 @@ impl Space {
             opened_at: None,
             favorite: false,
             tags: BTreeSet::new(),
+            auto_title: true,
         }
+    }
+
+    /// A rename: `Some` fixes the title, and `None` hands it back to the
+    /// first line. True when it changed.
+    pub(crate) fn set_auto_title(&mut self, auto_title: bool) -> bool {
+        std::mem::replace(&mut self.auto_title, auto_title) != auto_title
+    }
+
+    /// Sets the title the first line gives, without moving `updated_at`:
+    /// the edit that changed the line already moved it. True when it
+    /// changed.
+    pub(crate) fn follow_first_line(&mut self, title: Option<Title>) -> bool {
+        if self.title == title {
+            return false;
+        }
+        self.title = title;
+        true
     }
 
     /// True when it changed. Neither this nor the tag setters move

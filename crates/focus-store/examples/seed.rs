@@ -13,6 +13,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --export
 //! cargo run --release -p focus-store --example seed -- <data-dir> --images <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --image-files <out-dir>
+//! cargo run --release -p focus-store --example seed -- <data-dir> --notes
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -82,6 +83,11 @@
 //! prints each image file's path and SHA-256 separated by a tab, one per line.
 //! It reads and writes nothing in `<data-dir>`.
 //!
+//! `--notes` fills the notes bar: note pages and note spaces named by hand
+//! and after their first line, tags with one picked colour, a starred note,
+//! two scratch notes, a note a task links, and one in the Trash. Each
+//! note's line says what it shows, so a check can find it by name.
+//!
 //! `--damage-inbox` gives every stored block of the Inbox marks that reach
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
@@ -149,7 +155,8 @@ fn usage() -> ! {
        seed <data-dir> --cards <n>
        seed <data-dir> --export
        seed <data-dir> --images <n>
-       seed <data-dir> --image-files <out-dir>"
+       seed <data-dir> --image-files <out-dir>
+       seed <data-dir> --notes"
     );
     std::process::exit(2);
 }
@@ -196,6 +203,20 @@ fn main() {
     let number = |arg: Option<String>| -> usize {
         arg.and_then(|n| n.parse().ok()).unwrap_or_else(|| usage())
     };
+
+    if what == "--notes" {
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let seeded = seed_notes(&mut library);
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("save the notes");
+        println!(
+            "seeded {seeded} notes, {} active, {} tags",
+            library.active().count(),
+            library.tags().count()
+        );
+        return;
+    }
 
     if what == "--tasks" {
         let n = number(args.next());
@@ -425,6 +446,88 @@ fn main() {
         .flush(Duration::from_secs(10))
         .expect("save the seeded Spaces");
     println!("seeded {count} Spaces, {} active", library.active().count());
+}
+
+/// Types `text` at the end of a note page's document, a block per line.
+fn type_into<P: Persist>(library: &mut Library<P>, space: SpaceId, text: &str, at: Timestamp) {
+    let document = library.document(space).expect("a new note's document");
+    let end = document.end().expect("a note page has a block");
+    let range = document.range(end, end).expect("a caret's range");
+    library.edit(
+        space,
+        Selected::Text(Selection::caret(end)),
+        Edit::Insert {
+            range,
+            text: text.into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        at,
+    );
+}
+
+/// What `--notes` makes, a minute apart so each order differs. Returns how
+/// many notes it made.
+fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
+    let first = Timestamp::now().as_millis() - 60 * 60_000;
+    let at = |k: i64| Timestamp::from_millis(first + k * 60_000);
+    let tag = |library: &mut Library<P>, space, name: &str, k| {
+        library
+            .tag_space(space, &TagName::parse(name).unwrap(), at(k))
+            .expect("an active note takes a tag")
+    };
+    let plan = library.create_space(Layout::Pages, at(1));
+    type_into(
+        library,
+        plan,
+        "Trip to Lisbon\nBook the flights\nFind a hotel",
+        at(1),
+    );
+    library.rename_space(plan, "Lisbon plan", at(2));
+    let travel = tag(library, plan, "travel", 3);
+    let _ = library.set_tag_color(travel, Some(focus_model::TagColor::Teal));
+    tag(library, plan, "home", 4);
+    library
+        .set_favorite(plan, true)
+        .expect("an active note takes a star");
+
+    let board = library.create_space(Layout::Canvas, at(5));
+    library.edit(
+        board,
+        Selected::Nothing,
+        Edit::AddBox {
+            origin: [80., 80.],
+            text: "Project board".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        at(5),
+    );
+    tag(library, board, "work", 6);
+
+    let reading = library.create_space(Layout::Pages, at(7));
+    type_into(library, reading, "Books to read\nThe Overstory", at(7));
+    tag(library, reading, "home", 8);
+
+    let linked = library.create_space(Layout::Pages, at(9));
+    type_into(library, linked, "Quarterly report", at(9));
+    tag(library, linked, "work", 10);
+    if let Some(task) = library.add_task("Send the report", None, at(11)) {
+        library.link_task(task, linked);
+    }
+
+    library.save_scratch("Call the dentist", at(12));
+    library.save_scratch("Idea: a shelf for the hall\nmeasure the wall first", at(13));
+
+    let old = library.create_space(Layout::Pages, at(14));
+    type_into(library, old, "Old draft", at(14));
+    library.trash_space(old, at(15));
+
+    let ideas = library.create_space(Layout::Canvas, at(16));
+    library.rename_space(ideas, "Ideas", at(17));
+    // No note stays open, so the app starts on a new scratch note.
+    library.close_space();
+    8
 }
 
 struct SeededImages {

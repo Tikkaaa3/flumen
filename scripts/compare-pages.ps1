@@ -102,9 +102,10 @@ foreach ($name in $builds.Keys) {
     if ($LASTEXITCODE -ne 0) { throw "seeding with $name failed" }
     # The baseline build is from before --no-companion, --window-size, and
     # the toolbar. 1040 by 680 is the baseline's window, whose document area
-    # 990 by 667 gives the head build.
+    # 1110 by 667 gives the head build: 990 wide with the toolbar, then 120
+    # more for 2.0's notes bar beside an icon rail narrower than 1.0's.
     [string[]]$flags = @()
-    if ($name -eq 'head') { $flags = @('--no-companion', '--window-size', '990x667') }
+    if ($name -eq 'head') { $flags = @('--no-companion', '--window-size', '1110x667') }
     $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir $flags
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }

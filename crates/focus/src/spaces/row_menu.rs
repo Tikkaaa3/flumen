@@ -1,17 +1,17 @@
-//! A row's menu on the Spaces list, which renames, stars, tags, exports, or
-//! trashes an active Space without opening it. A right-click on the row opens it,
+//! A row's menu in the notes bar, which renames, stars, tags, exports, or
+//! trashes a note without opening it. A right-click on the row opens it,
 //! and so do the row's `...`, by a click, `Enter`, or `Shift+F10`. The
 //! `...` shows while the pointer is over the row and while it has the keys.
+//! A tab's right-click menu acts on its note through `NoteMenu`.
 
-use focus_model::{Space, SpaceId};
+use focus_model::{Review, Space, SpaceId};
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 
 use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
 use super::{SpacesPage, listed};
-use crate::clock::Clock;
 use crate::picker::popup_frame;
 use crate::platform::{CAPTION_FONT, GLYPH_MORE};
 use crate::replay::probe;
@@ -21,9 +21,9 @@ use crate::theme::Theme;
 /// The group each row of the list is, so its `...` shows on its hover.
 pub(super) const ROW_GROUP: &str = "space-row";
 
-/// An item of a row's menu.
+/// An item of a note's menu, in the bar or on its tab.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum RowItem {
+pub enum NoteItem {
     Rename,
     Star,
     Tags,
@@ -31,52 +31,66 @@ pub(super) enum RowItem {
     Trash,
     /// Opens the note in the side pane.
     Side,
+    /// Reviews the note's cards.
+    Study,
 }
 
-impl RowItem {
-    /// The items in the order the menu lists them.
-    pub(super) const ALL: [RowItem; 6] = [
-        RowItem::Rename,
-        RowItem::Star,
-        RowItem::Tags,
-        RowItem::Export,
-        RowItem::Trash,
-        RowItem::Side,
+/// A tab's menu picked `item` for `space`. The shell hands it to the notes
+/// bar, which owns what the items do.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct NoteMenu {
+    pub space: SpaceId,
+    pub item: NoteItem,
+}
+
+impl NoteItem {
+    /// The row menu's items, in its order.
+    pub(super) const ROW: [NoteItem; 6] = [
+        NoteItem::Rename,
+        NoteItem::Star,
+        NoteItem::Tags,
+        NoteItem::Export,
+        NoteItem::Trash,
+        NoteItem::Side,
     ];
 
-    fn label(self, starred: bool) -> &'static str {
+    pub fn label(self, starred: bool) -> &'static str {
         match self {
-            RowItem::Rename => "Rename",
-            RowItem::Star if starred => "Unstar",
-            RowItem::Star => "Star",
-            RowItem::Tags => "Tags\u{2026}",
-            RowItem::Export => "Export as Markdown\u{2026}",
-            RowItem::Trash => "Move to Trash",
-            RowItem::Side => "Open to the side",
+            NoteItem::Rename => "Rename",
+            NoteItem::Star if starred => "Unstar",
+            NoteItem::Star => "Star",
+            NoteItem::Tags => "Tags\u{2026}",
+            NoteItem::Export => "Export as Markdown\u{2026}",
+            NoteItem::Trash => "Move to Trash",
+            NoteItem::Side => "Open to the side",
+            NoteItem::Study => "Study cards",
         }
     }
 
     /// How the report names it.
     pub(super) fn key(self, starred: bool) -> &'static str {
         match self {
-            RowItem::Rename => "rename",
-            RowItem::Star if starred => "unstar",
-            RowItem::Star => "star",
-            RowItem::Tags => "tags",
-            RowItem::Export => "export",
-            RowItem::Trash => "trash",
-            RowItem::Side => "side",
+            NoteItem::Rename => "rename",
+            NoteItem::Star if starred => "unstar",
+            NoteItem::Star => "star",
+            NoteItem::Tags => "tags",
+            NoteItem::Export => "export",
+            NoteItem::Trash => "trash",
+            NoteItem::Side => "side",
+            NoteItem::Study => "study",
         }
     }
 
     fn probe(self) -> &'static str {
         match self {
-            RowItem::Rename => "row-menu-rename",
-            RowItem::Star => "row-menu-star",
-            RowItem::Tags => "row-menu-tags",
-            RowItem::Export => "row-menu-export",
-            RowItem::Trash => "row-menu-trash",
-            RowItem::Side => "row-menu-side",
+            NoteItem::Rename => "row-menu-rename",
+            NoteItem::Star => "row-menu-star",
+            NoteItem::Tags => "row-menu-tags",
+            NoteItem::Export => "row-menu-export",
+            NoteItem::Trash => "row-menu-trash",
+            NoteItem::Side => "row-menu-side",
+            NoteItem::Study => "row-menu-study",
         }
     }
 }
@@ -94,8 +108,7 @@ impl SpacesPage {
     /// that its `...` can take the keys.
     pub(super) fn row_shows(&self, space: SpaceId, cx: &App) -> bool {
         let library = self.library.read(cx);
-        self.drawn.contains(&space)
-            && listed(self.showing_trash, &self.filter, library, Clock::now(cx)).contains(&space)
+        self.drawn.contains(&space) && listed(&self.filter, library).contains(&space)
     }
 
     /// Hands the keys to the list when a row's popover or `...` holds
@@ -208,7 +221,7 @@ impl SpacesPage {
         self.popover = Some(Popover::RowMenu(id));
         self.notice = None;
         self.controls
-            .focus(Control::RowItem(RowItem::Rename), window, cx);
+            .focus(Control::RowItem(NoteItem::Rename), window, cx);
         cx.notify();
     }
 
@@ -219,7 +232,7 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let items: Vec<AnyElement> = RowItem::ALL
+        let items: Vec<AnyElement> = NoteItem::ROW
             .into_iter()
             .map(|item| {
                 let handle = self.controls.handle(Control::RowItem(item), cx);
@@ -235,7 +248,7 @@ impl SpacesPage {
         div()
             .id("row-menu")
             .role(Role::Menu)
-            .aria_label("Space")
+            .aria_label("Note")
             .flex()
             .flex_col()
             .w(px(190.))
@@ -247,14 +260,14 @@ impl SpacesPage {
     fn pick_row_item(
         &mut self,
         id: SpaceId,
-        item: RowItem,
+        item: NoteItem,
         by_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match item {
-            RowItem::Rename => self.start_row_rename(id, window, cx),
-            RowItem::Star => {
+            NoteItem::Rename => self.start_row_rename(id, window, cx),
+            NoteItem::Star => {
                 let starred = self
                     .library
                     .read(cx)
@@ -265,20 +278,74 @@ impl SpacesPage {
                 });
                 self.close_popover(by_key, window, cx);
             }
-            RowItem::Tags => {
+            NoteItem::Tags => {
                 self.popover = None;
                 self.open_tag_picker(id, PickerFrom::Row, window, cx);
             }
-            RowItem::Export => self.start_export(id, by_key, window, cx),
-            RowItem::Trash => {
+            NoteItem::Export => self.start_export(id, by_key, window, cx),
+            NoteItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);
             }
-            RowItem::Side => {
+            NoteItem::Side => {
                 self.popover = None;
                 self.workspace
                     .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx));
             }
+            NoteItem::Study => self.study(id, window, cx),
+        }
+    }
+
+    /// What a tab's menu picked for its note. An export says where the file
+    /// went in the bar, which opens for it.
+    pub fn pick_note_item(
+        &mut self,
+        id: SpaceId,
+        item: NoteItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            NoteItem::Star => {
+                let starred = self
+                    .library
+                    .read(cx)
+                    .space(id)
+                    .is_some_and(Space::is_favorite);
+                self.edit(cx, |library, _| {
+                    let _ = library.set_favorite(id, !starred);
+                });
+            }
+            NoteItem::Export => {
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
+                self.start_export(id, false, window, cx);
+            }
+            NoteItem::Trash => self.edit(cx, |library, now| library.trash_space(id, now)),
+            NoteItem::Side => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx)),
+            NoteItem::Study => self.study(id, window, cx),
+            NoteItem::Rename | NoteItem::Tags => {
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
+                self.pick_row_item(id, item, false, window, cx);
+            }
+        }
+    }
+
+    /// Opens the note and reviews its cards, once its document is in
+    /// memory.
+    fn study(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        self.edit(cx, |library, now| library.open_space(id, now));
+        let cards = self
+            .library
+            .read(cx)
+            .document(id)
+            .is_some_and(|doc| Review::cards(doc).next().is_some());
+        if cards {
+            self.start_review(id, window, cx);
         }
     }
 
@@ -293,7 +360,7 @@ impl SpacesPage {
             return;
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Untitled", cx).named("Space name").compact();
+            let mut field = TextField::new("Untitled", cx).named("Note name").compact();
             field.set_text(&title, cx);
             field
         });

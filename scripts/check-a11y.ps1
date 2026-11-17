@@ -141,7 +141,7 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 # Every stop's keys, then a hold the check reads the tree in. A stop's last
 # step is the release of its last key, or its last wait.
 $steps = [Collections.Generic.List[object]]::new()
-foreach ($s in @(Get-Steps 'ctrl-1') + @(Get-Steps 'wait:home-capture')) { $steps.Add($s) }
+foreach ($s in @(Get-Steps 'wait:note-name')) { $steps.Add($s) }
 $steps.Add(@{ pause = $checks.Settle })
 $lastStep = @{}
 foreach ($stop in $checks.Stops) {

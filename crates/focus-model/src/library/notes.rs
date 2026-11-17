@@ -1,0 +1,433 @@
+//! Notes as the notes bar lists them, scratch notes, names that follow a
+//! note's first line, and tag colours.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Change, Library, Loaded, Persist, Refused, changes, touch};
+use crate::document::{BlockKind, Copied, Document, Selected, Selection, Tx};
+use crate::edit::Class;
+use crate::id::{SpaceId, TagId};
+use crate::space::{Layout, Space, Title};
+use crate::tag::{Tag, TagColor, TagName};
+use crate::time::Timestamp;
+
+/// The tag every new scratch note carries until it is named or given
+/// another tag, so the Scratch filter works as an inbox.
+pub const SCRATCH_TAG: &str = "scratch";
+
+/// The most characters a name taken from a first line holds. A longer line
+/// is cut at the last word that fits.
+pub const FIRST_LINE_MAX: usize = 60;
+
+/// The notes bar's orders.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum NoteSort {
+    /// The one opened last first. A note never opened counts from its
+    /// last change.
+    LastOpened,
+    /// The one changed last first.
+    LastChanged,
+    /// The newest first: the default, as rows then stay where they are
+    /// while a note is opened or typed in.
+    #[default]
+    Created,
+    /// By name, ignoring case, untitled notes last.
+    Name,
+}
+
+impl NoteSort {
+    pub const ALL: [NoteSort; 4] = [
+        NoteSort::LastOpened,
+        NoteSort::LastChanged,
+        NoteSort::Created,
+        NoteSort::Name,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteSort::LastOpened => "Last opened",
+            NoteSort::LastChanged => "Last changed",
+            NoteSort::Created => "Created",
+            NoteSort::Name => "Name",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            NoteSort::LastOpened => "opened",
+            NoteSort::LastChanged => "changed",
+            NoteSort::Created => "created",
+            NoteSort::Name => "name",
+        }
+    }
+}
+
+/// Which notes the notes bar lists, and in what order. Every part narrows
+/// the list, so they combine: a note must be of `kind` when one is set,
+/// carry every tag in `tags`, be starred under `favorites`, carry the
+/// scratch tag under `scratch`, and hold `query` in its name.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct NoteFilter {
+    pub sort: NoteSort,
+    pub kind: Option<Layout>,
+    pub tags: BTreeSet<TagId>,
+    pub favorites: bool,
+    pub scratch: bool,
+    /// The Trash's notes in place of the active ones.
+    pub trash: bool,
+    /// Text the name must hold, ignoring case.
+    pub query: String,
+}
+
+impl NoteFilter {
+    /// Whether anything but the order narrows the list.
+    pub fn narrows(&self) -> bool {
+        self.kind.is_some()
+            || !self.tags.is_empty()
+            || self.favorites
+            || self.scratch
+            || self.trash
+            || !self.query.trim().is_empty()
+    }
+}
+
+/// The name a note's first line of text gives: on a note page the first
+/// block that holds text, and on a note space the oldest text box that
+/// holds text. `None` when it holds no text.
+pub fn first_line(document: &Document) -> Option<Title> {
+    let text = match document.layout() {
+        Layout::Pages => document
+            .iter()
+            .map(|(block, _)| block)
+            .find(|block| !block.kind().is_image() && block.has_text())
+            .map(|block| block.text()),
+        // Box ids are UUIDv7s, so the least is the oldest.
+        Layout::Canvas => document
+            .boxes()
+            .filter_map(|textbox| document.box_blocks(textbox.id()).map(|r| (textbox.id(), r)))
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .find_map(|range| {
+                range
+                    .filter_map(|ix| document.get(ix))
+                    .find(|block| !block.kind().is_image() && block.has_text())
+                    .map(|block| block.text())
+            }),
+    }?;
+    let line = text
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .find(|line| line.chars().any(|c| !c.is_whitespace() && !c.is_control()))?;
+    Title::parse(&cut(line))
+}
+
+/// `line` cut to `FIRST_LINE_MAX` characters at the last word that fits,
+/// or mid-word when one word is longer.
+fn cut(line: &str) -> String {
+    let line = line.trim();
+    if line.chars().count() <= FIRST_LINE_MAX {
+        return line.to_owned();
+    }
+    let head: String = line.chars().take(FIRST_LINE_MAX).collect();
+    let next = line.chars().nth(FIRST_LINE_MAX);
+    if next.is_some_and(char::is_whitespace) {
+        return head;
+    }
+    match head.rfind(char::is_whitespace) {
+        Some(at) if at > 0 => head[..at].to_owned(),
+        _ => head,
+    }
+}
+
+/// Keeps an auto-titled note's name on its first line, adding the note to
+/// the batch when the name changed. It doesn't move `updated_at`.
+pub(super) fn retitle(
+    spaces: &mut BTreeMap<SpaceId, Space>,
+    document: &Document,
+    batch: &mut Vec<Change>,
+) {
+    let Some(space) = spaces.get_mut(&document.space()) else {
+        return;
+    };
+    if space.auto_title() && space.follow_first_line(first_line(document)) {
+        batch.push(Change::Space(space.clone()));
+    }
+}
+
+impl<P: Persist> Library<P> {
+    /// The notes `filter` keeps, in its order: the active ones without the
+    /// Inbox, or the Trash's. A page calls this on every frame, so it is one
+    /// pass and one sort.
+    pub fn notes(&self, filter: &NoteFilter) -> Vec<&Space> {
+        let query = filter.query.trim().to_lowercase();
+        let scratch = self.scratch_tag();
+        let mut notes: Vec<&Space> = self
+            .spaces
+            .values()
+            .filter(|space| {
+                space.is_active() != filter.trash
+                    && !space.is_inbox()
+                    && filter.kind.is_none_or(|kind| space.layout() == kind)
+                    && filter.tags.is_subset(space.tags())
+                    && (!filter.favorites || space.is_favorite())
+                    && (!filter.scratch || scratch.is_some_and(|tag| space.tags().contains(&tag)))
+                    && (query.is_empty()
+                        || space
+                            .title()
+                            .is_some_and(|title| title.as_str().to_lowercase().contains(&query)))
+            })
+            .collect();
+        match filter.sort {
+            NoteSort::LastOpened => notes.sort_by_key(|s| Reverse((s.last_used(), s.id()))),
+            NoteSort::LastChanged => notes.sort_by_key(|s| Reverse((s.updated_at(), s.id()))),
+            NoteSort::Created => notes.sort_by_key(|s| Reverse((s.created_at(), s.id()))),
+            NoteSort::Name => notes.sort_by_cached_key(|s| {
+                (
+                    s.title().is_none(),
+                    s.title().map(|t| t.as_str().to_lowercase()),
+                    s.id(),
+                )
+            }),
+        }
+        notes
+    }
+
+    /// The tag scratch notes carry, while one does.
+    pub fn scratch_tag(&self) -> Option<TagId> {
+        let name = TagName::parse(SCRATCH_TAG).expect("a valid name");
+        self.tags.find(&name.key())
+    }
+
+    /// Whether the note carries the scratch tag.
+    pub fn is_scratch(&self, space: SpaceId) -> bool {
+        self.scratch_tag().is_some_and(|tag| {
+            self.spaces
+                .get(&space)
+                .is_some_and(|space| space.tags().contains(&tag))
+        })
+    }
+
+    /// Makes an empty note page tagged scratch, named after its first line
+    /// once it has one, and opens it in the tabs.
+    pub fn create_scratch(&mut self, now: Timestamp) -> SpaceId {
+        let id = self.create_space(Layout::Pages, now);
+        self.tag_scratch(id, now, vec![]);
+        id
+    }
+
+    /// Saves `text` as a new note page tagged scratch, a paragraph per line
+    /// that isn't blank, named after its first line. It opens nothing and
+    /// asks the store to commit at once. `None`, and nothing changed, when
+    /// the text is blank.
+    pub fn save_scratch(&mut self, text: &str, now: Timestamp) -> Option<SpaceId> {
+        let lines: Vec<String> = text
+            .split(['\n', '\r'])
+            .map(|line| {
+                let flat: String = line
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                flat.trim_end().to_owned()
+            })
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        let space = Space::new(Layout::Pages, now);
+        let id = space.id();
+        self.spaces.insert(id, space.clone());
+        let mut batch = vec![Change::Space(space)];
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            ..
+        } = self;
+        let loaded = documents
+            .entry(id)
+            .or_insert_with(|| Loaded::new(Document::new(id, Layout::Pages)));
+        let mut tx = Tx::new(&mut loaded.document, now);
+        tx.append_blocks(
+            lines
+                .into_iter()
+                .map(|line| Copied::paragraph(line, now))
+                .collect(),
+        );
+        let records = tx.finish();
+        batch.extend(changes(&loaded.document, &records, tasks, now));
+        retitle(spaces, &loaded.document, &mut batch);
+        let end = loaded
+            .document
+            .end()
+            .map_or(Selected::Nothing, |at| Selected::Text(Selection::caret(at)));
+        loaded.history.record(
+            &loaded.document,
+            records,
+            Selected::Nothing,
+            end,
+            Class::Standalone,
+            now,
+        );
+        self.tag_scratch(id, now, batch);
+        self.sink.commit_now();
+        Some(id)
+    }
+
+    /// Puts the scratch tag on `id`, making the tag when there is none, and
+    /// commits it with `batch`.
+    fn tag_scratch(&mut self, id: SpaceId, now: Timestamp, mut batch: Vec<Change>) {
+        let name = TagName::parse(SCRATCH_TAG).expect("a valid name");
+        let tag = match self.tags.find(&name.key()) {
+            Some(tag) => tag,
+            None => {
+                let tag = Tag::new(name, now);
+                self.tags.insert(tag.clone());
+                batch.push(Change::Tag(tag.clone()));
+                tag.id()
+            }
+        };
+        self.change(id, &mut batch, |space| space.add_tag(tag));
+        self.commit(batch);
+    }
+
+    /// Takes the scratch tag off `id`, and removes the tag when no other
+    /// note carries it, as naming a scratch note or tagging it does.
+    pub(super) fn unscratch(&mut self, id: SpaceId, batch: &mut Vec<Change>) {
+        let Some(tag) = self.scratch_tag() else {
+            return;
+        };
+        self.change(id, batch, |space| space.remove_tag(tag));
+        if !self
+            .spaces
+            .values()
+            .any(|space| space.tags().contains(&tag))
+        {
+            self.tags.remove(tag);
+            batch.push(Change::TagRemoved { id: tag });
+        }
+    }
+
+    /// Whether `id` is an unnamed scratch note page with nothing in it that
+    /// nothing points at, which `discard_empty_scratch` removes. False while its
+    /// document isn't in memory, so a note never read is never removed.
+    pub fn is_empty_scratch(&self, id: SpaceId) -> bool {
+        let Some(space) = self.spaces.get(&id) else {
+            return false;
+        };
+        let Some(loaded) = self.documents.get(&id) else {
+            return false;
+        };
+        let document = &loaded.document;
+        space.is_active()
+            && !space.is_inbox()
+            && !space.is_favorite()
+            // A name the person typed is content, and only the Scratch
+            // button's note pages are removed: a note space holds a view
+            // row a removal would race.
+            && space.auto_title()
+            && space.title().is_none()
+            && space.layout() == Layout::Pages
+            && self.is_scratch(id)
+            && document.boxes().len() == 0
+            && document.strokes().len() == 0
+            && document.iter().all(|(block, _)| {
+                !block.has_text()
+                    && !block.kind().is_image()
+                    && matches!(block.kind(), BlockKind::Paragraph)
+            })
+            && self.links.to(id).next().is_none()
+            && !self
+                .tasks
+                .all()
+                .any(|task| task.line().is_some_and(|line| line.space() == id))
+            && !self.timer.picks().spaces().contains(&id)
+    }
+
+    /// Removes a scratch note left empty, for good: an empty note in the
+    /// Trash is no use. True when it was removed. A note with any text,
+    /// ink, image, or box in it, a starred or retagged one, and one a task,
+    /// a session, or the timer points at, is never removed.
+    pub fn discard_empty_scratch(&mut self, id: SpaceId) -> bool {
+        if !self.is_empty_scratch(id) {
+            return false;
+        }
+        let mut batch = vec![];
+        if let Some(loaded) = self.documents.remove(&id) {
+            // Each block row a pending save would still write goes with it.
+            for (block, _) in loaded.document.iter() {
+                batch.push(Change::BlockRemoved {
+                    space: id,
+                    id: block.id(),
+                });
+            }
+        }
+        self.spaces.remove(&id);
+        batch.push(Change::SpaceRemoved { id });
+        if self.ui.open_space() == Some(id) {
+            self.set_ui(self.ui.showing(self.ui.page(), None), &mut batch);
+        }
+        let carried: BTreeSet<TagId> = self
+            .spaces
+            .values()
+            .flat_map(|space| space.tags().iter().copied())
+            .collect();
+        let unused: Vec<TagId> = self
+            .tags
+            .ids()
+            .filter(|tag| !carried.contains(tag))
+            .collect();
+        for tag in unused {
+            self.tags.remove(tag);
+            batch.push(Change::TagRemoved { id: tag });
+        }
+        self.commit(batch);
+        true
+    }
+
+    /// Picks the colour a tag's chips show, or with `None` hands it back to
+    /// the tag's name.
+    pub fn set_tag_color(&mut self, tag: TagId, color: Option<TagColor>) -> Result<(), Refused> {
+        let mut changed = self.tags.get(tag).ok_or(Refused)?.clone();
+        if changed.set_color(color) {
+            self.tags.insert(changed.clone());
+            self.commit(vec![Change::Tag(changed)]);
+        }
+        Ok(())
+    }
+
+    /// Brings an auto-titled note's name in step with its document, as
+    /// loading a note no edit has named yet does.
+    pub(super) fn retitle_loaded(&mut self, id: SpaceId, batch: &mut Vec<Change>) {
+        if let Some(loaded) = self.documents.get(&id) {
+            retitle(&mut self.spaces, &loaded.document, batch);
+        }
+    }
+}
+
+/// `touch` and `retitle` together, for a verb that changed a document.
+pub(super) fn touched(
+    spaces: &mut BTreeMap<SpaceId, Space>,
+    document: &Document,
+    now: Timestamp,
+    batch: &mut Vec<Change>,
+) {
+    retitle(spaces, document, batch);
+    touch(spaces, document.space(), now, batch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_first_line_is_cut_at_the_last_word_that_fits() {
+        let long = "word ".repeat(20);
+        let cut = cut(&long);
+        assert!(cut.chars().count() <= FIRST_LINE_MAX);
+        assert!(cut.ends_with("word"), "{cut:?}");
+        let one = "x".repeat(100);
+        assert_eq!(super::cut(&one).chars().count(), FIRST_LINE_MAX);
+        assert_eq!(super::cut("  short  "), "short");
+    }
+}

@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use focus_model::InkColor;
+use focus_model::{InkColor, TagColor};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
 
 use crate::highlight::Token;
@@ -37,6 +37,8 @@ pub struct Theme {
     /// Code tokens on a code block's `chrome`, each at least 4.5:1 against
     /// it. Calm: low saturation, close to the text's weight.
     pub syntax: Syntax,
+    /// Whether this is the dark palette, which the tag colours follow.
+    pub dark: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,6 +85,7 @@ impl Theme {
                     function: rgb(0x2b5aa8).into(),
                     constant: rgb(0xa8402e).into(),
                 },
+                dark: false,
             },
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme {
                 background: rgb(0x1c1b1a).into(),
@@ -112,6 +115,7 @@ impl Theme {
                     function: rgb(0x92b6ec).into(),
                     constant: rgb(0xec9a86).into(),
                 },
+                dark: true,
             },
         }
     }
@@ -123,6 +127,23 @@ impl Theme {
             InkColor::Blue => self.ink_blue,
             InkColor::Green => self.ink_green,
         }
+    }
+
+    /// A tag chip's fill and text: calm tints that keep the text at least
+    /// 4.5:1 against the fill in both palettes.
+    pub fn tag(&self, color: TagColor) -> (Hsla, Hsla) {
+        let (light, dark) = match color {
+            TagColor::Red => ((0xfbe4e2, 0x9b2c2c), (0x4a2523, 0xf2b3ad)),
+            TagColor::Orange => ((0xfcead8, 0x8a4a16), (0x4a3220, 0xf0c49a)),
+            TagColor::Yellow => ((0xf8f0cc, 0x6e540a), (0x463c1c, 0xe8d48f)),
+            TagColor::Green => ((0xe1f0dc, 0x2f6b30), (0x263d27, 0xa9d6a3)),
+            TagColor::Teal => ((0xdcefee, 0x1f6366), (0x1f3d3e, 0x9fd3d3)),
+            TagColor::Blue => ((0xe1e9f8, 0x2b4f9b), (0x25324d, 0xadc4f2)),
+            TagColor::Purple => ((0xece3f6, 0x6b3f97), (0x372a4a, 0xcfb4ee)),
+            TagColor::Pink => ((0xf8e1ec, 0x963a68), (0x472638, 0xefb2d0)),
+        };
+        let (fill, text) = if self.dark { dark } else { light };
+        (rgb(fill).into(), rgb(text).into())
     }
 
     pub fn token(&self, token: Token) -> Hsla {

@@ -935,7 +935,6 @@ fn kind_name(kind: BlockKind) -> String {
 /// a check can time a linger against the replay's steps.
 #[derive(Default)]
 pub struct FocusReport {
-    pub home: Vec<(u128, HomeSnapshot)>,
     pub tasks: Vec<(u128, TasksSnapshot)>,
     pub lines: Vec<(u128, LinesSnapshot)>,
     pub spaces: Vec<(u128, SpacesSnapshot)>,
@@ -969,6 +968,8 @@ pub struct TabsSnapshot {
     pub side: Option<String>,
     pub view: &'static str,
     pub keys: &'static str,
+    /// Whether the notes bar shows.
+    pub bar: bool,
 }
 
 /// The timer as the ticker last showed it, on the Focus page and in the
@@ -1044,16 +1045,17 @@ pub struct MarkLine {
 /// The Spaces list or the Trash as one frame drew it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SpacesSnapshot {
+    /// Whether the notes bar lists the Trash.
     pub trash: bool,
-    /// How many Spaces the Trash holds, as its button says.
+    /// How many notes the Trash holds.
     pub trashed: usize,
-    /// The Inbox's pinned row: `None` in the Trash, which has none, and
-    /// else the capture count it shows, if it shows one.
-    pub inbox: Option<Option<usize>>,
-    /// The filter row's tab, `None` in the Trash, which has no filter row.
-    pub tab: Option<&'static str>,
-    /// Each filter chip's tag name and whether it is picked.
-    pub tags: Vec<(String, bool)>,
+    /// The bar's order: `opened`, `changed`, `created`, or `name`.
+    pub sort: &'static str,
+    /// The rest of the filter, as `kind=- favorites=false scratch=false
+    /// query=""`.
+    pub filter: String,
+    /// Each filter chip's tag name, whether it is picked, and its colour.
+    pub tags: Vec<(String, bool, &'static str)>,
     /// The listed Spaces, in order.
     pub rows: Vec<SpaceRowLine>,
     /// What the list says in place of rows, when it lists none.
@@ -1078,9 +1080,13 @@ pub struct SpacesSnapshot {
 #[derive(Clone, PartialEq, Debug)]
 pub struct SpaceRowLine {
     pub title: String,
+    /// `page` or `space`.
+    pub kind: &'static str,
     pub star: bool,
     /// The tag names the row shows, in the order it shows them.
     pub tags: Vec<String>,
+    /// Whether a task or a session links to the note.
+    pub linked: bool,
 }
 
 /// The open Space's star and tag row as one frame drew them.
@@ -1174,28 +1180,6 @@ pub struct ReviewProgress {
     pub total: u32,
 }
 
-/// The Home page as one frame drew it.
-#[derive(Clone, PartialEq, Debug)]
-pub struct HomeSnapshot {
-    /// Whether the capture box has the focus.
-    pub focused: bool,
-    /// How many characters the capture box holds.
-    pub draft: usize,
-    /// How many rows tall the capture box is.
-    pub rows: usize,
-    /// What the line under the box says, empty when it says nothing.
-    pub status: String,
-    /// How many captures the Inbox holds, `None` while its document isn't
-    /// in memory.
-    pub inbox: Option<usize>,
-    /// Each recent Space's title, layout, and last-use day.
-    pub recent: Vec<(String, &'static str, String)>,
-    /// Each listed task's title and whether it is done.
-    pub today: Vec<(String, bool)>,
-    pub focus_button: &'static str,
-}
-
-/// The Tasks page as one frame drew it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TasksSnapshot {
     pub view: TasksView,
@@ -1266,12 +1250,6 @@ pub fn unix_ms() -> u128 {
 }
 
 impl FocusReport {
-    pub fn observe_home(cx: &mut App, snapshot: HomeSnapshot) {
-        if cx.has_global::<FocusReport>() {
-            keep_changed(&mut cx.global_mut::<FocusReport>().home, snapshot);
-        }
-    }
-
     pub fn observe_tasks(cx: &mut App, snapshot: TasksSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().tasks, snapshot);
@@ -1390,29 +1368,6 @@ impl FocusReport {
     /// prints no line.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![];
-        for (n, (at, s)) in self.home.iter().enumerate() {
-            lines.push(format!(
-                "home snapshot={} focused={} draft={} rows={} status={:?} inbox={} recent={} \
-                 today={} focus-button={:?} unix-ms={at}",
-                n + 1,
-                s.focused,
-                s.draft,
-                s.rows,
-                s.status,
-                s.inbox.map_or("-".to_owned(), |count| count.to_string()),
-                s.recent.len(),
-                s.today.len(),
-                s.focus_button,
-            ));
-            for (ix, (title, layout, used)) in s.recent.iter().enumerate() {
-                lines.push(format!(
-                    "home-recent ix={ix} title={title:?} layout={layout} used={used:?}"
-                ));
-            }
-            for (ix, (title, done)) in s.today.iter().enumerate() {
-                lines.push(format!("home-task ix={ix} title={title:?} done={done}"));
-            }
-        }
         for (n, (at, s)) in self.tasks.iter().enumerate() {
             let group = match s.done_group {
                 None => "-".to_owned(),
@@ -1482,36 +1437,34 @@ impl FocusReport {
             }
         }
         for (n, (at, s)) in self.spaces.iter().enumerate() {
-            let inbox = match s.inbox {
-                None => "none".to_owned(),
-                Some(None) => "-".to_owned(),
-                Some(Some(count)) => count.to_string(),
-            };
             let picker = s
                 .picker
                 .as_ref()
                 .map_or("-".to_owned(), |(query, _)| format!("{query:?}"));
             lines.push(format!(
-                "spaces-list snapshot={} view={} inbox={inbox} rows={} trashed={} tab={} \
+                "spaces-list snapshot={} view={} rows={} trashed={} sort={} {} \
                  picked={} popover={} picker={picker} notice={:?} empty={} focus={} unix-ms={at}",
                 n + 1,
                 if s.trash { "trash" } else { "spaces" },
                 s.rows.len(),
                 s.trashed,
-                s.tab.unwrap_or("-"),
-                s.tags.iter().filter(|(_, picked)| *picked).count(),
+                s.sort,
+                s.filter,
+                s.tags.iter().filter(|(_, picked, _)| *picked).count(),
                 s.popover,
                 s.notice,
                 s.empty.map_or("-".to_owned(), |empty| format!("{empty:?}")),
                 s.focus,
             ));
-            for (ix, (name, picked)) in s.tags.iter().enumerate() {
-                lines.push(format!("spaces-tag ix={ix} name={name:?} picked={picked}"));
+            for (ix, (name, picked, color)) in s.tags.iter().enumerate() {
+                lines.push(format!(
+                    "spaces-tag ix={ix} name={name:?} picked={picked} color={color}"
+                ));
             }
             for (ix, row) in s.rows.iter().enumerate() {
                 lines.push(format!(
-                    "spaces-row ix={ix} title={:?} star={} tags={:?}",
-                    row.title, row.star, row.tags
+                    "spaces-row ix={ix} title={:?} kind={} star={} tags={:?} linked={}",
+                    row.title, row.kind, row.star, row.tags, row.linked
                 ));
             }
             for (ix, (title, checked)) in s.picker.iter().flat_map(|(_, rows)| rows).enumerate() {
@@ -1600,7 +1553,7 @@ impl FocusReport {
         }
         for (n, (at, s)) in self.tabs.iter().enumerate() {
             lines.push(format!(
-                "tabs snapshot={} view={} tabs=[{}] active={} side={} keys={} unix-ms={at}",
+                "tabs snapshot={} view={} tabs=[{}] active={} side={} keys={} bar={} unix-ms={at}",
                 n + 1,
                 s.view,
                 s.tabs
@@ -1613,6 +1566,7 @@ impl FocusReport {
                     .as_ref()
                     .map_or("-".to_owned(), |side| format!("{side:?}")),
                 s.keys,
+                if s.bar { "open" } else { "closed" },
             ));
         }
         for (n, (at, s)) in self.linked.iter().enumerate() {
@@ -2654,52 +2608,6 @@ mod tests {
     }
 
     #[test]
-    fn home_lines_print_each_snapshot_with_its_spaces_and_tasks() {
-        let mut report = FocusReport::default();
-        report.home.push((
-            500,
-            HomeSnapshot {
-                focused: true,
-                draft: 0,
-                rows: 1,
-                status: String::new(),
-                inbox: None,
-                recent: vec![],
-                today: vec![],
-                focus_button: "Start Focus",
-            },
-        ));
-        report.home.push((
-            900,
-            HomeSnapshot {
-                focused: false,
-                draft: 12,
-                rows: 2,
-                status: "Saved to Inbox".into(),
-                inbox: Some(3),
-                recent: vec![
-                    ("Plan \"B\"".into(), "Pages", "Today".into()),
-                    ("Board".into(), "Canvas", "Monday 9 November".into()),
-                ],
-                today: vec![("Buy milk".into(), true)],
-                focus_button: "Go to Focus",
-            },
-        ));
-        assert_eq!(
-            report.lines(),
-            vec![
-                "home snapshot=1 focused=true draft=0 rows=1 status=\"\" inbox=- recent=0 \
-                 today=0 focus-button=\"Start Focus\" unix-ms=500",
-                "home snapshot=2 focused=false draft=12 rows=2 status=\"Saved to Inbox\" \
-                 inbox=3 recent=2 today=1 focus-button=\"Go to Focus\" unix-ms=900",
-                "home-recent ix=0 title=\"Plan \\\"B\\\"\" layout=Pages used=\"Today\"",
-                "home-recent ix=1 title=\"Board\" layout=Canvas used=\"Monday 9 November\"",
-                "home-task ix=0 title=\"Buy milk\" done=true",
-            ]
-        );
-    }
-
-    #[test]
     fn spaces_lines_print_the_filter_the_rows_and_the_open_spaces_tags() {
         let mut report = FocusReport::default();
         report.spaces.push((
@@ -2707,13 +2615,18 @@ mod tests {
             SpacesSnapshot {
                 trash: false,
                 trashed: 1,
-                inbox: Some(Some(3)),
-                tab: Some("favorites"),
-                tags: vec![("Deep \"work\"".into(), true), ("home".into(), false)],
+                sort: "name",
+                filter: "kind=- favorites=true scratch=false query=\"\"".into(),
+                tags: vec![
+                    ("Deep \"work\"".into(), true, "teal"),
+                    ("home".into(), false, "red"),
+                ],
                 rows: vec![SpaceRowLine {
                     title: "Plan".into(),
+                    kind: "page",
                     star: true,
                     tags: vec!["Deep \"work\"".into(), "home".into()],
+                    linked: true,
                 }],
                 empty: None,
                 popover: "delete:\"home\":2".into(),
@@ -2727,8 +2640,8 @@ mod tests {
             SpacesSnapshot {
                 trash: true,
                 trashed: 0,
-                inbox: None,
-                tab: None,
+                sort: "opened",
+                filter: "kind=- favorites=false scratch=false query=\"\"".into(),
                 tags: vec![],
                 rows: vec![],
                 empty: Some("The Trash is empty."),
@@ -2743,13 +2656,15 @@ mod tests {
             SpacesSnapshot {
                 trash: false,
                 trashed: 0,
-                inbox: Some(None),
-                tab: Some("all"),
-                tags: vec![("home".into(), false)],
+                sort: "opened",
+                filter: "kind=spaces favorites=false scratch=true query=\"pl\"".into(),
+                tags: vec![("home".into(), false, "red")],
                 rows: vec![SpaceRowLine {
                     title: "Plan".into(),
+                    kind: "space",
                     star: false,
                     tags: vec!["home".into()],
+                    linked: false,
                 }],
                 empty: None,
                 popover: "row-tags:\"Plan\"".into(),
@@ -2795,19 +2710,22 @@ mod tests {
         assert_eq!(
             report.lines(),
             vec![
-                "spaces-list snapshot=1 view=spaces inbox=3 rows=1 trashed=1 tab=favorites \
+                "spaces-list snapshot=1 view=spaces rows=1 trashed=1 sort=name kind=- \
+                 favorites=true scratch=false query=\"\" \
                  picked=1 popover=delete:\"home\":2 picker=- notice=\"Merged \u{201c}Home\u{201d} into \
                  \u{201c}home\u{201d}.\" empty=- focus=confirm-delete unix-ms=600",
-                "spaces-tag ix=0 name=\"Deep \\\"work\\\"\" picked=true",
-                "spaces-tag ix=1 name=\"home\" picked=false",
-                "spaces-row ix=0 title=\"Plan\" star=true tags=[\"Deep \\\"work\\\"\", \"home\"]",
-                "spaces-list snapshot=2 view=trash inbox=none rows=0 trashed=0 tab=- picked=0 \
+                "spaces-tag ix=0 name=\"Deep \\\"work\\\"\" picked=true color=teal",
+                "spaces-tag ix=1 name=\"home\" picked=false color=red",
+                "spaces-row ix=0 title=\"Plan\" kind=page star=true tags=[\"Deep \\\"work\\\"\", \"home\"] linked=true",
+                "spaces-list snapshot=2 view=trash rows=0 trashed=0 sort=opened kind=- \
+                 favorites=false scratch=false query=\"\" picked=0 \
                  popover=- picker=- notice=\"\" empty=\"The Trash is empty.\" focus=- unix-ms=610",
-                "spaces-list snapshot=3 view=spaces inbox=- rows=1 trashed=0 tab=all picked=0 \
+                "spaces-list snapshot=3 view=spaces rows=1 trashed=0 sort=opened kind=spaces \
+                 favorites=false scratch=true query=\"pl\" picked=0 \
                  popover=row-tags:\"Plan\" picker=\"ho\" notice=\"\" empty=- focus=picker \
                  unix-ms=620",
-                "spaces-tag ix=0 name=\"home\" picked=false",
-                "spaces-row ix=0 title=\"Plan\" star=false tags=[\"home\"]",
+                "spaces-tag ix=0 name=\"home\" picked=false color=red",
+                "spaces-row ix=0 title=\"Plan\" kind=space star=false tags=[\"home\"] linked=false",
                 "spaces-pick ix=0 title=\"Create tag \u{201c}ho\u{201d}\" checked=false",
                 "spaces-pick ix=1 title=\"home\" checked=true",
                 "space-tags snapshot=1 space=\"Inbox\" row=false star=false picker=- \

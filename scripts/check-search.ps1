@@ -1,11 +1,11 @@
 # Proves the Ctrl+K search in the running app, and measures how fast its
 # results appear on 1,000 Spaces.
 #   pwsh -File scripts/check-search.ps1 [-Shots <folder>]
-# The hand-made cases: Ctrl+K from Home, from the Tasks page, and from the
+# The hand-made cases: Ctrl+K from a note, from the Tasks page, and from the
 # editor; typing narrows the rows; Up, Down, Enter, a click, and hover; Esc
 # and Ctrl+K give the editor its caret back; a Pages hit puts the caret at
 # the match with its block on screen; a canvas hit centres its box; a
-# title hit; a task hit; an Inbox capture; a trashed Space never shows; the
+# title hit; a task hit; the Inbox never shows; a trashed Space never shows; the
 # empty box lists the recent Spaces; fast typing never shows a stale
 # answer; Ctrl+K in the companion's windows does nothing; and #tags: the
 # suggestions, narrowing them, Down, Tab and Enter completing one (quoted
@@ -103,10 +103,6 @@ function Read-Report([string[]]$lines) {
             $canvas[$canvas.Count - 1].Boxes += $box
         } elseif ($line -match "^search-latency-ms query=$q ms=(\S+) reply-ms=(\S+) ") {
             $latency.Add([pscustomobject]@{ Query = Unquote $Matches[1]; Ms = [double]$Matches[2]; Reply = [double]$Matches[3] })
-        } elseif ($line -like 'home snapshot=*') {
-            $recent.Clear()
-        } elseif ($line -match "^home-recent ix=\d+ title=$q ") {
-            $recent.Add((Unquote $Matches[1]))
         }
     }
     [pscustomobject]@{
@@ -194,20 +190,24 @@ function Ran($run, [object[]]$steps) { $run.Steps.Count -eq @($steps | Where-Obj
 # Opens the search and types `$text` a character at a time, each answer
 # given time to show before the next character.
 function Search([string]$text) { (Key 'ctrl-k'); (Wait 'search-field'); foreach ($c in $text.ToCharArray()) { (Text "$c"); (Pause 150) } }
-function ToHome { (Wait 'rail'); (Key 'ctrl-1'); (Wait 'home-capture') }
-# Tags the open Space from its tag row. The picker's tag-picker-typed probe
-# paints with how many characters its field holds, so Enter waits for it.
-function Add-Tags([string[]]$names) { (Click 'space-add-tag'); (Wait 'tag-picker-field'); foreach ($n in $names) { (Text $n); (Wait 'tag-picker-typed' $n.Length); (Key 'enter') }; (Key 'escape'); (Pause 200) }
-# Ctrl+2 on the Spaces page closes an open Space, so twice always ends on
-# the list.
-function ToList { (Key 'ctrl-2'); (Key 'ctrl-2'); (Wait 'new-pages') }
+# Home is gone in 2.0: a run starts on the note it opens on.
+function ToHome { (Wait 'rail') }
+# Tags the open note from its menu, whose picker stands at its row in the
+# notes bar. The picker's tag-picker-typed probe paints with how many
+# characters its field holds, so Enter waits for it.
+function Add-Tags([string[]]$names) { (Click 'note-more'); (Wait 'note-menu-tags'); (Click 'note-menu-tags'); (Wait 'tag-picker-field'); foreach ($n in $names) { (Text $n); (Wait 'tag-picker-typed' $n.Length); (Key 'enter') }; (Key 'escape'); (Pause 200) }
+# The notes bar shows beside every page.
+function ToList { (Wait 'notes-bar') }
+# Makes a note from the bar's + and names it in the field at its top, then
+# Enter gives the editor the keys.
+function New-Note([string]$kind, [string]$name) { (Click 'notes-new'); (Wait $kind); (Click $kind); (Wait 'note-name'); (Click 'note-name'); (Text $name); (Key 'enter'); (Pause 300) }
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
 
 # The hand-made library: a three-page document with two lines added at its
 # end, a canvas with one box viewed from far away, a titled Pages Space, a
-# trashed one, a task, and a capture in the Inbox. The document and the
+# trashed one, and a task. The document and the
 # titled Space carry Work, which the trashed one carried too, the titled
 # Space also Deep work, and the canvas Travel.
 $made = New-Data 'made'
@@ -216,13 +216,12 @@ if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 $steps = @(
     ToHome; ToList; Click 'space-row' 0; Pause 1500
     Key 'ctrl-end'; Key 'enter'; Text 'Remember the Zanzibar trip'; Key 'enter'; Text 'Lunch at the Café Mürren'; Pause 300; Key 'ctrl-home'; Pause 300; Add-Tags 'Work'
-    ToList; Click 'new-canvas'; Pause 300; Text 'Atlas board'; Key 'enter'; Pause 300
+    New-Note 'new-canvas' 'Atlas board'
     @{ down = @{ x = 300; y = 200 } }; @{ up = @{ x = 300; y = 200 } }; Text 'Kilimanjaro notes'; Pause 300
     @{ wheel = -3; ctrl = $true }; Pause 200; @{ touchpad = @{ dx = -2400; dy = -1800 } }; Pause 900; Add-Tags 'Travel'
-    ToList; Click 'new-pages'; Pause 300; Text 'Sapphire plans'; Key 'enter'; Pause 300; Add-Tags 'Work', 'Deep work'
-    ToList; Click 'new-pages'; Pause 300; Text 'Obsidian draft'; Key 'enter'; Pause 300; Add-Tags 'Work'; Click 'space-trash'; Pause 300
+    New-Note 'new-pages' 'Sapphire plans'; Add-Tags 'Work', 'Deep work'
+    New-Note 'new-pages' 'Obsidian draft'; Add-Tags 'Work'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Pause 300
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-add'; Text 'Call Quixote about the Sapphire ring'; Key 'enter'; Pause 300
-    Key 'ctrl-1'; Wait 'home-capture'; Text 'Buy saffron threads'; Key 'enter'; Pause 300
 )
 $run = Invoke-Focus $made (Save-Replay 'made' $steps) @('--report-pages')
 Check (Ran $run $steps) "the library was made: the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
@@ -231,9 +230,9 @@ $typedLines = @($run.Pages | Where-Object { $_.Head -match '^(\d+):26$' } | ForE
 $zanzibar = ($typedLines | Measure-Object -Maximum).Maximum - 1
 Check ($typedLines.Count -gt 0 -and $zanzibar -gt 20) "the two lines were typed at the document's end, the first as block $zanzibar"
 
-# From Home: the empty box lists the recent Spaces, typing narrows the rows,
-# the arrows move the selection, hover follows the mouse, and Enter opens
-# the selected row.
+# From a note: the empty box lists the recent notes, typing narrows the
+# rows, the arrows move the selection, hover follows the mouse, and Enter
+# opens the selected row.
 $fromHome = New-Data 'home' 'made'
 $steps = @(
     ToHome; Pause 300; Search 's'; Pause 400; Search 'apph' | Select-Object -Skip 2; Pause 500
@@ -244,7 +243,7 @@ Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Cou
 "  Search, change by change:"; $run.Searches | ForEach-Object { "    $(Show-Search $_)" }
 $empty = @($run.Searches | Where-Object { $_.Open -and $_.Query -eq '' })[0]
 $listed = @($empty.Rows | ForEach-Object Title)
-Check ($empty -and ($listed -join '|') -ceq ($run.HomeRecent -join '|') -and $listed.Count -eq 3 -and @($empty.Rows | Where-Object HitAt -ne '-').Count -eq 0) "Ctrl+K on Home opens the search with the recent Spaces listed as Home lists them ($($listed -join ', '))"
+Check ($empty -and $listed.Count -eq 3 -and @($empty.Rows | Where-Object HitAt -ne '-').Count -eq 0) "Ctrl+K opens the search with the three recent notes listed ($($listed -join ', '))"
 Check ($listed -notcontains 'Obsidian draft' -and $listed -notcontains 'Inbox') 'the empty box lists neither the trashed Space nor the Inbox'
 $wide = @($run.Searches | Where-Object { $_.Shows -eq 's' })[-1]
 $narrow = @($run.Searches | Where-Object { $_.Shows -eq 'sapph' })[0]
@@ -318,18 +317,13 @@ Check ((Show-Search $hit) -ceq 'query=[quixo] shows=[quixo] selected=0 rows=[tas
 $shown = After $run.Tasks @($run.Searches | Where-Object { -not $_.Open })[-1].At
 Check ($shown -and $shown.Highlight -ne '-' -and $shown.Rows[[int]$shown.Highlight] -ceq 'Call Quixote about the Sapphire ring') "Enter shows the task highlighted on the Tasks page (highlight=$($shown.Highlight))"
 
-# The Inbox's capture opens the Inbox with the caret at the match, a
-# trashed Space never shows, and a query with no hits says so.
+# A trashed note never shows, and a query with no hits says so.
 $inboxHit = New-Data 'inbox' 'made'
-$steps = @(ToHome; Search 'obsid'; Pause 500; Key 'escape'; Pause 200; Search 'saffr'; Pause 500; Key 'enter'; Pause 1200)
+$steps = @(ToHome; Search 'obsid'; Pause 500; Key 'escape'; Pause 200)
 $run = Invoke-Focus $inboxHit (Save-Replay 'inbox' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $none = @($run.Searches | Where-Object { $_.Shows -eq 'obsid' })[0]
 Check ((Show-Search $none) -ceq "query=[obsid] shows=[obsid] selected=- rows=[] empty=[Nothing matches ${lq}obsid${rq}.]") "the trashed Space never shows, and the search says nothing matches ($(Show-Search $none))"
-$hit = @($run.Searches | Where-Object { $_.Shows -eq 'saffr' })[0]
-Check ($hit -and $hit.Rows.Count -eq 1 -and $hit.Rows[0].Kind -eq 'inbox' -and $hit.Rows[0].Title -ceq 'Inbox' -and $hit.Rows[0].Snippet -ceq 'Buy [saffron] threads') "saffr finds the capture in the Inbox ($(Show-Search $hit) $($hit.Rows[0].Snippet))"
-$opened = After $run.Carets @($run.Searches | Where-Object { -not $_.Open })[-1].At
-Check ($opened -and $opened.Space -eq 'Inbox' -and $opened.Caret -eq '0:4') "Enter opens the Inbox with the caret at the start of saffron ($($opened.Space) caret=$($opened.Caret))"
 
 # Fast typing: every character goes in one turn, so each search is asked
 # before the one before it answers. The rows only ever change to answer
