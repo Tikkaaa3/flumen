@@ -33,8 +33,15 @@ if ($running) {
     throw "Focus is running from target\release (pid $($running.Id -join ', ')). Close it, then build again."
 }
 
-cargo build --release -q -p focus -p focus-store --bins --examples
-if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+# The installer's build opens %APPDATA%\Focus. Every other build opens
+# %APPDATA%\Focus-dev, so work in progress never touches real notes.
+$env:FOCUS_INSTALLER_BUILD = '1'
+try {
+    cargo build --release -q -p focus -p focus-store --bins --examples
+    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+} finally {
+    Remove-Item Env:FOCUS_INSTALLER_BUILD -ErrorAction SilentlyContinue
+}
 
 $iscc = Find-Iscc
 New-Item -ItemType Directory -Force $OutDir | Out-Null

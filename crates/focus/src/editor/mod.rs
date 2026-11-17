@@ -64,7 +64,8 @@ use surface::{
     Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
 };
-pub use toolbar::HEIGHT as TOOLBAR_HEIGHT;
+
+pub use toolbar::bar as editor_toolbar;
 
 const CONTEXT: &str = "Editor";
 /// The editor's context on a canvas with no caret, where `Tab` and
@@ -208,7 +209,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-d", ToggleDraw, context),
         KeyBinding::new("escape", LeaveDraw, context),
-        KeyBinding::new("ctrl-shift-t", TrackLine, context),
+        KeyBinding::new("ctrl-shift-enter", TrackLine, context),
         KeyBinding::new("shift-f10", LineMenu, context),
         KeyBinding::new("menu", LineMenu, context),
         KeyBinding::new("alt-left", Resize(-RESIZE_STEP), context),
@@ -285,6 +286,12 @@ pub struct DocumentEditor {
     resizing: Option<pick::ImageResize>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
+    /// Whether the toolbar shows its text row. Draw mode shows the draw
+    /// row, and otherwise the main row shows.
+    text_row: bool,
+    /// Whether the toolbar's hand is the tool, so the left button pans a
+    /// note space.
+    hand: bool,
     /// Where the window's pointer is, for the checklist lines' task
     /// buttons. `None` once it has left the window.
     pointer: Option<Point<Pixels>>,
@@ -391,6 +398,8 @@ impl DocumentEditor {
             drag: None,
             resizing: None,
             draw: None,
+            text_row: false,
+            hand: false,
             pointer: None,
             style: DrawStyle::default(),
             layouts: Cache::default(),
@@ -502,10 +511,6 @@ impl DocumentEditor {
         }
         self.wheel_frame = wheeled.map(|kind| (started, kind));
         wheeled
-    }
-
-    pub fn space(&self) -> SpaceId {
-        self.space
     }
 
     fn document<'a>(&self, cx: &'a App) -> &'a Document {
@@ -1231,9 +1236,42 @@ impl DocumentEditor {
     fn press(&mut self, does: toolbar::Does, window: &mut Window, cx: &mut Context<Self>) {
         let composing = self.marked.is_some();
         match does {
-            toolbar::Does::Shape(_) | toolbar::Does::Mark(_) | toolbar::Does::Image
+            toolbar::Does::Shape(_)
+            | toolbar::Does::Cycle(_)
+            | toolbar::Does::Mark(_)
+            | toolbar::Does::Image
                 if composing => {}
             toolbar::Does::Image => self.pick_images(window, cx),
+            toolbar::Does::Hand => {
+                self.hand = self.canvas.is_some();
+                cx.notify();
+            }
+            toolbar::Does::Select => {
+                self.hand = false;
+                cx.notify();
+            }
+            toolbar::Does::TextRow => {
+                if self.draw.is_some() {
+                    self.toggle_draw(&ToggleDraw, window, cx);
+                }
+                self.hand = false;
+                self.text_row = true;
+                cx.notify();
+            }
+            toolbar::Does::Cycle(cycle) => {
+                self.begin_input();
+                self.apply(
+                    |doc, at| {
+                        let range = doc.range(at.anchor, at.head)?;
+                        Some(Edit::SetKind {
+                            range,
+                            kind: cycle.applied(doc, range),
+                        })
+                    },
+                    window,
+                    cx,
+                );
+            }
             toolbar::Does::Shape(shape) => {
                 self.begin_input();
                 self.apply(
@@ -1249,24 +1287,49 @@ impl DocumentEditor {
                 );
             }
             toolbar::Does::Mark(mark) => self.toggle_mark(mark, window, cx),
-            toolbar::Does::Draw | toolbar::Does::Done => self.toggle_draw(&ToggleDraw, window, cx),
+            toolbar::Does::Draw => {
+                if self.draw.is_none() {
+                    self.toggle_draw(&ToggleDraw, window, cx);
+                }
+            }
+            toolbar::Does::Done => {
+                if self.draw.is_some() {
+                    self.toggle_draw(&ToggleDraw, window, cx);
+                }
+                self.text_row = false;
+                cx.notify();
+            }
             toolbar::Does::Tool(tool) => self.choose(tool, cx),
             toolbar::Does::Width(width) => self.set_width(width, cx),
             toolbar::Does::Color(color) => self.set_color(color, cx),
         }
     }
 
+    /// A press on the pane's own column.
+    fn press_pane(&mut self, does: toolbar::PaneDoes, window: &mut Window, cx: &mut Context<Self>) {
+        match does {
+            toolbar::PaneDoes::Undo => self.history(false, window, cx),
+            toolbar::PaneDoes::Redo => self.history(true, window, cx),
+            toolbar::PaneDoes::ZoomIn => self.zoom_by_keys(Some(1), cx),
+            toolbar::PaneDoes::ZoomOut => self.zoom_by_keys(Some(-1), cx),
+            toolbar::PaneDoes::Fit => self.zoom_to_fit(cx),
+        }
+    }
+
     fn bar_state(&self, cx: &App) -> toolbar::State {
-        match &self.draw {
-            Some(draw) => toolbar::State::Draw {
+        match (&self.draw, self.text_row) {
+            (Some(draw), _) => toolbar::State::Draw {
                 tool: draw.gesture.tool(),
                 style: self.style,
             },
-            None => toolbar::State::Text {
+            (None, true) => toolbar::State::Text {
                 at: self
                     .selection
                     .and_then(|at| toolbar::Target::read(self.document(cx), at, self.typing_marks)),
+            },
+            (None, false) => toolbar::State::Main {
                 canvas: self.canvas.is_some(),
+                hand: self.hand,
             },
         }
     }
@@ -1616,6 +1679,10 @@ impl DocumentEditor {
         window.focus(&self.focus, cx);
         if let Some(canvas) = &self.canvas {
             let panning = matches!(canvas.pointer, Pointer::Panning { .. });
+            if self.hand && self.draw.is_none() && !panning {
+                self.canvas_hand_down(event.position, cx);
+                return;
+            }
             if self.draw.is_some() && !panning {
                 self.canvas_draw_press(event, window, cx);
             } else {
@@ -1798,6 +1865,7 @@ impl DocumentEditor {
             return;
         }
         match &mut self.draw {
+            None if self.text_row => self.text_row = false,
             None => cx.propagate(),
             Some(draw) => {
                 if !draw.gesture.escape() {
@@ -2112,7 +2180,7 @@ impl DocumentEditor {
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let bar = toolbar::bar(self.bar_state(cx), &theme, cx);
+        let column = toolbar::column(self.canvas.is_some(), &theme, cx);
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
@@ -2255,7 +2323,6 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &PickPrev, w, cx| e.pick_in_turn(Dir::Back, w, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
-            .child(bar)
             .child(
                 div()
                     .relative()
@@ -2278,13 +2345,14 @@ impl Render for DocumentEditor {
                     .child(DocumentElement {
                         editor: cx.entity(),
                     }),
-            );
+            )
+            .child(column);
         // The popups place themselves from the document area's corner. The
         // foot's link sits there too, so `Enter` on it is not a new line.
         div().relative().size_full().child(keyed).child(
             div()
                 .absolute()
-                .top(toolbar::HEIGHT)
+                .top_0()
                 .left_0()
                 .right_0()
                 .bottom_0()

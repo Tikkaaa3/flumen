@@ -35,7 +35,8 @@ $everyGate = @(
     'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'rust-toolchain*',
     'crates/focus-model/**', 'crates/focus-store/src/**', 'crates/focus-store/migrations/**',
     'crates/focus-store/examples/**', 'crates/focus-store/fixtures/**',
-    'crates/focus/src/main.rs', 'crates/focus/src/shell.rs', 'crates/focus/src/replay.rs',
+    'crates/focus/src/main.rs', 'crates/focus/src/shell.rs', 'crates/focus/src/tabs.rs', 'crates/focus/src/tabs/**',
+    'crates/focus/src/replay.rs',
     'crates/focus/src/editor/replay.rs', 'crates/focus/src/report.rs', 'crates/focus/src/clock.rs',
     'crates/focus/src/theme.rs', 'crates/focus/src/titlebar.rs', 'crates/focus/src/rows.rs',
     'crates/focus/src/text_field.rs', 'crates/focus/src/loads.rs', 'crates/focus/src/error_window.rs',
@@ -87,6 +88,8 @@ $gates = @(
         Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'crates/focus/src/home.rs', 'scripts/check-search.ps1') }
     @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
         Paths = @($float, $timer, 'crates/focus/src/home.rs', 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
+    @{ Name = 'check-tabs'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-tabs.ps1') }
     @{ Name = 'check-toolbar'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-toolbar.ps1') }
     @{ Name = 'check-images'; Run = 'beside'; Args = @()

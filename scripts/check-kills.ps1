@@ -130,7 +130,7 @@ $steps = @(
     @{ down = (Block 2 4) }, @{ move = (Block 2 8 0 35) }, @{ move = (Block 2 12 0 17) }, @{ up = (Block 2 16 0 17) }
     (Key 'escape')
     @{ down = (Block 0 4) }, @{ up = (Block 0 4) }
-    (Key 'ctrl-shift-t'), (Wait 'line-mark' 0)
+    (Key 'ctrl-shift-enter'), (Wait 'line-mark' 0)
     @{ down = (Block 0 0 -17) }, @{ up = (Block 0 0 -17) }
     (Key 'ctrl-4'), (Wait 'tasks-add')
     (Click 'tasks-add'), (Text 'Kill typed task'), (Key 'enter'), (Wait 'task-row' 1)

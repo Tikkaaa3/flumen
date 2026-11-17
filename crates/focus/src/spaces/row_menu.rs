@@ -29,16 +29,19 @@ pub(super) enum RowItem {
     Tags,
     Export,
     Trash,
+    /// Opens the note in the side pane.
+    Side,
 }
 
 impl RowItem {
     /// The items in the order the menu lists them.
-    pub(super) const ALL: [RowItem; 5] = [
+    pub(super) const ALL: [RowItem; 6] = [
         RowItem::Rename,
         RowItem::Star,
         RowItem::Tags,
         RowItem::Export,
         RowItem::Trash,
+        RowItem::Side,
     ];
 
     fn label(self, starred: bool) -> &'static str {
@@ -49,6 +52,7 @@ impl RowItem {
             RowItem::Tags => "Tags\u{2026}",
             RowItem::Export => "Export as Markdown\u{2026}",
             RowItem::Trash => "Move to Trash",
+            RowItem::Side => "Open to the side",
         }
     }
 
@@ -61,6 +65,7 @@ impl RowItem {
             RowItem::Tags => "tags",
             RowItem::Export => "export",
             RowItem::Trash => "trash",
+            RowItem::Side => "side",
         }
     }
 
@@ -71,6 +76,7 @@ impl RowItem {
             RowItem::Tags => "row-menu-tags",
             RowItem::Export => "row-menu-export",
             RowItem::Trash => "row-menu-trash",
+            RowItem::Side => "row-menu-side",
         }
     }
 }
@@ -267,6 +273,11 @@ impl SpacesPage {
             RowItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);
+            }
+            RowItem::Side => {
+                self.popover = None;
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx));
             }
         }
     }

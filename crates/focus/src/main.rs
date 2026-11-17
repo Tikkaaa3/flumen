@@ -21,6 +21,7 @@ mod search;
 mod settings;
 mod shell;
 mod spaces;
+mod tabs;
 mod tasks;
 mod text_field;
 mod theme;
@@ -65,8 +66,9 @@ struct Args {
 }
 
 impl Args {
-    /// `--data-dir <path>` replaces `%APPDATA%\Focus`, for tests and
-    /// measurements. `--exit-after-first-frame` prints startup timing and quits.
+    /// `--data-dir <path>` replaces the default folder, `%APPDATA%\Focus` in
+    /// the installer's build and `%APPDATA%\Focus-dev` in every other, for
+    /// tests and measurements. `--exit-after-first-frame` prints startup timing and quits.
     /// `--report-latency` prints editor timings when the app quits.
     /// `--report-pages` prints, when the app quits, each settled placement
     /// that differed from the one before, for scripts that check breaks.
@@ -493,6 +495,7 @@ fn main() {
         spaces::bind_keys(cx);
         focus_page::bind_keys(cx);
         editor::bind_keys(cx);
+        tabs::bind_keys(cx);
         let now = Clock::now(cx);
         let library = cx.new(|_| Library::open(snapshot, writer.clone(), now));
         shell::bind_navigation(library.clone(), cx);

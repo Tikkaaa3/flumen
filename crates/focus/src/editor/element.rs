@@ -235,6 +235,9 @@ impl Element for DocumentElement {
         }
         let took = *prepaint_took + started.elapsed();
         Report::record(cx, |report| {
+            if let Some((at, render)) = report.switch_pending.take() {
+                report.tab_switch_draws.push((render - at, at.elapsed()));
+            }
             report.frames.push(took);
             report.prepares.push(*prepared);
             report.inks.push(*prepaint_took - *prepared);

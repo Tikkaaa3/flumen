@@ -115,12 +115,14 @@ pub enum PanBy {
     /// The left button drags while `Space` is held.
     Space,
     Middle,
+    /// The left button drags while the toolbar's hand is the tool.
+    Hand,
 }
 
 impl PanBy {
     fn button(self) -> MouseButton {
         match self {
-            PanBy::Space => MouseButton::Left,
+            PanBy::Space | PanBy::Hand => MouseButton::Left,
             PanBy::Middle => MouseButton::Middle,
         }
     }
@@ -832,6 +834,11 @@ impl DocumentEditor {
                 drag: None,
                 then,
             },
+            Pointer::Panning {
+                by: PanBy::Hand,
+                then,
+                ..
+            } => then.into(),
             Pointer::Pressed { at, .. } => Pointer::Pending { at },
             Pointer::Marquee { from, to } => {
                 match (self.frame.clone(), PageRect::around([from, to])) {
@@ -1286,6 +1293,21 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    /// With the toolbar's hand as the tool, the left button pans, and the
+    /// pointer goes back to the caret or the pick when it goes up.
+    pub(super) fn canvas_hand_down(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pointer) = self.pointer() else {
+            return;
+        };
+        let then = pointer.rest();
+        self.set_pointer(Pointer::Panning {
+            by: PanBy::Hand,
+            drag: Some(at),
+            then,
+        });
+        cx.notify();
+    }
+
     pub(super) fn canvas_middle_up(&mut self, cx: &mut Context<Self>) {
         if let Some(Pointer::Panning {
             by: PanBy::Middle,
@@ -1319,6 +1341,7 @@ impl DocumentEditor {
             Pointer::Resizing { handle, .. } => handle_cursor(*handle),
             Pointer::Editing { .. } if self.drag.is_some() => CursorStyle::IBeam,
             Pointer::Pressed { .. } | Pointer::Marquee { .. } => CursorStyle::Arrow,
+            _ if self.hand => CursorStyle::PointingHand,
             _ => match canvas.hover {
                 Under::Handle(_, handle) => handle_cursor(handle),
                 Under::Grip(_) | Under::Picked => CursorStyle::PointingHand,
@@ -1388,7 +1411,7 @@ fn released(by: PanBy, then: Rest) -> Pointer {
             drag: None,
             then,
         },
-        PanBy::Middle => then.into(),
+        PanBy::Middle | PanBy::Hand => then.into(),
     }
 }
 

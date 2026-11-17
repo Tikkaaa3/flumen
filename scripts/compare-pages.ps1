@@ -10,8 +10,10 @@
 # nature are left out: the replay's wall-clock lines, block ids, which each
 # seed draws at random, the ink-paint line, which counts frames, and the
 # clock-offset line, which builds before M5 don't print. The head build's
-# editor has a toolbar the baseline's doesn't, so its window opens taller by
-# the bar's height and its document area is the baseline's size.
+# layout differs from the baseline's: the toolbar sits in a 48 px strip at
+# the top of the main pane, and the note fills the pane with no padding.
+# Its window opens at the size that gives its document area the baseline's
+# size, 806 px wide.
 param(
     [string]$Baseline = 'm4-prep',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-compare-pages')
@@ -99,9 +101,10 @@ foreach ($name in $builds.Keys) {
     $seeded = & (Join-Path $bin 'examples\seed.exe') $dir --document 20 --strokes 200
     if ($LASTEXITCODE -ne 0) { throw "seeding with $name failed" }
     # The baseline build is from before --no-companion, --window-size, and
-    # the toolbar. 1040 by 680 is the baseline's window.
+    # the toolbar. 1040 by 680 is the baseline's window, whose document area
+    # 990 by 667 gives the head build.
     [string[]]$flags = @()
-    if ($name -eq 'head') { $flags = @('--no-companion', '--window-size', '1040x716') }
+    if ($name -eq 'head') { $flags = @('--no-companion', '--window-size', '990x667') }
     $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir $flags
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }

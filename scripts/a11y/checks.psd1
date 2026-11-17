@@ -56,9 +56,9 @@
             Has = 'Button "Shortcut, Ctrl+Alt+N" disabled'
             Focus = 'Button "Floating companion" off' }
         @{ Name = 'A Space'; Keys = @('escape', 'wait:settings-closed', 'ctrl-1', 'wait:home-capture', 'ctrl-2', 'wait:space-trash')
-            Has = 'TabItem "Spaces" selected', 'Button "Back to the list"', 'Edit "Space name" value=Seeded Space 2',
-            'Button "Favorite" off', 'Button "Move to Trash"', 'Button "Add a tag" collapsed', 'Button "Text" on',
-            'Button "Heading 1 (type # )"', 'Button "Bold (Ctrl+B)"'
+            Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected', 'TabItem "Spaces" unselected', 'Edit "Space name" value=Seeded Space 2',
+            'Button "Favorite" off', 'Button "Move to Trash"', 'Button "Add a tag" collapsed', 'Button "Select" on',
+            'Button "Text"', 'Button "Draw (Ctrl+D)"', 'Button "Undo (Ctrl+Z)"'
             Focus = 'Edit "Page"' }
         @{ Name = 'A Space, typed'; Keys = @('type:Hello there')
             Focus = 'Edit "Page" value=Hello there' }

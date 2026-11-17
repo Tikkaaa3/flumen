@@ -111,6 +111,9 @@ type Stored = Vec<Result<Image, (Skip, String)>>;
 /// The intakes this editor has finished, for a replay step to wait on.
 #[derive(Default)]
 pub struct Intakes {
+    /// The intakes begun, so a closed tab can keep its editor until each
+    /// one has landed.
+    pub started: u64,
     pub finished: u64,
     /// The last one's error, when it stored images that didn't land.
     pub refused: Option<String>,
@@ -184,6 +187,7 @@ impl DocumentEditor {
         if offered.is_empty() {
             return;
         }
+        self.intakes.started += 1;
         let place = self.place(landing, window, cx);
         let Some(store) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
             self.intake_done(Err("no image store is open".into()));
@@ -247,6 +251,12 @@ impl DocumentEditor {
 
     pub fn intakes(&self) -> &Intakes {
         &self.intakes
+    }
+
+    /// Whether images are still being stored for this note. Dropping the
+    /// editor now would lose them, because they land through it.
+    pub fn intake_pending(&self) -> bool {
+        self.intakes.started > self.intakes.finished
     }
 
     fn place(&mut self, landing: Landing, window: &mut Window, cx: &mut Context<Self>) -> Place {

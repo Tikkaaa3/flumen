@@ -254,7 +254,7 @@ impl DocumentEditor {
         }
     }
 
-    /// `Ctrl+Shift+T`: tracks the caret's checklist line, or stops tracking
+    /// `Ctrl+Shift+Enter`: tracks the caret's checklist line, or stops tracking
     /// it, which deletes its task.
     pub(super) fn toggle_tracked(&mut self, cx: &mut Context<Self>) {
         let Some(head) = self.selection.map(|selection| selection.head) else {

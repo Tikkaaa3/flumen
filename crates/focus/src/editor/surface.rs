@@ -2985,6 +2985,21 @@ impl CanvasView {
         self.clamp(viewport);
     }
 
+    /// Shows the whole of `bounds`, in page units, at the largest step that
+    /// fits it with `REVEAL_MARGIN` to spare, never above 100%, centred.
+    pub fn fit(&mut self, bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) {
+        let room = |view: Pixels, span: Pixels| {
+            let span = f32::from(span).max(1.);
+            (f32::from(view) - 2. * f32::from(REVEAL_MARGIN)).max(1.) / span
+        };
+        let fit = room(viewport.size.width, bounds.size.width)
+            .min(room(viewport.size.height, bounds.size.height))
+            .min(1.);
+        let k = (fit.log2() * 8.).floor() as i32;
+        self.zoom = step_zoom(k.clamp(*CANVAS_STEPS.start(), *CANVAS_STEPS.end()));
+        self.centre(bounds, viewport);
+    }
+
     /// Zooms to 100% around `around`.
     pub fn actual_size(&mut self, around: Point<Pixels>, viewport: Bounds<Pixels>) {
         self.zoom_to(1., around, viewport);

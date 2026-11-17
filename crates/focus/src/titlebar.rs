@@ -19,11 +19,6 @@ pub fn title_bar(
     window: &Window,
     theme: &Theme,
 ) -> impl IntoElement {
-    let max_glyph = if window.is_maximized() {
-        GLYPH_RESTORE
-    } else {
-        GLYPH_MAXIMIZE
-    };
     div()
         .flex()
         .flex_none()
@@ -42,6 +37,21 @@ pub fn title_bar(
                 .window_control_area(WindowControlArea::Drag)
                 .child(title),
         )
+        .child(caption_buttons(resizable, window, theme))
+}
+
+/// Minimize and maximize when `resizable`, then close, at a title bar's
+/// right end.
+pub fn caption_buttons(resizable: bool, window: &Window, theme: &Theme) -> impl IntoElement {
+    let max_glyph = if window.is_maximized() {
+        GLYPH_RESTORE
+    } else {
+        GLYPH_MAXIMIZE
+    };
+    div()
+        .flex()
+        .flex_none()
+        .h_full()
         .when(resizable, |bar| {
             bar.child(caption_button(
                 WindowControlArea::Min,

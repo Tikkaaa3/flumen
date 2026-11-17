@@ -21,10 +21,10 @@ use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
 use crate::settings::{SettingsJobs, SettingsPanel};
 use crate::spaces::{Landing, SpacesPage};
+use crate::tabs::{self, View, Workspace};
 use crate::tasks::TasksPage;
 use crate::theme::Theme;
 use crate::ticker::Ticker;
-use crate::titlebar::title_bar;
 
 pub type AppLibrary = Library<Writer>;
 
@@ -100,7 +100,7 @@ pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
 /// before the app-level handlers change its page or open its search out of
 /// sight.
 pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
-    element
+    tabs::stop_tab_keys(element)
         .on_action(|_: &Navigate, _, _| {})
         .on_action(|_: &ToggleSearch, _, _| {})
 }
@@ -174,6 +174,8 @@ enum SaveHealth {
 
 pub struct Shell {
     library: Entity<AppLibrary>,
+    /// The tabs, the side pane, and every open note's editor.
+    workspace: Entity<Workspace>,
     home: Entity<HomePage>,
     spaces: Entity<SpacesPage>,
     tasks: Entity<TasksPage>,
@@ -229,6 +231,11 @@ impl Shell {
         // takes them, else the page.
         cx.on_focus_lost(window, |shell, window, cx| {
             let page = shell.library.read(cx).ui().page();
+            if shell.workspace.read(cx).view(cx) == View::NewTab {
+                let keys = shell.workspace.read(cx).new_tab_keys();
+                window.focus(&keys, cx);
+                return;
+            }
             if page == Page::Spaces {
                 // The page's own deferred handlers say where its keys go,
                 // and this is for when none did. GPUI draws no frame for a
@@ -260,9 +267,28 @@ impl Shell {
             cx.refresh_windows();
         })
         .detach();
+        // Before the Spaces page, so a note opened anywhere has its tab,
+        // or is shown where it already is, before that page follows it.
+        let workspace = cx.new(|cx| {
+            Workspace::new(
+                library.clone(),
+                writer.clone(),
+                data_dir.clone(),
+                window,
+                cx,
+            )
+        });
         let tasks = cx.new(|cx| TasksPage::new(library.clone(), writer.clone(), window, cx));
-        let spaces = cx
-            .new(|cx| SpacesPage::new(library.clone(), writer.clone(), tasks.clone(), window, cx));
+        let spaces = cx.new(|cx| {
+            SpacesPage::new(
+                library.clone(),
+                writer.clone(),
+                tasks.clone(),
+                workspace.clone(),
+                window,
+                cx,
+            )
+        });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
         // Made after the Spaces page, so on Home the capture box has the
@@ -314,10 +340,10 @@ impl Shell {
         });
         let store = writer.clone();
         let settings_jobs = cx.new(|_| SettingsJobs::new(writer.clone(), data_dir.clone()));
-        let closing = spaces.clone();
+        let closing = workspace.clone();
         let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            closing.update(cx, |page, cx| page.save_view(cx));
+            closing.update(cx, |workspace, cx| workspace.before_quit(cx));
             asked.read(cx).main_may_close(cx)
         });
         cx.spawn(async move |shell, cx| {
@@ -341,6 +367,7 @@ impl Shell {
         let page = library.read(cx).ui().page();
         Shell {
             library,
+            workspace,
             home,
             spaces,
             tasks,
@@ -370,10 +397,11 @@ impl Shell {
     }
 
     fn page_keys(&self, cx: &App) -> Option<FocusHandle> {
-        match self.library.read(cx).ui().page() {
-            Page::Tasks => Some(self.tasks.focus_handle(cx)),
-            Page::Focus => Some(self.focus.focus_handle(cx)),
-            Page::Home | Page::Spaces => None,
+        match self.workspace.read(cx).view(cx) {
+            View::Page(Page::Tasks) => Some(self.tasks.focus_handle(cx)),
+            View::Page(Page::Focus) => Some(self.focus.focus_handle(cx)),
+            View::NewTab => Some(self.workspace.read(cx).new_tab_keys()),
+            View::Page(Page::Home | Page::Spaces) | View::Note(_) => None,
         }
     }
 
@@ -429,16 +457,23 @@ impl Shell {
     /// What the app keeps and lets go of before it quits: where an open
     /// canvas is viewed, then the companion's tray icon and hotkey.
     pub fn before_quit(&self, cx: &mut App) {
-        self.spaces.update(cx, |page, cx| page.save_view(cx));
+        self.workspace
+            .update(cx, |workspace, cx| workspace.before_quit(cx));
         self.float.update(cx, |float, cx| float.before_quit(cx));
     }
 
-    /// The open Space's editor, while the Spaces page shows it.
+    /// The editor of the pane that holds the keys, while a note shows.
     pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
-        if self.library.read(cx).ui().page() != Page::Spaces {
-            return None;
-        }
-        self.spaces.read(cx).open_editor(cx)
+        self.workspace.read(cx).keyed_editor(cx)
+    }
+
+    /// A tab key's handler, which acts on the tabs.
+    fn with_tabs(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+    ) {
+        self.workspace.update(cx, act);
     }
 
     /// Hands the Spaces page what a replayed `export` step answers, as the
@@ -571,7 +606,12 @@ impl Shell {
             .children(popover)
     }
 
-    fn rail(&self, current: Page, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn rail(
+        &self,
+        current: Option<Page>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let hover = theme.hover;
         div()
             .id("rail")
@@ -590,7 +630,7 @@ impl Shell {
             .border_color(theme.border)
             .children(Page::ALL.into_iter().zip(PAGE_KEYS).enumerate().map(
                 |(ix, (page, (_, hint)))| {
-                    let selected = page == current;
+                    let selected = Some(page) == current;
                     div()
                         .id(page.key())
                         .role(Role::Tab)
@@ -645,13 +685,70 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let page = self.library.read(cx).ui().page();
         if self.search.is_none() {
             FocusReport::observe_search(cx, SearchSnapshot::default());
         }
+        let view = self.workspace.read(cx).view(cx);
+        let body = match view {
+            View::Page(Page::Home) => self.home.clone().into_any_element(),
+            View::Page(Page::Focus) => self.focus.clone().into_any_element(),
+            View::Page(Page::Tasks) => self.tasks.clone().into_any_element(),
+            View::Page(Page::Spaces) | View::Note(_) => self.spaces.clone().into_any_element(),
+            View::NewTab => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
+        };
+        let content = match view {
+            View::Note(_) | View::NewTab => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.content(body, window, cx)),
+            View::Page(_) => body,
+        };
+        let title_bar = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.title_bar(window, cx));
+        let current = match view {
+            View::Page(page) => Some(page),
+            View::Note(_) | View::NewTab => None,
+        };
         keys::walk(div())
             .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
                 shell.toggle_settings(window, cx)
+            }))
+            // A page chosen from the rail or its keys takes the content
+            // area from the tabs, then the app-level handler goes there.
+            .on_action(cx.listener(|shell, _: &Navigate, _, cx| {
+                shell
+                    .workspace
+                    .update(cx, |workspace, cx| workspace.page_chosen(cx));
+                cx.propagate();
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.close_keyed(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.cycle(false, window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::PrevTab, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.cycle(true, window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::ReopenTab, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.reopen(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::NewTab, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.new_tab(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::MoveTabLeft, _, cx| {
+                shell.with_tabs(cx, |w, cx| w.move_active(false, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::MoveTabRight, _, cx| {
+                shell.with_tabs(cx, |w, cx| w.move_active(true, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::SplitPane, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.split(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::OtherPane, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.other_pane(window, cx))
             }))
             .relative()
             .size_full()
@@ -661,20 +758,15 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(UI_FONT)
             .child(replay::frame_start())
-            .child(title_bar("Focus", true, window, &theme))
+            .child(title_bar)
             .children(self.banner(&theme))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.rail(page, &theme, cx))
-                    .child(match page {
-                        Page::Spaces => self.spaces.clone().into_any_element(),
-                        Page::Home => self.home.clone().into_any_element(),
-                        Page::Focus => self.focus.clone().into_any_element(),
-                        Page::Tasks => self.tasks.clone().into_any_element(),
-                    }),
+                    .child(self.rail(current, &theme, cx))
+                    .child(content),
             )
             .children(self.search.clone())
     }

@@ -528,6 +528,22 @@ impl DocumentEditor {
         });
     }
 
+    /// The pane column's Fit: shows every box at the largest step that
+    /// holds them all, never above 100%. An empty canvas goes to 100%.
+    pub(super) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        let bounds = self.frame.as_ref().and_then(|frame| {
+            frame
+                .boxes()
+                .iter()
+                .map(|column| column.bounds)
+                .reduce(|all, bounds| all.union(&bounds))
+        });
+        self.on_canvas(cx, |canvas, viewport| match bounds {
+            Some(bounds) => canvas.view.fit(bounds, viewport),
+            None => canvas.view.actual_size(viewport.center(), viewport),
+        });
+    }
+
     /// The wheel scrolls, `Shift`+wheel scrolls sideways, a touchpad pans
     /// by its exact pixels in both directions, and `Ctrl`+wheel zooms a
     /// step a notch around the pointer.

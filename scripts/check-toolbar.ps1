@@ -1,17 +1,21 @@
 # Proves the editor's toolbar in the running app by clicking every button.
-# Each block button turns an empty line and a line with text into its kind,
-# a lit one gives a paragraph back, and one press turns all three lines of
-# a selection. Bold, italic, and inline code by button mark the text typed
-# next. Draw swaps the bar to the drawing tools, every tool, width, and
-# colour lights when clicked, a pen stroke takes the picked width and
-# colour, and Done, Ctrl+D, and Esc bring the text row back. After every
-# press the keys stay with the editor, so the next typed text lands in the
-# document, even when nothing had the focus before the press. Undo takes a
-# button's change back. On a canvas with no caret the block and mark
-# buttons are inert and say so in their tooltip, and a caret in a box wakes
-# them. Every button's tooltip shows the table's text. In a code block the
-# mark buttons are inert and unlit, and a selection of empty lines lights
-# none. At the smallest window every button can be reached, with the Linked
+# The bar sits at the top of the main pane. Its main row picks the tool:
+# select, Text, Draw, and Image, with the hand first on a canvas, where it
+# lights when picked. Text swaps the row for the block and mark buttons and
+# Done. Each block button turns an empty line and a line with text into
+# its kind, a lit one gives a paragraph back, heading and list step through
+# their kinds, and one press turns all three lines of a selection. Bold and
+# italic by button mark the text typed next. Draw swaps the row to the
+# drawing tools, every tool, width, and colour lights when clicked, a pen
+# stroke takes the picked width and colour, and Done, Ctrl+D, and Esc
+# bring the main row back. After every press the keys stay with the
+# editor, so the next typed text lands in the document, even when nothing
+# had the focus before the press. Undo takes a button's change back. On a
+# canvas with no caret the block and mark buttons are inert and say so in
+# their tooltip, and a caret in a box wakes them. Every button's tooltip
+# shows the table's text. In a code block the mark buttons are inert and
+# unlit, and a selection of empty lines lights none. At the smallest window
+# every button and the pane's undo and redo can be reached, with the Linked
 # panel open too. A press during an IME composition leaves it to finish.
 #   pwsh -File scripts/check-toolbar.ps1 [-Shots <folder>]
 # It sends no input through Windows and never takes the foreground. Every
@@ -42,13 +46,17 @@ function Check([bool]$ok, [string]$what) {
     if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
 }
 
-# The spec's buttons, in order, with the tooltip each must show.
+# The spec's buttons, in order, with the tooltip each must show. The main
+# row has the hand only on a canvas.
+$mainRow = [ordered]@{
+    'bar-select' = 'Select'; 'bar-text-tool' = 'Text'; 'bar-draw' = 'Draw (Ctrl+D)'; 'bar-image' = 'Image (paste or drag one in)'
+}
+$canvasRow = [ordered]@{ 'bar-hand' = 'Hand (hold Space)' }
+foreach ($id in $mainRow.Keys) { $canvasRow[$id] = $mainRow[$id] }
 $textRow = [ordered]@{
-    'bar-text' = 'Text'; 'bar-h1' = 'Heading 1 (type # )'; 'bar-h2' = 'Heading 2 (type ## )'; 'bar-h3' = 'Heading 3 (type ### )'
-    'bar-bulleted' = 'Bulleted list (type - )'; 'bar-numbered' = 'Numbered list (type 1. )'; 'bar-checklist' = 'Checklist (type [ ] )'
-    'bar-code' = 'Code (type ```)'; 'bar-card' = 'Flashcard (type ?? )'; 'bar-image' = 'Image (paste or drag one in)'
-    'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-inline-code' = 'Inline code (Ctrl+`)'
-    'bar-draw' = 'Draw (Ctrl+D)'
+    'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'; 'bar-checklist' = 'Checklist (type [ ] )'
+    'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-code' = 'Code (type ```)'; 'bar-card' = 'Flashcard (type ?? )'
+    'bar-done' = 'Done (Esc)'
 }
 $drawRow = [ordered]@{
     'bar-pen' = 'Pen'; 'bar-eraser' = 'Eraser'; 'bar-stroke-eraser' = 'Stroke eraser'; 'bar-lasso' = 'Lasso'
@@ -58,7 +66,7 @@ $drawRow = [ordered]@{
 }
 $inertNote = 'Click in a text box first'
 $codeNote = 'Code has no formatting'
-$marks = @('bar-bold', 'bar-italic', 'bar-inline-code')
+$marks = @('bar-bold', 'bar-italic')
 
 function Get-Dump([string]$dir) {
     $dump = & "$examples\dump.exe" $dir 2>$null
@@ -72,7 +80,7 @@ function Read-Report([string[]]$lines) {
     $bars = [Collections.Generic.List[object]]::new()
     $tips = [Collections.Generic.List[string]]::new()
     foreach ($line in $lines) {
-        if ($line -cmatch '^toolbar snapshot=\d+ bar=(text|draw)$') {
+        if ($line -cmatch '^toolbar snapshot=\d+ bar=(main|text|draw)$') {
             $bars.Add([pscustomobject]@{ Row = $Matches[1]; Items = [ordered]@{} })
         } elseif ($line -cmatch '^toolbar-item id=(\S+) lit=(true|false) inert=(true|false) tip="(.*)"$') {
             $bars[$bars.Count - 1].Items[$Matches[1]] = [pscustomobject]@{ Lit = $Matches[2] -eq 'true'; Inert = $Matches[3] -eq 'true'; Tip = $Matches[4] }
@@ -137,10 +145,14 @@ function Space-Lines($dump, [string]$title) {
     }
 }
 # Whether every bar drawn shows its row's buttons in the table's order with
-# the table's tooltips.
+# the table's tooltips. A main row with the hand is a canvas's.
 function Test-Rows($run) {
     foreach ($bar in $run.Bars) {
-        $want = if ($bar.Row -eq 'text') { $textRow } else { $drawRow }
+        $want = switch ($bar.Row) {
+            'main' { if ($bar.Items.Contains('bar-hand')) { $canvasRow } else { $mainRow } }
+            'text' { $textRow }
+            default { $drawRow }
+        }
         if ((@($bar.Items.Keys) -join ',') -cne (@($want.Keys) -join ',')) { return $false }
         foreach ($id in $want.Keys) { if ($bar.Items[$id].Tip -cne $want[$id]) { return $false } }
     }
@@ -169,21 +181,28 @@ Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
 $dir = Join-Path $Data 'toolbar'
 
-$kinds = [ordered]@{ h1 = 'h1'; h2 = 'h2'; h3 = 'h3'; bulleted = 'bullet'; numbered = 'number'; checklist = 'check'; code = 'code:plain'; card = 'card' }
+# What one press of each block button gives a line.
+$kinds = [ordered]@{ heading = 'h1'; list = 'bullet'; checklist = 'check'; code = 'code:plain'; card = 'card' }
 $pages = @(
     Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
     Text 'Bar'; Pause 300; Key 'enter'; Pause 300
     foreach ($k in $kinds.Keys) { Text "$k text"; Key 'enter'; Key 'enter' }
     Text 'lit line'; Key 'enter'; Text 'one'; Key 'enter'; Text 'two'; Key 'enter'; Text 'three'; Key 'enter'; Text 'undo me'; Key 'enter'
+    Text 'cycle h'; Key 'enter'; Text 'cycle l'; Key 'enter'
     Pause 200
+    foreach ($id in $mainRow.Keys) { Hover $id; Pause 700 }
+    Click 'bar-text-tool'; Pause 200
     foreach ($id in $textRow.Keys) { Hover $id; Pause 700 }
     Key 'ctrl-home'
     foreach ($k in $kinds.Keys) { Click "bar-$k"; Key 'down'; Click "bar-$k"; Text "$k new"; Key 'down' }
-    Click 'bar-h1'; Click 'bar-h1'; Key 'end'; Text '!'
+    Click 'bar-checklist'; Click 'bar-checklist'; Key 'end'; Text '!'
     Key 'down'; Key 'home'; Key 'shift-down'; Key 'shift-down'; Key 'shift-end'; Click 'bar-checklist'; Key 'end'; Text '3'
-    Key 'down'; Click 'bar-h2'; Pause 200; Key 'ctrl-z'; Key 'end'; Text '.'
+    Key 'down'; Click 'bar-heading'; Pause 200; Key 'ctrl-z'; Key 'end'; Text '.'
+    Key 'down'; Click 'bar-heading'; Click 'bar-heading'; Click 'bar-heading'
+    Key 'down'; Click 'bar-list'; Click 'bar-list'
     Key 'down'; @{ blur = $true }; Click 'bar-bold'; Text 'bold words'
-    Click 'bar-bold'; Click 'bar-italic'; Text ' it'; Click 'bar-italic'; Click 'bar-inline-code'; Text ' cd'
+    Click 'bar-bold'; Click 'bar-italic'; Text ' it'; Click 'bar-italic'; @{ action = 'editor::InlineCode' }; Text ' cd'
+    Click 'bar-done'; Pause 200
     Click 'bar-draw'; Pause 200
     foreach ($id in $drawRow.Keys) { Hover $id; Pause 700 }
     Click 'bar-eraser'; Click 'bar-stroke-eraser'; Click 'bar-lasso'; Click 'bar-pen'
@@ -195,6 +214,7 @@ $pages = @(
     @{ up = @{ page = 1; x = 700; y = 940 } }
     Pause 200; Click 'bar-done'; Pause 200; Text '#'
     Key 'ctrl-d'; Pause 200; Key 'escape'; Pause 200; Key 'ctrl-d'; Pause 200; Key 'ctrl-d'; Pause 300
+    Click 'bar-text-tool'; Pause 200; Key 'escape'; Pause 300
 )
 $run = Invoke-Focus $dir (Save-Replay 'pages' $pages)
 Check (Ran $run $pages) "the Pages replay ran all its steps and quit ($($run.Steps.Count) step lines)"
@@ -205,33 +225,37 @@ $expected = @(
     'p [] "lit line!"'
     'check [] "one"'; 'check [] "two"'; 'check [] "three3"'
     'p [] "undo me."'
+    'h3 [] "cycle h"'
+    'number [] "cycle l"'
     'p [b0-10 i10-13 c13-17] "bold words it cd#"'
 )
 $lines = @(Space-Lines (Get-Dump $dir) 'Bar')
 $blocks = @($lines | Where-Object { $_ -notlike 'stroke *' })
-Check (($blocks -join "`n") -ceq ($expected -join "`n")) "every block button turns a line with text and an empty line into its kind, the keys stay with the editor after each press, a lit button gives a paragraph back, one press turns three selected lines, undo takes a press back, and marks by button style the text typed next ($($blocks.Count) blocks)"
+Check (($blocks -join "`n") -ceq ($expected -join "`n")) "every block button turns a line with text and an empty line into its kind, the keys stay with the editor after each press, a lit button gives a paragraph back, heading and list step through their kinds, one press turns three selected lines, undo takes a press back, and marks by button style the text typed next ($($blocks.Count) blocks)"
 if (($blocks -join "`n") -cne ($expected -join "`n")) { Compare-Object $expected $blocks -SyncWindow 0 | ForEach-Object { "  $($_.SideIndicator) $($_.InputObject)" } }
 $strokes = @($lines | Where-Object { $_ -like 'stroke *' })
 Check ($strokes.Count -eq 1 -and $strokes[0] -cmatch '^stroke \d+ (text|margin) \d+ \d+ bold red ') "a pen stroke after Draw takes the thick width and red picked on the bar ($($strokes -join ' | '))"
 
 $text = @($run.Bars | Where-Object Row -eq 'text')
-Check (@($text | Where-Object { $_.Items['bar-h1'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-code'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-card'].Lit }).Count -ge 1) 'the button of the caret line''s kind is lit'
+Check (@($text | Where-Object { $_.Items['bar-heading'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-code'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-card'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-list'].Lit }).Count -ge 1) 'the button of the caret line''s kind is lit'
 Check (@($text | Where-Object { (Lit $_) -ceq 'bar-checklist' }).Count -ge 1) 'a selection of three checklist lines lights Checklist alone'
-Check (@($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-bold' }).Count -ge 1 -and @($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-italic' }).Count -ge 1 -and @($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-inline-code' }).Count -ge 1) 'a mark button lights while the text typed next takes its mark'
+Check (@($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-bold' }).Count -ge 1 -and @($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-italic' }).Count -ge 1) 'a mark button lights while the text typed next takes its mark'
 $inertOnPages = @($run.Bars | ForEach-Object {
         $bar = $_
-        $allowed = if ($bar.Items['bar-code'].Lit) { $marks } else { @() }
+        $allowed = if ($bar.Items['bar-code'] -and $bar.Items['bar-code'].Lit) { $marks } else { @() }
         $bar.Items.Keys | Where-Object { $bar.Items[$_].Inert -and $_ -cnotin $allowed }
     })
 Check ($inertOnPages.Count -eq 0) "no button on Pages is inert but a mark button in code ($($inertOnPages -join ','))"
+$main = @($run.Bars | Where-Object Row -eq 'main')
+Check ($main.Count -ge 1 -and @($main | Where-Object { (Lit $_) -cne 'bar-select' }).Count -eq 0) 'on Pages the main row has no hand and lights Select'
 
 $drawLit = @(Draw-Lit $run)
 $wantLit = @('bar-pen,bar-medium,bar-ink', 'bar-eraser,bar-medium,bar-ink', 'bar-stroke-eraser,bar-medium,bar-ink', 'bar-lasso,bar-medium,bar-ink', 'bar-pen,bar-medium,bar-ink', 'bar-pen,bar-thin,bar-ink', 'bar-pen,bar-medium,bar-ink', 'bar-pen,bar-thick,bar-ink', 'bar-pen,bar-thick,bar-blue', 'bar-pen,bar-thick,bar-green', 'bar-pen,bar-thick,bar-red')
 Check (($drawLit[0..($wantLit.Count - 1)] -join ' / ') -ceq ($wantLit -join ' / ')) "each draw button lights when clicked ($($drawLit -join ' / '))"
 $rows = @($run.Bars | ForEach-Object { $_.Row })
 $switches = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($i -eq 0 -or $rows[$i] -ne $rows[$i - 1]) { $rows[$i] } })
-Check (($switches -join ',') -ceq 'text,draw,text,draw,text,draw,text') "Draw, Done, Ctrl+D, and Esc swap the row ($($switches -join ','))"
-$wantTips = @(@($textRow.Values) + @($drawRow.Values) | ForEach-Object { "$_|-" })
+Check (($switches -join ',') -ceq 'main,text,main,draw,main,draw,main,draw,main,text,main') "Text, Draw, Done, Ctrl+D, and Esc swap the row ($($switches -join ','))"
+$wantTips = @(@($mainRow.Values) + @($textRow.Values) + @($drawRow.Values) | ForEach-Object { "$_|-" })
 Check (Test-InOrder $wantTips $run.Tips) "hovering each button in turn shows its tooltip with the table's text ($($run.Tips.Count) tooltips shown)"
 Check (@($run.Tips | Where-Object { $_ -cnotin $wantTips }).Count -eq 0) "every tooltip shown on Pages is a table's text with no note ($(@($run.Tips | Where-Object { $_ -cnotin $wantTips }) -join ' / '))"
 Copy-Item -Recurse $dir (Join-Path $Data 'bar')
@@ -239,27 +263,32 @@ Copy-Item -Recurse $dir (Join-Path $Data 'bar')
 $canvas = @(
     Key 'ctrl-2'; Key 'ctrl-2'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'space-trash'
     Text 'Board'; Pause 300; Key 'enter'; Pause 300
-    Hover 'bar-h1'; Pause 700; Hover 'bar-draw'; Pause 700
-    Click 'bar-h1'; Click 'bar-bold'; Text 'x'; Pause 200
+    Hover 'bar-hand'; Pause 700; Hover 'bar-draw'; Pause 700
+    Click 'bar-text-tool'; Pause 200; Hover 'bar-heading'; Pause 700
+    Click 'bar-heading'; Click 'bar-bold'; Text 'x'; Pause 200
     @{ down = @{ x = 200; y = 160 }; clicks = 1 }; @{ up = @{ x = 200; y = 160 } }
-    Text 'boxed'; Click 'bar-h1'; Text '!'; Pause 200; Key 'escape'; Pause 200
+    Text 'boxed'; Click 'bar-heading'; Text '!'; Pause 200; Key 'escape'; Pause 200
+    Click 'bar-done'; Pause 200; Click 'bar-hand'; Pause 200; Click 'bar-select'; Pause 200
 )
 $board = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)
 Check (Ran $board $canvas) "the canvas replay ran all its steps and quit ($($board.Steps.Count) step lines)"
-Check (Test-Rows $board) "every bar on the canvas shows the table's buttons and tooltips ($($board.Bars.Count) bars)"
+Check (Test-Rows $board -Canvas) "every bar on the canvas shows the table's buttons and tooltips ($($board.Bars.Count) bars)"
 # The app reopens on Bar, so the canvas's bars come after its first inert one.
 $first = @($board.Bars | Where-Object { @($_.Items.Values | Where-Object Inert).Count -gt 0 })[0]
 $inert = @($first.Items.Keys | Where-Object { $first.Items[$_].Inert })
-Check (($inert -join ',') -ceq (@($textRow.Keys | Where-Object { $_ -cnotin @('bar-image', 'bar-draw') }) -join ',')) "a canvas with no caret leaves every block and mark button inert, and Image and Draw awake ($($inert -join ','))"
-Check (Test-InOrder @("Heading 1 (type # )|$inertNote", 'Draw (Ctrl+D)|-') $board.Tips) "an inert button's tooltip says to click in a text box first, and Draw's does not ($(@($board.Tips) -join ' / '))"
-$woke = @($board.Bars | Where-Object { $_.Items['bar-h1'].Lit -and -not $_.Items['bar-h1'].Inert })
+Check (($inert -join ',') -ceq (@($textRow.Keys | Where-Object { $_ -cne 'bar-done' }) -join ',')) "a canvas with no caret leaves every block and mark button inert, and Done awake ($($inert -join ','))"
+Check (Test-InOrder @('Draw (Ctrl+D)|-', "Heading (type # , ## or ### )|$inertNote") $board.Tips) "an inert button's tooltip says to click in a text box first, and Draw's does not ($(@($board.Tips) -join ' / '))"
+$woke = @($board.Bars | Where-Object { $_.Items['bar-heading'] -and $_.Items['bar-heading'].Lit -and -not $_.Items['bar-heading'].Inert })
 Check ($woke.Count -ge 1) 'a caret in a box wakes the buttons and lights its kind'
+$hands = @($board.Bars | Where-Object { $_.Row -eq 'main' -and $_.Items['bar-hand'] })
+Check ($hands.Count -ge 1 -and @($hands | Where-Object { (Lit $_) -ceq 'bar-hand' }).Count -ge 1 -and (Lit $hands[-1]) -ceq 'bar-select') "on a canvas the main row has the hand, which lights when picked, and Select takes over again ($(@($hands | ForEach-Object { Lit $_ }) -join ' / '))"
 $boxed = @(Space-Lines (Get-Dump $dir) 'Board')
 Check ($boxed.Count -eq 2 -and $boxed[0] -like 'box *' -and $boxed[1] -ceq 'h1 [] "boxed!"') "an inert press does nothing, and a press in a box acts on the box's line ($($boxed -join ' | '))"
 
 $code = @(
     Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
     Text 'Marks'; Pause 300; Key 'enter'; Pause 300; Key 'enter'; Key 'enter'
+    Click 'bar-text-tool'; Pause 200
     Key 'ctrl-home'; Key 'shift-down'; Key 'shift-down'; Pause 200
     Key 'ctrl-end'; Click 'bar-code'; Text 'let'; Hover 'bar-bold'; Pause 700
     Click 'bar-bold'; Text ' x'; Key 'ctrl-i'; Text 'y'; Key 'shift-home'; Hover 'bar-italic'; Pause 700
@@ -269,40 +298,43 @@ $inCode = Invoke-Focus $codeDir (Save-Replay 'code' $code)
 Check (Ran $inCode $code) "the code replay ran all its steps and quit ($($inCode.Steps.Count) step lines)"
 $codeBars = @($inCode.Bars | Where-Object { $_.Row -eq 'text' -and $_.Items['bar-code'].Lit })
 $awake = @($codeBars | Where-Object { $b = $_; @($marks | Where-Object { $b.Items[$_].Lit -or -not $b.Items[$_].Inert }).Count -gt 0 })
-Check ($codeBars.Count -ge 1 -and $awake.Count -eq 0) "with the caret or the selection in code, Bold, Italic, and Inline code are inert and unlit, after a click on Bold and Ctrl+I too ($($codeBars.Count) bars in code, $($awake.Count) awake)"
-$markLit = @($inCode.Bars | Where-Object { $b = $_; @($marks | Where-Object { $b.Items[$_].Lit }).Count -gt 0 })
+Check ($codeBars.Count -ge 1 -and $awake.Count -eq 0) "with the caret or the selection in code, Bold and Italic are inert and unlit, after a click on Bold and Ctrl+I too ($($codeBars.Count) bars in code, $($awake.Count) awake)"
+$markLit = @($inCode.Bars | Where-Object { $b = $_; $_.Row -eq 'text' -and @($marks | Where-Object { $b.Items[$_].Lit }).Count -gt 0 })
 Check ($markLit.Count -eq 0) "a selection of empty lines lights no mark button ($($markLit.Count) bars with a mark lit)"
 Check (Test-InOrder @("Bold (Ctrl+B)|$codeNote", "Italic (Ctrl+I)|$codeNote") $inCode.Tips) "a mark button's tooltip in code says code has no formatting ($(@($inCode.Tips) -join ' / '))"
 $codeLines = @(Space-Lines (Get-Dump $codeDir) 'Marks')
 Check (($codeLines -join ' | ') -ceq 'p [] "" | p [] "" | code:plain [] "let xy"') "the code block takes the typed text with no marks ($($codeLines -join ' | '))"
 
-$narrow = @(
-    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Narrow'; Pause 300; Key 'enter'; Pause 300
+$allRows = @(
+    foreach ($id in $mainRow.Keys) { Hover $id }
+    Click 'bar-text-tool'; Pause 200
     foreach ($id in $textRow.Keys) { Hover $id }
-    Click 'bar-draw'; Pause 200
-    foreach ($id in $drawRow.Keys) { Hover $id }
-    Click 'bar-done'; Pause 200
-    Text '[] milk'; Key 'ctrl-shift-t'; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task'; Pause 200
-    foreach ($id in $textRow.Keys) { Hover $id }
-    Click 'bar-draw'; Pause 200
+    Click 'bar-done'; Pause 200; Click 'bar-draw'; Pause 200
     foreach ($id in $drawRow.Keys) { Hover $id }
     Click 'bar-done'; Pause 200
 )
+$narrow = @(
+    Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
+    Text 'Narrow'; Pause 300; Key 'enter'; Pause 300
+    $allRows | ForEach-Object { $_.Clone() }
+    Text '[] milk'; Key 'ctrl-shift-enter'; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task'; Pause 200
+    $allRows | ForEach-Object { $_.Clone() }
+    Hover 'pane-undo'; Hover 'pane-redo'
+)
 $narrowDir = Join-Path $Data 'narrow'
 $small = Invoke-Focus $narrowDir (Save-Replay 'narrow' $narrow) @('--window-size', '640x420')
-Check (Ran $small $narrow) "at the 640 by 420 minimum window every button of both rows can be pointed at, Draw and Done clicked, and again with the Linked panel open ($($small.Steps.Count) step lines)"
+Check (Ran $small $narrow) "at the 640 by 420 minimum window every button of the three rows and the pane's column can be pointed at, Text, Draw, and Done clicked, and again with the Linked panel open ($($small.Steps.Count) step lines)"
 $smallRows = @($small.Bars | ForEach-Object { $_.Row })
 $smallSwitches = @(for ($i = 0; $i -lt $smallRows.Count; $i++) { if ($i -eq 0 -or $smallRows[$i] -ne $smallRows[$i - 1]) { $smallRows[$i] } })
-Check (($smallSwitches -join ',') -ceq 'text,draw,text,draw,text') "Draw and Done swap the row at the minimum window, with Linked closed and open ($($smallSwitches -join ','))"
+Check (($smallSwitches -join ',') -ceq 'main,text,main,draw,main,text,main,draw,main') "Text, Draw, and Done swap the row at the minimum window, with Linked closed and open ($($smallSwitches -join ','))"
 
 $ime = @(
     Key 'ctrl-2'; Wait 'new-pages'; Click 'new-pages'; Wait 'space-trash'
-    Text 'Ime'; Pause 300; Key 'enter'; Pause 300; Text 'ab'
+    Text 'Ime'; Pause 300; Key 'enter'; Pause 300; Click 'bar-text-tool'; Pause 200; Text 'ab'
     @{ compose = "$([char]0x304B)$([char]0x306A)"; selected = @(2, 2) }
-    Click 'bar-h1'; Click 'bar-bold'
+    Click 'bar-heading'; Click 'bar-bold'
     @{ commit = "$([char]0x304B)$([char]0x306A)" }
-    Pause 200; Click 'bar-h1'; Pause 200
+    Pause 200; Click 'bar-heading'; Pause 200
 )
 $imeDir = Join-Path $Data 'ime'
 $composed = Invoke-Focus $imeDir (Save-Replay 'ime' $ime)

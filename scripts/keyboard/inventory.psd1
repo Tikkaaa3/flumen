@@ -192,37 +192,39 @@
                 @{ Page = 'Space'; Action = 'Name a new Space'; Pointer = @()
                     Keys = 'wait:home-capture', 'tab', 'tab', 'enter', 'wait:space-trash', 'type:Notes', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="Notes" .* focus=editor ' }
-                @{ Page = 'Space'; Action = 'Make a heading 1'; Pointer = 'bar-h1'
+                # The text row's buttons paint only once its Text tool is
+                # picked, which is pointer-only, so each names no pointer.
+                @{ Page = 'Space'; Action = 'Make a heading 1'; Pointer = @()
                     Keys = 'type:# Big', 'enter'
                     Dump = '^h1 \[\] "Big"$' }
-                @{ Page = 'Space'; Action = 'Make a heading 2'; Pointer = 'bar-h2'
+                @{ Page = 'Space'; Action = 'Make a heading 2'; Pointer = @()
                     Keys = 'type:## Mid', 'enter'
                     Dump = '^h2 \[\] "Mid"$' }
-                @{ Page = 'Space'; Action = 'Make a heading 3'; Pointer = 'bar-h3'
+                @{ Page = 'Space'; Action = 'Make a heading 3'; Pointer = @()
                     Keys = 'type:### Small', 'enter'
                     Dump = '^h3 \[\] "Small"$' }
-                @{ Page = 'Space'; Action = 'Make a bulleted list'; Pointer = 'bar-bulleted'
+                @{ Page = 'Space'; Action = 'Make a bulleted list'; Pointer = @()
                     Keys = 'type:- one', 'enter', 'enter'
                     Dump = '^bullet \[\] "one"$' }
-                @{ Page = 'Space'; Action = 'Make a line plain text'; Pointer = 'bar-text'
+                @{ Page = 'Space'; Action = 'Make a line plain text'; Pointer = @()
                     Keys = 'type:Plain', 'enter'
                     Dump = '^p \[\] "Plain"$' }
-                @{ Page = 'Space'; Action = 'Make a numbered list'; Pointer = 'bar-numbered'
+                @{ Page = 'Space'; Action = 'Make a numbered list'; Pointer = @()
                     Keys = 'type:1. first', 'enter', 'enter'
                     Dump = '^number \[\] "first"$' }
-                @{ Page = 'Space'; Action = 'Make a flashcard'; Pointer = 'bar-card'
+                @{ Page = 'Space'; Action = 'Make a flashcard'; Pointer = @()
                     Keys = 'type:?? Question', 'enter', 'enter'
                     Dump = '^card \[\] "Question"$' }
-                @{ Page = 'Space'; Action = 'Bold'; Pointer = 'bar-bold'
+                @{ Page = 'Space'; Action = 'Bold'; Pointer = @()
                     Keys = 'ctrl-b', 'type:strong', 'ctrl-b', 'enter'
                     Dump = '^p \[b0-6\] "strong"$' }
-                @{ Page = 'Space'; Action = 'Italic'; Pointer = 'bar-italic'
+                @{ Page = 'Space'; Action = 'Italic'; Pointer = @()
                     Keys = 'ctrl-i', 'type:slanted', 'ctrl-i', 'enter'
                     Dump = '^p \[i0-7\] "slanted"$' }
-                @{ Page = 'Space'; Action = 'Inline code'; Pointer = 'bar-inline-code'
+                @{ Page = 'Space'; Action = 'Inline code'; Pointer = @()
                     Keys = 'ctrl-`', 'type:mono', 'ctrl-`', 'enter'
                     Dump = '^p \[c0-4\] "mono"$' }
-                @{ Page = 'Space'; Action = 'Make a checklist line'; Pointer = 'bar-checklist'
+                @{ Page = 'Space'; Action = 'Make a checklist line'; Pointer = @()
                     Keys = 'type:[ ] todo'
                     Dump = '^(check|done) \[\] "todo"$' }
                 @{ Page = 'Space'; Action = 'Track a checklist line'; Pointer = 'line-button'
@@ -233,10 +235,10 @@
                     Expect = '^tasks snapshot=\d+ .* highlight=0 ' }
                 @{ Page = 'Space'; Action = 'Draw mode'; Pointer = 'bar-draw'
                     Keys = 'ctrl-2', 'wait:space-trash', 'ctrl-d'
-                    Expect = '^toolbar snapshot=\d+ bar=draw$'; After = '^toolbar snapshot=\d+ bar=text$' }
+                    Expect = '^toolbar snapshot=\d+ bar=draw$'; After = '^toolbar snapshot=\d+ bar=main$' }
                 @{ Page = 'Space'; Action = 'Leave draw mode'; Pointer = 'bar-done'
                     Keys = 'escape'
-                    Expect = '^toolbar snapshot=\d+ bar=text$'; After = '^toolbar snapshot=\d+ bar=draw$' }
+                    Expect = '^toolbar snapshot=\d+ bar=main$'; After = '^toolbar snapshot=\d+ bar=draw$' }
                 @{ Page = 'Space'; Action = 'Paste an image'; Pointer = 'bar-image'
                     Keys = 'ctrl-end', 'enter', 'paste-image:shot.png'
                     Dump = '^image ' }
@@ -244,7 +246,7 @@
                 @{ Page = 'Space'; Action = 'Resize a picked image'; Pointer = @()
                     Keys = 'up', 'alt-shift-left', 'alt-right'
                     Dump = '^image \w+ \d+x\d+ own=602 \[\] ""$' }
-                @{ Page = 'Space'; Action = 'Make a code block'; Pointer = 'bar-code'
+                @{ Page = 'Space'; Action = 'Make a code block'; Pointer = @()
                     Keys = 'ctrl-end', 'enter', 'type:```', 'type:let x = 1;'
                     Dump = '^code:\w+ \[\] "let x = 1;"$' }
                 @{ Page = 'Space'; Action = 'Choose a code block''s language'; Pointer = 'code-label', 'code-picker-field', 'code-picker-item'
@@ -263,7 +265,7 @@
                     Keys = 'down', 'down', 'enter'
                     Dump = '^task open "' }
                 @{ Page = 'Inbox'; Action = 'Show the task a capture became'; Pointer = 'capture-status-link'
-                    Keys = 'wait:capture-status-link', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'wait:capture-status-link', 'shift-tab', 'enter'
                     Expect = '^tasks snapshot=\d+ .* highlight=\d' }
                 @{ Page = 'Inbox'; Action = 'Delete a capture'; Pointer = 'capture-delete'
                     Keys = 'ctrl-2', 'wait:capture-line', 'shift-f10', 'wait:capture-delete', 'down', 'down', 'down', 'enter'
@@ -287,7 +289,7 @@
                     Keys = 'escape', 'shift-tab', 'enter', 'wait:tag-picker-field', 'type:Work', 'wait:tag-picker-typed#4', 'enter', 'escape'
                     Expect = '^space-tags snapshot=\d+ space="Seeded Space 2" .* tags=\["Work"\]' }
                 @{ Page = 'Space'; Action = 'Go back to the list'; Pointer = @()
-                    Keys = 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:spaces-list-keys'
+                    Keys = 'escape', 'ctrl-2', 'wait:spaces-list-keys'
                     Expect = '^spaces-list snapshot=\d+ view=spaces .* focus=list ' }
                 @{ Page = 'Spaces'; Action = 'Pick a filter tag'; Pointer = 'filter-tag'
                     Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
@@ -299,7 +301,7 @@
                     Keys = 'tab', 'tab', 'tab', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="Inbox" ' }
                 @{ Page = 'Spaces'; Action = 'Show the Trash'; Pointer = 'trash-toggle'
-                    Keys = 'shift-tab', 'enter', 'wait:spaces-list-keys', 'tab', 'enter'
+                    Keys = 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ view=trash ' }
                 @{ Page = 'Spaces'; Action = 'Rename a tag from the tag list'; Pointer = 'filter-manage', 'manage-rename', 'tag-rename-field'
                     Keys = 'tab', 'enter', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'
@@ -389,13 +391,13 @@
                     Keys = 'ctrl-k', 'wait:search-field', 'type:Linked Space 3', 'wait:search-answer#14', 'enter', 'wait:space-linked', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^linked snapshot=\d+ space="Linked Space 3" count=\d+ open=true ' }
                 @{ Page = 'Space'; Action = 'Check a linked task'; Pointer = 'linked-check'
-                    Keys = 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'space'
+                    Keys = 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'space'
                     Expect = '^linked-task ix=0 title="[^"]+" done=true$' }
                 @{ Page = 'Space'; Action = 'Go to a linked task'; Pointer = 'linked-task'
                     Keys = 'tab', 'enter'
                     Expect = '^tasks snapshot=\d+ .* highlight=\d' }
                 @{ Page = 'Space'; Action = 'Close the Linked panel'; Pointer = 'linked-close'
-                    Keys = 'ctrl-2', 'wait:space-linked', 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'ctrl-2', 'wait:space-linked', 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^linked snapshot=\d+ space="Linked Space 3" count=\d+ open=false ' }
             )
         }
@@ -433,10 +435,10 @@
             Args = '--report-canvas'
             Actions = @(
                 # A box made by Enter starts at the view's centre: the view's
-                # corner plus half its 806 by 444 size, less half a row.
+                # corner plus half its 856 by 493 size, less half a row.
                 @{ Page = 'Canvas'; Action = 'Make a text box at the view''s centre'; Pointer = @()
                     Keys = 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'enter', 'wait:space-trash', 'type:Board', 'enter', 'enter', 'type:One', 'escape'
-                    Expect = '^canvas-box seq=0 .* origin=363\.00,169\.00 width=320\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One"$' }
+                    Expect = '^canvas-box seq=0 .* origin=388\.00,193\.50 width=320\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One"$' }
                 @{ Page = 'Canvas'; Action = 'Pan the view'; Pointer = @()
                     Keys = 'shift-right', 'down'
                     Expect = '^canvas snapshot=\d+ view=160\.00,0\.00 zoom=1\.000000 '; After = '^canvas snapshot=\d+ view=-40\.00,-40\.00 .* pointer=idle boxes=1 ' }
@@ -445,13 +447,13 @@
                     Expect = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 '; After = '^canvas snapshot=\d+ .* pointer=editing boxes=2 ' }
                 @{ Page = 'Canvas'; Action = 'Move a box'; Pointer = @()
                     Keys = 'right', 'shift-down'
-                    Expect = '^canvas-box seq=1 .* origin=573\.00,259\.00 width=320\.00 '; After = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 ' }
+                    Expect = '^canvas-box seq=1 .* origin=598\.00,283\.50 width=320\.00 '; After = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 ' }
                 @{ Page = 'Canvas'; Action = 'Resize a box'; Pointer = @()
                     Keys = 'alt-shift-left', 'alt-right'
-                    Expect = '^canvas-box seq=1 .* origin=573\.00,259\.00 width=280\.00 '; After = '^canvas-box seq=1 .* origin=573\.00,259\.00 width=320\.00 ' }
+                    Expect = '^canvas-box seq=1 .* origin=598\.00,283\.50 width=280\.00 '; After = '^canvas-box seq=1 .* origin=598\.00,283\.50 width=320\.00 ' }
                 @{ Page = 'Canvas'; Action = 'Undo and redo a move or a resize by keys'; Pointer = @()
                     Keys = 'ctrl-z', 'ctrl-z', 'ctrl-z', 'ctrl-y'
-                    Expect = '^canvas-box seq=1 .* origin=573\.00,209\.00 width=320\.00 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^box 1 573,259 320$' }
+                    Expect = '^canvas-box seq=1 .* origin=598\.00,233\.50 width=320\.00 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^box 1 598,283\.5 320$' }
                 @{ Page = 'Canvas'; Action = 'Zoom the view'; Pointer = @()
                     Keys = 'ctrl--', 'ctrl--', 'ctrl-0', 'ctrl-='
                     Expect = '^canvas snapshot=\d+ .* zoom=0\.840896 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^view \S+ 1\.0905077$' }
@@ -478,12 +480,17 @@
             Reason = 'Moving the icon is a drag on the desktop; the global hotkey opens its popup from the keys.' }
         @{ Page = 'Window'; Action = 'Move or resize the window by its frame'; Pointer = @()
             Reason = 'Windows gives these to the keys itself, with Alt+Space and Win+arrows.' }
+        @{ Page = 'Window'; Action = 'Tabs, the side pane, the toolbar''s tools, and each pane''s column'
+            Pointer = 'tab', 'tab-close', 'tab-new', 'tab-split', 'tab-menu-side', 'tab-menu-close', 'side-swap', 'side-close', 'side-divider',
+            'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-side', 'bar-select', 'bar-text-tool', 'bar-hand',
+            'pane-undo', 'pane-redo', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit'
+            Reason = 'Their keys are Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, Tab to the side pane''s buttons and divider, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
     )
     # Probes that mark a place or a state, which no pointer acts on.
     Shown = @(
         'settings-closed', 'settings-busy', 'inbox-title', 'history-row', 'row-more-keys', 'spaces-list-keys',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
-        'settings-backup-done', 'picker-more', 'settings-keys'
+        'settings-backup-done', 'picker-more', 'settings-keys', 'side-name'
     )
 }

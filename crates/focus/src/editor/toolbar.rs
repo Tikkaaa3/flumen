@@ -1,31 +1,35 @@
-//! The toolbar across the top of the editor. Its text row offers every
-//! block kind and mark, and Draw, which turns the same row into the drawing
-//! tools with a Done button. One table per row gives every button: the
-//! bar, its tooltips, its probes, and `--report-toolbar` all read it, and a
-//! button's `Does` says both what a press does and when it is lit.
+//! The editor toolbar, one per window, centred at the top of the main pane
+//! and acting on the pane that holds the keys. Its main row picks the tool:
+//! the hand on a note space, select, text, draw, and image. Text and draw
+//! swap the row for that tool's buttons and Done. One table per row gives
+//! every button: the bar, its tooltips, its probes, and `--report-toolbar`
+//! all read it, and a button's `Does` says both what a press does and when
+//! it is lit. Each pane's own column at its right edge, with undo, redo,
+//! and a note space's zoom, is `column`.
 
 use focus_model::{
     BlockKind, CodeLang, Document, HeadingLevel, InkColor, InkWidth, Mark, MarkSet, Selection,
     TextRange,
 };
 use gpui::{
-    AnyElement, Bounds, Context, Hsla, Pixels, Render, Role, Toggled, Window, canvas, div, point,
-    prelude::*, px,
+    AnyElement, App, Bounds, Entity, Hsla, Pixels, Render, Role, Toggled, Window, canvas, div,
+    point, prelude::*, px,
 };
 
 use super::DocumentEditor;
 use super::ink::{DrawStyle, Tool};
 use crate::keys;
-use crate::platform::{CAPTION_FONT, MONO_FONT, UI_FONT};
+use crate::platform::{CAPTION_FONT, UI_FONT};
 use crate::replay::probe;
 use crate::report::{ToolbarItemLine, ToolbarReport, ToolbarSnapshot};
 use crate::theme::Theme;
 
 pub const HEIGHT: Pixels = px(36.);
+/// The strip the bar sits in, at the top of the main pane.
+pub const STRIP: Pixels = px(48.);
 const BUTTON: Pixels = px(28.);
-/// How narrow a button gets in a narrow window, where the buttons shrink so
-/// the whole row stays in view: the editor beside the rail of a 640 px
-/// window is about 406 px wide, and the text row about 448 px.
+/// How narrow a button gets in a narrow pane, where the buttons shrink so
+/// the whole row stays in view.
 const NARROWEST: Pixels = px(22.);
 const NO_CARET: &str = "Click in a text box first";
 const IN_CODE: &str = "Code has no formatting";
@@ -101,25 +105,78 @@ impl Shape {
     }
 }
 
+/// A button that steps through a few kinds: each press gives the next,
+/// and the last gives a paragraph.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cycle {
+    /// Heading 1, 2, 3, then a paragraph.
+    Heading,
+    /// A bulleted list, a numbered one, then a paragraph.
+    List,
+}
+
+impl Cycle {
+    fn shapes(self) -> &'static [Shape] {
+        match self {
+            Cycle::Heading => &[
+                Shape::Heading(HeadingLevel::One),
+                Shape::Heading(HeadingLevel::Two),
+                Shape::Heading(HeadingLevel::Three),
+            ],
+            Cycle::List => &[Shape::Bulleted, Shape::Numbered],
+        }
+    }
+
+    fn holds(self, shape: Shape) -> bool {
+        self.shapes().contains(&shape)
+    }
+
+    /// The shape a press gives `range`: the one after the shape its blocks
+    /// share, or the first when they share none of this button's.
+    pub fn applied(self, doc: &Document, range: TextRange) -> BlockKind {
+        let shapes = self.shapes();
+        let next = match Shape::shared(doc, range).and_then(|s| shapes.iter().position(|x| *x == s))
+        {
+            Some(ix) if ix + 1 == shapes.len() => return BlockKind::Paragraph,
+            Some(ix) => shapes[ix + 1],
+            None => shapes[0],
+        };
+        match next {
+            Shape::Heading(level) => BlockKind::Heading(level),
+            Shape::Numbered => BlockKind::Numbered,
+            _ => BlockKind::Bulleted,
+        }
+    }
+}
+
 /// What pressing a button does, which also says what lights it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Does {
-    Shape(Shape),
-    Mark(Mark),
-    Image,
+    /// The main row: the hand pans a note space, select is the usual
+    /// pointer, and text and draw swap the row.
+    Hand,
+    Select,
+    TextRow,
     Draw,
+    Image,
+    Shape(Shape),
+    Cycle(Cycle),
+    Mark(Mark),
     Tool(Tool),
     Width(InkWidth),
     Color(InkColor),
+    /// Back to the main row, as `Esc` is.
     Done,
 }
 
 enum Icon {
     Glyph(&'static str),
     Label(&'static str),
-    Mono(&'static str),
     Word(&'static str),
     Lasso,
+    Arrow,
+    Pan,
+    Card,
     Width(f32),
     Color(InkColor),
 }
@@ -141,72 +198,51 @@ const fn item(id: &'static str, icon: Icon, tip: &'static str, does: Does) -> It
     }
 }
 
+/// The main row. The hand shows only on a note space.
+const MAIN: &[&[Item]] = &[&[
+    item("bar-hand", Icon::Pan, "Hand (hold Space)", Does::Hand),
+    item("bar-select", Icon::Arrow, "Select", Does::Select),
+    item("bar-text-tool", Icon::Label("A"), "Text", Does::TextRow),
+    item(
+        "bar-draw",
+        Icon::Glyph("\u{EE56}"),
+        "Draw (Ctrl+D)",
+        Does::Draw,
+    ),
+    item(
+        "bar-image",
+        Icon::Glyph("\u{E91B}"),
+        "Image (paste or drag one in)",
+        Does::Image,
+    ),
+]];
+
 /// The text row, in groups a separator divides.
 const TEXT: &[&[Item]] = &[
     &[
         item(
             "bar-text",
             Icon::Label("T"),
-            "Text",
+            "Paragraph",
             Does::Shape(Shape::Paragraph),
         ),
         item(
-            "bar-h1",
-            Icon::Label("H1"),
-            "Heading 1 (type # )",
-            Does::Shape(Shape::Heading(HeadingLevel::One)),
+            "bar-heading",
+            Icon::Label("H"),
+            "Heading (type # , ## or ### )",
+            Does::Cycle(Cycle::Heading),
         ),
         item(
-            "bar-h2",
-            Icon::Label("H2"),
-            "Heading 2 (type ## )",
-            Does::Shape(Shape::Heading(HeadingLevel::Two)),
-        ),
-        item(
-            "bar-h3",
-            Icon::Label("H3"),
-            "Heading 3 (type ### )",
-            Does::Shape(Shape::Heading(HeadingLevel::Three)),
-        ),
-    ],
-    &[
-        item(
-            "bar-bulleted",
+            "bar-list",
             Icon::Glyph("\u{E8FD}"),
-            "Bulleted list (type - )",
-            Does::Shape(Shape::Bulleted),
-        ),
-        item(
-            "bar-numbered",
-            Icon::Glyph("\u{F168}"),
-            "Numbered list (type 1. )",
-            Does::Shape(Shape::Numbered),
+            "List (type - or 1. )",
+            Does::Cycle(Cycle::List),
         ),
         item(
             "bar-checklist",
             Icon::Glyph("\u{E9D5}"),
             "Checklist (type [ ] )",
             Does::Shape(Shape::Check),
-        ),
-    ],
-    &[
-        item(
-            "bar-code",
-            Icon::Glyph("\u{E943}"),
-            "Code (type ```)",
-            Does::Shape(Shape::Code),
-        ),
-        item(
-            "bar-card",
-            Icon::Glyph("\u{E7C4}"),
-            "Flashcard (type ?? )",
-            Does::Shape(Shape::Card),
-        ),
-        item(
-            "bar-image",
-            Icon::Glyph("\u{E91B}"),
-            "Image (paste or drag one in)",
-            Does::Image,
         ),
     ],
     &[
@@ -223,17 +259,23 @@ const TEXT: &[&[Item]] = &[
             Does::Mark(Mark::Italic),
         ),
         item(
-            "bar-inline-code",
-            Icon::Mono("<>"),
-            "Inline code (Ctrl+`)",
-            Does::Mark(Mark::Code),
+            "bar-code",
+            Icon::Glyph("\u{E943}"),
+            "Code (type ```)",
+            Does::Shape(Shape::Code),
+        ),
+        item(
+            "bar-card",
+            Icon::Card,
+            "Flashcard (type ?? )",
+            Does::Shape(Shape::Card),
         ),
     ],
     &[item(
-        "bar-draw",
-        Icon::Glyph("\u{EE56}"),
-        "Draw (Ctrl+D)",
-        Does::Draw,
+        "bar-done",
+        Icon::Word("Done"),
+        "Done (Esc)",
+        Does::Done,
     )],
 ];
 
@@ -318,12 +360,16 @@ const DRAW: &[&[Item]] = &[
 /// What the bar shows, read from the editor each frame.
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
+    /// The main row. `canvas` shows the hand, and `hand` says it is the
+    /// tool.
+    Main {
+        canvas: bool,
+        hand: bool,
+    },
     /// The text row, with what the selection holds. `None` without a caret,
-    /// which leaves every block and mark button inert, and Image too
-    /// except on a canvas, which places an image without one.
+    /// which leaves every block and mark button inert.
     Text {
         at: Option<Target>,
-        canvas: bool,
     },
     Draw {
         tool: Tool,
@@ -363,15 +409,29 @@ impl Target {
 impl State {
     fn rows(self) -> (&'static str, &'static [&'static [Item]]) {
         match self {
+            State::Main { .. } => ("main", MAIN),
             State::Text { .. } => ("text", TEXT),
             State::Draw { .. } => ("draw", DRAW),
         }
     }
 
+    /// Whether the row shows `item`: the hand only on a note space.
+    fn shows(self, item: &Item) -> bool {
+        !matches!(
+            (self, item.does),
+            (State::Main { canvas: false, .. }, Does::Hand)
+        )
+    }
+
     fn lit(self, does: Does) -> bool {
         match (self, does) {
-            (State::Text { at: Some(at), .. }, Does::Shape(shape)) => at.shape == Some(shape),
-            (State::Text { at: Some(at), .. }, Does::Mark(mark)) => {
+            (State::Main { hand, .. }, Does::Hand) => hand,
+            (State::Main { hand, .. }, Does::Select) => !hand,
+            (State::Text { at: Some(at) }, Does::Shape(shape)) => at.shape == Some(shape),
+            (State::Text { at: Some(at) }, Does::Cycle(cycle)) => {
+                at.shape.is_some_and(|shape| cycle.holds(shape))
+            }
+            (State::Text { at: Some(at) }, Does::Mark(mark)) => {
                 at.marks.is_some_and(|marks| marks.contains(mark))
             }
             (State::Draw { tool, .. }, Does::Tool(t)) => t == tool,
@@ -384,18 +444,12 @@ impl State {
     /// Why a press of `does` would do nothing, which its tooltip adds.
     fn inert(self, does: Does) -> Option<&'static str> {
         match (self, does) {
-            (State::Text { at: None, .. }, Does::Shape(_) | Does::Mark(_)) => Some(NO_CARET),
-            (
-                State::Text {
-                    at: None,
-                    canvas: false,
-                },
-                Does::Image,
-            ) => Some(NO_CARET),
+            (State::Text { at: None }, Does::Shape(_) | Does::Cycle(_) | Does::Mark(_)) => {
+                Some(NO_CARET)
+            }
             (
                 State::Text {
                     at: Some(Target { marks: None, .. }),
-                    ..
                 },
                 Does::Mark(_),
             ) => Some(IN_CODE),
@@ -404,14 +458,18 @@ impl State {
     }
 }
 
-/// The bar for `state`. Each press goes to `DocumentEditor::press`.
-pub fn bar(state: State, theme: &Theme, cx: &mut Context<DocumentEditor>) -> AnyElement {
+/// The bar for `editor`, centred in its strip. Each press goes to
+/// `DocumentEditor::press`, and leaves the keys where they were, then gives
+/// them to `editor`.
+pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyElement {
+    let state = editor.read(cx).bar_state(cx);
     let (name, rows) = state.rows();
     ToolbarReport::observe(cx, || ToolbarSnapshot {
         bar: name,
         items: rows
             .iter()
             .flat_map(|group| group.iter())
+            .filter(|item| state.shows(item))
             .map(|item| ToolbarItemLine {
                 id: item.id,
                 lit: state.lit(item.does),
@@ -420,17 +478,23 @@ pub fn bar(state: State, theme: &Theme, cx: &mut Context<DocumentEditor>) -> Any
             })
             .collect(),
     });
-    div()
-        .flex_none()
-        .h(HEIGHT)
-        .px(px(8.))
+    let pill = div()
+        .id("toolbar")
+        .role(Role::Toolbar)
+        .aria_label("Editor toolbar")
         .flex()
+        .flex_shrink(1.)
+        .min_w_0()
+        .h(HEIGHT)
+        .px(px(4.))
         .items_center()
         .gap(px(2.))
         .overflow_hidden()
-        .border_b_1()
+        .rounded(px(8.))
+        .border_1()
         .border_color(theme.border)
         .bg(theme.surface)
+        .shadow_sm()
         .cursor_default()
         .children(rows.iter().enumerate().map(|(ix, group)| {
             div()
@@ -442,17 +506,27 @@ pub fn bar(state: State, theme: &Theme, cx: &mut Context<DocumentEditor>) -> Any
                 .children(
                     group
                         .iter()
-                        .map(|item| button(item, state, theme, cx).into_any_element()),
+                        .filter(|item| state.shows(item))
+                        .map(|item| button(item, state, editor.clone(), theme).into_any_element()),
                 )
-        }))
+        }));
+    div()
+        .flex()
+        .flex_none()
+        .h(STRIP)
+        .w_full()
+        .px(px(12.))
+        .items_center()
+        .justify_center()
+        .child(pill)
         .into_any_element()
 }
 
 fn button(
     item: &'static Item,
     state: State,
+    editor: Entity<DocumentEditor>,
     theme: &Theme,
-    cx: &mut Context<DocumentEditor>,
 ) -> impl IntoElement {
     let lit = state.lit(item.does);
     let note = state.inert(item.does);
@@ -460,8 +534,7 @@ fn button(
     let hover = theme.hover;
     let wide = matches!(item.icon, Icon::Word(_));
     let color = if lit { theme.text } else { theme.muted };
-    div()
-        .id(item.id)
+    keys::keep_keys_on_click(div().id(item.id))
         .role(Role::Button)
         .aria_label(item.tip)
         .when(lit, |b| b.aria_toggled(Toggled::True))
@@ -481,9 +554,12 @@ fn button(
         .when(inert, |b| keys::disabled(b.opacity(0.4), true))
         .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
         .when(!inert, |b| {
-            b.on_click(
-                cx.listener(move |editor, _, window, cx| editor.press(item.does, window, cx)),
-            )
+            b.on_click(move |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    window.focus(&editor.focus.clone(), cx);
+                    editor.press(item.does, window, cx)
+                })
+            })
         })
         .tooltip(move |_, cx| {
             cx.new(|_| Tip {
@@ -496,8 +572,89 @@ fn button(
         .child(probe(item.id, 0))
 }
 
-/// `color` is the button's text colour, which the drawn lasso can't
-/// inherit.
+/// What a button of a pane's column does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PaneDoes {
+    Undo,
+    Redo,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+}
+
+/// The column at a pane's right edge: undo and redo, and on a note space
+/// zoom in, zoom out, and fit. It sits inside the editor's own keyed div,
+/// so a press gives the editor the keys.
+pub fn column(canvas: bool, theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyElement {
+    let buttons: &[(&'static str, &'static str, &'static str, PaneDoes)] = &[
+        ("pane-undo", "\u{E7A7}", "Undo (Ctrl+Z)", PaneDoes::Undo),
+        ("pane-redo", "\u{E7A6}", "Redo (Ctrl+Y)", PaneDoes::Redo),
+        (
+            "pane-zoom-in",
+            "\u{E8A3}",
+            "Zoom in (Ctrl+=)",
+            PaneDoes::ZoomIn,
+        ),
+        (
+            "pane-zoom-out",
+            "\u{E71F}",
+            "Zoom out (Ctrl+-)",
+            PaneDoes::ZoomOut,
+        ),
+        ("pane-fit", "\u{E9A6}", "Fit", PaneDoes::Fit),
+    ];
+    let hover = theme.hover;
+    div()
+        .absolute()
+        .top(px(12.))
+        .right(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .shadow_sm()
+        .cursor_default()
+        .children(
+            buttons
+                .iter()
+                .filter(|(_, _, _, does)| canvas || matches!(does, PaneDoes::Undo | PaneDoes::Redo))
+                .map(|&(id, glyph, tip, does)| {
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(tip)
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(26.))
+                        .rounded(px(6.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(13.))
+                        .text_color(theme.muted)
+                        .hover(move |s| s.bg(hover))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| Tip {
+                                text: tip,
+                                note: None,
+                            })
+                            .into()
+                        })
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.press_pane(does, window, cx)
+                        }))
+                        .child(glyph)
+                        .child(probe(id, 0))
+                }),
+        )
+        .into_any_element()
+}
+
+/// `color` is the button's text colour, which a drawn icon can't inherit.
 fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
     match *icon {
         Icon::Glyph(glyph) => div()
@@ -511,11 +668,6 @@ fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
             .text_size(px(13.))
             .child(label)
             .into_any_element(),
-        Icon::Mono(label) => div()
-            .font_family(MONO_FONT)
-            .text_size(px(13.))
-            .child(label)
-            .into_any_element(),
         Icon::Word(word) => div()
             .font_family(UI_FONT)
             .text_size(px(13.))
@@ -523,6 +675,15 @@ fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
             .child(word)
             .into_any_element(),
         Icon::Lasso => lasso(color),
+        Icon::Arrow => arrow(color),
+        Icon::Pan => pan(color),
+        Icon::Card => div()
+            .w(px(13.))
+            .h(px(10.))
+            .rounded(px(2.))
+            .border_1()
+            .border_color(color)
+            .into_any_element(),
         Icon::Width(size) => dot(size, theme.text),
         Icon::Color(color) => dot(14., theme.ink(color)),
     }
@@ -536,7 +697,7 @@ struct Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         ToolbarReport::tip(cx, self.text, self.note);
         let theme = cx.global::<Theme>();
         div()
@@ -573,19 +734,85 @@ fn separator(theme: &Theme) -> impl IntoElement {
         .bg(theme.border)
 }
 
-/// The lasso has no glyph in Segoe Fluent Icons, so it is drawn: a dashed
-/// loop with a short rope from its lower left.
-fn lasso(color: Hsla) -> AnyElement {
+/// A drawn icon, `size` px square, painted by `paint` around its centre.
+fn drawn(
+    color: Hsla,
+    paint: impl Fn(&dyn Fn(f32, f32) -> gpui::Point<Pixels>, &mut gpui::PathBuilder) + 'static,
+    filled: bool,
+) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, _| {
             let c = bounds.center();
             let at = |x: f32, y: f32| point(c.x + px(x), c.y + px(y));
+            let mut path = match filled {
+                true => gpui::PathBuilder::fill(),
+                false => gpui::PathBuilder::stroke(px(1.25)),
+            };
+            paint(&at, &mut path);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(16.))
+    .into_any_element()
+}
+
+/// The select tool: a pointer arrow.
+fn arrow(color: Hsla) -> AnyElement {
+    drawn(
+        color,
+        |at, path| {
+            path.move_to(at(-4., -6.5));
+            path.line_to(at(-4., 5.));
+            path.line_to(at(-1., 2.));
+            path.line_to(at(1.5, 6.5));
+            path.line_to(at(3., 5.8));
+            path.line_to(at(0.6, 1.2));
+            path.line_to(at(4.5, 1.));
+            path.close();
+        },
+        true,
+    )
+}
+
+/// The hand: arrows out to the four sides, as a drag moves the view.
+fn pan(color: Hsla) -> AnyElement {
+    drawn(
+        color,
+        |at, path| {
+            path.move_to(at(0., -7.));
+            path.line_to(at(0., 7.));
+            path.move_to(at(-7., 0.));
+            path.line_to(at(7., 0.));
+            for (dx, dy) in [(0., -1.), (0., 1.), (-1., 0.), (1., 0.)] {
+                let tip = at(7. * dx, 7. * dy);
+                let side = |s: f32| {
+                    at(
+                        7. * dx - 2.5 * dx + 2.5 * dy * s,
+                        7. * dy - 2.5 * dy + 2.5 * dx * s,
+                    )
+                };
+                path.move_to(side(1.));
+                path.line_to(tip);
+                path.line_to(side(-1.));
+            }
+        },
+        false,
+    )
+}
+
+/// The lasso has no glyph in Segoe Fluent Icons, so it is drawn: a dashed
+/// loop with a short rope from its lower left.
+fn lasso(color: Hsla) -> AnyElement {
+    drawn(
+        color,
+        |at, path| {
             let on_loop = |turn: f32| {
                 let a = std::f32::consts::TAU * turn;
                 at(6.5 * a.cos(), -1.5 + 4.5 * a.sin())
             };
-            let mut path = gpui::PathBuilder::stroke(px(1.25));
             let dashes = 9;
             for k in 0..dashes {
                 let from = k as f32 / dashes as f32;
@@ -596,13 +823,9 @@ fn lasso(color: Hsla) -> AnyElement {
             }
             path.move_to(at(-4.2, 2.));
             path.curve_to(at(-3., 7.5), at(-6., 5.));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
         },
+        false,
     )
-    .size(px(16.))
-    .into_any_element()
 }
 
 #[cfg(test)]
@@ -610,15 +833,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_button_has_its_own_probe() {
-        let mut ids: Vec<&str> = TEXT
-            .iter()
-            .chain(DRAW)
-            .flat_map(|group| group.iter().map(|item| item.id))
-            .collect();
-        let count = ids.len();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), count);
+    fn every_button_has_its_own_probe_within_a_row() {
+        for rows in [MAIN, TEXT, DRAW] {
+            let mut ids: Vec<&str> = rows
+                .iter()
+                .flat_map(|group| group.iter().map(|item| item.id))
+                .collect();
+            let count = ids.len();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), count);
+        }
+    }
+
+    #[test]
+    fn the_hand_shows_only_on_a_note_space() {
+        let hand = &MAIN[0][0];
+        assert!(
+            State::Main {
+                canvas: true,
+                hand: false
+            }
+            .shows(hand)
+        );
+        assert!(
+            !State::Main {
+                canvas: false,
+                hand: false
+            }
+            .shows(hand)
+        );
+        assert!(
+            State::Main {
+                canvas: false,
+                hand: false
+            }
+            .lit(Does::Select)
+        );
+        assert!(
+            State::Main {
+                canvas: true,
+                hand: true
+            }
+            .lit(Does::Hand)
+        );
     }
 }

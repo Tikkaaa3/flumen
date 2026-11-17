@@ -427,7 +427,7 @@ $lineDump = Get-Dump $line
 Check ($back -and -not $back.ReadOnly -and $back.Done -and @($lineDump | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 1 -and @($lineDump | Where-Object { $_ -ceq 'task done "Tracked line 0" due - line joined "10 tasks" links ["10 tasks"]' }).Count -eq 1) "checking it after a restart wrote the line done, and Restore the Space brings it back editable ($(Show-Row $back))"
 Check ((Get-Db $line) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $line))"
 
-# Promotion on Pages: the hover button, Ctrl+Shift+T, both ways of
+# Promotion on Pages: the hover button, Ctrl+Shift+Enter, both ways of
 # checking, opening a line from its chip, the Linked panel, and a tracked
 # line deleted, undone, turned into a paragraph, and untracked.
 $promote = New-Data 'promote' 'spaces'
@@ -435,9 +435,9 @@ $enters = @(1..40 | ForEach-Object { Key 'enter' })
 $steps = @(
     Key 'ctrl-2'; Wait 'space-row' 2; Click 'space-row' 2; Wait 'space-trash'
     Text '[] Buy bread'; Key 'enter'; Text 'Call the bank'; Key 'enter'; Text 'Water the plants'
-    Key 'enter'; Key 'backspace'; $enters; Text '[] Post the letter'; Key 'ctrl-shift-t'; Key 'ctrl-home'
+    Key 'enter'; Key 'backspace'; $enters; Text '[] Post the letter'; Key 'ctrl-shift-enter'; Key 'ctrl-home'
     Hover 'check-line' 1; Wait 'line-button' 1; Click 'line-button' 1
-    Key 'ctrl-shift-t'; Key 'down'; Key 'down'; Key 'ctrl-shift-t'
+    Key 'ctrl-shift-enter'; Key 'down'; Key 'down'; Key 'ctrl-shift-enter'
     Press-Box 0
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-check' 2
     Click 'task-check' 1; Hover 'tasks-add'; Pause 3300
@@ -450,7 +450,7 @@ $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200
     Key 'ctrl-2'; Wait 'space-trash'; Press 2 0; Key 'backspace'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200
-    Key 'ctrl-2'; Wait 'space-trash'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2; Press 2 16; Key 'ctrl-shift-t'; Pause 200
+    Key 'ctrl-2'; Wait 'space-trash'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2; Press 2 16; Key 'ctrl-shift-enter'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'
 )
 $run = Invoke-Focus $promote (Save-Replay 'promote' $steps)
@@ -459,11 +459,11 @@ $lines = @($run.Lines | Where-Object { $_.Space -eq 'Seeded Space 1' })
 function Find-Lines([scriptblock]$where) { @($lines | Where-Object $where)[0] }
 Check ([bool](Find-Lines { $_.Caret -eq '0:0' -and $_.Buttons -eq '0,1' -and $_.Marks.Count -eq 0 })) "the task button shows on the caret's line and on the line under the pointer, and nowhere else"
 $byKey = Find-Lines { $_.Marks.Count -eq 1 }
-Check ((Show-Marks $byKey) -eq '43:Post the letter') "Ctrl+Shift+T tracks the caret's line, which then shows the mark ($(Show-Marks $byKey))"
+Check ((Show-Marks $byKey) -eq '43:Post the letter') "Ctrl+Shift+Enter tracks the caret's line, which then shows the mark ($(Show-Marks $byKey))"
 $byButton = Find-Lines { (Show-Marks $_) -eq '1:Call the bank' }
 Check ($byButton -and $byButton.Buttons -eq '0') "a click on the hover button tracks its line, which shows the mark in place of the button ($($byButton.Line))"
 $checkedHere = Find-Lines { $_.Marks.Count -eq 3 -and $_.Marks[0].Done }
-Check ((Show-Marks $checkedHere) -eq '0:Buy bread+ | 1:Call the bank | 2:Water the plants') "Ctrl+Shift+T tracks two more, and a click on the first line's box checks its task ($(Show-Marks $checkedHere))"
+Check ((Show-Marks $checkedHere) -eq '0:Buy bread+ | 1:Call the bank | 2:Water the plants') "Ctrl+Shift+Enter tracks two more, and a click on the first line's box checks its task ($(Show-Marks $checkedHere))"
 $tasksFirst = @($run.Snapshots | Where-Object { $_.View -eq 'all' })[0]
 Check ((Show-Rows $tasksFirst) -eq 'Post the letter {line} - (Seeded Space 1) | Call the bank {line} - (Seeded Space 1) | Water the plants {line} - (Seeded Space 1)' -and $tasksFirst.Group -eq 'closed:1') "on Tasks the checked line's task is in the Done group, and the others list with their Space chip ($(Show-Rows $tasksFirst); done group $($tasksFirst.Group))"
 $chipAt = Step-Time $run $steps 'chip'
@@ -483,9 +483,9 @@ foreach ($snap in $run.Snapshots | Where-Object { $_.View -eq 'all' }) {
     $state = if (-not $row) { 'gone' } elseif ($row.Line) { 'line' } else { "left ($(($row.Links | ForEach-Object { $_.Space }) -join ','))" }
     if (-not $water.Count -or $water[$water.Count - 1] -ne $state) { $water.Add($state) }
 }
-Check (($water -join ' / ') -eq 'line / left (Seeded Space 1) / line / left (Seeded Space 1) / gone') "Water the plants on Tasks: tracked, kept with its link when its line is deleted, tracked again on undo, left by Backspace at the line's start, back on undo, and gone once Ctrl+Shift+T untracks it ($($water -join ' / '))"
+Check (($water -join ' / ') -eq 'line / left (Seeded Space 1) / line / left (Seeded Space 1) / gone') "Water the plants on Tasks: tracked, kept with its link when its line is deleted, tracked again on undo, left by Backspace at the line's start, back on undo, and gone once Ctrl+Shift+Enter untracks it ($($water -join ' / '))"
 $untracked = $lines[-1]
-Check ((Show-Marks $untracked) -eq '0:Buy bread+ | 1:Call the bank+' -and $untracked.Buttons -eq '2') "after Ctrl+Shift+T the line shows the button again, not the mark ($($untracked.Line))"
+Check ((Show-Marks $untracked) -eq '0:Buy bread+ | 1:Call the bank+' -and $untracked.Buttons -eq '2') "after Ctrl+Shift+Enter the line shows the button again, not the mark ($($untracked.Line))"
 $promoteDump = Get-Dump $promote
 $promoteTasks = @($promoteDump | Where-Object { $_ -like 'task *' })
 $promoteLines = @($promoteDump | Where-Object { $_ -match '^(check|done) ' })
@@ -541,14 +541,14 @@ $canvas = New-Data 'canvas' 'spaces'
 $canvasSteps = @(
     Wait 'space-trash'; Press-View 240 160; Text '[] Feed the cat'
     Hover 'check-line' 0; Wait 'line-button' 0; Click 'line-button' 0
-    Key 'enter'; Text 'Fix the tap'; Key 'ctrl-shift-t'; Press-Box 0; Pause 200
+    Key 'enter'; Text 'Fix the tap'; Key 'ctrl-shift-enter'; Press-Box 0; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-check' 0; Click 'task-check' 0; Hover 'tasks-add'; Pause 3300
     Key 'ctrl-2'; Wait 'line-mark' 1
 )
 $canvasRun = Invoke-Focus $canvas (Save-Replay 'canvas' $canvasSteps)
 $canvasLines = @($canvasRun.Lines | Where-Object { $_.Space -eq 'Seeded Space 3' })
 Check ([bool](@($canvasLines | Where-Object { (Show-Marks $_) -eq '0:Feed the cat' })[0])) 'on a canvas a click on the hover button tracks the line'
-Check ((Show-Marks $canvasLines[-1]) -eq '0:Feed the cat+ | 1:Fix the tap+') "on a canvas Ctrl+Shift+T tracks the caret's line, its box checks its task, and a check on Tasks checks the line ($(Show-Marks $canvasLines[-1]))"
+Check ((Show-Marks $canvasLines[-1]) -eq '0:Feed the cat+ | 1:Fix the tap+') "on a canvas Ctrl+Shift+Enter tracks the caret's line, its box checks its task, and a check on Tasks checks the line ($(Show-Marks $canvasLines[-1]))"
 $canvasTasks = @($canvasRun.Snapshots | Where-Object { $_.View -eq 'all' })[0]
 Check ((Show-Rows $canvasTasks) -eq 'Fix the tap {line} - (Seeded Space 3)' -and $canvasTasks.Group -eq 'closed:1') "on Tasks the canvas line checked in its box is done, and the other lists with its chip ($(Show-Rows $canvasTasks); done group $($canvasTasks.Group))"
 $canvasDump = @(Get-Dump $canvas | Where-Object { $_ -match '^(done|check|task) ' })

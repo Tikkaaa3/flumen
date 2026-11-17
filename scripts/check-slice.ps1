@@ -141,7 +141,7 @@ $steps = @(
     Key 'ctrl-d'
     @{ down = (At-Char 1 4 0 4) }; @{ move = (At-Char 1 8 0 22) }; @{ move = (At-Char 1 12 0 4) }; @{ move = (At-Char 1 16 0 22) }; @{ up = (At-Char 1 20 0 4) }
     Key 'escape'
-    Press 0 4; Key 'ctrl-shift-t'; Wait 'line-mark' 0
+    Press 0 4; Key 'ctrl-shift-enter'; Wait 'line-mark' 0
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-add'; Text 'Book the campsite'; Key 'enter'; Wait 'task-row' 1
     Hover 'task-row' 1; Wait 'task-link' 1; Click 'task-link' 1; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
     Hover 'task-row' 1; Wait 'task-focus' 1; Click 'task-focus' 1; Wait 'focus-pause'; Pause 1200

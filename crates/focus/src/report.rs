@@ -73,6 +73,15 @@ pub struct Report {
     pub images_shown: bool,
     pub image_upload_frames: usize,
     pub image_uploads_most: usize,
+    /// Per tab switch, from the key or click to the start of the frame
+    /// after the one that drew the other tab.
+    pub tab_switches: Vec<Duration>,
+    /// A tab switch whose frame has started to draw: when its key or click
+    /// came, and when that frame's render began.
+    pub switch_pending: Option<(Instant, Instant)>,
+    /// Per tab switch, from the key or click to the render of the frame
+    /// that draws the other note, and to the end of that note's paint.
+    pub tab_switch_draws: Vec<(Duration, Duration)>,
 }
 
 /// How long a canvas view must stay before it counts as settled, and the
@@ -107,6 +116,26 @@ impl Report {
                 ms(m.shaping),
                 m.passes,
                 ms(m.wall)
+            ));
+        }
+        if !self.tab_switch_draws.is_empty() {
+            lines.push(format!(
+                "tab-switch-draw-ms values={}",
+                self.tab_switch_draws
+                    .iter()
+                    .map(|(render, painted)| format!("{:.2}/{:.2}", ms(*render), ms(*painted)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+        }
+        if !self.tab_switches.is_empty() {
+            lines.push(format!(
+                "tab-switch-ms values={}",
+                self.tab_switches
+                    .iter()
+                    .map(|d| format!("{:.2}", ms(*d)))
+                    .collect::<Vec<_>>()
+                    .join(",")
             ));
         }
         if !self.zoom_steps.is_empty() {
@@ -918,6 +947,7 @@ pub struct FocusReport {
     pub faces: Vec<(u128, FaceSnapshot)>,
     pub history: Vec<(u128, HistorySnapshot)>,
     pub search: Vec<(u128, SearchSnapshot)>,
+    pub tabs: Vec<(u128, TabsSnapshot)>,
     /// Per search whose answer was drawn: its query, from the keystroke
     /// reaching the field to the start of the frame after the one that drew
     /// the answer, and from the keystroke to the reply.
@@ -927,6 +957,18 @@ pub struct FocusReport {
     pub sounds: Vec<(u128, &'static str)>,
     /// The verb, the title, and the line of each toast the app would show.
     pub toasts: Vec<(u128, &'static str, &'static str, &'static str)>,
+}
+
+/// The tabs as the title bar last drew them: each tab's name, the active
+/// one, the note to the side, what the content area shows (`note`, `new`,
+/// or a page's key), and which pane holds the keys.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TabsSnapshot {
+    pub tabs: Vec<String>,
+    pub active: usize,
+    pub side: Option<String>,
+    pub view: &'static str,
+    pub keys: &'static str,
 }
 
 /// The timer as the ticker last showed it, on the Focus page and in the
@@ -1290,6 +1332,13 @@ impl FocusReport {
         }
     }
 
+    pub fn observe_tabs(cx: &mut App, snapshot: impl FnOnce() -> TabsSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            let snapshot = snapshot();
+            keep_changed(&mut cx.global_mut::<FocusReport>().tabs, snapshot);
+        }
+    }
+
     pub fn observe_search(cx: &mut App, snapshot: SearchSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().search, snapshot);
@@ -1547,6 +1596,23 @@ impl FocusReport {
                 s.space,
                 s.cards,
                 question.map_or("-".to_owned(), |q| format!("{q:?}")),
+            ));
+        }
+        for (n, (at, s)) in self.tabs.iter().enumerate() {
+            lines.push(format!(
+                "tabs snapshot={} view={} tabs=[{}] active={} side={} keys={} unix-ms={at}",
+                n + 1,
+                s.view,
+                s.tabs
+                    .iter()
+                    .map(|name| format!("{name:?}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                s.active,
+                s.side
+                    .as_ref()
+                    .map_or("-".to_owned(), |side| format!("{side:?}")),
+                s.keys,
             ));
         }
         for (n, (at, s)) in self.linked.iter().enumerate() {

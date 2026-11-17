@@ -12,10 +12,10 @@ use gpui::{
 };
 
 use crate::clock::Clock;
-use crate::editor::{DocumentEditor, MoveCapture, TOOLBAR_HEIGHT};
+use crate::editor::DocumentEditor;
 use crate::focus_page::{minutes, mode_label};
 use crate::keys::{self, FocusNext, FocusPrev};
-use crate::loads::{self, LoadQueue};
+
 use crate::platform::{
     self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_INBOX, GLYPH_STAR, GLYPH_STAR_FILLED, PathAnswer,
 };
@@ -24,7 +24,8 @@ use crate::report::{
     FocusReport, LinkedSessionLine, LinkedSnapshot, SpaceRowLine, SpaceTagsSnapshot, SpacesSnapshot,
 };
 use crate::search;
-use crate::shell::{AppLibrary, Navigate, ShowTask};
+use crate::shell::{AppLibrary, ShowTask};
+use crate::tabs::Workspace;
 use crate::tasks::dates;
 use crate::tasks::{TasksPage, check_box};
 use crate::text_field::{Edited, Submitted, TextField};
@@ -44,8 +45,6 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 const ROW_HEIGHT: f32 = 52.;
-/// The back button's width, which the tag row is indented by.
-const BACK_WIDTH: f32 = 40.;
 /// The most tag chips a row of the list shows before "+n".
 const ROW_CHIPS: usize = 3;
 const LINKED_WIDTH: f32 = 280.;
@@ -80,14 +79,9 @@ pub struct SpacesPage {
     shown: bool,
     list_focus: FocusHandle,
     store: Writer,
-    /// The captures on their way out of the Inbox. It is held here, so one
-    /// that waits for its target's document still moves when the Inbox's
-    /// editor has gone.
-    moves: Entity<LoadQueue<MoveCapture>>,
-    /// The editor of the open Space, or of the last one while the list
-    /// shows, so its caret and view survive going back to the list.
-    editor: Option<Entity<DocumentEditor>>,
-    document: DocumentState,
+    /// The tabs, which hold the editor of every open note, so its caret
+    /// and view survive going to another tab and back.
+    workspace: Entity<Workspace>,
     /// Checks and unchecks the Linked panel's tasks, loading a line's
     /// document when it isn't in memory.
     tasks: Entity<TasksPage>,
@@ -152,19 +146,12 @@ pub enum Landing {
     Open,
 }
 
-/// Where the open Space's document is, when it isn't in memory yet.
-#[derive(PartialEq)]
-enum DocumentState {
-    Ready,
-    Loading(SpaceId),
-    Failed(SpaceId, String),
-}
-
 impl SpacesPage {
     pub fn new(
         library: Entity<AppLibrary>,
         store: Writer,
         tasks: Entity<TasksPage>,
+        workspace: Entity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -185,7 +172,6 @@ impl SpacesPage {
             page.sync(window, cx);
         })
         .detach();
-        let moves = cx.new(|_| LoadQueue::new(library.clone(), store.clone()));
         let mut page = SpacesPage {
             library,
             title,
@@ -194,9 +180,7 @@ impl SpacesPage {
             shown: false,
             list_focus: cx.focus_handle(),
             store,
-            moves,
-            editor: None,
-            document: DocumentState::Ready,
+            workspace,
             tasks,
             linked_open: HashSet::new(),
             landing: None,
@@ -216,14 +200,6 @@ impl SpacesPage {
         };
         page.sync(window, cx);
         page
-    }
-
-    /// Keeps where the editor's canvas is viewed, as its Space, the window,
-    /// or the app closes.
-    pub fn save_view(&self, cx: &mut App) {
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |editor, cx| editor.save_view(cx));
-        }
     }
 
     /// Where the keys go back to when the header lets them go: the review
@@ -247,9 +223,13 @@ impl SpacesPage {
     /// The open Space's editor, when the page shows it.
     pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
         let open = self.library.read(cx).ui().open_space()?;
-        self.editor
-            .clone()
-            .filter(|editor| editor.read(cx).space() == open)
+        self.workspace.read(cx).editor(open)
+    }
+
+    /// The editor of the note the page showed when the library last
+    /// changed, which may have left the screen since.
+    fn shown_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
+        self.workspace.read(cx).editor(self.title_shows?)
     }
 
     /// Follows the open Space. Closing it hands focus to the list, so keys
@@ -262,7 +242,7 @@ impl SpacesPage {
         self.shown = shown;
         let changed = open != self.title_shows;
         if (changed || !shown)
-            && let Some(editor) = &self.editor
+            && let Some(editor) = self.shown_editor(cx)
         {
             // A menu left open would be there on the way back, pinned to
             // a capture that may have gone.
@@ -278,13 +258,15 @@ impl SpacesPage {
             self.reviewing = None;
         }
         if changed {
-            self.save_view(cx);
+            if let Some(editor) = self.shown_editor(cx) {
+                editor.update(cx, |editor, cx| {
+                    editor.save_view(cx);
+                    editor.end_drag();
+                });
+            }
             self.sync_title(open, cx);
             if open.is_none() {
                 window.focus(&self.list_focus, cx);
-                if let Some(editor) = &self.editor {
-                    editor.update(cx, |editor, _| editor.end_drag());
-                }
             }
         }
         if arrived && open.is_none() {
@@ -342,50 +324,21 @@ impl SpacesPage {
     /// again after another page, takes focus unless the title field has
     /// it, as it does right after creating a Space.
     fn sync_editor(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let library = self.library.read(cx);
-        let Some(id) = library.ui().open_space() else {
+        let ui = self.library.read(cx).ui();
+        let (Some(id), Page::Spaces) = (ui.open_space(), ui.page()) else {
             return;
         };
-        if library.space(id).is_none() {
-            self.editor = None;
-            return;
-        }
         let title_focused = self.title.focus_handle(cx).is_focused(window);
-        if let Some(editor) = &self.editor
-            && editor.read(cx).space() == id
+        let had = self.workspace.read(cx).editor(id).is_some();
+        let editor = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.ensure(id, window, cx));
+        if let Some(editor) = editor
+            && (opened || !had)
+            && !title_focused
         {
-            if opened && !title_focused {
-                window.focus(&editor.focus_handle(cx), cx);
-            }
-            return;
+            window.focus(&editor.focus_handle(cx), cx);
         }
-        if library.document(id).is_some() {
-            let editor = cx.new(|cx| {
-                DocumentEditor::new(self.library.clone(), self.moves.clone(), id, window, cx)
-            });
-            if !title_focused {
-                window.focus(&editor.focus_handle(cx), cx);
-            }
-            self.editor = Some(editor);
-            self.document = DocumentState::Ready;
-            return;
-        }
-        self.editor = None;
-        if !library.needs_document(id) || self.document == DocumentState::Loading(id) {
-            return;
-        }
-        self.document = DocumentState::Loading(id);
-        let load = loads::load(&self.store, &self.library, id, cx);
-        cx.spawn(async move |page, cx| {
-            let loaded = load.await;
-            let _ = page.update(cx, |page, cx| {
-                if let Err(reason) = loaded {
-                    page.document = DocumentState::Failed(id, reason);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn sync_title(&mut self, open: Option<SpaceId>, cx: &mut Context<Self>) {
@@ -793,24 +746,24 @@ impl SpacesPage {
                 },
             },
         );
-        let body = match (&self.editor, &self.document) {
+        let workspace = self.workspace.read(cx);
+        let body = match (workspace.editor(id), workspace.load_failure(id)) {
             (Some(editor), _) => div()
                 .flex()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .rounded(px(8.))
-                .border_1()
+                .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.surface)
-                .child(editor.clone())
+                .child(editor)
                 .into_any_element(),
-            (None, DocumentState::Failed(failed, reason)) if *failed == id => card(
+            (None, Some(reason)) => card(
                 "This document can't be opened",
-                reason.clone().into(),
+                reason.to_owned().into(),
                 theme,
             ),
-            (None, _) => card(
+            (None, None) => card(
                 layout_label(space.layout()),
                 "Opening the document.".into(),
                 theme,
@@ -820,11 +773,7 @@ impl SpacesPage {
         let star = taggable.then(|| self.star(space, theme, cx));
         let review = self.review_button(id, display_title(space).to_string(), theme, cx);
         let overlay = self.review_overlay(theme, cx);
-        let tag_row = taggable.then(|| {
-            div()
-                .pl(px(BACK_WIDTH + 12.))
-                .child(self.tag_row(space, theme, cx))
-        });
+        let tag_row = taggable.then(|| div().child(self.tag_row(space, theme, cx)));
         let header = div()
             .key_context(tags::CONTROLS)
             .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
@@ -832,22 +781,14 @@ impl SpacesPage {
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(4.))
+            .px(px(16.))
+            .pb(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(
-                        button("back", "\u{2190}", theme)
-                            .aria_label("Back to the list")
-                            .w(px(BACK_WIDTH))
-                            .flex()
-                            .justify_center()
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Navigate(Page::Spaces).boxed_clone(), cx)
-                            }),
-                    )
                     .child(if space.is_inbox() {
                         // Where the title field's text is, in its size.
                         div()
@@ -899,8 +840,6 @@ impl SpacesPage {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .gap(px(16.))
-            .p(px(24.))
             .child(header)
             .child(
                 div()
@@ -921,9 +860,9 @@ impl SpacesPage {
                         row.child(
                             div()
                                 .absolute()
-                                .top(TOOLBAR_HEIGHT)
+                                .top_0()
                                 .bottom_0()
-                                .right_0()
+                                .right(px(44.))
                                 .flex()
                                 .flex_col()
                                 .p(px(8.))
@@ -1384,8 +1323,7 @@ impl SpacesPage {
         } else if self.title.focus_handle(cx).is_focused(window) {
             "title".to_owned()
         } else if self
-            .editor
-            .as_ref()
+            .open_editor(cx)
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
         {
             "editor".to_owned()

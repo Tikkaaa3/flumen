@@ -19,9 +19,21 @@ pub use desk::{
 pub use desk::{Foreground, foreground, monitor_holding, pointer_monitor};
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 
-/// `%APPDATA%\Focus`, or `None` when `APPDATA` is not set.
+/// `%APPDATA%\Focus` in the installer's build, and `%APPDATA%\Focus-dev` in
+/// every other build, so a build of work in progress never opens the
+/// person's real notes. `None` when `APPDATA` is not set.
 pub fn default_data_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("Focus"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(data_folder_name()))
+}
+
+/// `scripts/build-installer.ps1` sets `FOCUS_INSTALLER_BUILD=1` while it
+/// compiles. Cargo tracks the variable, so a build without it compiles
+/// again rather than reusing the installer's.
+fn data_folder_name() -> &'static str {
+    match option_env!("FOCUS_INSTALLER_BUILD") {
+        Some("1") => "Focus",
+        _ => "Focus-dev",
+    }
 }
 
 /// Where a save dialog starts: the person's Documents folder, else the
