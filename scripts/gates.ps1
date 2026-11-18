@@ -70,6 +70,8 @@ $gates = @(
         Paths = @($editor, $spaces, 'scripts/check-canvas.ps1') }
     @{ Name = 'check-tasks'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, $tasks, 'scripts/check-tasks.ps1') }
+    @{ Name = 'check-repeats'; Run = 'beside'; Args = @()
+        Paths = @($tasks, 'scripts/check-repeats.ps1') }
     @{ Name = 'check-focus'; Run = 'beside'; Long = $true; Args = @()
         Paths = @($timer, $tasks, $spaces, 'scripts/check-focus.ps1') }
     @{ Name = 'check-slice'; Run = 'beside'; Args = @()

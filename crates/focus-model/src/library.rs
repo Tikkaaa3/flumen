@@ -7,10 +7,11 @@ use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
 use crate::id::ConnectionId;
-use crate::id::{BlockId, BoxId, LinkId, SessionId, SpaceId, StrokeId, TagId};
+use crate::id::{BlockId, BoxId, CompletionId, LinkId, SessionId, SpaceId, StrokeId, TagId};
 use crate::ink::Stroke;
 use crate::link::Link;
 use crate::prefs::Prefs;
+use crate::repeat::Completion;
 use crate::session::FocusSession;
 use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::tag::Tag;
@@ -92,6 +93,12 @@ pub enum Change {
     SpaceRemoved {
         id: SpaceId,
     },
+    /// One check of a repeating task.
+    Completion(Completion),
+    /// Keyed like `Completion`: a check taken back.
+    CompletionRemoved {
+        id: CompletionId,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -164,6 +171,8 @@ pub struct Snapshot {
     pub icon_places: Vec<IconPlace>,
     /// Every tag a Space names, with no two sharing a key.
     pub tags: Vec<Tag>,
+    /// Every check of a repeating task, oldest first.
+    pub completions: Vec<Completion>,
 }
 
 /// The single owner of the state the UI renders.
@@ -183,6 +192,7 @@ pub struct Library<P: Persist> {
     /// rows are never pending in the store while it loads.
     documents: HashMap<SpaceId, Loaded>,
     tasks: Tasks,
+    completions: Completions,
     links: Links,
     sessions: BTreeMap<SessionId, FocusSession>,
     timer: Timer,
@@ -232,6 +242,7 @@ impl<P: Persist> Library<P> {
             ui: snapshot.ui,
             documents: HashMap::new(),
             tasks: Tasks::new(snapshot.tasks),
+            completions: Completions::new(snapshot.completions),
             links: Links::new(snapshot.links),
             sessions: snapshot
                 .sessions
@@ -680,6 +691,7 @@ mod companion;
 mod focus;
 mod links;
 mod notes;
+mod repeats;
 mod tags;
 mod tasks;
 
@@ -687,6 +699,7 @@ pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::Chime;
 use links::Links;
 pub use notes::{FIRST_LINE_MAX, NoteFilter, NoteSort, SCRATCH_TAG, first_line};
+use repeats::Completions;
 use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;

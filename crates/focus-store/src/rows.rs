@@ -12,6 +12,7 @@ use focus_model::{
     StrokeId, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
     Tint, Title, UiState, Viewport,
 };
+use focus_model::{Completion, CompletionId, Estimate, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::OpenError;
@@ -427,8 +428,9 @@ commit_statements! {
                      y = excluded.y,
                      zoom = excluded.zoom";
     TASK_UPSERT = "INSERT INTO task (id, title, done_at, due, line_space, line_block, joined,
-                                   created_at, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                   created_at, updated_at, deleted_at, estimate_min, repeat_from,
+                                   repeat_rule)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      done_at = excluded.done_at,
@@ -437,7 +439,13 @@ commit_statements! {
                      line_block = excluded.line_block,
                      joined = excluded.joined,
                      updated_at = excluded.updated_at,
-                     deleted_at = excluded.deleted_at";
+                     deleted_at = excluded.deleted_at,
+                     estimate_min = excluded.estimate_min,
+                     repeat_from = excluded.repeat_from,
+                     repeat_rule = excluded.repeat_rule";
+    COMPLETION_INSERT = "INSERT OR REPLACE INTO completion (id, task, done_at, day, due)
+                 VALUES (?1, ?2, ?3, ?4, ?5)";
+    COMPLETION_DELETE = "DELETE FROM completion WHERE id = ?1";
     SESSION_UPSERT = "INSERT INTO session (id, mode, task, started_at, ended_at, worked_ms, ending)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET
@@ -637,7 +645,23 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 task.created_at().as_millis(),
                 task.updated_at().as_millis(),
                 task.deleted_at().map(Timestamp::as_millis),
+                task.estimate().map(Estimate::minutes),
+                task.repeat().map(|repeat| repeat.from().key()),
+                task.repeat().map(|repeat| repeat.rule().rrule()),
             ])?;
+        }
+        Change::Completion(completion) => {
+            conn.prepare_cached(COMPLETION_INSERT)?.execute(params![
+                completion.id().to_bytes(),
+                completion.task().to_bytes(),
+                completion.done_at().as_millis(),
+                completion.day().days(),
+                completion.due().days(),
+            ])?;
+        }
+        Change::CompletionRemoved { id } => {
+            conn.prepare_cached(COMPLETION_DELETE)?
+                .execute(params![id.to_bytes()])?;
         }
         Change::Session(session) => {
             conn.prepare_cached(SESSION_UPSERT)?.execute(params![
@@ -801,9 +825,14 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         tasks: rows_of(
             conn,
             "SELECT id, title, done_at, due, line_space, line_block, joined, created_at,
-                    updated_at, deleted_at
+                    updated_at, deleted_at, estimate_min, repeat_from, repeat_rule
              FROM task ORDER BY created_at, id",
             task_from_row,
+        )?,
+        completions: rows_of(
+            conn,
+            "SELECT id, task, done_at, day, due FROM completion ORDER BY done_at, id",
+            completion_from_row,
         )?,
         sessions: rows_of(
             conn,
@@ -946,6 +975,19 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
     };
     let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
     let deleted_at: Option<i64> = row.get(9).map_err(column)?;
+    // An estimate or a repeat Focus can't read ends there, and the task loads.
+    let estimate = row
+        .get::<_, Option<i64>>(10)
+        .map_err(column)?
+        .and_then(|minutes| u32::try_from(minutes).ok())
+        .and_then(Estimate::from_minutes);
+    let repeat = match (
+        row.get_ref(11).map_err(column)?.as_str_or_null(),
+        row.get_ref(12).map_err(column)?.as_str_or_null(),
+    ) {
+        (Ok(Some(from)), Ok(Some(rule))) => Repeat::from_stored(rule, from),
+        _ => None,
+    };
     Task::from_stored(
         id,
         title,
@@ -956,7 +998,32 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
         time(8).map_err(column)?,
         deleted_at.map(Timestamp::from_millis),
     )
+    .map(|task| task.with_estimate(estimate).with_repeat(repeat))
     .map_err(|e| bad(format!("{e:?}")))
+}
+
+fn completion_from_row(row: &Row) -> Result<Completion, OpenError> {
+    let raw_id: Vec<u8> = row
+        .get(0)
+        .map_err(|e| corrupt(format!("completion: {e}")))?;
+    let id: CompletionId = id_from(&raw_id, || "completion: id".into())?;
+    let bad = |what: String| corrupt(format!("completion {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let task: Vec<u8> = row.get(1).map_err(column)?;
+    let task = id_from(&task, || format!("completion {id}: task"))?;
+    let day = |ix: usize| -> Result<Day, OpenError> {
+        let days: i64 = row.get(ix).map_err(column)?;
+        i32::try_from(days)
+            .map(Day::from_days)
+            .map_err(|_| bad(format!("day {days} is out of range")))
+    };
+    Ok(Completion::from_stored(
+        id,
+        task,
+        Timestamp::from_millis(row.get(2).map_err(column)?),
+        day(3)?,
+        day(4)?,
+    ))
 }
 
 fn session_from_row(row: &Row) -> Result<FocusSession, OpenError> {

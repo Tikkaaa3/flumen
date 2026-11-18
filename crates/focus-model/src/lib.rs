@@ -6,6 +6,7 @@ mod connection;
 mod day;
 mod document;
 mod edit;
+mod estimate;
 pub mod export;
 mod history;
 mod id;
@@ -16,6 +17,7 @@ mod link;
 mod marks;
 mod order;
 mod prefs;
+mod repeat;
 mod review;
 mod session;
 mod space;
@@ -42,12 +44,14 @@ pub use document::{
 pub use edit::{
     DeleteBy, Edit, ImageAt, InsertBy, NewImage, StrokeCut, StrokeOrigin, StrokePlacement,
 };
+pub use estimate::Estimate;
 pub use export::{
     Asset, AssetSource, Drawing, canvas_file_name, canvas_files_dir_name, file_name, file_stem,
     files_dir_name, is_asset_name, json_canvas, markdown, sanitize_file_stem, sniff_ext,
 };
 pub use id::{
-    BlockId, BoxId, ConnectionId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId,
+    BlockId, BoxId, CompletionId, ConnectionId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId,
+    TaskId,
 };
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
@@ -60,11 +64,12 @@ pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;
 pub use prefs::Prefs;
+pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
 pub use review::{Face, Grade, Review, Side};
 pub use session::{Ending, FocusSession, Mode};
 pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
-pub use task::{Line, Task, TaskError, UNTITLED_TASK};
+pub use task::{Line, NoRepeat, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{TextBox, TextBoxError};
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, SHORTEST_SESSION_MS, State, Timer};

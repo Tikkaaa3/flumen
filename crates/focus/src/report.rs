@@ -1242,6 +1242,29 @@ pub struct TasksSnapshot {
     pub highlight: Option<usize>,
     /// The visible rows, in order, the Done group's last.
     pub rows: Vec<TaskLine>,
+    /// Upcoming's faded next times of repeating tasks, by day.
+    pub faded: Vec<FadedLine>,
+    /// The checks of repeating tasks the open Done group lists, latest first.
+    pub completions: Vec<CompletionLine>,
+    /// Why the open row menu can't offer a repeat.
+    pub refused: Option<String>,
+}
+
+/// A later time of a repeating task, which is no row of its own.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FadedLine {
+    pub heading: Option<String>,
+    pub title: String,
+    pub day: Day,
+}
+
+/// One check of a repeating task in the Done group.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CompletionLine {
+    pub title: String,
+    pub day: Day,
+    /// Whether its box takes the check back.
+    pub undoable: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1258,6 +1281,10 @@ pub struct TaskLine {
     pub read_only: bool,
     /// Each chip's Space title and whether that Space is in the Trash.
     pub links: Vec<(String, bool)>,
+    /// The time worked beside the estimate, such as "25 of 40 min".
+    pub estimate: Option<String>,
+    /// How the task repeats, in words.
+    pub repeat: Option<String>,
 }
 
 /// The `Ctrl+K` search as one frame drew it.
@@ -1419,6 +1446,10 @@ impl FocusReport {
     /// prints no line.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![];
+        let or_dash = |text: &Option<String>| {
+            text.as_ref()
+                .map_or("-".to_owned(), |text| format!("{text:?}"))
+        };
         for (n, (at, s)) in self.tasks.iter().enumerate() {
             let group = match s.done_group {
                 None => "-".to_owned(),
@@ -1459,6 +1490,36 @@ impl FocusReport {
                         "task-link row={ix} space={space:?} trashed={trashed}"
                     ));
                 }
+                if row.estimate.is_some() || row.repeat.is_some() {
+                    lines.push(format!(
+                        "task-plan row={ix} estimate={} repeat={}",
+                        or_dash(&row.estimate),
+                        or_dash(&row.repeat)
+                    ));
+                }
+            }
+            let date = |day: Day| {
+                let (y, m, d) = day.civil();
+                format!("{y:04}-{m:02}-{d:02}")
+            };
+            for (ix, faded) in s.faded.iter().enumerate() {
+                lines.push(format!(
+                    "task-faded ix={ix} heading={} title={:?} day={}",
+                    or_dash(&faded.heading),
+                    faded.title,
+                    date(faded.day)
+                ));
+            }
+            for (ix, done) in s.completions.iter().enumerate() {
+                lines.push(format!(
+                    "task-completion ix={ix} title={:?} day={} undoable={}",
+                    done.title,
+                    date(done.day),
+                    done.undoable
+                ));
+            }
+            if let Some(reason) = &s.refused {
+                lines.push(format!("task-menu refused={reason:?}"));
             }
         }
         for (n, (at, s)) in self.lines.iter().enumerate() {
@@ -2861,6 +2922,8 @@ mod tests {
             line: false,
             read_only: false,
             links,
+            estimate: None,
+            repeat: None,
         };
         let mut report = FocusReport::default();
         report.tasks.push((
@@ -2876,6 +2939,9 @@ mod tests {
                     Day::from_civil(2026, 11, 9),
                     vec![("Notes".into(), false), ("Old".into(), true)],
                 )],
+                faded: vec![],
+                completions: vec![],
+                refused: None,
             },
         ));
         report.tasks.push((
@@ -2892,6 +2958,34 @@ mod tests {
                     read_only: true,
                     ..row("", true, None, vec![])
                 }],
+                faded: vec![],
+                completions: vec![],
+                refused: None,
+            },
+        ));
+        report.tasks.push((
+            5_000,
+            TasksSnapshot {
+                view: TasksView::Upcoming,
+                done_group: None,
+                undo: None,
+                highlight: None,
+                rows: vec![TaskLine {
+                    estimate: Some("25 of 40 min".into()),
+                    repeat: Some("Every day".into()),
+                    ..row("Water", false, None, vec![])
+                }],
+                faded: vec![FadedLine {
+                    heading: Some("Tomorrow".into()),
+                    title: "Water".into(),
+                    day: Day::from_civil(2026, 11, 10).unwrap(),
+                }],
+                completions: vec![CompletionLine {
+                    title: "Water".into(),
+                    day: Day::from_civil(2026, 11, 9).unwrap(),
+                    undoable: true,
+                }],
+                refused: Some("Set a due date first.".into()),
             },
         ));
         assert_eq!(
@@ -2906,6 +3000,13 @@ mod tests {
                  unix-ms=4250",
                 "task-row ix=0 heading=\"Tomorrow\" title=\"\" done=true due=- overdue=true \
                  line=true read-only=true links=0",
+                "tasks snapshot=3 view=upcoming rows=1 done-group=- undo=- highlight=- unix-ms=5000",
+                "task-row ix=0 heading=- title=\"Water\" done=false due=- overdue=false \
+                 line=false read-only=false links=0",
+                "task-plan row=0 estimate=\"25 of 40 min\" repeat=\"Every day\"",
+                "task-faded ix=0 heading=\"Tomorrow\" title=\"Water\" day=2026-11-10",
+                "task-completion ix=0 title=\"Water\" day=2026-11-09 undoable=true",
+                "task-menu refused=\"Set a due date first.\"",
             ]
         );
     }

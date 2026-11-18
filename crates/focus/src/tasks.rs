@@ -2,12 +2,14 @@
 //! and each task's row with its box, title, due date, and Space chips.
 
 pub mod dates;
+mod plan;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use focus_model::{
-    BlockId, Day, NeedsDocument, Page, Space, SpaceId, Task, TaskId, TasksView, Timestamp, UiState,
+    BlockId, Completion, CompletionId, Day, NeedsDocument, Page, Space, SpaceId, Task, TaskId,
+    TasksView, Timestamp, UiState,
 };
 use focus_store::Writer;
 use gpui::{
@@ -22,10 +24,10 @@ use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
 use crate::platform::{
     CAPTION_FONT, GLYPH_CALENDAR, GLYPH_CHECK, GLYPH_DELETE, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
-    GLYPH_LINK, GLYPH_PLAY, GLYPH_RIGHT,
+    GLYPH_LINK, GLYPH_MORE, GLYPH_PLAY, GLYPH_REPEAT, GLYPH_RIGHT,
 };
 use crate::replay::probe;
-use crate::report::{FocusReport, TaskLine, TasksSnapshot};
+use crate::report::{CompletionLine, FadedLine, FocusReport, TaskLine, TasksSnapshot};
 use crate::shell::{AppLibrary, OpenLine};
 use crate::spaces::display_title;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -45,6 +47,10 @@ const UNDO_FOR: Duration = Duration::from_secs(8);
 const HIGHLIGHT_FOR: Duration = Duration::from_millis(1500);
 /// Chip probes are numbered ten per row.
 const CHIPS_PER_ROW: usize = 10;
+/// How many later times of a repeating task Upcoming shows.
+const FADED_TIMES: usize = 3;
+/// The width of a row's buttons, kept clear on rows that have none.
+const ACTIONS_WIDTH: f32 = 132.;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -145,12 +151,33 @@ enum Popup {
         task: TaskId,
         picker: Entity<Picker>,
     },
+    /// The row menu.
+    Menu {
+        task: TaskId,
+    },
+    Estimate {
+        task: TaskId,
+        field: Entity<TextField>,
+        /// Whether the field holds text that isn't a time.
+        refused: bool,
+        _events: [Subscription; 2],
+    },
+    Repeat {
+        task: TaskId,
+        draft: plan::Draft,
+        /// Whether the custom part is open.
+        custom: bool,
+    },
 }
 
 impl Popup {
     fn task(&self) -> TaskId {
         match self {
-            Popup::Date { task, .. } | Popup::Picker { task, .. } => *task,
+            Popup::Date { task, .. }
+            | Popup::Picker { task, .. }
+            | Popup::Menu { task }
+            | Popup::Estimate { task, .. }
+            | Popup::Repeat { task, .. } => *task,
         }
     }
 }
@@ -158,6 +185,14 @@ impl Popup {
 struct Deleted {
     task: TaskId,
     title: SharedString,
+    token: u64,
+}
+
+/// A repeating task just checked, which the status line can take back.
+struct Checked {
+    completion: Completion,
+    title: SharedString,
+    next: Option<Day>,
     token: u64,
 }
 
@@ -276,6 +311,47 @@ struct RowData {
     /// The trashed Space of a joined line, which makes the row read only.
     trashed_line: Option<SpaceId>,
     chips: Vec<Chip>,
+    done_at: Option<Timestamp>,
+    /// The time worked beside the estimate.
+    estimate: Option<String>,
+    /// How the task repeats, in words.
+    repeat: Option<String>,
+}
+
+/// One check of a repeating task, as the Done group lists it.
+struct CompletionRow {
+    id: CompletionId,
+    completion: Completion,
+    title: SharedString,
+    undoable: bool,
+}
+
+impl CompletionRow {
+    fn read(completion: Completion, library: &AppLibrary) -> Option<CompletionRow> {
+        let task = library.task(completion.task())?;
+        Some(CompletionRow {
+            id: completion.id(),
+            completion,
+            title: task.display_title().trim().to_owned().into(),
+            undoable: library.can_undo(completion),
+        })
+    }
+}
+
+/// A later time of a repeating task in Upcoming.
+struct FadedRow {
+    heading: Option<String>,
+    title: SharedString,
+    day: Day,
+}
+
+/// What the page lists, read out of the library before building it.
+struct Listing {
+    rows: Vec<RowData>,
+    /// All's done tasks, and `None` in the other views.
+    done: Option<Vec<RowData>>,
+    completions: Vec<CompletionRow>,
+    faded: Vec<FadedRow>,
 }
 
 impl RowData {
@@ -305,6 +381,11 @@ impl RowData {
                 .map(|l| l.space())
                 .filter(|space| !library.space(*space).is_some_and(Space::is_active)),
             chips,
+            done_at: task.done_at(),
+            estimate: task
+                .estimate()
+                .map(|estimate| estimate.progress(library.time_worked_ms(task.id()))),
+            repeat: task.repeat().map(dates::repeat_summary),
         }
     }
 
@@ -322,6 +403,8 @@ impl RowData {
                 .iter()
                 .map(|chip| (chip.title.to_string(), chip.trashed))
                 .collect(),
+            estimate: self.estimate.clone(),
+            repeat: self.repeat.clone(),
         }
     }
 
@@ -338,12 +421,15 @@ pub struct TasksPage {
     /// The row a single click picked, which `F2` renames.
     selected: Option<TaskId>,
     hovered: Option<TaskId>,
+    /// Whether the last click on a task's box checked a repeating task.
+    repeat_checked: bool,
     /// Tasks checked here that keep their place, each with the token of
     /// its running countdown.
     lingering: HashMap<TaskId, u64>,
     popup: Option<Popup>,
     done_open: bool,
     deleted: Option<Deleted>,
+    checked: Option<Checked>,
     /// Why a document couldn't load for a change.
     problem: Option<SharedString>,
     /// Calls the changes that may need a line's document, the latest of
@@ -414,10 +500,12 @@ impl TasksPage {
             rename: None,
             selected: None,
             hovered: None,
+            repeat_checked: false,
             lingering: HashMap::new(),
             popup: None,
             done_open: false,
             deleted: None,
+            checked: None,
             problem: None,
             loading,
             next_token: 0,
@@ -522,7 +610,24 @@ impl TasksPage {
 
     /// Checks or unchecks a task from outside the page, such as the Linked
     /// panel, through the same path as its box here.
+    /// Whether a click on `id`'s box counts, as `check_click_counts` says.
+    pub fn takes_check_click(&mut self, id: TaskId, clicks: usize, cx: &App) -> bool {
+        let repeats = self
+            .library
+            .read(cx)
+            .task(id)
+            .is_some_and(|task| task.repeat().is_some());
+        let counts = check_click_counts(clicks, repeats, self.repeat_checked);
+        if clicks <= 1 {
+            self.repeat_checked = repeats;
+        }
+        counts
+    }
+
     pub fn toggle_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        if self.complete_repeat(id, cx) {
+            return;
+        }
         if let Some(done) = self.shown_done(id, cx) {
             self.line_verb(LineVerb::Done(id, !done), cx);
         }
@@ -536,7 +641,67 @@ impl TasksPage {
         });
     }
 
+    /// Checks a repeating task: it moves to its next time and stays open,
+    /// and the status line offers to take the check back. False for a task
+    /// that doesn't repeat, which nothing here changes.
+    fn complete_repeat(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
+        let today = Clock::today(cx);
+        let now = Clock::now(cx);
+        let done = self.library.update(cx, |library, cx| {
+            let done = library.complete_repeat(id, today, now);
+            cx.notify();
+            done
+        });
+        let Some(completion) = done else {
+            return false;
+        };
+        let library = self.library.read(cx);
+        let task = library.task(id);
+        let title: SharedString = task
+            .map_or("", Task::display_title)
+            .trim()
+            .to_owned()
+            .into();
+        let next = task.and_then(Task::due);
+        let token = self.token();
+        self.deleted = None;
+        self.checked = Some(Checked {
+            completion,
+            title,
+            next,
+            token,
+        });
+        cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = page.update(cx, |page, cx| {
+                if page.checked.as_ref().is_some_and(|c| c.token == token) {
+                    page.checked = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Takes a check back: the due date returns and the completion goes.
+    fn undo_check(&mut self, completion: Completion, cx: &mut Context<Self>) {
+        if self
+            .checked
+            .as_ref()
+            .is_some_and(|c| c.completion == completion)
+        {
+            self.checked = None;
+        }
+        self.change(cx, |library, now| {
+            library.undo_completion(completion, now);
+        });
+    }
+
     fn toggle_done(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        if self.complete_repeat(id, cx) {
+            return;
+        }
         let Some(done) = self.shown_done(id, cx) else {
             return;
         };
@@ -650,6 +815,7 @@ impl TasksPage {
         self.lingering.remove(&id);
         self.popup = None;
         let token = self.token();
+        self.checked = None;
         self.deleted = Some(Deleted {
             task: id,
             title,
@@ -749,8 +915,9 @@ impl TasksPage {
         self.change(cx, |library, now| library.set_due(id, due, now));
     }
 
-    /// The rows the view shows, read out of the library.
-    fn rows(&self, today: Day, cx: &App) -> (Vec<RowData>, Option<Vec<RowData>>) {
+    /// What the view shows, read out of the library. The faded times are
+    /// worked out only for Upcoming, the one view that shows them.
+    fn listing(&self, today: Day, cx: &App) -> Listing {
         let library = self.library.read(cx);
         let view = library.ui().tasks_view();
         let open = match view {
@@ -760,7 +927,7 @@ impl TasksPage {
         };
         let lingering = self.lingering.keys().filter_map(|id| library.task(*id));
         let mut last_day = None;
-        let rows = listed(view, today, open, lingering)
+        let rows: Vec<RowData> = listed(view, today, open, lingering)
             .into_iter()
             .map(|task| {
                 let heading = match (view, task.due()) {
@@ -781,7 +948,40 @@ impl TasksPage {
                 .map(|task| RowData::read(task, None, library))
                 .collect()
         });
-        (rows, done)
+        let completions = match view {
+            TasksView::All => library
+                .completions_done()
+                .into_iter()
+                .filter_map(|completion| CompletionRow::read(completion, library))
+                .collect(),
+            _ => vec![],
+        };
+        let faded = match view {
+            TasksView::Upcoming => {
+                let task_days: HashSet<Day> = rows.iter().filter_map(|row| row.due).collect();
+                let mut last_day = None;
+                library
+                    .faded_times(today, FADED_TIMES)
+                    .into_iter()
+                    .map(|(task, day)| {
+                        let first = last_day != Some(day) && !task_days.contains(&day);
+                        last_day = Some(day);
+                        FadedRow {
+                            heading: first.then(|| dates::heading(day, today)),
+                            title: task.display_title().trim().to_owned().into(),
+                            day,
+                        }
+                    })
+                    .collect()
+            }
+            _ => vec![],
+        };
+        Listing {
+            rows,
+            done,
+            completions,
+            faded,
+        }
     }
 
     fn header(&self, view: TasksView, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -846,7 +1046,11 @@ impl TasksPage {
         let check = check_box(format!("check-{id}"), row.title.clone(), row.done, theme)
             .when(read_only, |check| check.opacity(0.5))
             .when(!read_only, |check| {
-                check.on_click(cx.listener(move |page, _, _, cx| page.toggle_done(id, cx)))
+                check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                    if page.takes_check_click(id, event.click_count(), cx) {
+                        page.toggle_done(id, cx);
+                    }
+                }))
             })
             .child(probe("task-check", ix));
 
@@ -901,9 +1105,12 @@ impl TasksPage {
                         format!("due-{id}"),
                         Role::Button,
                         format!(
-                            "Due {}{}",
+                            "Due {}{}{}",
                             dates::chip(due, today),
-                            if overdue { ", overdue" } else { "" }
+                            if overdue { ", overdue" } else { "" },
+                            row.repeat
+                                .as_ref()
+                                .map_or(String::new(), |repeat| format!(". {repeat}"))
                         ),
                         theme,
                     )
@@ -913,6 +1120,14 @@ impl TasksPage {
                             .text_color(theme.warning_text)
                     })
                     .child(probe("task-due", ix))
+                    .when(row.repeat.is_some(), |chip| {
+                        chip.child(
+                            div()
+                                .font_family(CAPTION_FONT)
+                                .text_size(px(10.))
+                                .child(GLYPH_REPEAT),
+                        )
+                    })
                     .child(dates::chip(due, today))
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
@@ -926,6 +1141,18 @@ impl TasksPage {
             }
             None => None,
         };
+
+        let estimate = row.estimate.as_ref().map(|text| {
+            chip_frame(
+                format!("estimate-{id}"),
+                Role::Button,
+                format!("Estimate, {text}"),
+                theme,
+            )
+            .child(probe("task-estimate", ix))
+            .child(text.clone())
+            .on_click(cx.listener(move |page, _, window, cx| page.open_estimate(id, window, cx)))
+        });
 
         let chips: Vec<AnyElement> = row
             .chips
@@ -959,7 +1186,7 @@ impl TasksPage {
             .flex_none()
             .justify_end()
             .gap(px(2.))
-            .w(px(106.))
+            .w(px(ACTIONS_WIDTH))
             .when(!hovered, |actions| actions.opacity(0.))
             .when(renaming.is_none(), |actions| {
                 actions
@@ -978,6 +1205,11 @@ impl TasksPage {
                     .child(
                         button("delete", GLYPH_DELETE, "Delete the task", "task-delete")
                             .on_click(cx.listener(move |page, _, _, cx| page.delete(id, cx))),
+                    )
+                    .child(
+                        button("more", GLYPH_MORE, "More for this task", "task-more").on_click(
+                            cx.listener(move |page, _, window, cx| page.open_menu(id, window, cx)),
+                        ),
                     )
             });
 
@@ -1027,10 +1259,124 @@ impl TasksPage {
                     .overflow_hidden()
                     .children(restore_space)
                     .children(due)
+                    .children(estimate)
                     .children(chips),
             )
             .child(actions)
             .children(popup)
+            .into_any_element()
+    }
+
+    /// A check of a repeating task in the Done group. Its box takes back the
+    /// latest check of a task, and an older one only shows what happened.
+    fn completion_row(
+        &self,
+        ix: usize,
+        row: &CompletionRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let completion = row.completion;
+        let day = dates::short(completion.day());
+        let name = format!("{}, repeat done {day}", row.title);
+        let check = keys::disabled(
+            check_box(format!("completion-check-{}", row.id), name, true, theme),
+            !row.undoable,
+        )
+        .when(!row.undoable, |check| check.opacity(0.5))
+        .when(row.undoable, |check| {
+            check.on_click(cx.listener(move |page, _, _, cx| page.undo_check(completion, cx)))
+        })
+        .child(probe("completion-check", ix));
+        div()
+            .id(SharedString::from(format!("completion-{}", row.id)))
+            .role(Role::Group)
+            .aria_label(row.title.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_h(px(40.))
+            .px(px(12.))
+            .child(probe("completion-row", ix))
+            .child(check)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .truncate()
+                    .line_through()
+                    .text_color(theme.muted)
+                    .child(row.title.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(
+                        div()
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(10.))
+                            .child(GLYPH_REPEAT),
+                    )
+                    .child(day),
+            )
+            .child(div().flex_none().w(px(ACTIONS_WIDTH)))
+            .into_any_element()
+    }
+
+    /// A later time of a repeating task. It is no task of its own, so
+    /// nothing on it can be checked or changed.
+    fn faded_row(ix: usize, row: &FadedRow, today: Day, theme: &Theme) -> AnyElement {
+        div()
+            .id(SharedString::from(format!("faded-{ix}")))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_h(px(32.))
+            .px(px(12.))
+            .opacity(0.55)
+            .role(Role::ListItem)
+            .aria_label(format!(
+                "{}, repeats {}",
+                row.title,
+                dates::chip(row.day, today)
+            ))
+            .child(probe("task-faded", ix))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(GLYPH_REPEAT),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .truncate()
+                    .child(row.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(dates::chip(row.day, today)),
+            )
+            .child(div().flex_none().w(px(ACTIONS_WIDTH)))
             .into_any_element()
     }
 
@@ -1044,6 +1390,15 @@ impl TasksPage {
         let body = match popup {
             Popup::Date { task, month } => self.date_menu(*task, *month, today, theme, cx),
             Popup::Picker { picker, .. } => picker.clone().into_any_element(),
+            Popup::Menu { task } => self.row_menu(*task, today, theme, cx),
+            Popup::Estimate { field, refused, .. } => {
+                self.estimate_menu(field, *refused, theme, cx)
+            }
+            Popup::Repeat {
+                task,
+                draft,
+                custom,
+            } => self.repeat_menu(*task, *draft, *custom, theme, cx),
         };
         div()
             .absolute()
@@ -1188,11 +1543,21 @@ impl TasksPage {
     }
 
     fn status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text: SharedString = match (&self.deleted, &self.problem) {
-            (Some(deleted), _) => format!("Deleted \u{201c}{}\u{201d}", deleted.title).into(),
-            (None, Some(problem)) => problem.clone(),
-            (None, None) => return None,
+        let text: SharedString = match (&self.deleted, &self.checked, &self.problem) {
+            (Some(deleted), _, _) => format!("Deleted \u{201c}{}\u{201d}", deleted.title).into(),
+            (None, Some(checked), _) => match checked.next {
+                Some(next) => format!(
+                    "Done \u{201c}{}\u{201d}. Next: {}",
+                    checked.title,
+                    dates::short(next)
+                )
+                .into(),
+                None => format!("Done \u{201c}{}\u{201d}", checked.title).into(),
+            },
+            (None, None, Some(problem)) => problem.clone(),
+            (None, None, None) => return None,
         };
+        let undoable = self.deleted.is_some() || self.checked.is_some();
         Some(
             div()
                 .flex()
@@ -1209,14 +1574,19 @@ impl TasksPage {
                 .border_color(theme.border)
                 .text_size(px(13.))
                 .child(div().truncate().child(text))
-                .when(self.deleted.is_some(), |line| {
+                .when(undoable, |line| {
                     line.child(
                         text_button("tasks-undo".to_owned(), "Undo", theme)
                             .child(probe("tasks-undo", 0))
-                            .on_click(cx.listener(|page, _, _, cx| page.undo_delete(cx))),
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                match page.checked.as_ref().map(|c| c.completion) {
+                                    Some(completion) => page.undo_check(completion, cx),
+                                    None => page.undo_delete(cx),
+                                }
+                            })),
                     )
                 })
-                .when(self.deleted.is_none(), |line| {
+                .when(!undoable, |line| {
                     line.child(
                         text_button("tasks-problem".to_owned(), "Dismiss", theme).on_click(
                             cx.listener(|page, _, _, cx| {
@@ -1359,9 +1729,15 @@ impl Render for TasksPage {
         let theme = *cx.global::<Theme>();
         let today = Clock::today(cx);
         let view = self.library.read(cx).ui().tasks_view();
-        let (rows, done) = self.rows(today, cx);
-        let done_count = done.as_ref().map(Vec::len);
+        let Listing {
+            rows,
+            done,
+            completions,
+            faded,
+        } = self.listing(today, cx);
+        let done_count = done.as_ref().map(|done| done.len() + completions.len());
         let shown_done = done.filter(|_| self.done_open).unwrap_or_default();
+        let shown_completions = if self.done_open { completions } else { vec![] };
         let ids: HashSet<TaskId> = rows.iter().chain(&shown_done).map(|row| row.id).collect();
         self.row_keys.retain(|id, _| ids.contains(id));
         for id in &ids {
@@ -1388,18 +1764,48 @@ impl Render for TasksPage {
         let highlight = self
             .highlight
             .and_then(|(id, _)| rows.iter().chain(&shown_done).position(|row| row.id == id));
+        let refused = match self.popup {
+            Some(Popup::Menu { task }) => self
+                .library
+                .read(cx)
+                .task(task)
+                .and_then(Task::repeat_refused)
+                .map(|refused| plan::refusal_text(refused).to_owned()),
+            _ => None,
+        };
         FocusReport::observe_tasks(
             cx,
             TasksSnapshot {
                 view,
                 done_group: done_count.map(|count| (self.done_open, count)),
-                undo: self.deleted.as_ref().map(|d| d.title.to_string()),
+                undo: self
+                    .deleted
+                    .as_ref()
+                    .map(|d| d.title.to_string())
+                    .or_else(|| self.checked.as_ref().map(|c| c.title.to_string())),
                 highlight,
                 rows: report_rows,
+                faded: faded
+                    .iter()
+                    .map(|row| FadedLine {
+                        heading: row.heading.clone(),
+                        title: row.title.to_string(),
+                        day: row.day,
+                    })
+                    .collect(),
+                completions: shown_completions
+                    .iter()
+                    .map(|row| CompletionLine {
+                        title: row.title.to_string(),
+                        day: row.completion.day(),
+                        undoable: row.undoable,
+                    })
+                    .collect(),
+                refused,
             },
         );
 
-        let empty = rows.is_empty().then(|| {
+        let empty = (rows.is_empty() && faded.is_empty()).then(|| {
             let note = match view {
                 TasksView::Today => "Nothing is due today.",
                 TasksView::Upcoming => "Nothing is due later.",
@@ -1415,23 +1821,38 @@ impl Render for TasksPage {
         let mut list: Vec<AnyElement> = vec![];
         // The list's child that holds the task to scroll to.
         let mut reveal = None;
+        let day_heading = |heading: &String, first: bool| {
+            div()
+                .px(px(12.))
+                .pt(px(if first { 0. } else { 12. }))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(heading.clone())
+                .into_any_element()
+        };
+        // A day's tasks come before its faded times.
+        let mut later = faded.iter().enumerate().peekable();
         for (ix, row) in rows.iter().enumerate() {
+            while let Some((k, time)) = later.next_if(|(_, time)| Some(time.day) < row.due) {
+                if let Some(heading) = &time.heading {
+                    list.push(day_heading(heading, list.is_empty()));
+                }
+                list.push(Self::faded_row(k, time, today, &theme));
+            }
             if let Some(heading) = &row.heading {
-                list.push(
-                    div()
-                        .px(px(12.))
-                        .pt(px(if ix == 0 { 0. } else { 12. }))
-                        .pb(px(4.))
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
-                        .child(heading.clone())
-                        .into_any_element(),
-                );
+                list.push(day_heading(heading, list.is_empty()));
             }
             if self.reveal == Some(row.id) {
                 reveal = Some(list.len());
             }
             list.push(self.row(ix, row, today, &theme, cx));
+        }
+        for (k, time) in later {
+            if let Some(heading) = &time.heading {
+                list.push(day_heading(heading, list.is_empty()));
+            }
+            list.push(Self::faded_row(k, time, today, &theme));
         }
         let before_list = usize::from(empty.is_some());
         let add = div()
@@ -1477,21 +1898,37 @@ impl Render for TasksPage {
         });
         let first_done = rows.len();
         let before_done = before_list + list.len() + 1 + usize::from(done_group.is_some());
-        let reveal = reveal.map(|k| before_list + k).or_else(|| {
-            let k = shown_done
-                .iter()
-                .position(|row| Some(row.id) == self.reveal)?;
-            Some(before_done + k)
-        });
+        // Done tasks and checks of repeating tasks, the latest first.
+        let mut done_rows: Vec<AnyElement> = vec![];
+        let mut reveal_done = None;
+        let (mut tasks_shown, mut checks_shown) = (0, 0);
+        loop {
+            let task = shown_done.get(tasks_shown);
+            let check = shown_completions.get(checks_shown);
+            match (task, check) {
+                (Some(row), other)
+                    if other.is_none_or(|c| row.done_at >= Some(c.completion.done_at())) =>
+                {
+                    if Some(row.id) == self.reveal {
+                        reveal_done = Some(done_rows.len());
+                    }
+                    done_rows.push(self.row(first_done + tasks_shown, row, today, &theme, cx));
+                    tasks_shown += 1;
+                }
+                (_, Some(row)) => {
+                    done_rows.push(self.completion_row(checks_shown, row, &theme, cx));
+                    checks_shown += 1;
+                }
+                _ => break,
+            }
+        }
+        let reveal = reveal
+            .map(|k| before_list + k)
+            .or(reveal_done.map(|k| before_done + k));
         if let Some(child) = reveal {
             self.scroll.scroll_to_item(child);
             self.reveal = None;
         }
-        let done_rows: Vec<AnyElement> = shown_done
-            .iter()
-            .enumerate()
-            .map(|(k, row)| self.row(first_done + k, row, today, &theme, cx))
-            .collect();
         let status = self.status(&theme, cx);
 
         div()
@@ -1540,10 +1977,33 @@ impl Render for TasksPage {
     }
 }
 
+/// Whether a click on a task's box counts. Quick clicks on a plain task check
+/// and uncheck it. A repeating task takes only the first: a second would record
+/// another completion, and once the task moves away its row may hold another.
+fn check_click_counts(clicks: usize, repeats: bool, after_repeat: bool) -> bool {
+    clicks <= 1 || !(repeats || after_repeat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use focus_model::{Change, Library, Snapshot};
+
+    #[test]
+    fn only_the_first_of_quick_clicks_counts_on_a_repeating_task() {
+        assert!(check_click_counts(1, true, false), "the first click checks");
+        assert!(
+            !check_click_counts(2, true, true),
+            "the second is the same check"
+        );
+        assert!(
+            !check_click_counts(2, false, true),
+            "the task that moved up under the pointer stays as it was"
+        );
+        assert!(!check_click_counts(2, true, false));
+        assert!(check_click_counts(2, false, false), "a plain task unchecks");
+        assert!(check_click_counts(1, false, true), "a new click counts");
+    }
 
     fn library() -> Library<Vec<Vec<Change>>> {
         Library::open(

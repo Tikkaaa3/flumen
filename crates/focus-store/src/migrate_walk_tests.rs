@@ -1170,7 +1170,12 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             ],
         ];
     }
+    // Migration 14: no task has an estimate or a repeat yet.
+    for task in &mut tasks {
+        task.extend([vn(), vn(), vn()]);
+    }
     tables.insert("task", tasks);
+    tables.insert("completion", Vec::new());
 
     let mut sessions = Vec::new();
     if v >= 5 {

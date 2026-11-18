@@ -1610,8 +1610,12 @@ impl SpacesPage {
             .child(probe("linked-check", k))
             .when(task.read_only, |check| check.opacity(0.5))
             .when(!task.read_only, |check| {
-                check.on_click(cx.listener(move |page, _, _, cx| {
-                    page.tasks.update(cx, |tasks, cx| tasks.toggle_task(id, cx));
+                check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                    page.tasks.update(cx, |tasks, cx| {
+                        if tasks.takes_check_click(id, event.click_count(), cx) {
+                            tasks.toggle_task(id, cx);
+                        }
+                    });
                 }))
             });
             div()

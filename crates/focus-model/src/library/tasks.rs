@@ -53,7 +53,7 @@ impl Tasks {
 
     /// Changes one task through `change`, which reports whether it changed
     /// anything, and keeps the line index in step.
-    fn update(
+    pub(super) fn update(
         &mut self,
         id: TaskId,
         batch: &mut Vec<Change>,

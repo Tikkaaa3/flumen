@@ -9,6 +9,7 @@ use crate::connection::Connection;
 use crate::document::Block;
 use crate::ink::Stroke;
 use crate::link::Link;
+use crate::repeat::Completion;
 use crate::session::FocusSession;
 use crate::space::Space;
 use crate::tag::Tag;
@@ -45,6 +46,7 @@ pub type TagId = Id<Tag>;
 pub type TaskId = Id<Task>;
 pub type SessionId = Id<FocusSession>;
 pub type LinkId = Id<Link>;
+pub type CompletionId = Id<Completion>;
 
 impl SpaceId {
     /// The Inbox, the one Space every file holds. Its bytes spell "INBOX"

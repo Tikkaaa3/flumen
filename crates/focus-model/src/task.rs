@@ -1,5 +1,7 @@
 use crate::day::Day;
+use crate::estimate::Estimate;
 use crate::id::{BlockId, SpaceId, TaskId};
+use crate::repeat::Repeat;
 use crate::space::Title;
 use crate::time::Timestamp;
 
@@ -48,6 +50,21 @@ pub struct Task {
     created_at: Timestamp,
     updated_at: Timestamp,
     deleted_at: Option<Timestamp>,
+    estimate: Option<Estimate>,
+    /// Only on an open task with a due date and no line.
+    repeat: Option<Repeat>,
+}
+
+/// Why a task can't take a repeat.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoRepeat {
+    /// A repeat counts from a due date.
+    NoDate,
+    /// The line would uncheck itself every time. A task that has left its
+    /// line counts too, because it rejoins if the line comes back.
+    OnLine,
+    /// A repeating task stays open, so a done one must be reopened first.
+    Done,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,7 +113,22 @@ impl Task {
             created_at,
             updated_at,
             deleted_at,
+            estimate: None,
+            repeat: None,
         })
+    }
+
+    /// The stored estimate.
+    pub fn with_estimate(mut self, estimate: Option<Estimate>) -> Task {
+        self.estimate = estimate;
+        self
+    }
+
+    /// The stored repeat. One this task can't have ends here, and the task
+    /// loads without it.
+    pub fn with_repeat(mut self, repeat: Option<Repeat>) -> Task {
+        self.repeat = repeat.filter(|_| self.repeat_refused().is_none());
+        self
     }
 
     pub fn id(&self) -> TaskId {
@@ -155,6 +187,27 @@ impl Task {
         self.deleted_at.is_none()
     }
 
+    pub fn estimate(&self) -> Option<Estimate> {
+        self.estimate
+    }
+
+    pub fn repeat(&self) -> Option<Repeat> {
+        self.repeat
+    }
+
+    /// Why this task can't repeat, or `None` when it can.
+    pub fn repeat_refused(&self) -> Option<NoRepeat> {
+        if self.line.is_some() {
+            Some(NoRepeat::OnLine)
+        } else if self.due.is_none() {
+            Some(NoRepeat::NoDate)
+        } else if self.is_done() {
+            Some(NoRepeat::Done)
+        } else {
+            None
+        }
+    }
+
     /// The line this live task owns, joined or not.
     pub(crate) fn owned_line(&self) -> Option<Line> {
         self.line.filter(|_| self.is_live())
@@ -170,6 +223,8 @@ impl Task {
             created_at: now,
             updated_at: now,
             deleted_at: None,
+            estimate: None,
+            repeat: None,
         }
     }
 
@@ -183,6 +238,8 @@ impl Task {
             created_at: now,
             updated_at: now,
             deleted_at: None,
+            estimate: None,
+            repeat: None,
         }
     }
 
@@ -196,9 +253,10 @@ impl Task {
     }
 
     /// The done-time rule: set when the task goes from open to done, kept
-    /// while it stays done, and cleared when it opens again.
+    /// while it stays done, and cleared when it opens again. A repeating
+    /// task is never done: its checks are completions.
     pub(crate) fn set_done(&mut self, done: bool, now: Timestamp) -> bool {
-        if self.is_done() == done {
+        if self.is_done() == done || self.repeat.is_some() {
             return false;
         }
         self.done_at = done.then_some(now);
@@ -206,11 +264,33 @@ impl Task {
         true
     }
 
+    /// Clearing the due date ends a repeat, which has nothing to count from.
     pub(crate) fn set_due(&mut self, due: Option<Day>, now: Timestamp) -> bool {
         if self.due == due {
             return false;
         }
         self.due = due;
+        if due.is_none() {
+            self.repeat = None;
+        }
+        self.touch(now);
+        true
+    }
+
+    pub(crate) fn set_estimate(&mut self, estimate: Option<Estimate>, now: Timestamp) -> bool {
+        if self.estimate == estimate {
+            return false;
+        }
+        self.estimate = estimate;
+        self.touch(now);
+        true
+    }
+
+    pub(crate) fn set_repeat(&mut self, repeat: Option<Repeat>, now: Timestamp) -> bool {
+        if self.repeat == repeat {
+            return false;
+        }
+        self.repeat = repeat;
         self.touch(now);
         true
     }

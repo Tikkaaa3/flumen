@@ -30,7 +30,8 @@
 //! Tasks, sessions, and links follow, by Space title, with no ids, then the
 //! timer and the prefs when they differ from a new file's:
 //!
-//! task open|done|deleted <title> due <date>|- line joined|left <space>|- links [<space> ...]
+//! task open|done|deleted <title> due <date>|- line joined|left <space>|- links [<space> ...] [estimate <minutes>m] [repeat <rrule> from due|finish]
+//! completion <title> day <date> due <date>
 //! session <mode> open|completed|stopped <worked>ms task <title>|- links [<space> ...]
 //! timer <mode> idle|running <phase> banked <ms>ms|paused ...|waiting <phase> cycle <n> picks <title>|- [<space> ...]
 //! prefs <focus>/<short>/<long> every <n> countdown <min> sound on|off notify on|off
@@ -320,11 +321,26 @@ fn print_focus(snapshot: &Snapshot) {
             Some(line) if line.joined() => format!("joined {}", title(line.space())),
             Some(line) => format!("left {}", title(line.space())),
         };
+        let estimate = task
+            .estimate()
+            .map_or(String::new(), |e| format!(" estimate {}m", e.minutes()));
+        let repeat = task.repeat().map_or(String::new(), |r| {
+            format!(" repeat {} from {}", r.rule().rrule(), r.from().key())
+        });
         println!(
-            "task {state} {:?} due {} line {line} links {}",
+            "task {state} {:?} due {} line {line} links {}{estimate}{repeat}",
             task.title(),
             day(task.due()),
             spaces(LinkFrom::Task(task.id()))
+        );
+    }
+    for completion in &snapshot.completions {
+        let task = snapshot.tasks.iter().find(|t| t.id() == completion.task());
+        println!(
+            "completion {:?} day {} due {}",
+            task.map_or("?", |t| t.title()),
+            day(Some(completion.day())),
+            day(Some(completion.due()))
         );
     }
     for session in &snapshot.sessions {

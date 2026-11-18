@@ -5,7 +5,8 @@
 //!
 //! A task problem is a joined task that doesn't mirror its checklist line,
 //! an open session the timer doesn't name or a named one that isn't open,
-//! or an open session pointing at another task than the timer's pick. The
+//! an open session pointing at another task than the timer's pick, or a
+//! repeating task with no due date, with a line, or marked done. The
 //! count also holds the two Inbox rules, so the line keeps its shape: the
 //! Inbox's row exists as an active Pages Space, and no block names a Space
 //! that doesn't exist. Exits 1 when any check finds a problem.
@@ -46,6 +47,8 @@ const TASK_RULES: &[&str] = &[
      WHERE t.session IS NOT NULL AND (s.id IS NULL OR s.task IS NOT t.pick_task)",
     "SELECT count(*) FROM timer t JOIN session s ON s.id = t.session
      WHERE s.ended_at IS NOT NULL",
+    "SELECT count(*) FROM task WHERE repeat_rule IS NOT NULL
+         AND (due IS NULL OR line_block IS NOT NULL OR done_at IS NOT NULL)",
 ];
 
 /// Checked once migration 6 has run.

@@ -525,7 +525,9 @@ impl Rows {
                 | Change::SpaceRemoved { .. }
                 | Change::CaptureDraft(_)
                 | Change::Companion(_)
-                | Change::IconPlace(_) => {}
+                | Change::IconPlace(_)
+                | Change::Completion(_)
+                | Change::CompletionRemoved { .. } => {}
             }
         }
         let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();

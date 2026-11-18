@@ -1,6 +1,6 @@
 //! How the Tasks page names days, and the date menu's month.
 
-use focus_model::{Day, Weekday};
+use focus_model::{Day, MonthDay, Repeat, RepeatFrom, Unit, Weekday, Weekdays};
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -18,7 +18,11 @@ const MONTHS: [&str; 12] = [
 ];
 
 fn weekday_name(day: Day) -> &'static str {
-    match day.weekday() {
+    weekday_label(day.weekday())
+}
+
+pub fn weekday_label(day: Weekday) -> &'static str {
+    match day {
         Weekday::Monday => "Monday",
         Weekday::Tuesday => "Tuesday",
         Weekday::Wednesday => "Wednesday",
@@ -31,6 +35,59 @@ fn weekday_name(day: Day) -> &'static str {
 
 pub fn month_name(month: u32) -> &'static str {
     MONTHS[month as usize - 1]
+}
+
+/// A day of the month as it is said, such as "1st" or "22nd".
+pub fn ordinal(date: u32) -> String {
+    let suffix = match (date % 10, date % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{date}{suffix}")
+}
+
+/// "Every week" or "Every 2 weeks".
+fn every(n: u16, unit: &str) -> String {
+    match n {
+        1 => format!("Every {unit}"),
+        n => format!("Every {n} {unit}s"),
+    }
+}
+
+/// How a task repeats, in words.
+pub fn repeat_summary(repeat: Repeat) -> String {
+    let rule = repeat.rule();
+    let n = rule.every();
+    let text = match rule.unit() {
+        Unit::Days => every(n, "day"),
+        Unit::Weeks(Weekdays::WORK) if n == 1 => "Every weekday".into(),
+        Unit::Weeks(days) => {
+            let names: Vec<&str> = days.iter().map(|day| &weekday_label(day)[..3]).collect();
+            let names = match names[..] {
+                [_] => days.iter().map(weekday_label).collect::<Vec<_>>().join(""),
+                _ => names.join(", "),
+            };
+            format!("{} on {names}", every(n, "week"))
+        }
+        Unit::Months(MonthDay::On(date)) => {
+            format!("{} on the {}", every(n, "month"), ordinal(u32::from(date)))
+        }
+        Unit::Months(MonthDay::Last) => format!("{} on the last day", every(n, "month")),
+        Unit::Years { month, day } => {
+            format!(
+                "{} on {day} {}",
+                every(n, "year"),
+                month_name(u32::from(month))
+            )
+        }
+    };
+    match repeat.from() {
+        RepeatFrom::Due => text,
+        RepeatFrom::Finish => format!("{text}, from when you finish"),
+    }
 }
 
 /// A due date as its chip shows it: near days by name, the rest as a short
@@ -129,6 +186,53 @@ mod tests {
 
     fn day(y: i32, m: u32, d: u32) -> Day {
         Day::from_civil(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn ordinals_end_as_they_are_said() {
+        let said: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 30, 31]
+            .into_iter()
+            .map(ordinal)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "30th",
+                "31st"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repeat_is_summed_up_in_words() {
+        use focus_model::Rule;
+        let say =
+            |every, unit, from| repeat_summary(Repeat::new(Rule::new(every, unit).unwrap(), from));
+        let due = RepeatFrom::Due;
+        assert_eq!(say(1, Unit::Days, due), "Every day");
+        assert_eq!(
+            say(3, Unit::Days, RepeatFrom::Finish),
+            "Every 3 days, from when you finish"
+        );
+        assert_eq!(say(1, Unit::Weeks(Weekdays::WORK), due), "Every weekday");
+        assert_eq!(
+            say(1, Unit::Weeks(Weekdays::of(Weekday::Monday)), due),
+            "Every week on Monday"
+        );
+        let two = Weekdays::of(Weekday::Monday).with(Weekday::Friday);
+        assert_eq!(say(2, Unit::Weeks(two), due), "Every 2 weeks on Mon, Fri");
+        assert_eq!(
+            say(1, Unit::Months(MonthDay::On(31)), due),
+            "Every month on the 31st"
+        );
+        assert_eq!(
+            say(2, Unit::Months(MonthDay::Last), due),
+            "Every 2 months on the last day"
+        );
+        assert_eq!(
+            say(1, Unit::Years { month: 2, day: 29 }, due),
+            "Every year on 29 February"
+        );
     }
 
     #[test]

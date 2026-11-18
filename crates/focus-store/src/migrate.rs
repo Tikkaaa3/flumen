@@ -19,6 +19,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_images.sql"),
     include_str!("../migrations/0012_notes.sql"),
     include_str!("../migrations/0013_connections.sql"),
+    include_str!("../migrations/0014_repeats.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -259,7 +260,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=13 => {
+            11..=14 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -347,7 +348,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=13 => {
+            11..=14 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -369,7 +370,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=13 => vec![
+            6..=14 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -588,6 +589,22 @@ mod tests {
                     Tag::from_stored(row(0x70, n), TagName::parse(text).unwrap(), t(at))
                 };
                 snapshot.tags = vec![tag(1, "Work", 8000), tag(2, "Études", 8100)];
+                snapshot
+            }
+            14 => {
+                let mut snapshot = expected(13);
+                let rule = focus_model::Repeat::from_stored("FREQ=WEEKLY;BYDAY=MO", "due");
+                snapshot.tasks[1] = snapshot.tasks[1]
+                    .clone()
+                    .with_estimate(focus_model::Estimate::from_minutes(40))
+                    .with_repeat(rule);
+                snapshot.completions = vec![focus_model::Completion::from_stored(
+                    row(0xc0, 1),
+                    row(0xe0, 2),
+                    t(9000),
+                    Day::from_days(20759),
+                    Day::from_days(20759),
+                )];
                 snapshot
             }
             _ => panic!("add the expected snapshot for fixture v{version}"),
@@ -1279,7 +1296,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 13
+                supported: MIGRATIONS.len() as u32
             }),
             "a newer version is refused"
         );

@@ -111,6 +111,7 @@ use focus_model::{
     Image, ImageAt, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, NewImage,
     Persist, Selected, Selection, SpaceId, TagName, TaskId, TextRange, Timestamp,
 };
+use focus_model::{Estimate, Repeat, RepeatFrom, Rule, Unit, Weekday, Weekdays};
 use focus_store::ImageStore;
 use image::ImageFormat;
 use sha2::{Digest, Sha256};
@@ -559,6 +560,29 @@ fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
     tag(library, linked, "work", 10);
     if let Some(task) = library.add_task("Send the report", None, at(11)) {
         library.link_task(task, linked);
+        library.set_estimate(task, Estimate::from_minutes(40), at(11));
+    }
+    // Two repeating tasks, one on a fixed day and one that counts from the
+    // last time it was done, which was yesterday.
+    let today = Day::from_days(Timestamp::now().as_millis().div_euclid(86_400_000) as i32);
+    let monday = (0..7)
+        .map(|n| today.plus(n))
+        .find(|day| day.weekday() == Weekday::Monday)
+        .unwrap_or(today);
+    let weekly = Rule::new(1, Unit::Weeks(Weekdays::of(Weekday::Monday)));
+    if let (Some(task), Some(rule)) = (
+        library.add_task("Write the weekly report", Some(monday), at(11)),
+        weekly,
+    ) {
+        library.set_repeat(task, Repeat::new(rule, RepeatFrom::Due), at(11));
+        library.set_estimate(task, Estimate::from_minutes(90), at(11));
+    }
+    if let (Some(task), Some(rule)) = (
+        library.add_task("Water the plants", Some(today.plus(-1)), at(11)),
+        Rule::new(3, Unit::Days),
+    ) {
+        library.set_repeat(task, Repeat::new(rule, RepeatFrom::Finish), at(11));
+        library.complete_repeat(task, today.plus(-1), at(11));
     }
 
     library.save_scratch("Call the dentist", at(12));

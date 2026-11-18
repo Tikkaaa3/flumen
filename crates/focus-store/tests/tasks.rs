@@ -2,8 +2,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockKind, Day, Edit, Ending, InsertBy, Interval, Layout, Library, MarkSet, Phase, Point,
-    Selection, Snapshot, SpaceId, State, Task, Timestamp,
+    BlockKind, Day, Edit, Ending, Estimate, InsertBy, Interval, Layout, Library, MarkSet, MonthDay,
+    Phase, Point, Repeat, RepeatFrom, Rule, Selection, Snapshot, SpaceId, State, Task, Timestamp,
+    Unit,
 };
 use focus_store::{OpenError, Writer, start};
 use rusqlite::Connection;
@@ -55,6 +56,133 @@ fn checklist_line(library: &mut Library<Writer>, space: SpaceId, text: &str, now
             by: InsertBy::Paste,
         },
     )
+}
+
+#[test]
+fn estimates_repeats_completions_and_sessions_survive_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let monday = Day::from_civil(2026, 11, 9).unwrap();
+    let (writer, mut library) = open(&path, 0);
+    let task = library.add_task("Report", Some(monday), t(1000)).unwrap();
+    let rule = Rule::new(1, Unit::Months(MonthDay::On(31))).unwrap();
+    let repeat = Repeat::new(rule, RepeatFrom::Finish);
+    library.set_repeat(task, repeat, t(2000));
+    library.set_estimate(task, Estimate::parse("1h 15m"), t(2000));
+    let _ = library.focus_on_task(task, t(10 * MIN));
+    let _ = library.stop_timer(t(35 * MIN));
+    let first = library
+        .complete_repeat(task, monday, t(40 * MIN))
+        .expect("the task repeats");
+    let _ = library.focus_on_task(task, t(50 * MIN));
+    let _ = library.stop_timer(t(60 * MIN));
+    let second = library
+        .complete_repeat(task, monday.plus(1), t(70 * MIN))
+        .expect("the task repeats");
+    let _ = library.focus_on_task(task, t(80 * MIN));
+    let _ = library.stop_timer(t(90 * MIN));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let saved = library.task(task).unwrap().clone();
+    drop((library, writer));
+
+    let (writer, mut library) = open(&path, 100 * MIN);
+
+    assert_eq!(
+        library.task(task),
+        Some(&saved),
+        "the task comes back whole"
+    );
+    assert_eq!(saved.repeat(), Some(repeat));
+    assert_eq!(saved.estimate(), Estimate::from_minutes(75));
+    assert_eq!(
+        library.completions_done(),
+        vec![second, first],
+        "every completion comes back, the latest first"
+    );
+    assert_eq!(library.history().len(), 3, "and every linked session");
+    assert_eq!(
+        library.time_worked_ms(task),
+        10 * MIN,
+        "this occurrence counts only the session since the last check"
+    );
+
+    library.undo_completion(second, t(110 * MIN));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let (_writer, library) = open(&path, 120 * MIN);
+    assert_eq!(library.completions_done(), vec![first], "undo is saved");
+    assert_eq!(library.task(task).unwrap().due(), Some(second.due()));
+}
+
+#[test]
+fn an_unreadable_stored_rule_ends_the_repeat_and_keeps_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let due = Day::from_civil(2026, 11, 9).unwrap();
+    let (writer, mut library) = open(&path, 0);
+    let task = library.add_task("Report", Some(due), t(1000)).unwrap();
+    let rule = Rule::new(1, Unit::Days).unwrap();
+    library.set_repeat(task, Repeat::new(rule, RepeatFrom::Due), t(2000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE task SET repeat_rule = 'FREQ=SOMETIMES'", [])
+        .unwrap();
+
+    let (_writer, library) = open(&path, 3000);
+
+    let loaded = library.task(task).expect("the task still loads");
+    assert_eq!(loaded.repeat(), None, "the repeat has ended");
+    assert_eq!((loaded.title(), loaded.due()), ("Report", Some(due)));
+}
+
+#[test]
+fn a_stored_rule_that_isnt_valid_text_ends_the_repeat_and_keeps_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let due = Day::from_civil(2026, 11, 9).unwrap();
+    let (writer, mut library) = open(&path, 0);
+    let task = library.add_task("Report", Some(due), t(1000)).unwrap();
+    let rule = Rule::new(1, Unit::Days).unwrap();
+    library.set_repeat(task, Repeat::new(rule, RepeatFrom::Due), t(2000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE task SET repeat_rule = CAST(x'46524551ff' AS TEXT)",
+            [],
+        )
+        .unwrap();
+
+    let (_writer, library) = open(&path, 3000);
+
+    let loaded = library.task(task).expect("the task still loads");
+    assert_eq!(loaded.repeat(), None, "the repeat has ended");
+    assert_eq!((loaded.title(), loaded.due()), ("Report", Some(due)));
+}
+
+#[test]
+fn time_worked_stops_at_the_most_it_can_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let task = library.add_task("Report", None, t(1000)).unwrap();
+    for start in [10, 20] {
+        let _ = library.focus_on_task(task, t(start * MIN));
+        let _ = library.stop_timer(t((start + 5) * MIN));
+    }
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE session SET worked_ms = 9223372036854775807", [])
+        .unwrap();
+
+    let (_writer, library) = open(&path, 30 * MIN);
+
+    assert_eq!(library.time_worked_ms(task), i64::MAX);
 }
 
 #[test]

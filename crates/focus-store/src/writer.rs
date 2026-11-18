@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
+use focus_model::CompletionId;
 use focus_model::{
     BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, SpaceId,
     StrokeId, TagId, TaskId,
@@ -105,6 +106,7 @@ enum Key {
     Companion,
     IconPlace(MonitorKey),
     Tag(TagId),
+    Completion(CompletionId),
 }
 
 fn key(change: &Change) -> Key {
@@ -133,6 +135,8 @@ fn key(change: &Change) -> Key {
         Change::Tag(tag) => Key::Tag(tag.id()),
         Change::TagRemoved { id } => Key::Tag(*id),
         Change::SpaceRemoved { id } => Key::Space(*id),
+        Change::Completion(completion) => Key::Completion(completion.id()),
+        Change::CompletionRemoved { id } => Key::Completion(*id),
     }
 }
 
@@ -177,7 +181,9 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::IconPlace(_)
         | Change::Tag(_)
         | Change::TagRemoved { .. }
-        | Change::SpaceRemoved { .. } => false,
+        | Change::SpaceRemoved { .. }
+        | Change::Completion(_)
+        | Change::CompletionRemoved { .. } => false,
     }
 }
 
@@ -437,7 +443,8 @@ impl Storage {
                                 | Key::CaptureDraft
                                 | Key::Companion
                                 | Key::IconPlace(_)
-                                | Key::Tag(_) => None,
+                                | Key::Tag(_)
+                                | Key::Completion(_) => None,
                             })
                             .collect(),
                     });

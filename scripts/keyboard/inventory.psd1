@@ -422,6 +422,8 @@
     )
     # Actions the keys reach whose press the check leaves to another script.
     Reached = @(
+        @{ Page = 'Tasks'; Action = 'Open a task''s row menu'; Pointer = 'task-more'
+            Reason = 'The row shows it while the keys are in the row. check-repeats.ps1 presses it, and M19 adds 2.0''s new controls to these walks.' }
         @{ Page = 'Settings'; Action = 'Restore and restart'; Pointer = 'settings-restore-yes'
             Reason = 'The walk to Cancel passes it; pressing it restarts Focus, which check-backup.ps1 covers.' }
         @{ Page = 'Floating mode'; Action = 'The popup''s tabs, Open Focus, and timer buttons'; Pointer = 'float-tab-capture', 'float-tab-timer', 'float-open', 'float-start'
