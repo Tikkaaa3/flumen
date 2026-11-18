@@ -60,6 +60,10 @@
 //! paragraph before every third, then one code block in each language,
 //! holding a few lines of it.
 //!
+//! `--canvas-linked` adds a Canvas Space of 200 boxes joined by 300
+//! connections. 20 of them are on its newest box, which sits clear above the
+//! others so nothing covers it, and it prints where that box is.
+//!
 //! `--export` adds a Canvas Space titled "Exported Canvas" and, newer and so
 //! listed first, a Pages Space titled "Exported Pages". Each holds a
 //! paragraph, a checklist line, a card, a code block, an image, and ink; the
@@ -103,9 +107,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BlockKind, CaptureFrom, Captured, CodeLang, Day, Edit, HeadingLevel, Image, ImageAt,
-    InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, NewImage, Persist, Selected,
-    Selection, SpaceId, TagName, TaskId, TextRange, Timestamp,
+    BlockId, BlockKind, BoxId, BoxSide, CaptureFrom, Captured, CodeLang, Day, Edit, HeadingLevel,
+    Image, ImageAt, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, NewImage,
+    Persist, Selected, Selection, SpaceId, TagName, TaskId, TextRange, Timestamp,
 };
 use focus_store::ImageStore;
 use image::ImageFormat;
@@ -304,6 +308,47 @@ fn main() {
             .max_by_key(|(_, carriers)| *carriers)
             .expect("the library has tags");
         println!("the most carried tag, {most}, is on {carriers} active Spaces");
+        return;
+    }
+
+    if what == "--canvas-linked" {
+        let id = library.create_space(Layout::Canvas, Timestamp::now());
+        library.rename_space(id, "200 boxes, 300 connections", Timestamp::now());
+        write_canvas(&mut library, id, 199);
+        let top = library
+            .document(id)
+            .expect("a Canvas Space has a document")
+            .boxes()
+            .map(|textbox| textbox.origin()[1])
+            .fold(f32::INFINITY, f32::min);
+        library.edit(
+            id,
+            Selected::Nothing,
+            Edit::AddBox {
+                origin: [200., top - 400.],
+                text: "The hub".into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            },
+            Timestamp::now(),
+        );
+        link_canvas(&mut library, id, 300, 20);
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("save the canvas");
+        let document = library.document(id).expect("a Canvas Space has a document");
+        let hub = document
+            .boxes()
+            .max_by_key(|textbox| textbox.seq())
+            .expect("the canvas has boxes");
+        let [x, y] = hub.origin();
+        println!(
+            "seeded a linked canvas: {} boxes, {} connections, hub seq={} at {x},{y} width={}",
+            document.boxes().len(),
+            document.connections().len(),
+            hub.seq(),
+            hub.width()
+        );
         return;
     }
 
@@ -1260,6 +1305,52 @@ struct SeededLibrary {
     tasks: usize,
     promoted: usize,
     deleted: usize,
+}
+
+/// Joins the canvas's boxes with `total` connections, `on_hub` of them on its
+/// newest box and the rest between pairs a fixed sequence picks, each leaving
+/// and entering at the sides that face each other.
+fn link_canvas<P: Persist>(library: &mut Library<P>, id: SpaceId, total: usize, on_hub: usize) {
+    let mut ordered: Vec<(u64, BoxId, [f32; 2])> = library
+        .document(id)
+        .expect("a Canvas Space has a document")
+        .boxes()
+        .map(|textbox| (textbox.seq(), textbox.id(), textbox.origin()))
+        .collect();
+    ordered.sort_by_key(|(seq, ..)| *seq);
+    let boxes: Vec<(BoxId, [f32; 2])> = ordered.into_iter().map(|(_, id, at)| (id, at)).collect();
+    let mut rng = fastrand::Rng::with_seed(12);
+    for k in 0..total {
+        let others = boxes.len() - 1;
+        let (a, b) = if k < on_hub {
+            (others, k)
+        } else {
+            let a = rng.usize(0..others);
+            (a, (a + rng.usize(1..others)) % others)
+        };
+        let (from, to) = (boxes[a], boxes[b]);
+        let (dx, dy) = (to.1[0] - from.1[0], to.1[1] - from.1[1]);
+        let (out, back) = if dx.abs() >= dy.abs() {
+            match dx >= 0. {
+                true => (BoxSide::Right, BoxSide::Left),
+                false => (BoxSide::Left, BoxSide::Right),
+            }
+        } else {
+            match dy >= 0. {
+                true => (BoxSide::Bottom, BoxSide::Top),
+                false => (BoxSide::Top, BoxSide::Bottom),
+            }
+        };
+        library.edit(
+            id,
+            Selected::Nothing,
+            Edit::AddConnection {
+                from: (from.0, out),
+                to: (to.0, back),
+            },
+            Timestamp::now(),
+        );
+    }
 }
 
 /// See `--library` in the module comment.

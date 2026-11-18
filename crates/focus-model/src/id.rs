@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 
 use uuid::Uuid;
 
+use crate::connection::Connection;
 use crate::document::Block;
 use crate::ink::Stroke;
 use crate::link::Link;
@@ -39,6 +40,7 @@ pub type SpaceId = Id<Space>;
 pub type BlockId = Id<Block>;
 pub type StrokeId = Id<Stroke>;
 pub type BoxId = Id<TextBox>;
+pub type ConnectionId = Id<Connection>;
 pub type TagId = Id<Tag>;
 pub type TaskId = Id<Task>;
 pub type SessionId = Id<FocusSession>;

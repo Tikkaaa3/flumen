@@ -2,6 +2,8 @@
 //! owns every write. No `rusqlite` type crosses this crate's boundary.
 
 mod backup;
+#[cfg(test)]
+mod connections_tests;
 pub mod export;
 mod images;
 mod migrate;
@@ -34,7 +36,7 @@ pub use backup::{
     BackupError, BackupSummary, RestoreError, RestoreInfo, cancel_restore, default_backup_name,
     finish_pending_restore, has_pending_restore, prepare_restore, read_backup_info, restart_self,
 };
-pub use export::{export_markdown, files_dir, write_markdown};
+pub use export::{canvas_files_dir, export_canvas, export_markdown, files_dir, write_markdown};
 pub use focus_model::export::sniff_ext;
 pub use images::{
     ImageStore, MAX_DECODED_BYTES, MAX_PIXELS, MAX_SIDE, PutError, png_from_bmp, read_image_file,

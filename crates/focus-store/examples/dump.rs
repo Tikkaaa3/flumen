@@ -163,6 +163,36 @@ fn print_blocks(document: &Document, timed: bool) {
     }
 }
 
+/// Each box's border and each connection, by box seq, after everything else
+/// a canvas prints, so a canvas with neither dumps as it did before them.
+fn print_connections(document: &Document) {
+    let mut boxes: Vec<_> = document.boxes().collect();
+    boxes.sort_by_key(|textbox| textbox.seq());
+    for textbox in &boxes {
+        if let Some(border) = textbox.border() {
+            println!("border {} {}", textbox.seq(), border.key());
+        }
+    }
+    let seq = |id| document.textbox(id).map_or(0, |textbox| textbox.seq());
+    let mut connections: Vec<_> = document.connections().collect();
+    connections.sort_by_key(|connection| connection.seq());
+    for c in connections {
+        let (from, to) = (c.from(), c.to());
+        println!(
+            "connection {} {}:{}:{} {}:{}:{} {} {:?}",
+            c.seq(),
+            seq(from.textbox),
+            from.side.key(),
+            from.head.key(),
+            seq(to.textbox),
+            to.side.key(),
+            to.head.key(),
+            c.tint().key(),
+            c.label()
+        );
+    }
+}
+
 fn print_strokes(document: &Document) {
     let mut strokes: Vec<&Stroke> = document.strokes().collect();
     strokes.sort_by_key(|s| s.seq());
@@ -226,6 +256,7 @@ fn main() {
         }
         print_blocks(&document, every_time);
         print_strokes(&document);
+        print_connections(&document);
     }
     match inbox {
         Some(document) if !document.is_untouched() => {

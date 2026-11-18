@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::code_lang::CodeLang;
+use crate::connection::{Connection, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel};
 use crate::id::{BlockId, BoxId};
 use crate::image::ImageHash;
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::space::{Layout, Space};
+use crate::tag::TagColor;
 use crate::textbox::TextBox;
 
 /// A rasterized ink drawing to link in the exported Markdown.
@@ -56,9 +58,21 @@ pub fn file_name(space: &Space) -> String {
     format!("{}.md", file_stem(space))
 }
 
+/// The default `<name>.canvas` file name for a note space in the save dialog.
+pub fn canvas_file_name(space: &Space) -> String {
+    format!("{}.canvas", file_stem(space))
+}
+
 /// The sibling asset folder name `<name> files` for a `.md` file stem.
 pub fn files_dir_name(stem: &str) -> String {
     format!("{stem} files")
+}
+
+/// The sibling asset folder name `<name>.canvas files` for a `.canvas` file
+/// stem. It is apart from a Markdown export's folder of the same name, since
+/// each export removes the assets it doesn't link from its own folder.
+pub fn canvas_files_dir_name(stem: &str) -> String {
+    format!("{stem}.canvas files")
 }
 
 /// Whether `name` is one an export writes into `<name> files/`:
@@ -219,6 +233,225 @@ where
     (out, assets)
 }
 
+/// How tall a text node is drawn, in canvas units, per line of text and for
+/// the room between blocks. A `.canvas` file stores every node's height, and
+/// the model has no shaped text, so a box's height is estimated from its
+/// characters at about 8 units each.
+const NODE_LINE: f32 = 26.;
+const NODE_GAP: f32 = 8.;
+const NODE_CHAR: f32 = 8.;
+const NODE_MIN_HEIGHT: f32 = 60.;
+
+/// Exports a note space as a JSON Canvas 1.0 file, the open format of
+/// Obsidian's canvas: a text node for each text box, a file node for each
+/// image, and an edge for each connection. Returns the file's text and the
+/// images to write into `<stem>.canvas files/`, which file nodes name by
+/// relative path.
+pub fn json_canvas<'a, E>(
+    doc: &Document,
+    stem: &str,
+    mut ext_of: impl FnMut(ImageHash) -> E,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let files_dir = canvas_files_dir_name(stem);
+    let mut assets = Vec::new();
+    let mut image_names = HashMap::new();
+    let mut boxes: Vec<&TextBox> = doc.boxes().collect();
+    boxes.sort_by_key(|textbox| (textbox.seq(), textbox.id()));
+    let nodes: Vec<String> = boxes
+        .into_iter()
+        .map(|textbox| {
+            let blocks: Vec<&Block> = doc
+                .box_blocks(textbox.id())
+                .into_iter()
+                .flatten()
+                .filter_map(|ix| doc.get(ix))
+                .collect();
+            let [x, y] = textbox.origin();
+            let width = textbox.width();
+            let image = blocks.iter().find_map(|block| match block.kind() {
+                BlockKind::Image { image, .. } => Some(image),
+                _ => None,
+            });
+            let (kind, height) = match image {
+                Some(image) => {
+                    let (w, h) = (image.size.width.get(), image.size.height.get());
+                    let name =
+                        image_file_name(image.hash, &mut image_names, &mut assets, &mut ext_of);
+                    let file = format!("{files_dir}/{name}");
+                    let height = width * h as f32 / w as f32;
+                    (
+                        format!("\"type\":\"file\",\"file\":{}", json_string(&file)),
+                        height,
+                    )
+                }
+                None => {
+                    let text = box_text(
+                        &blocks,
+                        &files_dir,
+                        &mut image_names,
+                        &mut assets,
+                        &mut ext_of,
+                    );
+                    let height = text_node_height(&blocks, width);
+                    (
+                        format!("\"type\":\"text\",\"text\":{}", json_string(&text)),
+                        height,
+                    )
+                }
+            };
+            let color = textbox
+                .border()
+                .map_or(String::new(), |tint| match canvas_color(tint) {
+                    Some(color) => format!(",\"color\":{}", json_string(&color)),
+                    None => String::new(),
+                });
+            format!(
+                "{{\"id\":{},{kind},\"x\":{},\"y\":{},\"width\":{},\"height\":{}{color}}}",
+                json_string(&node_id(textbox.id())),
+                x.round() as i64,
+                y.round() as i64,
+                width.round() as i64,
+                height.round() as i64,
+            )
+        })
+        .collect();
+    let mut connections: Vec<&Connection> = doc.connections().collect();
+    connections.sort_by_key(|connection| (connection.seq(), connection.id()));
+    let edges: Vec<String> = connections.into_iter().map(edge).collect();
+    let list = |items: &[String]| match items {
+        [] => "[]".to_owned(),
+        items => format!("[\n\t\t{}\n\t]", items.join(",\n\t\t")),
+    };
+    let json = format!(
+        "{{\n\t\"nodes\":{},\n\t\"edges\":{}\n}}\n",
+        list(&nodes),
+        list(&edges)
+    );
+    (json, assets)
+}
+
+/// A box's id in a `.canvas` file, which is any string unique in the file.
+fn node_id(id: BoxId) -> String {
+    id.to_string().replace('-', "")
+}
+
+fn edge(connection: &Connection) -> String {
+    let (from, to) = (connection.from(), connection.to());
+    let color = canvas_color(connection.tint()).map_or(String::new(), |color| {
+        format!(",\"color\":{}", json_string(&color))
+    });
+    let label = match connection.label() {
+        "" => String::new(),
+        label => format!(",\"label\":{}", json_string(label)),
+    };
+    format!(
+        "{{\"id\":{},\"fromNode\":{},\"fromSide\":{},\"fromEnd\":{},\"toNode\":{},\"toSide\":{},\"toEnd\":{}{color}{label}}}",
+        json_string(&connection.id().to_string().replace('-', "")),
+        json_string(&node_id(from.textbox)),
+        json_string(from.side.key()),
+        json_string(from.head.key()),
+        json_string(&node_id(to.textbox)),
+        json_string(to.side.key()),
+        json_string(to.head.key()),
+    )
+}
+
+/// A tint as a `.canvas` colour: the format's six numbered presets where one
+/// matches, a hex colour for the two it lacks, and no colour for the text's,
+/// which the reader's own theme draws.
+fn canvas_color(tint: Tint) -> Option<String> {
+    let Tint::Tag(color) = tint else {
+        return None;
+    };
+    Some(
+        match color {
+            TagColor::Red => "1",
+            TagColor::Orange => "2",
+            TagColor::Yellow => "3",
+            TagColor::Green => "4",
+            TagColor::Teal => "5",
+            TagColor::Purple => "6",
+            TagColor::Blue => "#2b4f9b",
+            TagColor::Pink => "#963a68",
+        }
+        .to_owned(),
+    )
+}
+
+/// A text box's blocks as Markdown, with list items on neighbouring lines.
+fn box_text<'a, E>(
+    blocks: &[&Block],
+    files_dir: &str,
+    image_names: &mut HashMap<ImageHash, String>,
+    assets: &mut Vec<Asset>,
+    ext_of: &mut impl FnMut(ImageHash) -> E,
+) -> String
+where
+    E: Into<Option<&'a str>>,
+{
+    let mut out = String::new();
+    let mut number = 0;
+    let mut prev: Option<Option<ListKind>> = None;
+    for block in blocks {
+        number = if block.kind() == BlockKind::Numbered {
+            number + 1
+        } else {
+            0
+        };
+        let Some((rendered, list)) =
+            format_block(block, number, files_dir, image_names, assets, ext_of)
+        else {
+            continue;
+        };
+        match prev {
+            None => {}
+            Some(before) if list.is_some() && before == list => out.push('\n'),
+            Some(_) => out.push_str("\n\n"),
+        }
+        out.push_str(&rendered);
+        prev = Some(list);
+    }
+    out
+}
+
+fn text_node_height(blocks: &[&Block], width: f32) -> f32 {
+    let per_line = (width / NODE_CHAR).max(1.);
+    let lines: f32 = blocks
+        .iter()
+        .map(|block| {
+            block
+                .text()
+                .split('\n')
+                .map(|line| (line.chars().count() as f32 / per_line).ceil().max(1.))
+                .sum::<f32>()
+        })
+        .sum();
+    let gaps = blocks.len().saturating_sub(1) as f32;
+    (lines * NODE_LINE + gaps * NODE_GAP).max(NODE_MIN_HEIGHT)
+}
+
+/// `text` as a JSON string.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn ordered_blocks(doc: &Document) -> Vec<&Block> {
     match doc.layout() {
         Layout::Pages => doc.iter().map(|(block, _)| block).collect(),
@@ -321,25 +554,37 @@ where
         }
         BlockKind::Card => Some((format_card(text, marks), None)),
         BlockKind::Image { image, .. } => {
-            let file_name = match image_names.get(&image.hash) {
-                Some(existing) => existing.clone(),
-                None => {
-                    let raw_ext = ext_of(image.hash).into().unwrap_or("png");
-                    let ext = raw_ext.trim_start_matches('.');
-                    let ext = if ext.is_empty() { "png" } else { ext };
-                    let hex = image.hash.to_hex();
-                    let name = format!("image-{}.{ext}", &hex[..12]);
-                    image_names.insert(image.hash, name.clone());
-                    assets.push(Asset {
-                        file_name: name.clone(),
-                        source: AssetSource::ImageHash(image.hash),
-                    });
-                    name
-                }
-            };
+            let file_name = image_file_name(image.hash, image_names, assets, ext_of);
             Some((format!("![](<{files_dir}/{file_name}>)"), None))
         }
     }
+}
+
+/// The name an image is exported under, adding it to `assets` the first time
+/// it is named.
+fn image_file_name<'a, E>(
+    hash: ImageHash,
+    image_names: &mut HashMap<ImageHash, String>,
+    assets: &mut Vec<Asset>,
+    ext_of: &mut impl FnMut(ImageHash) -> E,
+) -> String
+where
+    E: Into<Option<&'a str>>,
+{
+    if let Some(existing) = image_names.get(&hash) {
+        return existing.clone();
+    }
+    let raw_ext = ext_of(hash).into().unwrap_or("png");
+    let ext = raw_ext.trim_start_matches('.');
+    let ext = if ext.is_empty() { "png" } else { ext };
+    let hex = hash.to_hex();
+    let name = format!("image-{}.{ext}", &hex[..12]);
+    image_names.insert(hash, name.clone());
+    assets.push(Asset {
+        file_name: name.clone(),
+        source: AssetSource::ImageHash(hash),
+    });
+    name
 }
 
 fn prefixed(prefix: &str, body: &str) -> String {

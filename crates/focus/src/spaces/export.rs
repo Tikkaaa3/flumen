@@ -1,5 +1,5 @@
-//! Exporting a Space as Markdown from its row's menu. The save picker picks
-//! the `.md` path, the document loads if it isn't in memory, and the ink is
+//! Exporting a Space from its row's menu, as Markdown or, for a note space,
+//! as a JSON Canvas file. The save picker picks the path, the document loads if it isn't in memory, and the ink is
 //! rasterized and the file written on the background executor. The line under
 //! the filter row says where the file went, or why it didn't.
 
@@ -32,6 +32,7 @@ impl SpacesPage {
     pub(super) fn start_export(
         &mut self,
         space: SpaceId,
+        canvas: bool,
         by_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -45,7 +46,7 @@ impl SpacesPage {
             return;
         };
         if let Some(answer) = answered {
-            return self.export_at(space, answer, cx);
+            return self.export_at(space, canvas, answer, cx);
         }
         if replay::probing(cx) {
             // A dialog would wait for a person the replay doesn't have.
@@ -53,22 +54,34 @@ impl SpacesPage {
             return;
         }
         let directory = platform::documents_dir();
-        let suggested = focus_model::file_name(&space);
+        let suggested = match canvas {
+            true => focus_model::canvas_file_name(&space),
+            false => focus_model::file_name(&space),
+        };
         let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn_in(window, async move |page, cx| {
             if let Some(answer) = platform::dialog_answer(picked.await) {
-                let _ = page.update_in(cx, |page, _window, cx| page.export_at(space, answer, cx));
+                let _ = page.update_in(cx, |page, _window, cx| {
+                    page.export_at(space, canvas, answer, cx)
+                });
             }
         })
         .detach();
     }
 
-    /// Exports to the picked path, refusing a `.md` the dialog never asked
-    /// to replace.
-    fn export_at(&mut self, space: Space, answer: PathAnswer, cx: &mut Context<Self>) {
+    /// Exports to the picked path, refusing a file the dialog never asked to
+    /// replace.
+    fn export_at(
+        &mut self,
+        space: Space,
+        canvas: bool,
+        answer: PathAnswer,
+        cx: &mut Context<Self>,
+    ) {
+        let extension = if canvas { "canvas" } else { "md" };
         match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
-            Ok(path) => match markdown_path(path) {
-                Ok(path) => self.export_space(space, path, cx),
+            Ok(path) => match export_path(path, extension) {
+                Ok(path) => self.export_space(space, canvas, path, cx),
                 Err(refusal) => self.say(refusal, cx),
             },
             Err(failed) => self.say(failed, cx),
@@ -76,20 +89,20 @@ impl SpacesPage {
     }
 
     /// Exports after `space`'s document loads, when it isn't in memory.
-    fn export_space(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
+    fn export_space(&mut self, space: Space, canvas: bool, path: PathBuf, cx: &mut Context<Self>) {
         if self.refuse_while_exporting(cx) {
             return;
         }
         self.exporting = true;
         if self.library.read(cx).document(space.id()).is_some() {
-            return self.export_loaded(space, path, cx);
+            return self.export_loaded(space, canvas, path, cx);
         }
         let loading = loads::load(&self.store, &self.library, space.id(), cx);
         let title = display_title(&space).to_string();
         cx.spawn(async move |page, cx| {
             let loaded = loading.await;
             let _ = page.update(cx, |page, cx| match loaded {
-                Ok(()) => page.export_loaded(space, path, cx),
+                Ok(()) => page.export_loaded(space, canvas, path, cx),
                 Err(reason) => page.finish(
                     format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
                     cx,
@@ -99,7 +112,7 @@ impl SpacesPage {
         .detach();
     }
 
-    fn export_loaded(&mut self, space: Space, path: PathBuf, cx: &mut Context<Self>) {
+    fn export_loaded(&mut self, space: Space, canvas: bool, path: PathBuf, cx: &mut Context<Self>) {
         let Some(document) = self.library.read(cx).document(space.id()).cloned() else {
             return self.finish(
                 format!(
@@ -115,7 +128,7 @@ impl SpacesPage {
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
         let started = Instant::now();
-        let writing = write(document, path.clone(), images, text_system, cx);
+        let writing = write(document, canvas, path.clone(), images, text_system, cx);
         cx.spawn(async move |page, cx| {
             let result = writing.await;
             let _ = page.update(cx, |page, cx| {
@@ -160,17 +173,21 @@ impl SpacesPage {
 }
 
 /// Picks the exported file's path: exactly the save dialog's path, or that
-/// path with `.md` added when it has no extension and nothing there would be
+/// path with `extension` added when it has none and nothing there would be
 /// replaced. A dialog that sees no extension checked a name without one, so
-/// adding `.md` itself must not overwrite a file or folder it never asked
+/// adding one itself must not overwrite a file or folder it never asked
 /// about.
-fn markdown_path(path: PathBuf) -> Result<PathBuf, String> {
+fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
     if path.extension().is_some() {
         return Ok(path);
     }
     let mut candidate = path;
-    candidate.set_extension("md");
-    if candidate.exists() || focus_store::files_dir(&candidate).exists() {
+    candidate.set_extension(extension);
+    let files = match extension {
+        "canvas" => focus_store::canvas_files_dir(&candidate),
+        _ => focus_store::files_dir(&candidate),
+    };
+    if candidate.exists() || files.exists() {
         let name = candidate
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -182,16 +199,21 @@ fn markdown_path(path: PathBuf) -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
-/// Rasterizes `document`'s ink and writes the Markdown and its assets, all on
-/// the background executor.
+/// Writes the format the menu asked for, whatever the picked file is called:
+/// a JSON Canvas file, or the Markdown and its assets with `document`'s ink
+/// rasterized, all on the background executor.
 fn write(
     document: Document,
+    canvas: bool,
     path: PathBuf,
     images: Arc<ImageStore>,
     text_system: Arc<TextSystem>,
     cx: &App,
 ) -> Task<io::Result<()>> {
     cx.background_executor().spawn(async move {
+        if canvas {
+            return focus_store::export_canvas(&path, &document, &images);
+        }
         let text_system = WindowTextSystem::new(text_system);
         let drawings: Vec<focus_model::Drawing> =
             drawings(&document, &text_system, |hash| images.read(hash).ok())
@@ -215,26 +237,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 
-        assert_eq!(markdown_path(base.join("Plan")), Ok(base.join("Plan.md")));
+        assert_eq!(
+            export_path(base.join("Plan"), "md"),
+            Ok(base.join("Plan.md"))
+        );
 
         std::fs::write(base.join("Plan.md"), b"keep me").unwrap();
         assert_eq!(
-            markdown_path(base.join("Plan")),
+            export_path(base.join("Plan"), "md"),
             Err("Plan.md already exists, pick it in the dialog to replace it".into())
         );
 
         std::fs::create_dir_all(base.join("Board files")).unwrap();
         assert_eq!(
-            markdown_path(base.join("Board")),
+            export_path(base.join("Board"), "md"),
             Err("Board.md already exists, pick it in the dialog to replace it".into())
         );
 
         assert_eq!(
-            markdown_path(base.join("Plan.md")),
+            export_path(base.join("Plan.md"), "md"),
             Ok(base.join("Plan.md"))
         );
         assert_eq!(
-            markdown_path(base.join("Plan.txt")),
+            export_path(base.join("Plan.txt"), "md"),
             Ok(base.join("Plan.txt"))
         );
 

@@ -961,13 +961,22 @@ async fn one_step(
             })
             .map_err(|_| "the main window is not open".to_owned()),
         Event::Export(path) => {
+            // A `.canvas` path answers the menu's JSON Canvas item.
+            let canvas = path
+                .as_ref()
+                .is_ok_and(|path| path.extension().is_some_and(|ext| ext == "canvas"));
             shell
                 .update(cx, |shell, cx| shell.answer_export(path, cx))
                 .map_err(|_| "the main window is not open".to_owned())?;
             on(Target::Main, cx, |window, cx| {
                 click(
                     &ProbeAt {
-                        name: "row-menu-export".into(),
+                        name: if canvas {
+                            "row-menu-export-canvas"
+                        } else {
+                            "row-menu-export"
+                        }
+                        .into(),
                         nth: 0,
                     },
                     1,

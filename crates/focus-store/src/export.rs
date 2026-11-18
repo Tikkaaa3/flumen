@@ -2,7 +2,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use focus_model::export::{Asset, AssetSource, Drawing, files_dir_name, is_asset_name};
+use focus_model::export::{
+    Asset, AssetSource, Drawing, canvas_files_dir_name, files_dir_name, is_asset_name,
+};
 use focus_model::{Document, ImageHash};
 
 use crate::ImageStore;
@@ -14,6 +16,15 @@ pub fn files_dir(md_path: &Path) -> PathBuf {
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled");
     md_path.with_file_name(files_dir_name(stem))
+}
+
+/// The sibling `<name>.canvas files/` folder path for a `.canvas` file path.
+pub fn canvas_files_dir(canvas_path: &Path) -> PathBuf {
+    let stem = canvas_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled");
+    canvas_path.with_file_name(canvas_files_dir_name(stem))
 }
 
 /// Writes the exported `.md` file and its assets into the sibling
@@ -29,17 +40,28 @@ pub fn write_markdown(
     assets: &[Asset],
     read_image: impl FnMut(ImageHash) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
-    let dir = files_dir(md_path);
-    let staged_md = staged(md_path);
-    let staged_dir = staged(&dir);
+    write_with_assets(md_path, &files_dir(md_path), markdown, assets, read_image)
+}
+
+/// Writes `text` to `path` and `assets` into `dir`, the way `write_markdown`
+/// describes.
+fn write_with_assets(
+    path: &Path,
+    dir: &Path,
+    text: &str,
+    assets: &[Asset],
+    read_image: impl FnMut(ImageHash) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    let staged_md = staged(path);
+    let staged_dir = staged(dir);
     let written = remove_staged(&staged_md, &staged_dir)
-        .and_then(|()| stage(&staged_md, &staged_dir, markdown, assets, read_image))
-        .and_then(|()| swap_in(md_path, &staged_md, &dir, &staged_dir, assets));
+        .and_then(|()| stage(&staged_md, &staged_dir, text, assets, read_image))
+        .and_then(|()| swap_in(path, &staged_md, dir, &staged_dir, assets));
     if written.is_err() {
         let _ = remove_staged(&staged_md, &staged_dir);
     }
     written?;
-    remove_stale(&dir, assets);
+    remove_stale(dir, assets);
     Ok(())
 }
 
@@ -146,6 +168,18 @@ pub fn export_markdown(
     write_markdown(md_path, &md, &assets, |hash| images.read(hash))
 }
 
+/// Exports a note space to `canvas_path`, a JSON Canvas file, with its images
+/// in the sibling `<name>.canvas files/` folder that file nodes name.
+pub fn export_canvas(canvas_path: &Path, doc: &Document, images: &ImageStore) -> io::Result<()> {
+    let stem = canvas_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled");
+    let (json, assets) = focus_model::export::json_canvas(doc, stem, |hash| images.sniff_ext(hash));
+    let dir = canvas_files_dir(canvas_path);
+    write_with_assets(canvas_path, &dir, &json, &assets, |hash| images.read(hash))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +242,29 @@ mod tests {
 
     fn no_image(_: ImageHash) -> io::Result<Vec<u8>> {
         panic!("no image should be read")
+    }
+
+    #[test]
+    fn a_canvas_export_leaves_the_files_of_a_markdown_export_of_the_same_name() {
+        let dir = tempdir().unwrap();
+        let md_path = dir.path().join("Plan.md");
+        let assets = [drawing("drawing-1.png", b"ink")];
+        write_markdown(
+            &md_path,
+            "![](<Plan files/drawing-1.png>)\n",
+            &assets,
+            no_image,
+        )
+        .unwrap();
+        let doc = Document::pages(space(), vec![paragraph(1, "Hello world")], vec![]).unwrap();
+        let images = ImageStore::new(dir.path().join("images"));
+
+        export_canvas(&dir.path().join("Plan.canvas"), &doc, &images).unwrap();
+
+        assert_eq!(
+            fs::read(files_dir(&md_path).join("drawing-1.png")).unwrap(),
+            b"ink"
+        );
     }
 
     #[test]

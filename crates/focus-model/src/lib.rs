@@ -2,6 +2,7 @@
 
 mod code_lang;
 mod companion;
+mod connection;
 mod day;
 mod document;
 mod edit;
@@ -30,6 +31,9 @@ pub use code_lang::CodeLang;
 pub use companion::{
     Companion, Hotkey, HotkeyKey, IconOffset, IconPlace, KeyKind, Mods, MonitorKey,
 };
+pub use connection::{
+    BoxSide, Connection, ConnectionChange, End, Head, LABEL_MAX, LineStyle, Tint, clean_label,
+};
 pub use day::{Day, Weekday};
 pub use document::{
     Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel, Marker, Point,
@@ -39,10 +43,12 @@ pub use edit::{
     DeleteBy, Edit, ImageAt, InsertBy, NewImage, StrokeCut, StrokeOrigin, StrokePlacement,
 };
 pub use export::{
-    Asset, AssetSource, Drawing, file_name, file_stem, files_dir_name, is_asset_name, markdown,
-    sanitize_file_stem, sniff_ext,
+    Asset, AssetSource, Drawing, canvas_file_name, canvas_files_dir_name, file_name, file_stem,
+    files_dir_name, is_asset_name, json_canvas, markdown, sanitize_file_stem, sniff_ext,
 };
-pub use id::{BlockId, BoxId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId};
+pub use id::{
+    BlockId, BoxId, ConnectionId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId, TaskId,
+};
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use library::{

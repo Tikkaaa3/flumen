@@ -1,0 +1,214 @@
+# The smoke check of boxes and connectors, in the running app, about ten steps
+# on the main path: a drag from a box's handle that lands on empty canvas and
+# one that lands on its own box both cancel, and one onto another box connects
+# them; moving, resizing, and typing in a box keep the connection on its sides;
+# colour, arrowheads, label, and a border change from the keyboard; deleting a
+# box takes its connections and one undo brings both back; a connection is
+# made, picked, and removed from the keyboard alone; a restart finds the same
+# connections; and the note space exports as a JSON Canvas file.
+#   pwsh -File scripts/check-connections.ps1
+# It sends no input through Windows and never takes the foreground. Every
+# launch passes --no-activate and --no-companion, drives the editor with
+# --replay, and reads the view from --report-canvas.
+param(
+    [string]$Exe = 'target\release\focus.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-connections')
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+cargo build --release -q -p focus -p focus-store --bins --examples
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+$exePath = (Resolve-Path $Exe).Path
+$examples = Join-Path (Split-Path $exePath -Parent) 'examples'
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8
+
+$script:failures = 0
+$script:passes = 0
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { "PASS $what"; $script:passes++ } else { "FAIL $what"; $script:failures++ }
+}
+function Num([string]$s) { [double]::Parse($s, $invariant) }
+function Near([double]$a, [double]$b) { [Math]::Abs($a - $b) -le 0.02 }
+
+# Each snapshot in order, with the boxes and the wiring in force at it.
+function Read-Report([string[]]$lines) {
+    $n = '(-?[\d.]+)'
+    $snaps = [Collections.Generic.List[object]]::new()
+    $boxes = @(); $lines2 = @(); $picked = '-'; $borders = ''
+    foreach ($line in $lines) {
+        if ($line -match "^canvas snapshot=\d+ view=$n,$n zoom=$n size=\S+ pointer=(\w+) boxes=\d+ caret=\S+ picked=(\S+) ") {
+            $snaps.Add([pscustomobject]@{
+                    X = Num $Matches[1]; Y = Num $Matches[2]; Zoom = Num $Matches[3]; Pointer = $Matches[4]; Picked = $Matches[5]
+                    Boxes = $null; Lines = $null; Line = '-'; Borders = ''
+                })
+        } elseif ($line -match "^canvas-box seq=(\d+) id=\S+ origin=$n,$n width=$n height=$n ") {
+            if ($null -eq $snaps[-1].Boxes) { $snaps[-1].Boxes = [Collections.Generic.List[object]]::new() }
+            $snaps[-1].Boxes.Add([pscustomobject]@{ Seq = [int]$Matches[1]; X = Num $Matches[2]; Y = Num $Matches[3]; W = Num $Matches[4]; H = Num $Matches[5] })
+        } elseif ($line -match '^canvas-wiring connections=(\d+) picked=(\S+) borders=(\S*)$') {
+            $snaps[-1].Lines = [Collections.Generic.List[object]]::new()
+            $snaps[-1].Line = $Matches[2]; $snaps[-1].Borders = $Matches[3]
+        } elseif ($line -match "^canvas-connection seq=(\d+) from=(\d+):(\w+):(\w+) to=(\d+):(\w+):(\w+) tint=(\w+) start=$n,$n end=$n,$n label=`"(.*)`"$") {
+            $snaps[-1].Lines.Add([pscustomobject]@{
+                    Seq = [int]$Matches[1]; From = [int]$Matches[2]; FromSide = $Matches[3]; FromHead = $Matches[4]
+                    To = [int]$Matches[5]; ToSide = $Matches[6]; ToHead = $Matches[7]; Tint = $Matches[8]
+                    SX = Num $Matches[9]; SY = Num $Matches[10]; EX = Num $Matches[11]; EY = Num $Matches[12]; Label = $Matches[13]
+                })
+        }
+    }
+    foreach ($s in $snaps) {
+        if ($null -eq $s.Boxes) { $s.Boxes = $boxes } else { $s.Boxes = $s.Boxes.ToArray(); $boxes = $s.Boxes }
+        if ($null -eq $s.Lines) { $s.Lines = $lines2; $s.Line = $picked; $s.Borders = $borders }
+        else { $s.Lines = $s.Lines.ToArray(); $lines2 = $s.Lines; $picked = $s.Line; $borders = $s.Borders }
+    }
+    $snaps.ToArray()
+}
+
+function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120) {
+    $t = 300
+    $timed = foreach ($s in $steps) { $s.at = $t; $t += $gap; $s }
+    $timed = @($timed) + @{ at = $t + 400; quit = $true }
+    $path = Join-Path $Data "$name.json"
+    [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    $path
+}
+
+function Invoke-Focus([string]$name, [object[]]$steps) {
+    $replay = Save-Replay $name $steps
+    $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-canvas')) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    try {
+        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $name" }
+    } finally {
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    }
+    if ($err.Result.Trim()) { throw "focus complained in ${name}: $($err.Result)" }
+    Read-Report @($out.Result -split "`r?`n" | Where-Object { $_ })
+}
+
+function Key([string]$key) { @{ key = $key } }
+function Move-To([double]$x, [double]$y) { @{ move = @{ x = $x; y = $y } } }
+function Down([double]$x, [double]$y) { @{ down = @{ x = $x; y = $y } } }
+function Up([double]$x, [double]$y) { @{ up = @{ x = $x; y = $y } } }
+
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $Data | Out-Null
+$dir = Join-Path $Data 'space'
+& "$examples\seed.exe" $dir --canvas 3 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+
+# Where the seed put its three boxes, in the view's pixels.
+$first = @(Invoke-Focus 'look' @())[-1]
+$view = { param($b) [pscustomobject]@{
+        Left = ($b.X - $first.X) * $first.Zoom; Top = ($b.Y - $first.Y) * $first.Zoom
+        Right = ($b.X + $b.W - $first.X) * $first.Zoom; Bottom = ($b.Y + $b.H - $first.Y) * $first.Zoom
+        MidX = ($b.X + $b.W / 2 - $first.X) * $first.Zoom; MidY = ($b.Y + $b.H / 2 - $first.Y) * $first.Zoom
+    } }
+$a = & $view ($first.Boxes | Where-Object Seq -eq 0)
+$b = & $view ($first.Boxes | Where-Object Seq -eq 1)
+$clear = ($first.Boxes | ForEach-Object { (& $view $_).Bottom } | Measure-Object -Maximum).Maximum + 70
+$handle = @(($a.Right + 17), $a.MidY)
+
+# 1. Two drags that cancel, then one that connects.
+$drag = { param($toX, $toY) @((Move-To $a.MidX $a.MidY), (Move-To $handle[0] $handle[1]), (Down $handle[0] $handle[1]), (Move-To ($handle[0] + 30) ($handle[1] + 30)), (Move-To $toX $toY), (Up $toX $toY)) }
+$run = Invoke-Focus 'connect' (@(& $drag ($a.Left + 40) $clear) + @(& $drag $a.MidX $a.MidY) + @(& $drag $b.MidX $b.MidY))
+$end = $run[-1]
+Check ($end.Lines.Count -eq 1 -and $end.Lines[0].Seq -eq 0) "a drop on empty canvas and a drop on its own box make nothing, and a drop on another box makes one connection ($($end.Lines.Count))"
+$c = $end.Lines[0]
+Check ($c.From -eq 0 -and $c.FromSide -eq 'right' -and $c.FromHead -eq 'none' -and $c.To -eq 1 -and $c.ToHead -eq 'arrow') "it leaves by the handle's side with one arrowhead, at its end ($($c.FromSide) to $($c.ToSide))"
+Check ($end.Line -eq '0' -and $end.Pointer -eq 'line') "the new connection is picked ($($end.Pointer))"
+
+function Test-Attached($snap, [string]$what) {
+    foreach ($l in $snap.Lines) {
+        $from = $snap.Boxes | Where-Object Seq -eq $l.From
+        $to = $snap.Boxes | Where-Object Seq -eq $l.To
+        $point = { param($box, $side) switch ($side) {
+                'top' { @(($box.X + $box.W / 2), $box.Y) } 'bottom' { @(($box.X + $box.W / 2), ($box.Y + $box.H)) }
+                'left' { @($box.X, ($box.Y + $box.H / 2)) } default { @(($box.X + $box.W), ($box.Y + $box.H / 2)) } } }
+        $s = & $point $from $l.FromSide; $e = & $point $to $l.ToSide
+        if (-not ((Near $l.SX $s[0]) -and (Near $l.SY $s[1]) -and (Near $l.EX $e[0]) -and (Near $l.EY $e[1]))) {
+            Check $false "$what`: connection $($l.Seq) is off its sides ($($l.SX),$($l.SY) to $($l.EX),$($l.EY))"
+            return
+        }
+    }
+    Check $true "$what`: every connection is on its sides"
+}
+Test-Attached $end 'after connecting'
+
+# 2. Move one box by its grip, resize the other by its edge, and type in the first.
+$grip = @($a.MidX, ($a.Top - 7))
+$edge = @($b.Right, $b.MidY)
+$steps = @(
+    (Key 'escape'); (Move-To $grip[0] $grip[1]); (Down $grip[0] $grip[1]); (Move-To ($grip[0] + 20) ($grip[1] + 30)); (Up ($grip[0] + 30) ($grip[1] + 45))
+    (Move-To $edge[0] $edge[1]); (Down $edge[0] $edge[1]); (Move-To ($edge[0] - 30) $edge[1]); (Up ($edge[0] - 60) $edge[1])
+    (Down ($a.MidX + 30) ($a.MidY + 45)); (Up ($a.MidX + 30) ($a.MidY + 45)); @{ text = 'more words ' }; (Key 'escape')
+)
+$run = Invoke-Focus 'reshape' $steps
+$end = $run[-1]
+$moved = $end.Boxes | Where-Object Seq -eq 0
+Check ((Near $moved.X (($first.Boxes | Where-Object Seq -eq 0).X + 30)) -and (Near $moved.Y (($first.Boxes | Where-Object Seq -eq 0).Y + 45))) "the box moved by its grip ($($moved.X),$($moved.Y))"
+Check (($end.Boxes | Where-Object Seq -eq 1).W -lt ($first.Boxes | Where-Object Seq -eq 1).W) 'the other box resized by its edge'
+Test-Attached $end 'after moving, resizing, and typing'
+
+# 3. Colour, arrowheads, label, and a border, from the keyboard.
+$pick = @(1..4 | ForEach-Object { Key 'tab' })
+$steps = $pick + @((Key 'c'), (Key 'a'), (Key 'enter'), @{ text = 'depends on' }, (Key 'enter'), (Key 'escape'), (Key 'tab'), (Key 'b'), (Key 'escape'))
+$run = Invoke-Focus 'settings' $steps
+$end = $run[-1]
+$c = $end.Lines[0]
+Check ($c.Tint -eq 'red' -and $c.FromHead -eq 'arrow' -and $c.ToHead -eq 'none' -and $c.Label -eq 'depends on') "the connection's colour, arrowheads, and label changed ($($c.Tint), $($c.FromHead)/$($c.ToHead), '$($c.Label)')"
+Check ($end.Borders -match '^\d+:text$') "the picked box took a border ($($end.Borders))"
+
+# 4. Delete a connected box, and undo.
+$run = Invoke-Focus 'delete' @((Key 'tab'), (Key 'delete'), (Key 'ctrl-z'))
+$gone = @($run | Where-Object { $_.Lines.Count -eq 0 })
+$end = $run[-1]
+Check ($gone.Count -ge 1) 'deleting a box removes its connection'
+Check ($end.Lines.Count -eq 1 -and $end.Lines[0].Label -eq 'depends on' -and $end.Boxes.Count -eq 3) "one undo brings back the box and the connection ($($end.Boxes.Count) boxes, $($end.Lines.Count) connections)"
+Test-Attached $end 'after undoing a delete'
+
+# 5. Make, pick, and remove a connection with the keyboard alone.
+$steps = @((Key 'tab'), (Key 'tab'), (Key 'tab'), (Key 'ctrl-l'), (Key 'enter'), (Key 'delete'), (Key 'ctrl-z'), (Key 'escape'))
+$steps += @(1..5 | ForEach-Object { Key 'tab' })
+$steps += @((Key 'delete'), (Key 'ctrl-z'), (Key 'escape'))
+$run = Invoke-Focus 'keyboard' $steps
+$end = $run[-1]
+Check (@($run | Where-Object Pointer -eq 'aiming').Count -ge 1) 'Ctrl+L aims a connection from the picked box'
+Check (@($run | Where-Object { $_.Lines.Count -eq 2 -and $_.Line -eq '1' }).Count -ge 1) 'Enter makes it and picks it'
+Check (@($run | Where-Object { $_.Lines.Count -eq 1 }).Count -ge 2) 'Delete removes it, by the pick it made and by Tab'
+Check ($end.Lines.Count -eq 2) "undo brings it back each time ($($end.Lines.Count))"
+Test-Attached $end 'after the keyboard steps'
+$before = $end.Lines | ForEach-Object { "$($_.Seq) $($_.From):$($_.FromSide):$($_.FromHead) $($_.To):$($_.ToSide):$($_.ToHead) $($_.Tint) $($_.SX),$($_.SY) $($_.EX),$($_.EY) '$($_.Label)'" }
+
+# 6. A restart finds the same connections.
+$end = @(Invoke-Focus 'restart' @())[-1]
+$after = $end.Lines | ForEach-Object { "$($_.Seq) $($_.From):$($_.FromSide):$($_.FromHead) $($_.To):$($_.ToSide):$($_.ToHead) $($_.Tint) $($_.SX),$($_.SY) $($_.EX),$($_.EY) '$($_.Label)'" }
+Check (($before -join '|') -eq ($after -join '|')) "a restart keeps every connection as it was ($($after.Count))"
+Test-Attached $end 'after a restart'
+
+# 7. The note space exports as a JSON Canvas file Obsidian can open.
+$file = Join-Path $Data 'Board.canvas'
+Invoke-Focus 'export' @(@{ wait = 'space-row' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export-canvas' }, @{ export = $file }) | Out-Null
+for ($i = 0; $i -lt 50 -and -not (Test-Path $file); $i++) { Start-Sleep -Milliseconds 100 }
+Check (Test-Path $file) 'the export wrote a .canvas file'
+if (Test-Path $file) {
+    $canvas = Get-Content -Raw -Encoding utf8 $file | ConvertFrom-Json
+    $ids = @($canvas.nodes | ForEach-Object { $_.id })
+    Check ($canvas.nodes.Count -eq 3 -and $canvas.edges.Count -eq 2) "it holds three nodes and two edges ($($canvas.nodes.Count), $($canvas.edges.Count))"
+    $joined = @($canvas.edges | Where-Object { $ids -contains $_.fromNode -and $ids -contains $_.toNode -and $_.fromSide -and $_.toSide -and $_.fromEnd -and $_.toEnd })
+    Check ($joined.Count -eq 2) "each edge names its nodes, sides, and ends ($($joined.Count))"
+    Check (@($canvas.edges | Where-Object { $_.label -eq 'depends on' -and $_.color -eq '1' }).Count -eq 1) 'the label and the colour are in the file'
+}
+
+if ($script:failures) { "check-connections failed: $($script:failures) of $($script:passes + $script:failures)"; exit 1 }
+Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+"check-connections passed: $($script:passes) checks"

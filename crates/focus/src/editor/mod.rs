@@ -5,6 +5,7 @@
 mod canvas;
 mod capture;
 mod code;
+mod connect;
 mod drawings;
 mod element;
 mod image;
@@ -71,6 +72,11 @@ const CONTEXT: &str = "Editor";
 /// The editor's context on a canvas with no caret, where `Tab` and
 /// `Shift+Tab` pick the boxes in turn.
 const NO_CARET: &str = "Editor NoCaret";
+/// The same with a connection picked, whose keys are plain letters that
+/// typing never needs while a connection is picked.
+const LINE_PICKED: &str = "Editor NoCaret LinePicked";
+/// The same with one box picked.
+const BOX_PICKED: &str = "Editor NoCaret BoxPicked";
 /// How far `Alt+Left` and `Alt+Right` resize a box or an image, and with
 /// `Shift`.
 const RESIZE_STEP: f32 = 10.;
@@ -155,6 +161,10 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        ConnectPick,
+        StepTint,
+        StepHeads,
+        StepBorder,
     ]
 );
 
@@ -221,6 +231,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-0", ZoomReset, context),
         KeyBinding::new("tab", PickNext, Some("Editor && NoCaret")),
         KeyBinding::new("shift-tab", PickPrev, Some("Editor && NoCaret")),
+        KeyBinding::new("ctrl-l", ConnectPick, Some("Editor && NoCaret")),
+        KeyBinding::new("c", StepTint, Some("Editor && LinePicked")),
+        KeyBinding::new("a", StepHeads, Some("Editor && LinePicked")),
+        KeyBinding::new("b", StepBorder, Some("Editor && BoxPicked")),
     ]);
 }
 
@@ -1073,6 +1087,8 @@ impl DocumentEditor {
             marks: self.canvas_marks(frame, cx),
             code: HashMap::new(),
             images: HashMap::new(),
+            lines: vec![],
+            preview: None,
         }
     }
 
@@ -2190,6 +2206,15 @@ impl Render for DocumentEditor {
         // A press on the toolbar focuses that div, so the keys stay with
         // the editor.
         let no_caret = self.canvas.is_some() && self.selection.is_none();
+        let key_context = match self.canvas.as_ref().map(|canvas| &canvas.pointer) {
+            Some(Pointer::Line { .. }) if no_caret => LINE_PICKED,
+            Some(Pointer::Selected { picked }) if no_caret && connect::lone(picked).is_some() => {
+                BOX_PICKED
+            }
+            _ if no_caret => NO_CARET,
+            _ => CONTEXT,
+        };
+        let floating_bar = self.floating_bar(&theme, cx);
         let caret_block: SharedString = self
             .selection
             .as_ref()
@@ -2206,7 +2231,7 @@ impl Render for DocumentEditor {
                 "Page"
             })
             .aria_value(caret_block)
-            .key_context(if no_caret { NO_CARET } else { CONTEXT })
+            .key_context(key_context)
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -2321,6 +2346,10 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &ZoomReset, _, cx| e.zoom_by_keys(None, cx)))
             .on_action(cx.listener(|e, _: &PickNext, w, cx| e.pick_in_turn(Dir::Forward, w, cx)))
             .on_action(cx.listener(|e, _: &PickPrev, w, cx| e.pick_in_turn(Dir::Back, w, cx)))
+            .on_action(cx.listener(|e, _: &ConnectPick, w, cx| e.connect_pick(w, cx)))
+            .on_action(cx.listener(|e, _: &StepTint, w, cx| e.step_tint(w, cx)))
+            .on_action(cx.listener(|e, _: &StepHeads, w, cx| e.step_heads(w, cx)))
+            .on_action(cx.listener(|e, _: &StepBorder, w, cx| e.step_border(w, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
             .child(
@@ -2356,6 +2385,7 @@ impl Render for DocumentEditor {
                 .left_0()
                 .right_0()
                 .bottom_0()
+                .children(floating_bar)
                 .children(foot_status)
                 .children(capture_menu)
                 .children(lang_menu),

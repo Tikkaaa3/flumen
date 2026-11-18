@@ -2,9 +2,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::companion::{Companion, IconPlace, MonitorKey};
+use crate::connection::Connection;
 use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
+use crate::id::ConnectionId;
 use crate::id::{BlockId, BoxId, LinkId, SessionId, SpaceId, StrokeId, TagId};
 use crate::ink::Stroke;
 use crate::link::Link;
@@ -44,6 +46,12 @@ pub enum Change {
     TextBoxRemoved {
         space: SpaceId,
         id: BoxId,
+    },
+    Connection(Connection),
+    /// Keyed like `Connection`, as `BlockRemoved` is keyed like `Block`.
+    ConnectionRemoved {
+        space: SpaceId,
+        id: ConnectionId,
     },
     /// Where a canvas was last viewed, one per Space.
     View {
@@ -641,6 +649,10 @@ fn changes(
                 Some(textbox) => Change::TextBox(textbox.clone()),
                 None => Change::TextBoxRemoved { space, id },
             }),
+            RecordId::Connection(id) => batch.push(match document.connection(id) {
+                Some(connection) => Change::Connection(connection.clone()),
+                None => Change::ConnectionRemoved { space, id },
+            }),
         }
     }
     batch
@@ -687,6 +699,8 @@ mod capture_tests;
 mod card_tests;
 #[cfg(test)]
 mod companion_tests;
+#[cfg(test)]
+mod connection_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]

@@ -442,6 +442,9 @@
             'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-side', 'bar-select', 'bar-text-tool', 'bar-hand',
             'pane-undo', 'pane-redo', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit'
             Reason = 'Their keys are Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, Tab to the side pane''s buttons and divider, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
+        @{ Page = 'Canvas'; Action = 'The floating bar over a picked box or connection'
+            Pointer = 'box-border', 'box-border-none', 'box-delete', 'line-tint', 'line-heads', 'line-label', 'line-delete'
+            Reason = 'Their keys are B on a picked box, and C, A, Enter, and Delete on a picked connection, which check-connections.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Notes bar'; Action = 'The rail''s Scratch and Notes, the new note page, the note''s link and menu items, the tag colours, and the tab menu''s note items'
             Pointer = 'rail', 'new-pages', 'note-link', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study',
             'note-menu-side', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',

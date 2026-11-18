@@ -509,6 +509,8 @@ impl Rows {
                     self.boxes.remove(&id);
                 }
                 Change::Space(_)
+                | Change::Connection(_)
+                | Change::ConnectionRemoved { .. }
                 | Change::Ui(_)
                 | Change::View { .. }
                 | Change::Task(_)

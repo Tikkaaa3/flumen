@@ -4,7 +4,7 @@
 //! `...` shows while the pointer is over the row and while it has the keys.
 //! A tab's right-click menu acts on its note through `NoteMenu`.
 
-use focus_model::{Review, Space, SpaceId};
+use focus_model::{Layout, Review, Space, SpaceId};
 use gpui::{
     Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
@@ -28,6 +28,8 @@ pub enum NoteItem {
     Star,
     Tags,
     Export,
+    /// Exports a note space as a JSON Canvas file.
+    ExportCanvas,
     Trash,
     /// Opens the note in the side pane.
     Side,
@@ -46,11 +48,12 @@ pub struct NoteMenu {
 
 impl NoteItem {
     /// The row menu's items, in its order.
-    pub(super) const ROW: [NoteItem; 6] = [
+    pub(super) const ROW: [NoteItem; 7] = [
         NoteItem::Rename,
         NoteItem::Star,
         NoteItem::Tags,
         NoteItem::Export,
+        NoteItem::ExportCanvas,
         NoteItem::Trash,
         NoteItem::Side,
     ];
@@ -62,6 +65,7 @@ impl NoteItem {
             NoteItem::Star => "Star",
             NoteItem::Tags => "Tags\u{2026}",
             NoteItem::Export => "Export as Markdown\u{2026}",
+            NoteItem::ExportCanvas => "Export as JSON Canvas\u{2026}",
             NoteItem::Trash => "Move to Trash",
             NoteItem::Side => "Open to the side",
             NoteItem::Study => "Study cards",
@@ -76,6 +80,7 @@ impl NoteItem {
             NoteItem::Star => "star",
             NoteItem::Tags => "tags",
             NoteItem::Export => "export",
+            NoteItem::ExportCanvas => "export-canvas",
             NoteItem::Trash => "trash",
             NoteItem::Side => "side",
             NoteItem::Study => "study",
@@ -88,6 +93,7 @@ impl NoteItem {
             NoteItem::Star => "row-menu-star",
             NoteItem::Tags => "row-menu-tags",
             NoteItem::Export => "row-menu-export",
+            NoteItem::ExportCanvas => "row-menu-export-canvas",
             NoteItem::Trash => "row-menu-trash",
             NoteItem::Side => "row-menu-side",
             NoteItem::Study => "row-menu-study",
@@ -232,8 +238,10 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let canvas = self.library.read(cx).space(id).map(Space::layout) == Some(Layout::Canvas);
         let items: Vec<AnyElement> = NoteItem::ROW
             .into_iter()
+            .filter(|item| *item != NoteItem::ExportCanvas || canvas)
             .map(|item| {
                 let handle = self.controls.handle(Control::RowItem(item), cx);
                 menu_item(item.probe(), item.label(starred), &handle, theme)
@@ -282,7 +290,8 @@ impl SpacesPage {
                 self.popover = None;
                 self.open_tag_picker(id, PickerFrom::Row, window, cx);
             }
-            NoteItem::Export => self.start_export(id, by_key, window, cx),
+            NoteItem::Export => self.start_export(id, false, by_key, window, cx),
+            NoteItem::ExportCanvas => self.start_export(id, true, by_key, window, cx),
             NoteItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);
@@ -316,10 +325,11 @@ impl SpacesPage {
                     let _ = library.set_favorite(id, !starred);
                 });
             }
-            NoteItem::Export => {
+            NoteItem::Export | NoteItem::ExportCanvas => {
                 self.workspace
                     .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
-                self.start_export(id, false, window, cx);
+                let canvas = item == NoteItem::ExportCanvas;
+                self.start_export(id, canvas, false, window, cx);
             }
             NoteItem::Trash => self.edit(cx, |library, now| library.trash_space(id, now)),
             NoteItem::Side => self

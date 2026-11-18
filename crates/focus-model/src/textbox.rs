@@ -1,5 +1,6 @@
 use std::ops::RangeInclusive;
 
+use crate::connection::Tint;
 use crate::id::{BoxId, SpaceId};
 use crate::image::ImageWidth;
 
@@ -16,6 +17,8 @@ pub struct TextBox {
     width: f32,
     /// Paint order: a newer box paints over an older one.
     seq: u64,
+    /// The colour of its border. A box has none until one is picked.
+    border: Option<Tint>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,7 +65,13 @@ impl TextBox {
             origin,
             width,
             seq,
+            border: None,
         })
+    }
+
+    /// The same box with this border, as it was stored.
+    pub fn with_border(self, border: Option<Tint>) -> TextBox {
+        TextBox { border, ..self }
     }
 
     pub fn id(&self) -> BoxId {
@@ -85,6 +94,10 @@ impl TextBox {
         self.seq
     }
 
+    pub fn border(&self) -> Option<Tint> {
+        self.border
+    }
+
     /// The caller has checked the origin and that the width is finite and
     /// above zero.
     pub(crate) fn new(space: SpaceId, origin: [f32; 2], width: f32, seq: u64) -> TextBox {
@@ -94,7 +107,12 @@ impl TextBox {
             origin,
             width,
             seq,
+            border: None,
         }
+    }
+
+    pub(crate) fn set_border(&mut self, border: Option<Tint>) {
+        self.border = border;
     }
 
     /// The caller has checked the origin.

@@ -14,6 +14,7 @@ use gpui::{
     point, px,
 };
 
+use super::connect::{Curves, LabelEdit};
 use super::layout::{Cache, Room};
 use super::pointer::{PickInk, Pointer, Reshape, Under};
 use super::surface::{self, CanvasView, Frame, Metrics, Placed, Shown, Spot};
@@ -21,7 +22,7 @@ use super::{
     DocumentEditor, FIRST_FRAME_SHAPING, LINES_PER_NOTCH, MEASURE_BUDGET, PrepareMode, WHEEL_LINE,
     Wheeled, ink,
 };
-use crate::report::{BoxLine, CanvasReport, CanvasSnapshot, Report, StrokeLine};
+use crate::report::{BoxLine, CanvasReport, CanvasSnapshot, ConnectionLine, Report, StrokeLine};
 
 /// How long the view must stay still before it is saved.
 const VIEW_SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -48,6 +49,10 @@ pub struct Canvas {
     placed: Option<Placement>,
     /// What the pick's strokes cover, for `pick_bounds`.
     pub pick_ink: RefCell<Option<PickInk>>,
+    /// Each connection's curve, kept until a box at its end moves.
+    pub curves: Curves,
+    /// The label being typed in the floating bar.
+    pub label: Option<LabelEdit>,
 }
 
 impl Canvas {
@@ -61,6 +66,8 @@ impl Canvas {
             pinch_from: None,
             placed: None,
             pick_ink: RefCell::new(None),
+            curves: Curves::default(),
+            label: None,
         }
     }
 }
@@ -436,6 +443,33 @@ impl DocumentEditor {
             })
             .collect();
         strokes.sort_by_key(|line| line.seq);
+        let box_seq = |id| document.textbox(id).map_or(0, focus_model::TextBox::seq);
+        let lines = self.canvas_lines(frame, cx);
+        let connections: Vec<ConnectionLine> = lines
+            .iter()
+            .filter_map(|line| {
+                let connection = document.connection(line.id)?;
+                let (from, to) = (connection.from(), connection.to());
+                Some(ConnectionLine {
+                    seq: line.seq,
+                    from: (box_seq(from.textbox), from.side.key(), from.head.key()),
+                    to: (box_seq(to.textbox), to.side.key(), to.head.key()),
+                    tint: connection.tint().key(),
+                    label: connection.label().to_owned(),
+                    start: line.drawn.start(),
+                    end: line.drawn.end(),
+                })
+            })
+            .collect();
+        let picked_line = match canvas.pointer {
+            Pointer::Line { id } => document.connection(id).map(|line| line.seq()),
+            _ => None,
+        };
+        let mut borders: Vec<(u64, &'static str)> = document
+            .boxes()
+            .filter_map(|textbox| Some((textbox.seq(), textbox.border()?.key())))
+            .collect();
+        borders.sort_unstable();
         let snapshot = CanvasSnapshot {
             corner: corner.coords(),
             zoom: canvas.view.zoom(),
@@ -447,6 +481,9 @@ impl DocumentEditor {
             ime: self.ime_state(cx),
             boxes,
             strokes,
+            connections,
+            picked_line,
+            borders,
         };
         CanvasReport::observe(cx, snapshot);
     }

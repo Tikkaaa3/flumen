@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::{Block, BlockKind, Document, Point};
-use crate::id::{BlockId, BoxId, StrokeId};
+use crate::connection::{BoxSide, Connection, ConnectionChange, Tint};
+use crate::id::{BlockId, BoxId, ConnectionId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke};
 use crate::marks::{Mark, MarkSet, Marks};
@@ -20,6 +21,7 @@ pub(crate) enum RecordId {
     Block(BlockId),
     Stroke(StrokeId),
     TextBox(BoxId),
+    Connection(ConnectionId),
 }
 
 /// The state of a record before a change touched it, `None` for one that
@@ -29,6 +31,7 @@ pub(crate) enum Record {
     Block(BlockId, Option<Block>),
     Stroke(StrokeId, Option<Stroke>),
     TextBox(BoxId, Option<TextBox>),
+    Connection(ConnectionId, Option<Connection>),
 }
 
 impl Record {
@@ -37,6 +40,7 @@ impl Record {
             Record::Block(id, _) => RecordId::Block(*id),
             Record::Stroke(id, _) => RecordId::Stroke(*id),
             Record::TextBox(id, _) => RecordId::TextBox(*id),
+            Record::Connection(id, _) => RecordId::Connection(*id),
         }
     }
 }
@@ -50,6 +54,7 @@ impl Document {
             Record::Block(id, state) => self.block(*id) == state.as_ref(),
             Record::Stroke(id, state) => self.stroke(*id) == state.as_ref(),
             Record::TextBox(id, state) => self.textbox(*id) == state.as_ref(),
+            Record::Connection(id, state) => self.connection(*id) == state.as_ref(),
         }
     }
 }
@@ -212,6 +217,13 @@ impl<'d> Tx<'d> {
         }
     }
 
+    fn touch_connection(&mut self, id: ConnectionId) {
+        if self.seen.insert(RecordId::Connection(id)) {
+            let state = self.doc.connection(id).cloned();
+            self.before.push(Record::Connection(id, state));
+        }
+    }
+
     fn block_mut(&mut self, ix: usize) -> &mut Block {
         self.touch_block(self.block(ix).id());
         self.doc.slot_mut(ix)
@@ -317,9 +329,52 @@ impl<'d> Tx<'d> {
         ))
     }
 
-    /// Removes a box and every block in it. The caller has already removed
-    /// or moved out every stroke anchored in them.
+    /// A new connection above every other one, and its id.
+    pub(crate) fn add_connection(
+        &mut self,
+        from: (BoxId, BoxSide),
+        to: (BoxId, BoxSide),
+    ) -> ConnectionId {
+        let seq = self.doc.take_connection_seq();
+        let connection = Connection::new(self.doc.space(), from, to, seq);
+        let id = connection.id();
+        self.touch_connection(id);
+        self.doc.connections.insert(id, connection);
+        id
+    }
+
+    pub(crate) fn change_connection(&mut self, id: ConnectionId, change: &ConnectionChange) {
+        self.touch_connection(id);
+        if let Some(connection) = self.doc.connections.get_mut(&id) {
+            connection.change(change);
+        }
+    }
+
+    pub(crate) fn remove_connection(&mut self, id: ConnectionId) {
+        self.touch_connection(id);
+        self.doc.connections.remove(&id);
+    }
+
+    pub(crate) fn set_border(&mut self, id: BoxId, border: Option<Tint>) {
+        self.touch_box(id);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            textbox.set_border(border);
+        }
+    }
+
+    /// Removes a box, every block in it, and every connection that touches
+    /// it, so one undo step brings them all back. The caller has already
+    /// removed or moved out every stroke anchored in its blocks.
     pub(crate) fn remove_box(&mut self, id: BoxId) {
+        let joined: Vec<ConnectionId> = self
+            .doc
+            .connections()
+            .filter(|connection| connection.touches(id))
+            .map(Connection::id)
+            .collect();
+        for connection in joined {
+            self.remove_connection(connection);
+        }
         if let Some(run) = self.doc.box_blocks(id) {
             for ix in run.rev() {
                 let cut = self.remove(ix);
@@ -665,6 +720,30 @@ impl<'d> Tx<'d> {
                     self.doc.put_box(textbox);
                 }
             }
+            Record::Connection(id, state) => {
+                self.touch_connection(id);
+                self.doc.connections.remove(&id);
+                if let Some(connection) = state {
+                    self.doc.connections.insert(id, connection);
+                }
+            }
+        }
+    }
+
+    /// Removes any connection left without a box at one of its ends. Every
+    /// edit keeps them joined, so this only guards a stored note from a bug.
+    fn drop_loose_connections(&mut self) {
+        let loose: Vec<ConnectionId> = self
+            .doc
+            .connections()
+            .filter(|c| {
+                self.doc.textbox(c.from().textbox).is_none()
+                    || self.doc.textbox(c.to().textbox).is_none()
+            })
+            .map(Connection::id)
+            .collect();
+        for id in loose {
+            self.remove_connection(id);
         }
     }
 
@@ -673,7 +752,8 @@ impl<'d> Tx<'d> {
     /// went from empty to text the transaction's time. Panics when the
     /// transaction broke a box's run of blocks or emptied a Pages document,
     /// which is a bug.
-    pub(crate) fn finish(self) -> Records {
+    pub(crate) fn finish(mut self) -> Records {
+        self.drop_loose_connections();
         let Tx {
             doc,
             before,

@@ -120,10 +120,15 @@ impl Element for DocumentElement {
             editor.observe_captures(&lines, cx);
             Prepaint {
                 prepared,
-                overlay: Overlay {
-                    code: editor.color_code(&frame, window, cx),
-                    images: editor.show_images(&frame, window, cx),
-                    ..editor.overlay(&frame, focused, cx)
+                overlay: {
+                    let (lines, preview) = editor.line_paints(&frame, &theme, cx);
+                    Overlay {
+                        code: editor.color_code(&frame, window, cx),
+                        images: editor.show_images(&frame, window, cx),
+                        lines,
+                        preview,
+                        ..editor.overlay(&frame, focused, cx)
+                    }
                 },
                 ink,
                 selection,

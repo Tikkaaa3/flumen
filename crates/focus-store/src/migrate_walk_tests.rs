@@ -761,8 +761,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vi(3000),
                 vn(),
                 favorite,
-                // Migration 12: an untitled note follows its first line.
-                vi(1),
+                // Migration 12: an untitled note follows its first line. A file
+                // already at 12 keeps what it holds.
+                if v < 12 { vi(1) } else { vi(0) },
             ],
             vec![
                 vb(&inbox),
@@ -1083,6 +1084,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vf(40.0),
             vf(320.0),
             vi(0),
+            vn(),
         ]);
         textboxes.push(vec![
             vb(&id(0xd0, 2)),
@@ -1091,6 +1093,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vf(-80.25),
             vf(200.0),
             vi(1),
+            vn(),
         ]);
     }
     if v >= 11 {
@@ -1101,9 +1104,12 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vf(40.0),
             vf(240.0),
             vi(2),
+            vn(),
         ]);
     }
     tables.insert("textbox", textboxes);
+    // Migration 13 adds connections, and no older file holds one.
+    tables.insert("connection", Vec::new());
 
     let mut views = Vec::new();
     if v >= 4 {

@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, Change, CodeLang, Companion, Day, Document, Ending,
-    FocusSession, HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash, ImageWidth,
-    InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, Link, LinkFrom, LinkId, Mark,
-    MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, Phase, Picks, PixelSize, Prefs, SessionId,
-    Snapshot, Space, SpaceId, State, Stroke, StrokeId, Tag, TagColor, TagId, TagName, Task, TaskId,
-    TasksView, TextBox, Timer, Timestamp, Title, UiState, Viewport,
+    Block, BlockId, BlockKind, BoxId, BoxSide, Change, CodeLang, Companion, ConnectionId, Day,
+    Document, End, Ending, FocusSession, Head, HeadingLevel, IconOffset, IconPlace, Image,
+    ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle,
+    Line, LineStyle, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
+    Page, Phase, Picks, PixelSize, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke,
+    StrokeId, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
+    Tint, Title, UiState, Viewport,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -396,14 +397,30 @@ commit_statements! {
                      seq = excluded.seq,
                      points = excluded.points";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
-    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
                      width = excluded.width,
-                     seq = excluded.seq";
+                     seq = excluded.seq,
+                     border = excluded.border";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
+    CONNECTION_UPSERT = "INSERT INTO connection (id, space, from_box, from_side, from_head, to_box,
+                     to_side, to_head, color, label, line, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT (id) DO UPDATE SET
+                     from_box = excluded.from_box,
+                     from_side = excluded.from_side,
+                     from_head = excluded.from_head,
+                     to_box = excluded.to_box,
+                     to_side = excluded.to_side,
+                     to_head = excluded.to_head,
+                     color = excluded.color,
+                     label = excluded.label,
+                     line = excluded.line,
+                     seq = excluded.seq";
+    CONNECTION_DELETE = "DELETE FROM connection WHERE id = ?1";
     VIEW_UPSERT = "INSERT INTO canvas_view (space, x, y, zoom) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (space) DO UPDATE SET
                      x = excluded.x,
@@ -570,10 +587,32 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 f64::from(y),
                 f64::from(textbox.width()),
                 textbox.seq() as i64,
+                textbox.border().map(Tint::key),
             ])?;
         }
         Change::TextBoxRemoved { id, .. } => {
             conn.prepare_cached(TEXTBOX_DELETE)?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::Connection(connection) => {
+            let (from, to) = (connection.from(), connection.to());
+            conn.prepare_cached(CONNECTION_UPSERT)?.execute(params![
+                connection.id().to_bytes(),
+                connection.space().to_bytes(),
+                from.textbox.to_bytes(),
+                from.side.key(),
+                from.head.key(),
+                to.textbox.to_bytes(),
+                to.side.key(),
+                to.head.key(),
+                connection.tint().key(),
+                connection.label(),
+                connection.line().key(),
+                connection.seq() as i64,
+            ])?;
+        }
+        Change::ConnectionRemoved { id, .. } => {
+            conn.prepare_cached(CONNECTION_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::View { space, view } => {
@@ -1240,7 +1279,55 @@ pub(crate) fn load_document(
             strokes,
         ),
     };
-    document.map_err(|e| format!("document {space}: {e:?}"))
+    let document = document.map_err(|e| format!("document {space}: {e:?}"))?;
+    Ok(match layout {
+        Layout::Pages => document,
+        Layout::Canvas => document.with_connections(load_connections(conn, space)?),
+    })
+}
+
+/// The note space's connections. A row that doesn't parse is left out, as
+/// `Document::with_connections` leaves out one whose box is gone, so one bad
+/// line never keeps a note from opening.
+fn load_connections(
+    conn: &Connection,
+    space: SpaceId,
+) -> Result<Vec<focus_model::Connection>, String> {
+    let sql = |e: rusqlite::Error| format!("connection: {e}");
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, from_box, from_side, from_head, to_box, to_side, to_head, color, label,
+                 line, seq
+             FROM connection WHERE space = ?1 ORDER BY seq, id",
+        )
+        .map_err(sql)?;
+    let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
+    let mut connections = vec![];
+    while let Some(row) = rows.next().map_err(sql)? {
+        connections.extend(connection_from_row(row, space));
+    }
+    Ok(connections)
+}
+
+fn connection_from_row(row: &Row, space: SpaceId) -> Option<focus_model::Connection> {
+    let text = |ix: usize| row.get::<_, String>(ix).ok();
+    let end = |textbox: usize, side: usize, head: usize| {
+        Some(End {
+            textbox: BoxId::from_bytes(&row.get::<_, Vec<u8>>(textbox).ok()?)?,
+            side: BoxSide::from_key(&text(side)?)?,
+            head: Head::from_key(&text(head)?)?,
+        })
+    };
+    focus_model::Connection::from_stored(
+        ConnectionId::from_bytes(&row.get::<_, Vec<u8>>(0).ok()?)?,
+        space,
+        end(1, 2, 3)?,
+        end(4, 5, 6)?,
+        Tint::from_key(&text(7)?)?,
+        &text(8)?,
+        LineStyle::from_key(&text(9)?)?,
+        u64::try_from(row.get::<_, i64>(10).ok()?).ok()?,
+    )
 }
 
 fn load_view(conn: &Connection, space: SpaceId) -> Result<Option<Viewport>, String> {
@@ -1265,7 +1352,7 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let sql = |e: rusqlite::Error| format!("textbox: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, x, y, width, seq FROM textbox WHERE space = ?1 ORDER BY seq, id",
+            "SELECT id, x, y, width, seq, border FROM textbox WHERE space = ?1 ORDER BY seq, id",
         )
         .map_err(sql)?;
     let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
@@ -1288,7 +1375,15 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
     let width: f64 = row.get(3).map_err(column)?;
     let seq: i64 = row.get(4).map_err(column)?;
     let seq = u64::try_from(seq).map_err(|_| bad(format!("seq {seq} is negative")))?;
+    let border: Option<String> = row.get(5).map_err(column)?;
+    let border = match border {
+        Some(key) => {
+            Some(Tint::from_key(&key).ok_or_else(|| bad(format!("unknown border {key:?}")))?)
+        }
+        None => None,
+    };
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
+        .map(|textbox| textbox.with_border(border))
         .map_err(|e| bad(format!("{e:?}")))
 }
 

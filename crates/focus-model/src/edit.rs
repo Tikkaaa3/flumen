@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::code_lang::CodeLang;
+use crate::connection::{BoxSide, ConnectionChange, Tint};
 use crate::document::{
     Block, BlockKind, Cut, Document, HeadingLevel, Point, Selected, Selection, TextRange, Tx,
 };
-use crate::id::{BlockId, BoxId, StrokeId};
+use crate::id::{BlockId, BoxId, ConnectionId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, check_points};
 use crate::marks::{Mark, MarkSet};
@@ -145,6 +146,25 @@ pub enum Edit {
     RemoveEmptyBox {
         id: BoxId,
         kept: Vec<StrokeOrigin>,
+    },
+    /// Joins two different boxes of a canvas, leaving and entering at the
+    /// given sides, and picks the new connection.
+    AddConnection {
+        from: (BoxId, BoxSide),
+        to: (BoxId, BoxSide),
+    },
+    /// Sets a connection's colour, arrowheads, or label.
+    ChangeConnection {
+        id: ConnectionId,
+        change: ConnectionChange,
+    },
+    RemoveConnection {
+        id: ConnectionId,
+    },
+    /// Gives a box a border in a colour, or takes it away.
+    SetBorder {
+        id: BoxId,
+        border: Option<Tint>,
     },
 }
 
@@ -299,6 +319,24 @@ impl Edit {
                     by,
                 })?
             }
+            Edit::AddConnection { from, to } => {
+                textbox(from.0)?;
+                textbox(to.0)?;
+                let fits = doc.layout() == Layout::Canvas && from.0 != to.0;
+                fits.then_some(Edit::AddConnection { from, to })?
+            }
+            Edit::ChangeConnection { id, change } => {
+                doc.connection(id)?;
+                Edit::ChangeConnection { id, change }
+            }
+            Edit::RemoveConnection { id } => {
+                doc.connection(id)?;
+                Edit::RemoveConnection { id }
+            }
+            Edit::SetBorder { id, border } => Edit::SetBorder {
+                id: textbox(id)?,
+                border,
+            },
             Edit::ResizeBox { id, width } => Edit::ResizeBox {
                 id: textbox(id)?,
                 width: finite(&[width]).then_some(width)?,
@@ -519,6 +557,21 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         }
         Edit::ResizeBox { id, width } => {
             tx.resize_box(*id, *width);
+            standalone(at.clone())
+        }
+        Edit::AddConnection { from, to } => {
+            standalone(Selected::Connection(tx.add_connection(*from, *to)))
+        }
+        Edit::ChangeConnection { id, change } => {
+            tx.change_connection(*id, change);
+            standalone(Selected::Connection(*id))
+        }
+        Edit::RemoveConnection { id } => {
+            tx.remove_connection(*id);
+            standalone(Selected::Nothing)
+        }
+        Edit::SetBorder { id, border } => {
+            tx.set_border(*id, *border);
             standalone(at.clone())
         }
         Edit::AddImages {

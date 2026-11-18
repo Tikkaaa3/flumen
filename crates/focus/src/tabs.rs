@@ -671,7 +671,10 @@ impl Workspace {
             if open.contains(id) || editor.read(cx).intake_pending() {
                 return true;
             }
-            editor.update(cx, |editor, cx| editor.save_view(cx));
+            editor.update(cx, |editor, cx| {
+                editor.keep_label(cx);
+                editor.save_view(cx);
+            });
             false
         });
     }
@@ -717,7 +720,10 @@ impl Workspace {
     /// where its canvas is viewed, and the tabs are written.
     pub fn before_quit(&mut self, cx: &mut Context<Self>) {
         for editor in self.editors.values() {
-            editor.update(cx, |editor, cx| editor.save_view(cx));
+            editor.update(cx, |editor, cx| {
+                editor.keep_label(cx);
+                editor.save_view(cx);
+            });
         }
         self.write();
     }

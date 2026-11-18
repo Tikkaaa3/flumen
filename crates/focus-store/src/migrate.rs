@@ -18,6 +18,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_cards.sql"),
     include_str!("../migrations/0011_images.sql"),
     include_str!("../migrations/0012_notes.sql"),
+    include_str!("../migrations/0013_connections.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -258,7 +259,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=12 => {
+            11..=13 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -346,7 +347,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=12 => {
+            11..=13 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -368,7 +369,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=12 => vec![
+            6..=13 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -555,7 +556,7 @@ mod tests {
                     ..expected(6)
                 }
             }
-            12 => {
+            12..=13 => {
                 let mut snapshot = expected(11);
                 snapshot.tags[1] = snapshot.tags[1]
                     .clone()
@@ -1278,7 +1279,7 @@ mod tests {
             result,
             Err(OpenError::TooNew {
                 found: 99,
-                supported: 12
+                supported: 13
             }),
             "a newer version is refused"
         );

@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BoxId, Change, Document, Layout, LinkId, MonitorKey, SessionId, SpaceId, StrokeId,
-    TagId, TaskId,
+    BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, SpaceId,
+    StrokeId, TagId, TaskId,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -94,6 +94,7 @@ enum Key {
     TextBox(BoxId),
     Block(BlockId),
     Stroke(StrokeId),
+    Connection(ConnectionId),
     View(SpaceId),
     Task(TaskId),
     Session(SessionId),
@@ -116,6 +117,8 @@ fn key(change: &Change) -> Key {
         Change::StrokeRemoved { id, .. } => Key::Stroke(*id),
         Change::TextBox(textbox) => Key::TextBox(textbox.id()),
         Change::TextBoxRemoved { id, .. } => Key::TextBox(*id),
+        Change::Connection(connection) => Key::Connection(connection.id()),
+        Change::ConnectionRemoved { id, .. } => Key::Connection(*id),
         Change::View { space, .. } => Key::View(*space),
         Change::Task(task) => Key::Task(task.id()),
         Change::Session(session) => Key::Session(session.id()),
@@ -157,6 +160,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::StrokeRemoved { space: of, .. } => *of == space,
         Change::TextBox(textbox) => textbox.space() == space,
         Change::TextBoxRemoved { space: of, .. } => *of == space,
+        Change::Connection(connection) => connection.space() == space,
+        Change::ConnectionRemoved { space: of, .. } => *of == space,
         Change::View { space: of, .. } => *of == space,
         Change::Space(_)
         | Change::Ui(_)
@@ -422,6 +427,7 @@ impl Storage {
                                 | Key::Space(_)
                                 | Key::TextBox(_)
                                 | Key::Stroke(_)
+                                | Key::Connection(_)
                                 | Key::View(_)
                                 | Key::Task(_)
                                 | Key::Session(_)

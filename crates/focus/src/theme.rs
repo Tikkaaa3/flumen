@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use focus_model::{InkColor, TagColor};
+use focus_model::{InkColor, TagColor, Tint};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
 
 use crate::highlight::Token;
@@ -144,6 +144,15 @@ impl Theme {
         };
         let (fill, text) = if self.dark { dark } else { light };
         (rgb(fill).into(), rgb(text).into())
+    }
+
+    /// A connection's or a border's colour: the text's, or a tag chip's text
+    /// colour, which reads on the canvas in both palettes.
+    pub fn tint(&self, tint: Tint) -> Hsla {
+        match tint {
+            Tint::Text => self.text,
+            Tint::Tag(color) => self.tag(color).1,
+        }
     }
 
     pub fn token(&self, token: Token) -> Hsla {

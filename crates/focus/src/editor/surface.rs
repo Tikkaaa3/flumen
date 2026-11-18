@@ -11,13 +11,14 @@ use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, BlockKind, BoxId, ImageHash, Marker, TextBox, Viewport};
+use focus_model::{BlockId, BlockKind, BoxId, BoxSide, ImageHash, Marker, TextBox, Tint, Viewport};
 use gpui::{
     BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels, Point,
     ShapedLine, SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
     transparent_black,
 };
 
+use super::connect::{Drawn, LinePaint};
 use super::image::ImagePaint;
 use super::layout::{Affinity, BlockLayout, BlockStyle, Room, RowInk, label_ink};
 use super::painter::{self, Ink, Place};
@@ -50,6 +51,18 @@ const CANVAS_STEPS: RangeInclusive<i32> = -26..=16;
 /// How far a box's opaque ground reaches past its text, in canvas units,
 /// so a box over another keeps a little space around its own text.
 const BOX_PAD: Pixels = px(4.);
+/// Where each side's connection handle sits outside a box, in screen pixels:
+/// past the grip's band above it and the resize handle on its right.
+const CONNECTOR_TOP: Pixels = px(25.);
+const CONNECTOR_RIGHT: Pixels = px(17.);
+const CONNECTOR_OTHER: Pixels = px(12.);
+/// How wide a handle is drawn, and how far around it a press takes it.
+const CONNECTOR_SIZE: Pixels = px(9.);
+const CONNECTOR_REACH: Pixels = px(11.);
+/// A connection's label, in canvas units.
+const LINE_LABEL_SIZE: Pixels = px(12.);
+const LINE_LABEL_HEIGHT: Pixels = px(20.);
+const LINE_LABEL_PAD: Pixels = px(5.);
 /// How tall the band above a box is where a press takes its grip, in
 /// screen pixels, so it is as easy to grab at any zoom.
 const GRIP_BAND: Pixels = px(14.);
@@ -241,6 +254,7 @@ pub struct Shown {
     pub seq: u64,
     pub origin: [f32; 2],
     pub width: f32,
+    pub border: Option<Tint>,
 }
 
 impl From<&TextBox> for Shown {
@@ -250,6 +264,7 @@ impl From<&TextBox> for Shown {
             seq: textbox.seq(),
             origin: textbox.origin(),
             width: textbox.width(),
+            border: textbox.border(),
         }
     }
 }
@@ -286,6 +301,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
         columns.push(Column {
             id: textbox.id,
             seq: textbox.seq,
+            border: textbox.border,
             measured: held.iter().all(|placed| placed.layout().is_some()),
             image: held.iter().any(|placed| {
                 placed
@@ -406,6 +422,8 @@ struct Sheets {
 pub struct Column {
     pub id: BoxId,
     pub seq: u64,
+    /// The colour of its border, when it has one.
+    pub border: Option<Tint>,
     /// Its blocks, by index, which are also its pieces.
     pub blocks: Range<usize>,
     /// The box's origin and width, and the height of its text.
@@ -458,6 +476,13 @@ pub struct CanvasMarks {
     pub marquee: Option<PageRect>,
     /// Where a pending click will start a box when you type.
     pub pending: Option<PagePoint>,
+    /// The boxes that show the four handles a connection starts from.
+    pub connectors: Vec<BoxId>,
+    /// The box a connection being made would land on, and by which side.
+    pub target: Option<(BoxId, Option<BoxSide>)>,
+    /// The boxes that show a faint outline, so a box with no fill can be
+    /// found.
+    pub outlined: Vec<BoxId>,
 }
 
 /// A card's frame on one piece, in page units. `top` and `bottom` say
@@ -942,6 +967,10 @@ pub struct Overlay {
     /// What each image in view paints, by block index. A piece missing
     /// here paints its placeholder.
     pub images: HashMap<usize, ImagePaint>,
+    /// The connections in view, oldest first.
+    pub lines: Vec<LinePaint>,
+    /// The line of a connection being made.
+    pub preview: Option<Rc<Drawn>>,
 }
 
 impl Frame {
@@ -1145,6 +1174,52 @@ impl Frame {
             };
             Some((ix, part))
         })
+    }
+
+    /// The connection handle of one of `boxes` under `at`.
+    pub fn connector_at(
+        &self,
+        at: PagePoint,
+        view: &ViewMap,
+        boxes: &[BoxId],
+    ) -> Option<(BoxId, BoxSide)> {
+        let at = view.point(at.0);
+        self.boxes()
+            .iter()
+            .filter(|column| boxes.contains(&column.id))
+            .find_map(|column| {
+                let side = connectors(view.rect(column.bounds))
+                    .into_iter()
+                    .find(|(_, spot)| {
+                        (spot.x - at.x).abs() <= CONNECTOR_REACH
+                            && (spot.y - at.y).abs() <= CONNECTOR_REACH
+                    })?
+                    .0;
+                Some((column.id, side))
+            })
+    }
+
+    /// The topmost box a connection dragged to `at` lands on, and the side
+    /// nearest the pointer. Its handles count as part of it.
+    pub fn drop_target(
+        &self,
+        at: PagePoint,
+        view: &ViewMap,
+        from: BoxId,
+    ) -> Option<(BoxId, BoxSide)> {
+        let others: Vec<BoxId> = self
+            .boxes()
+            .iter()
+            .map(|column| column.id)
+            .filter(|id| *id != from)
+            .collect();
+        if let Some(on_handle) = self.connector_at(at, view, &others) {
+            return Some(on_handle);
+        }
+        let ix = self.box_at(at)?;
+        let column = &self.boxes()[ix];
+        let edges = super::connect::edges(column.bounds);
+        (column.id != from).then(|| (column.id, super::connect::nearest_side(edges, at.coords())))
     }
 
     /// The box holding block `block`, by its index in `boxes`.
@@ -2047,13 +2122,11 @@ impl Frame {
         Some((ink_took.get(), text_took.get(), images_took))
     }
 
-    /// Each box in view, a newer one over an older one, each with the ink
-    /// on its text over it in the order given, then the ink on the bare
-    /// canvas over every box. A text box is opaque: it fills its bounds, and
-    /// `BOX_PAD` around them, with the canvas's colour before its text, so
-    /// it hides the boxes under it and their ink. An image box paints no
-    /// ground, so what lies under shows through its transparent pixels, and
-    /// paints its image at every zoom. A box out of view still
+    /// The connections, under every box, then each box in view, a newer one
+    /// over an older one, each with the ink on its text over it in the order
+    /// given, then the ink on the bare canvas over every box. A box has no
+    /// fill, so what lies under it shows through, and an image box paints
+    /// its image at every zoom. A box out of view still
     /// paints the ink on its text that `ink` holds, in its place among the
     /// boxes. The viewport is the only edge.
     fn paint_canvas(
@@ -2130,13 +2203,10 @@ impl Frame {
                 bounds: view.viewport,
             }),
             |window| {
+                paint_lines(view, &overlay.lines, theme, window);
                 for ix in order {
                     if shown[ix] {
                         let _took = TookInto(&text_took, Instant::now());
-                        if !boxes[ix].image {
-                            let ground = boxes[ix].bounds.dilate(BOX_PAD);
-                            window.paint_quad(fill(view.rect(ground), theme.surface));
-                        }
                         let pieces: Vec<&Piece> = self.pieces[boxes[ix].blocks.clone()]
                             .iter()
                             .filter(|piece| self.settled_block(piece.block))
@@ -2153,8 +2223,24 @@ impl Frame {
                     } else {
                         bounds.dilate(BOX_PAD)
                     };
+                    if let Some(tint) = boxes[ix].border {
+                        paint_border(view.rect(outline), theme.tint(tint), window);
+                    }
+                    if overlay.marks.outlined.contains(&id) {
+                        paint_border(view.rect(outline), theme.muted.opacity(0.45), window);
+                    }
                     if overlay.marks.picked.contains(&id) {
                         paint_outline(view.rect(outline), theme, window);
+                    }
+                    if matches!(overlay.marks.target, Some((target, _)) if target == id) {
+                        paint_outline(view.rect(outline), theme, window);
+                    }
+                    if overlay.marks.connectors.contains(&id) {
+                        let lit = overlay
+                            .marks
+                            .target
+                            .and_then(|(target, side)| side.filter(|_| target == id));
+                        paint_connectors(view.rect(bounds), lit, theme, window);
                     }
                     if overlay.marks.handles.contains(&id) {
                         match boxes[ix].image {
@@ -2164,6 +2250,10 @@ impl Frame {
                     }
                 }
                 paint_ink(&layers[boxes.len()], window);
+                paint_line_labels(view, &overlay.lines, text, theme, window);
+                if let Some(preview) = &overlay.preview {
+                    window.paint_path(view.path(Point::default(), &preview.path), theme.accent);
+                }
                 self.paint_caret(view, overlay, theme, window);
                 self.paint_marks(view, &overlay.marks, theme, window);
             },
@@ -2225,7 +2315,12 @@ impl Frame {
         for piece in pieces {
             if let Some(card) = self.card_piece(piece) {
                 let style = self.blocks[piece.block].style();
-                paint_card(&card, style, text, view, theme, window);
+                // On a canvas a card has no fill, as no box there has.
+                let ground = match self.ground {
+                    Ground::Sheets(_) => theme.card,
+                    Ground::Canvas(_) => transparent_black(),
+                };
+                paint_card(&card, style, ground, text, view, theme, window);
             } else if let Some((bounds, first, last)) = self.panel(piece) {
                 let round = |yes: bool| if yes { radius } else { px(0.) };
                 let corners = Corners {
@@ -2476,6 +2571,7 @@ fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, win
 fn paint_card(
     card: &CardPiece,
     style: &BlockStyle,
+    ground: Hsla,
     text: Text,
     view: &ViewMap,
     theme: &Theme,
@@ -2486,7 +2582,7 @@ fn paint_card(
     let line = px(1.);
     let edge = |yes: bool| if yes { line } else { px(0.) };
     window.paint_quad(
-        fill(view.rect(card.frame), theme.card)
+        fill(view.rect(card.frame), ground)
             .corner_radii(Corners {
                 top_left: round(card.top),
                 top_right: round(card.top),
@@ -2628,6 +2724,115 @@ fn paint_outline(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
         theme.accent,
         BorderStyle::Solid,
     ));
+}
+
+/// A box's border, in screen pixels at any zoom.
+fn paint_border(rect: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    window.paint_quad(quad(
+        rect,
+        px(3.),
+        transparent_black(),
+        px(1.),
+        color,
+        BorderStyle::Solid,
+    ));
+}
+
+/// Where each side's connection handle sits around a box on screen.
+fn connectors(rect: Bounds<Pixels>) -> [(BoxSide, Point<Pixels>); 4] {
+    let centre = rect.center();
+    [
+        (BoxSide::Top, point(centre.x, rect.top() - CONNECTOR_TOP)),
+        (
+            BoxSide::Right,
+            point(rect.right() + CONNECTOR_RIGHT, centre.y),
+        ),
+        (
+            BoxSide::Bottom,
+            point(centre.x, rect.bottom() + CONNECTOR_OTHER),
+        ),
+        (
+            BoxSide::Left,
+            point(rect.left() - CONNECTOR_OTHER, centre.y),
+        ),
+    ]
+}
+
+/// The four handles a connection starts from, with `lit` in the accent.
+fn paint_connectors(
+    rect: Bounds<Pixels>,
+    lit: Option<BoxSide>,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    for (side, spot) in connectors(rect) {
+        let dot = Bounds::centered_at(spot, size(CONNECTOR_SIZE, CONNECTOR_SIZE));
+        let color = if lit == Some(side) {
+            theme.accent
+        } else {
+            theme.surface
+        };
+        window.paint_quad(
+            fill(dot, color)
+                .corner_radii(CONNECTOR_SIZE / 2.)
+                .border_widths(px(1.5))
+                .border_color(theme.accent),
+        );
+    }
+}
+
+/// The connections, each run of one colour as one path. A picked one paints
+/// last, in the accent, over the others.
+fn paint_lines(view: &ViewMap, lines: &[LinePaint], theme: &Theme, window: &mut Window) {
+    let origin = Point::default();
+    let plain: Vec<&LinePaint> = lines.iter().filter(|line| !line.picked).collect();
+    for run in plain.chunk_by(|a, b| a.color == b.color) {
+        let vertices = run.iter().map(|line| line.drawn.path.vertices.len()).sum();
+        let mut joined = view.path_with_room(origin, &run[0].drawn.path, vertices);
+        for line in &run[1..] {
+            view.extend_path(&mut joined, origin, &line.drawn.path);
+        }
+        window.paint_path(joined, run[0].color);
+    }
+    for line in lines.iter().filter(|line| line.picked) {
+        window.paint_path(view.path(origin, &line.drawn.path), theme.accent);
+    }
+}
+
+/// Each label on the canvas's colour at its curve's middle, over the boxes.
+/// A view too far out to read text shows none.
+fn paint_line_labels(
+    view: &ViewMap,
+    lines: &[LinePaint],
+    text: Text,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    if text == Text::Bars {
+        return;
+    }
+    for line in lines.iter().filter(|line| !line.label.is_empty()) {
+        let shaped = label(line.label.clone(), LINE_LABEL_SIZE, window);
+        let [x, y] = line.drawn.middle.map(px);
+        let width = shaped.width + LINE_LABEL_PAD * 2.;
+        let ground = Bounds::new(
+            point(x - width / 2., y - LINE_LABEL_HEIGHT / 2.),
+            size(width, LINE_LABEL_HEIGHT),
+        );
+        window.paint_quad(fill(view.rect(ground), theme.surface).corner_radii(px(4.)));
+        let place = Place {
+            origin: view.point(point(ground.left() + LINE_LABEL_PAD, ground.top())),
+            line_height: LINE_LABEL_HEIGHT,
+            zoom: view.zoom,
+            text_zoom: view.text_zoom,
+        };
+        let color = if line.picked {
+            theme.accent
+        } else {
+            line.color
+        };
+        paint_label(&shaped, LINE_LABEL_SIZE, place, color, window);
+    }
 }
 
 /// The box around a selection, or a marquee: a light tint under a dashed

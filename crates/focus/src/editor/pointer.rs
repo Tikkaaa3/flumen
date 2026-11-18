@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use focus_model::{
-    Block, BoxId, Edit, InkAnchor, InsertBy, MarkSet, Point as Caret, Rev, Selected, Selection,
-    Stroke, StrokeId, StrokeOrigin, StrokePlacement, TextBox,
+    Block, BoxId, BoxSide, ConnectionId, Edit, InkAnchor, InsertBy, MarkSet, Point as Caret, Rev,
+    Selected, Selection, Stroke, StrokeId, StrokeOrigin, StrokePlacement, TextBox,
 };
 use gpui::{
     App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -81,6 +81,24 @@ pub enum Pointer {
         width: f32,
         then: Rest,
     },
+    /// A connection is picked.
+    Line {
+        id: ConnectionId,
+    },
+    /// A handle of box `from` is being dragged to `to`, over the box and
+    /// side a drop there would connect to.
+    Connecting {
+        from: BoxId,
+        side: BoxSide,
+        to: PagePoint,
+        over: Option<(BoxId, BoxSide)>,
+    },
+    /// `Ctrl+L` is making a connection from `from`: `Tab` aims at a box and
+    /// `Enter` joins them.
+    Aiming {
+        from: BoxId,
+        target: Option<BoxId>,
+    },
     /// `Space` is held with no caret, or the middle button is down, so a
     /// drag pans. `drag` is where the pointer was last while the button
     /// that pans is down.
@@ -98,6 +116,7 @@ pub enum Rest {
     Idle,
     Editing(BoxId),
     Selected(Picked),
+    Line(ConnectionId),
 }
 
 impl From<Rest> for Pointer {
@@ -106,6 +125,7 @@ impl From<Rest> for Pointer {
             Rest::Idle => Pointer::Idle,
             Rest::Editing(textbox) => Pointer::Editing { textbox },
             Rest::Selected(picked) => Pointer::Selected { picked },
+            Rest::Line(id) => Pointer::Line { id },
         }
     }
 }
@@ -152,7 +172,7 @@ impl Picked {
     pub fn of(selected: &Selected) -> Option<Picked> {
         match selected {
             Selected::Objects { boxes, strokes } => Picked::new(boxes.clone(), strokes.clone()),
-            Selected::Nothing | Selected::Text(_) => None,
+            Selected::Nothing | Selected::Text(_) | Selected::Connection(_) => None,
         }
     }
 
@@ -187,18 +207,24 @@ pub struct PickInk {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Under {
     Handle(BoxId, Handle),
+    /// A handle a connection starts from.
+    Connector(BoxId, BoxSide),
     Grip(BoxId),
     /// Inside the box around the selection.
     Picked,
     Text(BoxId),
+    /// A connection, on bare canvas.
+    Line(ConnectionId),
     Empty,
 }
 
 impl Under {
     fn textbox(self) -> Option<BoxId> {
         match self {
-            Under::Handle(id, _) | Under::Grip(id) | Under::Text(id) => Some(id),
-            Under::Picked | Under::Empty => None,
+            Under::Handle(id, _) | Under::Connector(id, _) | Under::Grip(id) | Under::Text(id) => {
+                Some(id)
+            }
+            Under::Picked | Under::Line(_) | Under::Empty => None,
         }
     }
 }
@@ -214,6 +240,9 @@ impl Pointer {
             Pointer::Selected { .. } => "selected",
             Pointer::Moving { .. } => "moving",
             Pointer::Resizing { .. } => "resizing",
+            Pointer::Line { .. } => "line",
+            Pointer::Connecting { .. } => "connecting",
+            Pointer::Aiming { .. } => "aiming",
             Pointer::Panning { .. } => "panning",
         }
     }
@@ -227,9 +256,12 @@ impl Pointer {
                 Rest::Selected(picked.clone())
             }
             Pointer::Resizing { then, .. } | Pointer::Panning { then, .. } => then.clone(),
+            Pointer::Line { id } => Rest::Line(*id),
+            Pointer::Aiming { from, .. } => Rest::Selected(Picked::single(*from)),
             Pointer::Idle
             | Pointer::Pressed { .. }
             | Pointer::Pending { .. }
+            | Pointer::Connecting { .. }
             | Pointer::Marquee { .. } => Rest::Idle,
         }
     }
@@ -321,6 +353,7 @@ impl DocumentEditor {
     pub(super) fn canvas_selected(&self) -> Selected {
         match self.pointer().map(Pointer::rest) {
             Some(Rest::Selected(picked)) => picked.selected(),
+            Some(Rest::Line(id)) => Selected::Connection(id),
             _ => self.selection.map_or(Selected::Nothing, Selected::Text),
         }
     }
@@ -342,6 +375,7 @@ impl DocumentEditor {
                 None,
                 Picked::of(&selected).map_or(Rest::Idle, Rest::Selected),
             ),
+            Selected::Connection(id) => (None, Rest::Line(*id)),
             Selected::Nothing => (None, Rest::Idle),
         };
         self.selection = selection;
@@ -394,6 +428,9 @@ impl DocumentEditor {
     /// What a press at `at` lands on: a box's handle or grip, the box
     /// around the selection, a box's text, or empty canvas.
     fn under(&self, frame: &Frame, at: PagePoint, cx: &App) -> Under {
+        if let Some((id, side)) = frame.connector_at(at, &self.view, &self.connectable()) {
+            return Under::Connector(id, side);
+        }
         let part = frame
             .part_at(at, &self.view)
             .map(|(ix, part)| (frame.boxes()[ix].id, part));
@@ -407,8 +444,27 @@ impl DocumentEditor {
         }
         match part {
             Some((id, BoxPart::Text)) => Under::Text(id),
-            _ => Under::Empty,
+            _ => self
+                .line_at(frame, at, cx)
+                .map_or(Under::Empty, Under::Line),
         }
+    }
+
+    /// The boxes showing the handles a connection starts from: the one under
+    /// the pointer and a lone pick.
+    fn connectable(&self) -> Vec<BoxId> {
+        let Some(canvas) = &self.canvas else {
+            return vec![];
+        };
+        let held = match &canvas.pointer {
+            Pointer::Selected { picked } => super::connect::lone(picked),
+            Pointer::Idle
+            | Pointer::Pending { .. }
+            | Pointer::Editing { .. }
+            | Pointer::Line { .. } => None,
+            _ => return vec![],
+        };
+        held.into_iter().chain(canvas.hover.textbox()).collect()
     }
 
     /// Whether `at` is inside the box around the pick, if there is one.
@@ -622,9 +678,11 @@ impl DocumentEditor {
                 return;
             }
             Pointer::Panning { .. } => return,
-            // A press ends any gesture whose release never came.
+            // A press ends any gesture whose release never came, and keeps
+            // a label being typed.
             pointer => self.set_pointer(pointer.rest().into()),
         }
+        self.close_label(true, window, cx);
         self.drag = None;
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
@@ -635,6 +693,22 @@ impl DocumentEditor {
             offset: spot.offset,
         });
         match (under, caret) {
+            (Under::Connector(from, side), _) => {
+                self.leave(&Selected::Nothing, window, cx);
+                self.set_pointer(Pointer::Connecting {
+                    from,
+                    side,
+                    to: at,
+                    over: None,
+                });
+            }
+            (Under::Line(id), _) => {
+                self.leave(&Selected::Connection(id), window, cx);
+                self.set_pointer(Pointer::Line { id });
+                if event.click_count >= 2 {
+                    self.open_label(id, window, cx);
+                }
+            }
             (Under::Handle(id, handle), _) => {
                 let then = match pointer {
                     Pointer::Editing { textbox } if textbox == id => Rest::Editing(id),
@@ -693,7 +767,13 @@ impl DocumentEditor {
                 let frame = self.fresh_frame(window, cx);
                 self.press_text(&frame, at, event, window, cx);
             }
-            (Under::Text(_) | Under::Empty, _) => {
+            // Blank space inside a box with no text to land on picks the box.
+            (Under::Text(id), None) => {
+                let picked = Picked::single(id);
+                self.leave(&picked.selected(), window, cx);
+                self.set_pointer(Pointer::Selected { picked });
+            }
+            (Under::Empty, _) => {
                 self.leave(&Selected::Nothing, window, cx);
                 self.set_pointer(Pointer::Pressed {
                     at,
@@ -744,6 +824,7 @@ impl DocumentEditor {
                 | Pointer::Marquee { .. }
                 | Pointer::Moving { .. }
                 | Pointer::Resizing { .. }
+                | Pointer::Connecting { .. }
         );
         if dragging && event.pressed_button != Some(MouseButton::Left) {
             self.canvas_release(window, cx);
@@ -756,6 +837,18 @@ impl DocumentEditor {
             }
             Pointer::Pressed { .. } => return true,
             Pointer::Marquee { from, .. } => Pointer::Marquee { from, to: at },
+            Pointer::Connecting { from, side, .. } => {
+                let over = self
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.drop_target(at, &self.view, from));
+                Pointer::Connecting {
+                    from,
+                    side,
+                    to: at,
+                    over,
+                }
+            }
             Pointer::Moving {
                 picked,
                 from,
@@ -840,6 +933,16 @@ impl DocumentEditor {
                 ..
             } => then.into(),
             Pointer::Pressed { at, .. } => Pointer::Pending { at },
+            Pointer::Connecting {
+                from, side, over, ..
+            } => {
+                self.set_pointer(Pointer::Idle);
+                if let Some(to) = over {
+                    self.add_connection((from, side), to, window, cx);
+                }
+                cx.notify();
+                return;
+            }
             Pointer::Marquee { from, to } => {
                 match (self.frame.clone(), PageRect::around([from, to])) {
                     (Some(frame), Some(rect)) => {
@@ -924,10 +1027,12 @@ impl DocumentEditor {
             Pointer::Pressed { .. }
             | Pointer::Pending { .. }
             | Pointer::Marquee { .. }
+            | Pointer::Connecting { .. }
+            | Pointer::Line { .. }
             | Pointer::Selected { .. } => self.set_pointer(Pointer::Idle),
-            pointer @ (Pointer::Moving { .. } | Pointer::Resizing { .. }) => {
-                self.set_pointer(pointer.rest().into())
-            }
+            pointer @ (Pointer::Moving { .. }
+            | Pointer::Resizing { .. }
+            | Pointer::Aiming { .. }) => self.set_pointer(pointer.rest().into()),
         }
         cx.notify();
         true
@@ -941,9 +1046,12 @@ impl DocumentEditor {
         // the caret it would hand back is dropped below with the rest.
         self.cancel_canvas_gesture();
         match self.pointer() {
-            Some(Pointer::Pending { .. } | Pointer::Selected { .. }) => {
-                self.set_pointer(Pointer::Idle)
-            }
+            Some(
+                Pointer::Pending { .. }
+                | Pointer::Selected { .. }
+                | Pointer::Line { .. }
+                | Pointer::Aiming { .. },
+            ) => self.set_pointer(Pointer::Idle),
             Some(Pointer::Editing { .. }) => self.leave(&Selected::Nothing, window, cx),
             _ => {}
         }
@@ -1064,6 +1172,12 @@ impl DocumentEditor {
     /// `Delete` and `Backspace` with a pick remove it as one undo step,
     /// pinning the unpicked ink of removed boxes where it shows.
     pub(super) fn delete_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(&Pointer::Line { id }) = self.pointer() {
+            self.begin_input();
+            let edit = Edit::RemoveConnection { id };
+            self.commit(Selected::Connection(id), edit, window, cx);
+            return true;
+        }
         let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
             return false;
         };
@@ -1147,13 +1261,25 @@ impl DocumentEditor {
     /// the editor.
     pub(super) fn pick_in_turn(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
         let frame = self.fresh_frame(window, cx);
+        if matches!(self.pointer(), Some(Pointer::Aiming { .. })) {
+            self.aim_in_turn(dir == Dir::Forward, &frame, cx);
+            return;
+        }
         let boxes = frame.boxes();
-        let n = boxes.len();
-        let at = self.pointer().and_then(Pointer::picked).and_then(|picked| {
-            boxes
+        // The connections come after the boxes, oldest first.
+        let lines = self.canvas_lines(&frame, cx);
+        let n = boxes.len() + lines.len();
+        let at = match self.pointer() {
+            Some(Pointer::Line { id }) => lines
                 .iter()
-                .position(|column| picked.boxes.contains(&column.id))
-        });
+                .position(|line| line.id == *id)
+                .map(|ix| boxes.len() + ix),
+            pointer => pointer.and_then(Pointer::picked).and_then(|picked| {
+                boxes
+                    .iter()
+                    .position(|column| picked.boxes.contains(&column.id))
+            }),
+        };
         let next = match (at, dir) {
             _ if n == 0 => None,
             (None, Dir::Back) => None,
@@ -1165,6 +1291,18 @@ impl DocumentEditor {
             cx.propagate();
             return;
         };
+        if let Some(line) = next.checked_sub(boxes.len()).and_then(|ix| lines.get(ix)) {
+            let id = line.id;
+            let [x, y] = line.drawn.middle;
+            let spot = PagePoint::new(x, y);
+            self.set_pointer(Pointer::Line { id });
+            self.on_canvas(cx, |canvas, viewport| {
+                if let Some(rect) = PageRect::around([spot, spot.offset([1., 1.])]) {
+                    canvas.view.reveal(rect, viewport)
+                }
+            });
+            return;
+        }
         let (id, bounds) = (boxes[next].id, boxes[next].bounds);
         self.set_pointer(Pointer::Selected {
             picked: Picked::single(id),
@@ -1179,6 +1317,8 @@ impl DocumentEditor {
     /// typing to start a box there, as a click on empty canvas does.
     pub(super) fn canvas_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.pointer().cloned() {
+            Some(Pointer::Line { id }) => self.open_label(id, window, cx),
+            Some(Pointer::Aiming { .. }) => self.connect_aimed(window, cx),
             Some(Pointer::Idle | Pointer::Pending { .. }) => {
                 let at = self.view.to_page(self.view.viewport().center());
                 self.set_pointer(Pointer::Pending { at });
@@ -1216,21 +1356,37 @@ impl DocumentEditor {
     /// `Esc` drops it itself, so in draw mode the first `Esc` keeps draw
     /// mode on.
     pub(super) fn canvas_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        if !matches!(self.pointer(), Some(Pointer::Selected { .. })) {
+        // A label's field holds the keys while one is typed.
+        if self.labelling() {
             return;
         }
+        let line = matches!(self.pointer(), Some(Pointer::Line { .. }));
+        let aiming = matches!(self.pointer(), Some(Pointer::Aiming { .. }));
+        let lone = match self.pointer() {
+            Some(Pointer::Selected { picked }) => super::connect::lone(picked).is_some(),
+            Some(_) if line || aiming => false,
+            _ => return,
+        };
         let modifiers = keystroke.modifiers;
         let (control, alt) = (modifiers.control, modifiers.alt);
+        let plain = !(control || alt);
         let keeps = !modifiers.platform
             && match keystroke.key.as_str() {
                 "delete" | "backspace" | "escape" | "tab" | "enter" => !(control || alt),
                 "left" | "right" | "up" | "down" => !control,
                 "z" | "y" => control && !alt,
                 "=" | "-" | "0" => control && !alt,
+                "l" => control && !alt,
+                "c" | "a" => line && plain,
+                "b" => lone && plain,
                 _ => false,
             };
         if !keeps {
-            self.set_pointer(Pointer::Idle);
+            let rest = self.pointer().map_or(Rest::Idle, Pointer::rest);
+            self.set_pointer(match (aiming, rest) {
+                (true, rest) => rest.into(),
+                _ => Pointer::Idle,
+            });
             cx.notify();
         }
     }
@@ -1339,12 +1495,14 @@ impl DocumentEditor {
         Some(match &canvas.pointer {
             Pointer::Panning { .. } | Pointer::Moving { .. } => CursorStyle::PointingHand,
             Pointer::Resizing { handle, .. } => handle_cursor(*handle),
+            Pointer::Connecting { .. } => CursorStyle::Crosshair,
             Pointer::Editing { .. } if self.drag.is_some() => CursorStyle::IBeam,
             Pointer::Pressed { .. } | Pointer::Marquee { .. } => CursorStyle::Arrow,
             _ if self.hand => CursorStyle::PointingHand,
             _ => match canvas.hover {
                 Under::Handle(_, handle) => handle_cursor(handle),
-                Under::Grip(_) | Under::Picked => CursorStyle::PointingHand,
+                Under::Connector(..) => CursorStyle::Crosshair,
+                Under::Grip(_) | Under::Picked | Under::Line(_) => CursorStyle::PointingHand,
                 Under::Text(_) => CursorStyle::IBeam,
                 Under::Empty => CursorStyle::Arrow,
             },
@@ -1386,10 +1544,27 @@ impl DocumentEditor {
                 hover = matches!(canvas.pointer, Pointer::Selected { .. });
             }
             Pointer::Resizing { textbox, .. } => marks.handles.push(*textbox),
+            Pointer::Line { .. } => hover = true,
+            Pointer::Connecting { from, over, .. } => {
+                marks.connectors.push(*from);
+                marks.connectors.extend(over.map(|(id, _)| id));
+                marks.target = over.map(|(id, side)| (id, Some(side)));
+            }
+            Pointer::Aiming { from, target } => {
+                marks.picked.push(*from);
+                marks.target = target.map(|id| (id, None));
+            }
             Pointer::Pressed { .. } | Pointer::Panning { .. } => {}
+        }
+        if self.draw.is_none() {
+            marks.connectors.extend(self.connectable());
         }
         if hover && let Some(id) = canvas.hover.textbox() {
             marks.handles.push(id);
+            marks.outlined.push(id);
+        }
+        if let Pointer::Selected { picked } = &canvas.pointer {
+            marks.outlined.extend(picked.boxes.iter().copied());
         }
         marks
     }

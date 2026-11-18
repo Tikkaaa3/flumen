@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::code_lang::CodeLang;
-use crate::id::{BlockId, BoxId, SpaceId, StrokeId};
+use crate::connection::Connection;
+use crate::id::{BlockId, BoxId, ConnectionId, SpaceId, StrokeId};
 use crate::image::{Image, ImageFit};
 use crate::ink::{InkAnchor, Stroke, check_origin};
 use crate::marks::{Mark, MarkSet, Marks};
@@ -346,6 +347,8 @@ pub enum Selected {
         boxes: BTreeSet<BoxId>,
         strokes: BTreeSet<StrokeId>,
     },
+    /// A connection, which is picked on its own.
+    Connection(ConnectionId),
 }
 
 impl Selected {
@@ -353,7 +356,7 @@ impl Selected {
     pub fn text(&self) -> Option<Selection> {
         match self {
             Selected::Text(selection) => Some(*selection),
-            Selected::Nothing | Selected::Objects { .. } => None,
+            Selected::Nothing | Selected::Objects { .. } | Selected::Connection(_) => None,
         }
     }
 }
@@ -416,6 +419,9 @@ pub struct Document {
     unsaved: Option<BlockId>,
     boxes: BTreeMap<BoxId, TextBox>,
     next_box_seq: u64,
+    /// The lines joining a canvas's boxes. Both ends of each are in `boxes`.
+    connections: BTreeMap<ConnectionId, Connection>,
+    next_connection_seq: u64,
     /// Where a canvas was last viewed. Not content, so no edit changes it.
     view: Option<Viewport>,
     strokes: BTreeMap<StrokeId, Stroke>,
@@ -544,6 +550,8 @@ impl Document {
                 unsaved: None,
                 boxes: BTreeMap::new(),
                 next_box_seq: 0,
+                connections: BTreeMap::new(),
+                next_connection_seq: 0,
                 view: None,
                 strokes: BTreeMap::new(),
                 anchored: HashMap::new(),
@@ -615,6 +623,8 @@ impl Document {
             slots,
             boxes: BTreeMap::new(),
             next_box_seq: 0,
+            connections: BTreeMap::new(),
+            next_connection_seq: 0,
             view: None,
             strokes: BTreeMap::new(),
             anchored: HashMap::new(),
@@ -622,6 +632,23 @@ impl Document {
             ink_rev: Rev(0),
             rev: Rev(0),
         }
+    }
+
+    /// This document with its stored connections. One that names a box this
+    /// document doesn't hold, belongs to another Space, or repeats an id is
+    /// dropped, so a damaged row costs that line and never the note.
+    pub fn with_connections(mut self, connections: Vec<Connection>) -> Document {
+        for connection in connections {
+            let fits = connection.space() == self.space
+                && self.boxes.contains_key(&connection.from().textbox)
+                && self.boxes.contains_key(&connection.to().textbox)
+                && !self.connections.contains_key(&connection.id());
+            if fits {
+                self.next_connection_seq = self.next_connection_seq.max(connection.seq() + 1);
+                self.connections.insert(connection.id(), connection);
+            }
+        }
+        self
     }
 
     pub fn space(&self) -> SpaceId {
@@ -660,6 +687,15 @@ impl Document {
 
     pub fn textbox(&self, id: BoxId) -> Option<&TextBox> {
         self.boxes.get(&id)
+    }
+
+    /// Every connection, in id order. None on Pages.
+    pub fn connections(&self) -> impl ExactSizeIterator<Item = &Connection> + '_ {
+        self.connections.values()
+    }
+
+    pub fn connection(&self, id: ConnectionId) -> Option<&Connection> {
+        self.connections.get(&id)
     }
 
     /// The indexes of the box's blocks, which are contiguous. `None` when
@@ -1092,6 +1128,10 @@ impl Document {
                     Selected::Objects { boxes, strokes }
                 }
             }
+            Selected::Connection(id) if self.connections.contains_key(&id) => {
+                Selected::Connection(id)
+            }
+            Selected::Connection(_) => Selected::Nothing,
         })
     }
 
@@ -1164,6 +1204,11 @@ impl Document {
 
     fn take_box(&mut self, id: BoxId) -> Option<TextBox> {
         self.boxes.remove(&id)
+    }
+
+    fn take_connection_seq(&mut self) -> u64 {
+        self.next_connection_seq += 1;
+        self.next_connection_seq - 1
     }
 
     fn take_stroke(&mut self, id: StrokeId) -> Option<Stroke> {

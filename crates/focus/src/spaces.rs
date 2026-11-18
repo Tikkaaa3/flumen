@@ -1411,6 +1411,7 @@ impl SpacesPage {
         let (hover, accent) = (theme.hover, theme.accent);
         let menu = open.then(|| {
             let starred = space.is_favorite();
+            let canvas = space.layout() == focus_model::Layout::Canvas;
             let cards = self
                 .library
                 .read(cx)
@@ -1420,12 +1421,14 @@ impl SpacesPage {
                 (NoteItem::Star, "note-menu-star"),
                 (NoteItem::Tags, "note-menu-tags"),
                 (NoteItem::Export, "note-menu-export"),
+                (NoteItem::ExportCanvas, "note-menu-export-canvas"),
                 (NoteItem::Study, "note-menu-study"),
                 (NoteItem::Side, "note-menu-side"),
                 (NoteItem::Trash, "note-menu-trash"),
             ]
             .into_iter()
             .filter(|(item, _)| *item != NoteItem::Study || cards)
+            .filter(|(item, _)| *item != NoteItem::ExportCanvas || canvas)
             .enumerate()
             .map(|(k, (item, probe_name))| {
                 let handle = self.controls.handle(Control::NoteMenuItem(k), cx);

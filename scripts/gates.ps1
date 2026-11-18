@@ -84,6 +84,8 @@ $gates = @(
         Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'scripts/check-search.ps1') }
     @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
         Paths = @($float, $timer, 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
+    @{ Name = 'check-connections'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-connections.ps1') }
     @{ Name = 'check-tabs'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-tabs.ps1') }
     @{ Name = 'check-notes'; Run = 'beside'; Args = @()

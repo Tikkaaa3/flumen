@@ -746,6 +746,26 @@ pub struct CanvasSnapshot {
     pub boxes: Vec<BoxLine>,
     /// In seq order.
     pub strokes: Vec<StrokeLine>,
+    /// In seq order.
+    pub connections: Vec<ConnectionLine>,
+    /// The seq of the picked connection.
+    pub picked_line: Option<u64>,
+    /// Each box with a border, by seq, and its colour.
+    pub borders: Vec<(u64, &'static str)>,
+}
+
+/// One connection as a settled canvas frame shows it, in canvas units.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ConnectionLine {
+    pub seq: u64,
+    /// The box's seq, the side, and the arrowhead at each end.
+    pub from: (u64, &'static str, &'static str),
+    pub to: (u64, &'static str, &'static str),
+    pub tint: &'static str,
+    pub label: String,
+    /// Where the curve leaves its first box and enters its second.
+    pub start: [f32; 2],
+    pub end: [f32; 2],
 }
 
 /// One stroke as a settled canvas frame resolves it, in canvas units.
@@ -822,6 +842,7 @@ impl CanvasReport {
         let mut lines = vec![];
         let mut printed: Option<&[BoxLine]> = None;
         let mut printed_strokes: Option<&[StrokeLine]> = None;
+        let mut printed_lines: Option<Wiring> = None;
         let range = |r: &Option<Range<usize>>| {
             r.as_ref()
                 .map_or("-".to_owned(), |r| format!("{}..{}", r.start, r.end))
@@ -861,6 +882,23 @@ impl CanvasReport {
                 lines.extend(s.strokes.iter().map(stroke_line));
                 printed_strokes = Some(&s.strokes);
             }
+            let wired = (&s.connections[..], s.picked_line, &s.borders[..]);
+            if printed_lines != Some(wired) {
+                if !(s.connections.is_empty() && s.borders.is_empty() && printed_lines.is_none()) {
+                    lines.push(format!(
+                        "canvas-wiring connections={} picked={} borders={}",
+                        s.connections.len(),
+                        s.picked_line.map_or("-".to_owned(), |seq| seq.to_string()),
+                        s.borders
+                            .iter()
+                            .map(|(seq, tint)| format!("{seq}:{tint}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ));
+                    lines.extend(s.connections.iter().map(connection_line));
+                }
+                printed_lines = Some(wired);
+            }
             for (_, images) in self.images.iter().filter(|(at, _)| *at == n) {
                 lines.extend(images.iter().map(|i| {
                     let [w, h] = i.size;
@@ -873,6 +911,19 @@ impl CanvasReport {
         }
         lines
     }
+}
+
+/// What the wiring lines of a snapshot print from.
+type Wiring<'a> = (&'a [ConnectionLine], Option<u64>, &'a [(u64, &'static str)]);
+
+fn connection_line(c: &ConnectionLine) -> String {
+    let [sx, sy] = c.start;
+    let [ex, ey] = c.end;
+    format!(
+        "canvas-connection seq={} from={}:{}:{} to={}:{}:{} tint={} start={sx:.2},{sy:.2} \
+         end={ex:.2},{ey:.2} label={:?}",
+        c.seq, c.from.0, c.from.1, c.from.2, c.to.0, c.to.1, c.to.2, c.tint, c.label
+    )
 }
 
 fn stroke_line(s: &StrokeLine) -> String {
@@ -2217,6 +2268,9 @@ mod tests {
                     bounds: [-900., 1e5, -880., 100012.5],
                 },
             ],
+            connections: vec![],
+            picked_line: None,
+            borders: vec![],
         };
         let editing = CanvasSnapshot {
             caret: Some(((4, 0), (5, 3))),
@@ -2443,6 +2497,9 @@ mod tests {
             ime: ImeState::default(),
             boxes: vec![],
             strokes: vec![],
+            connections: vec![],
+            picked_line: None,
+            borders: vec![],
         };
         let image = |paint| CanvasImageLine {
             box_seq: 5,
