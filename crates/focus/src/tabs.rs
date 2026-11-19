@@ -31,8 +31,9 @@ use crate::keys;
 use crate::loads::{self, LoadQueue};
 use crate::platform::{CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE};
 use crate::replay::probe;
-use crate::report::{FocusReport, Report, TabsSnapshot};
+use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
 use crate::search::ToggleSearch;
+use crate::session::blocked_message;
 use crate::shell::AppLibrary;
 use crate::spaces::{NoteItem, NoteMenu, display_title};
 use crate::theme::Theme;
@@ -150,6 +151,45 @@ impl Render for Ghost {
     }
 }
 
+/// What keeping the tabs in step with a focus session did to them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SessionTabs {
+    Unchanged,
+    /// A session that restricts its notes hid the other tabs.
+    Hidden,
+    /// The session ended, and the tabs from before it came back.
+    BroughtBack,
+}
+
+/// Keeps the tabs in step with the session, so a crash or a quit between the
+/// two can't leave the earlier tabs lost or the session's rule unkept.
+fn sync_session_tabs(tabs: &mut Tabs, library: &AppLibrary) -> SessionTabs {
+    let run = library.timer().run().filter(|run| run.restricted());
+    match (run, tabs.is_hiding()) {
+        (Some(run), false) => {
+            let notes: Vec<SpaceId> = library
+                .timer()
+                .picks()
+                .spaces()
+                .iter()
+                .copied()
+                .filter(|id| library.space(*id).is_some_and(Space::is_active))
+                .collect();
+            tabs.hide_for_session(&notes, run.started_at().as_millis());
+            SessionTabs::Hidden
+        }
+        (None, true) => {
+            tabs.bring_back(|note, since| {
+                library
+                    .space(note)
+                    .is_some_and(|space| space.created_at().as_millis() >= since)
+            });
+            SessionTabs::BroughtBack
+        }
+        _ => SessionTabs::Unchanged,
+    }
+}
+
 /// The right-click menu of a tab.
 struct Menu {
     tab: usize,
@@ -203,6 +243,8 @@ impl Workspace {
                 None => Tabs::default(),
             }
         };
+        let session_tabs = sync_session_tabs(&mut tabs, library.read(cx));
+        let restricted = tabs.is_hiding();
         let bar_open = saved
             .as_ref()
             .and_then(|value| value.get(NOTES_BAR))
@@ -217,16 +259,17 @@ impl Workspace {
                 .open_space()
                 .is_some_and(|id| lib.space(id).is_some_and(Space::is_active))
         };
-        if tabs.notes().next().is_none() && !had_open {
+        if tabs.notes().next().is_none() && !had_open && !restricted {
             let now = Clock::now(cx);
             library.update(cx, |library, _| library.create_scratch(now));
         }
         let lib = library.read(cx);
         let live = |id: SpaceId| lib.space(id).is_some_and(Space::is_active);
         let ui = *lib.ui();
+        let brought_back = session_tabs == SessionTabs::BroughtBack;
         let mut reopen = None;
         if ui.page() == Page::Spaces {
-            match ui.open_space().filter(|id| live(*id)) {
+            match ui.open_space().filter(|id| live(*id) && !brought_back) {
                 Some(id) => {
                     if tabs.place(id) == Some(Place::Side) {
                         tabs.close_side();
@@ -264,9 +307,16 @@ impl Workspace {
             workspace
                 .library
                 .update(cx, |library, _| library.open_space(id, now));
+        } else if brought_back && ui.page() == Page::Spaces {
+            workspace
+                .library
+                .update(cx, |library, _| library.close_space());
         }
         workspace.ensure_side(window, cx);
         workspace.save(cx);
+        if session_tabs != SessionTabs::Unchanged {
+            workspace.write();
+        }
         workspace
     }
 
@@ -374,6 +424,11 @@ impl Workspace {
         let live = |id: SpaceId| lib.space(id).is_some_and(|space| space.is_active());
         let dropped = self.tabs.retain(live);
         let mut changed = dropped;
+        let session_tabs = sync_session_tabs(&mut self.tabs, lib);
+        if session_tabs != SessionTabs::Unchanged {
+            self.session_tabs_changed(window, cx);
+            return;
+        }
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) => {
                 if self.tabs.place(id) == Some(Place::Side) {
@@ -415,6 +470,27 @@ impl Workspace {
         if changed {
             self.changed(cx);
         }
+        cx.notify();
+    }
+
+    /// A session hid the tabs or brought them back. They are written at
+    /// once, so a crash a moment later still finds the earlier tabs. The
+    /// active tab shows unless the Focus or Tasks page is in front of the
+    /// tabs.
+    fn session_tabs_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.keyed = Pane::Main;
+        self.write();
+        self.drop_closed(cx);
+        self.ensure_side(window, cx);
+        let show = self.tabs_shown(cx);
+        cx.defer_in(window, move |workspace, window, cx| {
+            if show {
+                workspace.show_active(window, cx);
+            } else {
+                workspace.changed(cx);
+            }
+        });
         cx.notify();
     }
 
@@ -503,6 +579,7 @@ impl Workspace {
         let notes: Vec<SpaceId> = self
             .tabs
             .notes()
+            .chain(self.tabs.hidden_notes())
             .filter(|&note| !self.storing_images(note, cx))
             .collect();
         let mut gone = false;
@@ -538,7 +615,9 @@ impl Workspace {
 
     pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
-        let live = |id: SpaceId| library.space(id).is_some_and(|space| space.is_active());
+        let live = |id: SpaceId| {
+            library.space(id).is_some_and(|space| space.is_active()) && library.may_open(id)
+        };
         if self.tabs.reopen(live).is_some() {
             self.show_active(window, cx);
         }
@@ -586,6 +665,13 @@ impl Workspace {
     /// **Open to the side** from a tab's or a note's menu. The tabs show,
     /// as the side pane only shows beside them.
     pub fn open_to_side(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let allowed = self.library.update(cx, |library, cx| {
+            cx.notify();
+            library.ask_to_open(note)
+        });
+        if !allowed {
+            return;
+        }
         self.tabs.open_to_side(note);
         self.show_active(window, cx);
         self.ensure_side(window, cx);
@@ -784,6 +870,22 @@ impl Workspace {
             keys,
             bar: self.bar_open,
         });
+        let library = self.library.read(cx);
+        let session = SessionSnapshot {
+            run: match library.timer().run() {
+                Some(run) if run.restricted() => "restricted",
+                Some(_) => "open",
+                None => "none",
+            },
+            hidden: self
+                .tabs
+                .hidden_notes()
+                .into_iter()
+                .map(|note| self.name(Tab::Note(note), cx).to_string())
+                .collect(),
+            blocked: blocked_message(library),
+        };
+        FocusReport::observe_session(cx, session);
     }
 
     /// Records how long the tab switch took to draw, from its key or click
@@ -1326,7 +1428,7 @@ impl Workspace {
                   cx: &mut Context<Workspace>| {
                 let now = Clock::now(cx);
                 workspace.library.update(cx, |library, cx| {
-                    library.create_space(layout, now);
+                    library.new_note(layout, now);
                     cx.notify();
                 });
             }

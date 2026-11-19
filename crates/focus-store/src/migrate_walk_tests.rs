@@ -1183,7 +1183,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vec![
                 vb(&id(0xf0, 1)),
                 vt("pomodoro"),
-                vb(&id(0xe0, 2)),
+                vn(),
                 vi(3000),
                 vi(1503000),
                 vi(1500000),
@@ -1201,7 +1201,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vec![
                 vb(&id(0xf0, 3)),
                 vt("pomodoro"),
-                vb(&id(0xe0, 1)),
+                vn(),
                 vi(3000000),
                 vn(),
                 vi(60000),
@@ -1210,6 +1210,17 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
         ];
     }
     tables.insert("session", sessions);
+
+    // Migration 15: each one-task session keeps its whole time on that task.
+    let session_tasks = if v >= 5 {
+        vec![
+            vec![vb(&id(0xf0, 1)), vb(&id(0xe0, 2)), vi(1500000)],
+            vec![vb(&id(0xf0, 3)), vb(&id(0xe0, 1)), vi(60000)],
+        ]
+    } else {
+        Vec::new()
+    };
+    tables.insert("session_task", session_tasks);
 
     let mut links = Vec::new();
     if v >= 5 {
@@ -1233,9 +1244,12 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vn(),
             vi(60000),
             vi(1500000),
-            vb(&id(0xe0, 1)),
+            vn(),
             vi(1),
             vi(3100000),
+            vi(3100000),
+            vi(0),
+            vi(0),
         ]]
     } else {
         vec![vec![
@@ -1250,9 +1264,19 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vn(),
             vi(0),
             vi(0),
+            vn(),
+            vi(0),
+            vi(0),
         ]]
     };
     tables.insert("timer", timer);
+
+    let pick_tasks = if v >= 5 {
+        vec![vec![vb(&id(0xe0, 1))]]
+    } else {
+        Vec::new()
+    };
+    tables.insert("timer_pick_task", pick_tasks);
 
     let picks = if v >= 5 {
         vec![vec![vb(&pages)]]

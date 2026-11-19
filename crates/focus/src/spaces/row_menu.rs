@@ -349,12 +349,12 @@ impl SpacesPage {
     fn study(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.edit(cx, |library, now| library.open_space(id, now));
-        let cards = self
-            .library
-            .read(cx)
+        let library = self.library.read(cx);
+        let cards = library
             .document(id)
             .is_some_and(|doc| Review::cards(doc).next().is_some());
-        if cards {
+        // A session that keeps this note closed says why instead.
+        if cards && library.ui().open_space() == Some(id) {
             self.start_review(id, window, cx);
         }
     }

@@ -1041,6 +1041,7 @@ pub struct FocusReport {
     pub history: Vec<(u128, HistorySnapshot)>,
     pub search: Vec<(u128, SearchSnapshot)>,
     pub tabs: Vec<(u128, TabsSnapshot)>,
+    pub session: Vec<(u128, SessionSnapshot)>,
     /// Per search whose answer was drawn: its query, from the keystroke
     /// reaching the field to the start of the frame after the one that drew
     /// the answer, and from the keystroke to the reply.
@@ -1064,6 +1065,15 @@ pub struct TabsSnapshot {
     pub keys: &'static str,
     /// Whether the notes bar shows.
     pub bar: bool,
+}
+
+/// The focus session as the title bar last drew it: whether one is on and
+/// restricts what opens, the tabs it hid, and the message it shows.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SessionSnapshot {
+    pub run: &'static str,
+    pub hidden: Vec<String>,
+    pub blocked: Option<String>,
 }
 
 /// The timer as the ticker last showed it, on the Focus page and in the
@@ -1438,6 +1448,12 @@ impl FocusReport {
         }
     }
 
+    pub fn observe_session(cx: &mut App, snapshot: SessionSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().session, snapshot);
+        }
+    }
+
     pub fn observe_search(cx: &mut App, snapshot: SearchSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().search, snapshot);
@@ -1722,6 +1738,21 @@ impl FocusReport {
                     .map_or("-".to_owned(), |side| format!("{side:?}")),
                 s.keys,
                 if s.bar { "open" } else { "closed" },
+            ));
+        }
+        for (n, (at, s)) in self.session.iter().enumerate() {
+            lines.push(format!(
+                "session snapshot={} run={} hidden=[{}] blocked={} unix-ms={at}",
+                n + 1,
+                s.run,
+                s.hidden
+                    .iter()
+                    .map(|name| format!("{name:?}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                s.blocked
+                    .as_ref()
+                    .map_or("-".to_owned(), |text| format!("{text:?}")),
             ));
         }
         for (n, (at, s)) in self.linked.iter().enumerate() {

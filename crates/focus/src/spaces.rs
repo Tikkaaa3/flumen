@@ -38,7 +38,7 @@ use crate::tasks::dates;
 use crate::tasks::{TasksPage, check_box};
 use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
-use crate::ticker::mode_key;
+use crate::ticker::{mode_key, task_titles};
 
 mod export;
 mod review;
@@ -428,7 +428,7 @@ impl SpacesPage {
         self.popover = None;
         self.filter.trash = false;
         self.edit(cx, |library, now| {
-            library.create_space(layout, now);
+            library.new_note(layout, now);
         });
     }
 
@@ -1553,10 +1553,7 @@ impl SpacesPage {
                         when: dates::moment(at.day, at.hour, at.minute, today),
                         focused: minutes(session.worked_ms()),
                         mode: mode_key(session.mode()),
-                        task: session
-                            .task()
-                            .and_then(|id| library.task(id))
-                            .map(|task| task.display_title().trim().to_owned()),
+                        task: task_titles(library, session.tasks()),
                     },
                     mode: mode_label(session.mode()),
                 }

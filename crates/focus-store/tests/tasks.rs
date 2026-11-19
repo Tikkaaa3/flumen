@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockKind, Day, Edit, Ending, Estimate, InsertBy, Interval, Layout, Library, MarkSet, MonthDay,
-    Phase, Point, Repeat, RepeatFrom, Rule, Selection, Snapshot, SpaceId, State, Task, Timestamp,
-    Unit,
+    BlockKind, Blocked, Day, Edit, Ending, Estimate, InsertBy, Interval, Layout, Library, MarkSet,
+    Mode, MonthDay, Phase, Point, Repeat, RepeatFrom, Rule, Selection, Snapshot, SpaceId, State,
+    Task, Timestamp, Unit,
 };
 use focus_store::{OpenError, Writer, start};
 use rusqlite::Connection;
@@ -115,6 +116,114 @@ fn estimates_repeats_completions_and_sessions_survive_a_reload() {
 }
 
 #[test]
+fn a_session_on_two_tasks_keeps_each_share_through_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let first = library.add_task("First", None, t(1000)).unwrap();
+    let second = library.add_task("Second", None, t(2000)).unwrap();
+    let _ = library.set_timer_mode(Mode::Stopwatch, t(3000));
+    let _ = library.set_picks([first, second].into(), BTreeSet::new(), t(3000));
+    let _ = library.start_timer(t(10 * MIN));
+    let _ = library.stop_timer(t(40 * MIN + 1));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let session = library.history()[0].id();
+    drop((library, writer));
+
+    let (writer, mut library) = open(&path, 50 * MIN);
+
+    let stored = library.session(session).unwrap().clone();
+    assert_eq!(stored.worked_ms(), 30 * MIN + 1);
+    assert_eq!(
+        (stored.worked_on(first), stored.worked_on(second)),
+        (15 * MIN + 1, 15 * MIN),
+        "the odd millisecond stays with one task"
+    );
+    assert_eq!(library.time_worked_ms(first), 15 * MIN + 1);
+
+    // Editing and deleting the tasks later leaves the old session's numbers.
+    library.set_estimate(first, Estimate::from_minutes(90), t(51 * MIN));
+    library.delete_task(second, t(52 * MIN));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let (_writer, library) = open(&path, 60 * MIN);
+    assert_eq!(library.session(session), Some(&stored));
+}
+
+#[test]
+fn a_session_that_restricts_its_notes_comes_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let note = library.create_space(Layout::Pages, t(1000));
+    let other = library.create_space(Layout::Pages, t(2000));
+    let task = library.add_task("Write", None, t(3000)).unwrap();
+    let _ = library.set_timer_mode(Mode::Countdown, t(4000));
+    let _ = library.set_picks([task].into(), [note].into(), t(4000));
+    let _ = library.start_timer(t(5000));
+    let scratch = library.create_scratch(t(6000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    // The countdown ran out while the app was closed. It waits to be ended.
+    let (writer, mut library) = open(&path, 60 * MIN);
+
+    let run = library.timer().run().expect("the session is still on");
+    assert_eq!((run.started_at(), run.restricted()), (t(5000), true));
+    assert!(library.timer().is_finished());
+    assert_eq!(*library.timer().picks().tasks(), [task].into());
+    assert_eq!(*library.timer().picks().spaces(), [note, scratch].into());
+    library.open_space(other, t(60 * MIN + 1));
+    assert_eq!(library.blocked(), Some(Blocked::Note(other)));
+
+    let _ = library.stop_timer(t(60 * MIN + 2));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_writer, library) = open(&path, 61 * MIN);
+    assert_eq!(library.timer().run(), None, "ending it is saved too");
+    assert!(library.may_open(other));
+    assert_eq!(*library.timer().picks().spaces(), [note].into());
+}
+
+#[test]
+fn no_mode_and_the_picked_tasks_survive_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let first = library.add_task("First", None, t(1000)).unwrap();
+    let second = library.add_task("Second", None, t(2000)).unwrap();
+    let _ = library.clear_timer_mode(t(3000));
+    let _ = library.set_picks([first, second].into(), BTreeSet::new(), t(3000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_writer, library) = open(&path, 4000);
+
+    assert_eq!(library.timer().picked_mode(), None);
+    assert_eq!(library.timer().mode(), Mode::Stopwatch);
+    assert_eq!(*library.timer().picks().tasks(), [first, second].into());
+}
+
+#[test]
+fn a_reset_session_leaves_no_task_rows_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let task = library.add_task("Write", None, t(1000)).unwrap();
+    let _ = library.focus_on_task(task, t(2000));
+    let _ = library.reset_timer(t(3000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let rows: i64 = Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM session_task", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
 fn an_unreadable_stored_rule_ends_the_repeat_and_keeps_the_task() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
@@ -177,7 +286,10 @@ fn time_worked_stops_at_the_most_it_can_count() {
     drop((library, writer));
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE session SET worked_ms = 9223372036854775807", [])
+        .execute(
+            "UPDATE session_task SET worked_ms = 9223372036854775807",
+            [],
+        )
         .unwrap();
 
     let (_writer, library) = open(&path, 30 * MIN);

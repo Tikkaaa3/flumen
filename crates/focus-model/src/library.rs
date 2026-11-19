@@ -197,6 +197,11 @@ pub struct Library<P: Persist> {
     sessions: BTreeMap<SessionId, FocusSession>,
     timer: Timer,
     prefs: Prefs,
+    /// The time set by hand for the next countdown, until it starts or what
+    /// it works on changes. It is not saved.
+    countdown_set: Option<i64>,
+    /// What a session that restricts its notes last refused to open.
+    blocked: Option<Blocked>,
     /// Beside `ui`, not in it: `UiState` is `Copy` and is rewritten on
     /// every navigation.
     capture_draft: String,
@@ -251,6 +256,8 @@ impl<P: Persist> Library<P> {
                 .collect(),
             timer: snapshot.timer,
             prefs: snapshot.prefs,
+            countdown_set: None,
+            blocked: None,
             capture_draft: snapshot.capture_draft,
             companion: snapshot.companion,
             icon_places: snapshot
@@ -275,6 +282,14 @@ impl<P: Persist> Library<P> {
         }
         library.drop_unused_tags();
         library.resume_timer_at_load(now);
+        // A session that restricts its notes comes back with only them open.
+        if let Some(id) = library.ui.open_space()
+            && !library.may_open(id)
+        {
+            let mut batch = vec![];
+            library.set_ui(library.ui.showing(library.ui.page(), None), &mut batch);
+            library.commit(batch);
+        }
         library
     }
 
@@ -355,9 +370,11 @@ impl<P: Persist> Library<P> {
     }
 
     /// Opens an active Space, which also navigates to the Spaces page, and
-    /// notes when, for `recent`.
+    /// notes when, for `recent`. Every way of opening a note comes through
+    /// here or `ask_to_open`, so a session that restricts its notes refuses
+    /// the others in one place.
     pub fn open_space(&mut self, id: SpaceId, now: Timestamp) {
-        if self.is_active(id) {
+        if self.is_active(id) && self.ask_to_open(id) {
             let mut batch = vec![];
             self.change(id, &mut batch, |space| {
                 let before = space.opened_at();
@@ -696,7 +713,7 @@ mod tags;
 mod tasks;
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
-pub use focus::Chime;
+pub use focus::{Blocked, Chime};
 use links::Links;
 pub use notes::{FIRST_LINE_MAX, NoteFilter, NoteSort, SCRATCH_TAG, first_line};
 use repeats::Completions;

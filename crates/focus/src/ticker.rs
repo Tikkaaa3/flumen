@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use focus_model::{Chime, Mode, Phase, Prefs, State, Timer, Timestamp};
+use focus_model::{Chime, Mode, Phase, Prefs, State, TaskId, Timer, Timestamp};
 use gpui::{App, Context, Entity, Task, Window};
 
 use crate::chime;
@@ -37,14 +37,28 @@ pub enum FaceState {
     Running,
     Paused,
     Waiting,
+    /// A countdown reached zero and waits for the session to be ended.
+    Finished,
 }
 
 impl Face {
+    /// What the library's timer shows now.
+    pub fn of_library(library: &AppLibrary, now: Timestamp) -> Face {
+        Face::of(
+            library.timer(),
+            library.prefs(),
+            library.countdown_ms(),
+            now,
+        )
+    }
+
     /// The time left in a timed interval, counting a started second as
     /// whole, or the time so far on a stopwatch. `Idle` shows the length
-    /// Start would run, and `Waiting` the length of the phase it waits for.
-    pub fn of(timer: &Timer, prefs: &Prefs, now: Timestamp) -> Face {
+    /// Start would run, a countdown's being `countdown_ms`, and `Waiting`
+    /// the length of the phase it waits for.
+    fn of(timer: &Timer, prefs: &Prefs, countdown_ms: i64, now: Timestamp) -> Face {
         let (state, phase) = match timer.state() {
+            State::Idle if timer.is_finished() => (FaceState::Finished, None),
             State::Idle => (FaceState::Idle, None),
             State::Running { interval, .. } => (FaceState::Running, Some(interval.phase())),
             State::Paused { interval, .. } => (FaceState::Paused, Some(interval.phase())),
@@ -53,10 +67,11 @@ impl Face {
         let ms = match (timer.left_ms(now), timer.elapsed_ms(now)) {
             (Some(left), _) => (left + 999).div_euclid(1000) * 1000,
             (None, Some(elapsed)) => elapsed,
+            (None, None) if state == FaceState::Finished => 0,
             (None, None) => match (phase, timer.mode()) {
                 (Some(phase), _) => phase_minutes(prefs, phase) * 60_000,
                 (None, Mode::Pomodoro) => i64::from(prefs.focus_min()) * 60_000,
-                (None, Mode::Countdown) => i64::from(prefs.countdown_min()) * 60_000,
+                (None, Mode::Countdown) => countdown_ms,
                 (None, Mode::Stopwatch) => 0,
             },
         };
@@ -88,6 +103,7 @@ impl Face {
             (FaceState::Paused, _) => format!("Paused {} \u{b7} Focus", self.time()),
             (FaceState::Waiting, Some(Phase::Focus)) => "Back to focus \u{b7} Focus".into(),
             (FaceState::Waiting, _) => "Break time \u{b7} Focus".into(),
+            (FaceState::Finished, _) => "Time's up \u{b7} Focus".into(),
         }
     }
 }
@@ -114,6 +130,19 @@ fn next_tick(timer: &Timer, now: Timestamp) -> Option<Duration> {
     Some(Duration::from_millis(wait as u64))
 }
 
+/// The tasks' names as one line, or `None` when no task is named.
+pub fn task_titles(
+    library: &AppLibrary,
+    tasks: impl IntoIterator<Item = TaskId>,
+) -> Option<String> {
+    let titles: Vec<String> = tasks
+        .into_iter()
+        .filter_map(|id| library.task(id))
+        .map(|task| task.display_title().trim().to_owned())
+        .collect();
+    (!titles.is_empty()).then(|| titles.join(", "))
+}
+
 pub fn mode_key(mode: Mode) -> &'static str {
     match mode {
         Mode::Pomodoro => "pomodoro",
@@ -136,6 +165,7 @@ pub fn state_key(state: FaceState) -> &'static str {
         FaceState::Running => "running",
         FaceState::Paused => "paused",
         FaceState::Waiting => "waiting",
+        FaceState::Finished => "finished",
     }
 }
 
@@ -248,7 +278,7 @@ impl Ticker {
         let now = Clock::now(cx);
         let library = self.library.read(cx);
         let timer = library.timer();
-        let face = Face::of(timer, library.prefs(), now);
+        let face = Face::of_library(library, now);
         let title = face.title();
         let snapshot = TimerSnapshot {
             state: state_key(face.state),
@@ -256,11 +286,7 @@ impl Ticker {
             phase: face.phase.map(phase_key),
             shown: face.time(),
             title: title.clone(),
-            task: timer
-                .picks()
-                .task()
-                .and_then(|id| library.task(id))
-                .map(|task| task.display_title().trim().to_owned()),
+            task: task_titles(library, timer.picks().tasks().iter().copied()),
             spaces: timer
                 .picks()
                 .spaces()
@@ -377,7 +403,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(timer, now)| {
-            let face = Face::of(&timer, &prefs, at(now));
+            let face = Face::of(&timer, &prefs, 600_000, at(now));
             (face.time(), face.title())
         })
         .collect();
@@ -398,6 +424,48 @@ mod tests {
                 pair("25:00", "Back to focus \u{b7} Focus"),
             ]
         );
+    }
+
+    #[test]
+    fn a_countdown_at_zero_says_so_until_the_session_is_ended() {
+        let session = SessionId::from_bytes(&[1; 16]).unwrap();
+        let running = Timer::from_stored(
+            State::Running {
+                interval: Interval::Focus(session),
+                since: at(0),
+                banked_ms: 0,
+                length_ms: Some(600_000),
+            },
+            Mode::Countdown,
+            Picks::default(),
+            0,
+            at(0),
+        )
+        .unwrap();
+        let finished = Timer::from_stored(
+            State::Idle,
+            Mode::Countdown,
+            Picks::default(),
+            0,
+            at(600_000),
+        )
+        .unwrap()
+        .with_run(running.run());
+
+        let face = Face::of(&finished, &Prefs::DEFAULT, 1_800_000, at(700_000));
+
+        assert_eq!(face.state, FaceState::Finished);
+        assert_eq!(
+            (face.time(), face.title()),
+            ("00:00".to_owned(), "Time's up \u{b7} Focus".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_idle_countdown_shows_the_time_it_would_start_from() {
+        let idle = timer(State::Idle, Mode::Countdown);
+        let face = Face::of(&idle, &Prefs::DEFAULT, 1_800_000, at(0));
+        assert_eq!((face.state, face.time()), (FaceState::Idle, "30:00".into()));
     }
 
     #[test]

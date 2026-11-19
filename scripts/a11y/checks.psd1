@@ -34,7 +34,7 @@
         @{ Name = 'Focus'; Keys = @('escape', 'ctrl-3', 'wait:focus-start')
             Has = 'TabItem "Focus (Ctrl+3)" selected', 'Button "Timer settings" collapsed', 'TabItem "Pomodoro" selected',
             'TabItem "Stopwatch" unselected', 'TabItem "Countdown" unselected', 'Button "Start"', 'Button "Choose a task"',
-            'Button "Link Spaces" collapsed' }
+            'Button "Add a note" collapsed' }
         @{ Name = 'Focus, timer settings'; Keys = @('tab', 'enter', 'wait:pref-focus-more')
             Has = 'Button "Timer settings" expanded', 'Window "Timer settings"', 'Button "Decrease Focus"', 'Button "Increase Focus"',
             'Button "Sound when an interval ends" on', 'Button "Notification when an interval ends" off'

@@ -47,7 +47,7 @@ $everyGate = @(
 $editor = 'crates/focus/src/editor/**'
 $spaces = @('crates/focus/src/spaces.rs', 'crates/focus/src/spaces/**')
 $tasks = @('crates/focus/src/tasks.rs', 'crates/focus/src/tasks/**', 'crates/focus/src/picker.rs')
-$timer = @('crates/focus/src/focus_page.rs', 'crates/focus/src/ticker.rs', 'crates/focus/src/chime.rs')
+$timer = @('crates/focus/src/focus_page.rs', 'crates/focus/src/session.rs', 'crates/focus/src/ticker.rs', 'crates/focus/src/chime.rs')
 $float = @('crates/focus/src/float/**', 'crates/focus/src/platform/tray.rs', 'crates/focus/src/settings.rs')
 
 # The one list of standing gates. Run is one of:
@@ -72,6 +72,8 @@ $gates = @(
         Paths = @($editor, $spaces, $tasks, 'scripts/check-tasks.ps1') }
     @{ Name = 'check-repeats'; Run = 'beside'; Args = @()
         Paths = @($tasks, 'scripts/check-repeats.ps1') }
+    @{ Name = 'check-sessions'; Run = 'beside'; Args = @()
+        Paths = @($timer, $tasks, $spaces, 'crates/focus/src/session.rs', 'crates/focus/src/capture.rs', 'scripts/check-sessions.ps1') }
     @{ Name = 'check-focus'; Run = 'beside'; Long = $true; Args = @()
         Paths = @($timer, $tasks, $spaces, 'scripts/check-focus.ps1') }
     @{ Name = 'check-slice'; Run = 'beside'; Args = @()

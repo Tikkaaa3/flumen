@@ -55,7 +55,7 @@ use std::time::Instant;
 use focus_model::{
     Block, BlockKind, Companion, Day, Document, Ending, HeadingLevel, ImageFit, InkAnchor,
     InkColor, InkWidth, Layout, LinkFrom, Mark, Mode, Phase, Picks, Prefs, Snapshot, Space,
-    SpaceId, State, Stroke,
+    SpaceId, State, Stroke, TaskId,
 };
 
 use block_on::block_on;
@@ -349,12 +349,27 @@ fn print_focus(snapshot: &Snapshot) {
             Some(Ending::Completed) => "completed",
             Some(Ending::Stopped) => "stopped",
         };
-        let task = session
-            .task()
-            .and_then(|id| snapshot.tasks.iter().find(|t| t.id() == id))
-            .map_or("-".to_owned(), |t| format!("{:?}", t.title()));
+        let named = |id: TaskId| {
+            snapshot
+                .tasks
+                .iter()
+                .find(|t| t.id() == id)
+                .map_or("?".to_owned(), |t| format!("{:?}", t.title()))
+        };
+        // One task reads as it always did, and several say each one's share.
+        let task = match session.shares() {
+            [] => "task -".to_owned(),
+            [(id, _)] => format!("task {}", named(*id)),
+            shares => {
+                let each: Vec<String> = shares
+                    .iter()
+                    .map(|(id, ms)| format!("{} {ms}ms", named(*id)))
+                    .collect();
+                format!("tasks [{}]", each.join(" "))
+            }
+        };
         println!(
-            "session {} {ending} {}ms task {task} links {}",
+            "session {} {ending} {}ms {task} links {}",
             mode(session.mode()),
             session.worked_ms(),
             spaces(LinkFrom::Session(session.id()))
@@ -380,14 +395,25 @@ fn print_focus(snapshot: &Snapshot) {
             } => format!("paused {} banked {banked_ms}ms", phase(interval.phase())),
             State::Waiting { next } => format!("waiting {}", phase(next)),
         };
-        let task = timer
+        let tasks: Vec<String> = timer
             .picks()
-            .task()
-            .and_then(|id| snapshot.tasks.iter().find(|t| t.id() == id))
-            .map_or("-".to_owned(), |t| format!("{:?}", t.title()));
+            .tasks()
+            .iter()
+            .filter_map(|id| snapshot.tasks.iter().find(|t| t.id() == *id))
+            .map(|t| format!("{:?}", t.title()))
+            .collect();
+        let task = match tasks.is_empty() {
+            true => "-".to_owned(),
+            false => tasks.join(" "),
+        };
         let picked: Vec<String> = timer.picks().spaces().iter().map(|s| title(*s)).collect();
+        let run = match timer.run() {
+            Some(run) if run.restricted() => " session restricted",
+            Some(_) => " session open",
+            None => "",
+        };
         println!(
-            "timer {} {state} cycle {} picks {task} [{}]",
+            "timer {} {state} cycle {} picks {task} [{}]{run}",
             mode(timer.mode()),
             timer.done_in_cycle(),
             picked.join(" ")

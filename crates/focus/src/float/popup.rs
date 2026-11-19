@@ -248,6 +248,7 @@ impl Popup {
             FaceState::Running => "Running".into(),
             FaceState::Paused => "Paused".into(),
             FaceState::Waiting => "Waiting".into(),
+            FaceState::Finished => "Time's up".into(),
         };
         div()
             .flex()
@@ -291,7 +292,7 @@ impl Render for Popup {
             PopupView::Capture => self.capture_view(&theme),
             PopupView::Timer => {
                 let library = self.library.read(cx);
-                let face = Face::of(library.timer(), library.prefs(), Clock::now(cx));
+                let face = Face::of_library(library, Clock::now(cx));
                 FloatReport::observe_face(
                     cx,
                     FloatFace {

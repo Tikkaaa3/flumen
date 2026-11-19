@@ -8,7 +8,7 @@ use focus_model::{
     Document, End, Ending, FocusSession, Head, HeadingLevel, IconOffset, IconPlace, Image,
     ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle,
     Line, LineStyle, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
-    Page, Phase, Picks, PixelSize, Prefs, SessionId, Snapshot, Space, SpaceId, State, Stroke,
+    Page, Phase, Picks, PixelSize, Prefs, Run, SessionId, Snapshot, Space, SpaceId, State, Stroke,
     StrokeId, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
     Tint, Title, UiState, Viewport,
 };
@@ -446,16 +446,17 @@ commit_statements! {
     COMPLETION_INSERT = "INSERT OR REPLACE INTO completion (id, task, done_at, day, due)
                  VALUES (?1, ?2, ?3, ?4, ?5)";
     COMPLETION_DELETE = "DELETE FROM completion WHERE id = ?1";
-    SESSION_UPSERT = "INSERT INTO session (id, mode, task, started_at, ended_at, worked_ms, ending)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+    SESSION_UPSERT = "INSERT INTO session (id, mode, started_at, ended_at, worked_ms, ending)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (id) DO UPDATE SET
                      mode = excluded.mode,
-                     task = excluded.task,
                      started_at = excluded.started_at,
                      ended_at = excluded.ended_at,
                      worked_ms = excluded.worked_ms,
                      ending = excluded.ending";
     SESSION_DELETE = "DELETE FROM session WHERE id = ?1";
+    SESSION_TASKS_CLEAR = "DELETE FROM session_task WHERE session = ?1";
+    SESSION_TASK_INSERT = "INSERT INTO session_task (session, task, worked_ms) VALUES (?1, ?2, ?3)";
     LINK_UPSERT = "INSERT INTO link (id, task, session, space) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE SET
                      task = excluded.task,
@@ -463,8 +464,9 @@ commit_statements! {
                      space = excluded.space";
     LINK_DELETE = "DELETE FROM link WHERE id = ?1";
     TIMER_UPSERT = "INSERT INTO timer (id, state, mode, phase, session, since, banked_ms, length_ms,
-                                    pick_task, done_in_cycle, high_water)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                    done_in_cycle, high_water, run_started_at, run_restricted,
+                                    no_mode)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (id) DO UPDATE SET
                      state = excluded.state,
                      mode = excluded.mode,
@@ -473,11 +475,15 @@ commit_statements! {
                      since = excluded.since,
                      banked_ms = excluded.banked_ms,
                      length_ms = excluded.length_ms,
-                     pick_task = excluded.pick_task,
                      done_in_cycle = excluded.done_in_cycle,
-                     high_water = excluded.high_water";
+                     high_water = excluded.high_water,
+                     run_started_at = excluded.run_started_at,
+                     run_restricted = excluded.run_restricted,
+                     no_mode = excluded.no_mode";
     TIMER_PICKS_CLEAR = "DELETE FROM timer_pick";
     TIMER_PICK_INSERT = "INSERT INTO timer_pick (space) VALUES (?1)";
+    TIMER_PICK_TASKS_CLEAR = "DELETE FROM timer_pick_task";
+    TIMER_PICK_TASK_INSERT = "INSERT INTO timer_pick_task (task) VALUES (?1)";
     PREFS_UPSERT = "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
                                     sound, notify)
                  VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -667,14 +673,21 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached(SESSION_UPSERT)?.execute(params![
                 session.id().to_bytes(),
                 mode_key(session.mode()),
-                session.task().map(TaskId::to_bytes),
                 session.started_at().as_millis(),
                 session.ended_at().map(Timestamp::as_millis),
                 session.worked_ms(),
                 session.ending().map(ending_key),
             ])?;
+            conn.prepare_cached(SESSION_TASKS_CLEAR)?
+                .execute(params![session.id().to_bytes()])?;
+            let mut share = conn.prepare_cached(SESSION_TASK_INSERT)?;
+            for (task, worked_ms) in session.shares() {
+                share.execute(params![session.id().to_bytes(), task.to_bytes(), worked_ms])?;
+            }
         }
         Change::SessionRemoved { id } => {
+            conn.prepare_cached(SESSION_TASKS_CLEAR)?
+                .execute(params![id.to_bytes()])?;
             conn.prepare_cached(SESSION_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
@@ -704,14 +717,21 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 since,
                 banked_ms,
                 length_ms,
-                timer.picks().task().map(TaskId::to_bytes),
                 timer.done_in_cycle(),
                 timer.high_water().as_millis(),
+                timer.run().map(|run| run.started_at().as_millis()),
+                timer.run().is_some_and(Run::restricted),
+                timer.picked_mode().is_none(),
             ])?;
             conn.prepare_cached(TIMER_PICKS_CLEAR)?.execute([])?;
             let mut pick = conn.prepare_cached(TIMER_PICK_INSERT)?;
             for space in timer.picks().spaces() {
                 pick.execute(params![space.to_bytes()])?;
+            }
+            conn.prepare_cached(TIMER_PICK_TASKS_CLEAR)?.execute([])?;
+            let mut pick = conn.prepare_cached(TIMER_PICK_TASK_INSERT)?;
+            for task in timer.picks().tasks() {
+                pick.execute(params![task.to_bytes()])?;
             }
         }
         Change::Prefs(prefs) => {
@@ -834,12 +854,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             "SELECT id, task, done_at, day, due FROM completion ORDER BY done_at, id",
             completion_from_row,
         )?,
-        sessions: rows_of(
-            conn,
-            "SELECT id, mode, task, started_at, ended_at, worked_ms, ending
-             FROM session ORDER BY started_at, id",
-            session_from_row,
-        )?,
+        sessions: load_sessions(conn)?,
         links: rows_of(
             conn,
             "SELECT id, task, session, space FROM link ORDER BY id",
@@ -1026,6 +1041,41 @@ fn completion_from_row(row: &Row) -> Result<Completion, OpenError> {
     ))
 }
 
+/// Every session with each task's share of its time.
+fn load_sessions(conn: &Connection) -> Result<Vec<FocusSession>, OpenError> {
+    let bad = |what: String| corrupt(format!("session_task: {what}"));
+    let rows = rows_of(
+        conn,
+        "SELECT session, task, worked_ms FROM session_task ORDER BY session, task",
+        |row| {
+            let column = |e: rusqlite::Error| bad(e.to_string());
+            let session: Vec<u8> = row.get(0).map_err(column)?;
+            let task: Vec<u8> = row.get(1).map_err(column)?;
+            let session: SessionId = id_from(&session, || "session_task: session".into())?;
+            let task: TaskId = id_from(&task, || "session_task: task".into())?;
+            let worked_ms: i64 = row.get(2).map_err(column)?;
+            Ok((session, task, worked_ms))
+        },
+    )?;
+    let mut shares: BTreeMap<SessionId, Vec<(TaskId, i64)>> = BTreeMap::new();
+    for (session, task, worked_ms) in rows {
+        shares.entry(session).or_default().push((task, worked_ms));
+    }
+    let sessions = rows_of(
+        conn,
+        "SELECT id, mode, started_at, ended_at, worked_ms, ending
+         FROM session ORDER BY started_at, id",
+        session_from_row,
+    )?;
+    Ok(sessions
+        .into_iter()
+        .map(|session| {
+            let stored = shares.remove(&session.id()).unwrap_or_default();
+            session.with_shares(stored)
+        })
+        .collect())
+}
+
 fn session_from_row(row: &Row) -> Result<FocusSession, OpenError> {
     let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("session: {e}")))?;
     let id: SessionId = id_from(&raw_id, || "session: id".into())?;
@@ -1034,14 +1084,10 @@ fn session_from_row(row: &Row) -> Result<FocusSession, OpenError> {
 
     let mode: String = row.get(1).map_err(column)?;
     let mode = mode_from_key(&mode).ok_or_else(|| bad(format!("unknown mode {mode:?}")))?;
-    let task = match row.get::<_, Option<Vec<u8>>>(2).map_err(column)? {
-        None => None,
-        Some(raw) => Some(id_from(&raw, || format!("session {id}: task"))?),
-    };
-    let started_at = Timestamp::from_millis(row.get(3).map_err(column)?);
+    let started_at = Timestamp::from_millis(row.get(2).map_err(column)?);
     let ended = match (
-        row.get::<_, Option<i64>>(4).map_err(column)?,
-        row.get::<_, Option<String>>(6).map_err(column)?,
+        row.get::<_, Option<i64>>(3).map_err(column)?,
+        row.get::<_, Option<String>>(5).map_err(column)?,
     ) {
         (None, None) => None,
         (Some(at), Some(ending)) => Some((
@@ -1050,8 +1096,8 @@ fn session_from_row(row: &Row) -> Result<FocusSession, OpenError> {
         )),
         _ => return Err(bad("ended_at and ending aren't both set".into())),
     };
-    let worked_ms: i64 = row.get(5).map_err(column)?;
-    FocusSession::from_stored(id, mode, task, started_at, ended, worked_ms)
+    let worked_ms: i64 = row.get(4).map_err(column)?;
+    FocusSession::from_stored(id, mode, None, started_at, ended, worked_ms)
         .ok_or_else(|| bad("it ends before it starts or worked_ms is negative".into()))
 }
 
@@ -1088,16 +1134,15 @@ type TimerRow = (
     Option<i64>,
     i64,
     Option<i64>,
-    Option<Vec<u8>>,
     i64,
     i64,
 );
 
 fn load_timer(conn: &Connection) -> Result<Timer, OpenError> {
     let bad = |what: String| corrupt(format!("timer: {what}"));
-    let (state, mode, phase, session, since, banked_ms, length_ms, pick_task, done, high_water): TimerRow = conn
-        .query_row(
-            "SELECT state, mode, phase, session, since, banked_ms, length_ms, pick_task,
+    let (state, mode, phase, session, since, banked_ms, length_ms, done, high_water): TimerRow =
+        conn.query_row(
+            "SELECT state, mode, phase, session, since, banked_ms, length_ms,
                     done_in_cycle, high_water
              FROM timer WHERE id = 1",
             [],
@@ -1112,13 +1157,19 @@ fn load_timer(conn: &Connection) -> Result<Timer, OpenError> {
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
-                    row.get(9)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| bad(e.to_string()))?
         .ok_or_else(|| bad("there is no row".into()))?;
+    let (run_started_at, run_restricted, no_mode): (Option<i64>, bool, bool) = conn
+        .query_row(
+            "SELECT run_started_at, run_restricted, no_mode FROM timer WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|e| bad(e.to_string()))?;
 
     let mode = mode_from_key(&mode).ok_or_else(|| bad(format!("unknown mode {mode:?}")))?;
     let phase = phase
@@ -1155,22 +1206,29 @@ fn load_timer(conn: &Connection) -> Result<Timer, OpenError> {
             )));
         }
     };
-    let task = pick_task
-        .map(|raw| id_from(&raw, || "timer: pick_task".into()))
-        .transpose()?;
+    let tasks: Vec<TaskId> = rows_of(
+        conn,
+        "SELECT task FROM timer_pick_task ORDER BY task",
+        |row| {
+            let raw: Vec<u8> = row.get(0).map_err(|e| bad(e.to_string()))?;
+            id_from(&raw, || "timer_pick_task: task".into())
+        },
+    )?;
     let spaces = rows_of(conn, "SELECT space FROM timer_pick ORDER BY space", |row| {
         let raw: Vec<u8> = row.get(0).map_err(|e| bad(e.to_string()))?;
         id_from(&raw, || "timer_pick: space".into())
     })?;
     let done =
         u8::try_from(done).map_err(|_| bad(format!("done_in_cycle {done} is out of range")))?;
+    let run = run_started_at.map(|at| Run::new(Timestamp::from_millis(at), run_restricted));
     Timer::from_stored(
         state,
         mode,
-        Picks::new(task, spaces.into_iter().collect::<BTreeSet<_>>()),
+        Picks::new(tasks, spaces.into_iter().collect::<BTreeSet<_>>()),
         done,
         Timestamp::from_millis(high_water),
     )
+    .map(|timer| timer.with_run(run).with_no_mode(no_mode))
     .ok_or_else(|| bad(format!("{state:?} can't happen in {mode:?}")))
 }
 

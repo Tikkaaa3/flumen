@@ -18,13 +18,13 @@ use gpui::{
 use crate::clock::Clock;
 use crate::keys;
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
+use crate::platform::{self, CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
 use crate::replay::{self, probe};
 use crate::report::{FaceSnapshot, FocusReport, HistoryDayLine, HistoryRowLine, HistorySnapshot};
 use crate::shell::AppLibrary;
 use crate::tasks::{Chip, Dismiss, chip_frame, dates, space_chip};
 use crate::theme::Theme;
-use crate::ticker::{Face, FaceState, Ticker, mode_key, state_key, timer_verb};
+use crate::ticker::{Face, FaceState, Ticker, mode_key, state_key, task_titles, timer_verb};
 
 const CONTEXT: &str = "Focus";
 
@@ -39,6 +39,8 @@ pub const GLYPH_SETTINGS: &str = "\u{E713}";
 const HISTORY_LINE: f32 = 36.;
 /// Chip probes are numbered ten per history row.
 const CHIPS_PER_ROW: usize = 10;
+/// How far the buttons beside a countdown move its time.
+const COUNTDOWN_STEP_MS: i64 = 60_000;
 
 enum Popup {
     Settings,
@@ -269,9 +271,10 @@ const fn control(verb: Verb, label: &'static str, primary: bool) -> Control {
     }
 }
 
-const STOP: Control = control(Verb::Stop, "Stop", false);
+const STOP: Control = control(Verb::Stop, "End session", false);
 const RESET: Control = control(Verb::Reset, "Reset", false);
 const IDLE: [Control; 1] = [control(Verb::Start, "Start", true)];
+const FINISHED: [Control; 1] = [control(Verb::Stop, "End session", true)];
 const RUNNING: [Control; 3] = [control(Verb::Pause, "Pause", false), STOP, RESET];
 const PAUSED: [Control; 3] = [control(Verb::Resume, "Resume", true), STOP, RESET];
 const WAITING_FOCUS: [Control; 3] = [control(Verb::StartNext, "Start focus", true), STOP, RESET];
@@ -285,6 +288,7 @@ pub fn timer_controls(face: &Face) -> &'static [Control] {
         (FaceState::Paused, _) => &PAUSED,
         (FaceState::Waiting, Some(Phase::Focus)) => &WAITING_FOCUS,
         (FaceState::Waiting, _) => &WAITING_BREAK,
+        (FaceState::Finished, _) => &FINISHED,
     }
 }
 
@@ -342,14 +346,37 @@ impl FocusPage {
         timer_verb(&self.library, verb, cx, act);
     }
 
-    fn set_picks(
-        &mut self,
-        task: Option<TaskId>,
-        spaces: BTreeSet<SpaceId>,
-        cx: &mut Context<Self>,
-    ) {
+    /// A session that restricts its notes starts on the first of them.
+    fn show_session_note(&mut self, cx: &mut Context<Self>) {
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            let timer = library.timer();
+            let first = timer.run().filter(|run| run.restricted()).and_then(|_| {
+                timer
+                    .picks()
+                    .spaces()
+                    .iter()
+                    .copied()
+                    .find(|id| library.space(*id).is_some_and(|space| space.is_active()))
+            });
+            if let Some(note) = first {
+                library.open_space(note, now);
+                cx.notify();
+            }
+        });
+    }
+
+    fn set_spaces(&mut self, spaces: BTreeSet<SpaceId>, cx: &mut Context<Self>) {
         self.verb("pick", cx, |library, now| {
-            library.set_picks(task, spaces, now)
+            let tasks = library.timer().picks().tasks().clone();
+            library.set_picks(tasks, spaces, now)
+        });
+    }
+
+    fn pick_task(&mut self, task: TaskId, picked: bool, cx: &mut Context<Self>) {
+        self.verb("pick", cx, |library, now| match picked {
+            true => library.unpick_task(task, now),
+            false => library.pick_task(task, now),
         });
     }
 
@@ -362,7 +389,7 @@ impl FocusPage {
                 ("task-picker-field", "task-picker-item"),
                 move |query, cx| {
                     let library = library.read(cx);
-                    let picked = library.timer().picks().task();
+                    let picked = library.timer().picks().tasks();
                     let query = query.trim().to_lowercase();
                     library
                         .tasks_open()
@@ -372,7 +399,7 @@ impl FocusPage {
                             key: PickKey::Task(task.id()),
                             title: task.display_title().trim().to_owned().into(),
                             detail: None,
-                            checked: picked == Some(task.id()),
+                            checked: picked.contains(&task.id()),
                         })
                         .collect::<Vec<_>>()
                 },
@@ -380,13 +407,10 @@ impl FocusPage {
                 cx,
             )
         });
-        cx.subscribe_in(&picker, window, |page, _, picked: &Picked, window, cx| {
+        cx.subscribe(&picker, |page, _, picked: &Picked, cx| {
             if let PickKey::Task(task) = picked.key {
-                let spaces = page.library.read(cx).timer().picks().spaces().clone();
-                let task = (!picked.checked).then_some(task);
-                page.set_picks(task, spaces, cx);
+                page.pick_task(task, picked.checked, cx);
             }
-            page.close_popup(window, cx);
         })
         .detach();
         cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
@@ -415,14 +439,13 @@ impl FocusPage {
         });
         cx.subscribe(&picker, |page, _, picked: &Picked, cx| {
             if let PickKey::Space(space) = picked.key {
-                let picks = page.library.read(cx).timer().picks().clone();
-                let mut spaces = picks.spaces().clone();
+                let mut spaces = page.library.read(cx).timer().picks().spaces().clone();
                 if picked.checked {
                     spaces.remove(&space);
                 } else {
                     spaces.insert(space);
                 }
-                page.set_picks(picks.task(), spaces, cx);
+                page.set_spaces(spaces, cx);
             }
         })
         .detach();
@@ -614,12 +637,13 @@ impl FocusPage {
     fn face(
         &self,
         face: Face,
-        mode: Mode,
+        mode: Option<Mode>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let status = match (face.state, face.phase) {
             (FaceState::Idle, _) => "Ready",
+            (FaceState::Finished, _) => "Time's up",
             (FaceState::Paused, _) => "Paused",
             (FaceState::Waiting, Some(Phase::Focus)) => "Back to focus",
             (FaceState::Waiting, _) => "Break time",
@@ -632,7 +656,7 @@ impl FocusPage {
             .into_iter()
             .enumerate()
             .map(|(k, each)| {
-                let selected = each == mode;
+                let selected = Some(each) == mode;
                 let hover = theme.hover;
                 keys::tab_stop(
                     div().id(SharedString::from(format!("mode-{}", mode_key(each)))),
@@ -657,12 +681,44 @@ impl FocusPage {
                 .child(probe("focus-mode", k))
                 .child(mode_label(each))
                 .when(idle, |tab| {
+                    // The picked mode's tab takes it back, so no mode is picked.
                     tab.on_click(cx.listener(move |page, _, _, cx| {
-                        page.verb("mode", cx, |library, now| library.set_timer_mode(each, now))
+                        page.verb("mode", cx, |library, now| match selected {
+                            true => library.clear_timer_mode(now),
+                            false => library.set_timer_mode(each, now),
+                        })
                     }))
                 })
             })
             .collect();
+        let stepper = |id: &'static str, glyph: &'static str, by_ms: i64, name: &'static str| {
+            icon_button(id, glyph, name, theme)
+                .child(probe(id, 0))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.library.update(cx, |library, cx| {
+                        library.change_countdown(by_ms);
+                        cx.notify();
+                    });
+                }))
+        };
+        // Beside the time, as a countdown's time can still change before Start.
+        let steppers = (idle && mode == Some(Mode::Countdown)).then(|| {
+            (
+                stepper(
+                    "focus-time-less",
+                    "\u{E738}",
+                    -COUNTDOWN_STEP_MS,
+                    "One minute less",
+                ),
+                stepper(
+                    "focus-time-more",
+                    GLYPH_ADD,
+                    COUNTDOWN_STEP_MS,
+                    "One minute more",
+                ),
+            )
+        });
+        let (less, more) = steppers.unzip();
         let buttons: Vec<AnyElement> = timer_controls(&face)
             .iter()
             .map(|control| {
@@ -673,7 +729,12 @@ impl FocusPage {
                     secondary(verb.probe(), control.label, theme)
                 };
                 button
-                    .on_click(cx.listener(move |page, _, _, cx| verb.run(&page.library, cx)))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        verb.run(&page.library, cx);
+                        if verb == Verb::Start {
+                            page.show_session_note(cx);
+                        }
+                    }))
                     .into_any_element()
             })
             .collect();
@@ -700,10 +761,18 @@ impl FocusPage {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(76.))
-                            .line_height(px(88.))
-                            .font_weight(gpui::FontWeight::LIGHT)
-                            .child(face.time()),
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .children(less)
+                            .child(
+                                div()
+                                    .text_size(px(76.))
+                                    .line_height(px(88.))
+                                    .font_weight(gpui::FontWeight::LIGHT)
+                                    .child(face.time()),
+                            )
+                            .children(more),
                     )
                     .child(
                         div()
@@ -719,29 +788,16 @@ impl FocusPage {
             .child(div().flex().gap(px(8.)).children(buttons))
     }
 
-    fn working_on(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let library = self.library.read(cx);
-        let picks = library.timer().picks();
-        let task = picks.task().and_then(|id| library.task(id)).map(|task| {
-            (
-                SharedString::from(task.display_title().trim().to_owned()),
-                task.is_live(),
-            )
-        });
-        let chips: Vec<Chip> = picks
-            .spaces()
-            .iter()
-            .filter_map(|id| library.space(*id))
-            .map(Chip::of)
-            .collect();
+    /// A picked task's name, with a button that takes it off the session.
+    fn task_chip(
+        &self,
+        ix: usize,
+        (id, title, live): (TaskId, SharedString, bool),
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let hover = theme.hover;
-        let task_button = match task {
-            Some((title, live)) => keys::tab_stop(
-                div().id("focus-task"),
-                Role::Button,
-                format!("Task: {title}{}", if live { "" } else { ", deleted" }),
-                theme,
-            )
+        div()
             .relative()
             .flex()
             .items_center()
@@ -754,14 +810,13 @@ impl FocusPage {
             .border_color(theme.border)
             .bg(theme.surface)
             .text_size(px(13.))
-            .hover(move |s| s.bg(hover))
-            .child(probe("focus-task", 0))
+            .child(probe("focus-task-chip", ix))
             .child(
                 div()
                     .max_w(px(260.))
                     .truncate()
                     .when(!live, |title| title.line_through().text_color(theme.muted))
-                    .child(title),
+                    .child(title.clone()),
             )
             .when(!live, |chip| {
                 chip.child(
@@ -773,9 +828,9 @@ impl FocusPage {
             })
             .child(
                 keys::tab_stop(
-                    div().id("focus-task-clear"),
+                    div().id(SharedString::from(format!("focus-task-clear-{id}"))),
                     Role::Button,
-                    "Clear the task",
+                    format!("Take {title} off the session"),
                     theme,
                 )
                 .relative()
@@ -789,18 +844,49 @@ impl FocusPage {
                 .text_color(theme.muted)
                 .hover(move |s| s.bg(hover))
                 .child(GLYPH_CLOSE)
-                .child(probe("focus-task-clear", 0))
-                .on_click(cx.listener(|page, _, _, cx| {
+                .child(probe("focus-task-clear", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
-                    let spaces = page.library.read(cx).timer().picks().spaces().clone();
-                    page.set_picks(None, spaces, cx);
+                    page.pick_task(id, true, cx);
                 })),
-            ),
-            None => text_button("focus-task", "Choose a task", theme)
-                .text_color(theme.accent)
-                .child(probe("focus-task", 0)),
-        }
-        .on_click(cx.listener(|page, _, window, cx| page.open_task_picker(window, cx)));
+            )
+            .into_any_element()
+    }
+
+    fn working_on(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let library = self.library.read(cx);
+        let picks = library.timer().picks();
+        let tasks: Vec<(TaskId, SharedString, bool)> = picks
+            .tasks()
+            .iter()
+            .filter_map(|id| library.task(*id))
+            .map(|task| {
+                (
+                    task.id(),
+                    SharedString::from(task.display_title().trim().to_owned()),
+                    task.is_live(),
+                )
+            })
+            .collect();
+        let chips: Vec<Chip> = picks
+            .spaces()
+            .iter()
+            .filter_map(|id| library.space(*id))
+            .map(Chip::of)
+            .collect();
+        let label = match tasks.is_empty() {
+            true => "Choose a task",
+            false => "Add a task",
+        };
+        let task_button = text_button("focus-task", label, theme)
+            .text_color(theme.accent)
+            .child(probe("focus-task", 0))
+            .on_click(cx.listener(|page, _, window, cx| page.open_task_picker(window, cx)));
+        let task_chips: Vec<AnyElement> = tasks
+            .into_iter()
+            .enumerate()
+            .map(|(ix, task)| self.task_chip(ix, task, theme, cx))
+            .collect();
         let chips: Vec<AnyElement> = chips
             .iter()
             .enumerate()
@@ -837,12 +923,13 @@ impl FocusPage {
                     .gap(px(6.))
                     .max_w(px(560.))
                     .child(div().relative().child(task_button).children(task_popup))
+                    .children(task_chips)
                     .children(chips)
                     .child(
                         div()
                             .relative()
                             .child(
-                                icon_button("focus-spaces", GLYPH_LINK, "Link Spaces", theme)
+                                icon_button("focus-spaces", GLYPH_LINK, "Add a note", theme)
                                     .aria_expanded(spaces_open)
                                     .when(spaces_open, |button| button.bg(theme.selected))
                                     .child(probe("focus-spaces", 0))
@@ -873,10 +960,7 @@ impl FocusPage {
             let mut rows = vec![];
             for (at, session) in sessions {
                 let time = format!("{:02}:{:02}", at.hour, at.minute);
-                let task = session
-                    .task()
-                    .and_then(|id| library.task(id))
-                    .map(|task| task.display_title().trim().to_owned());
+                let task = task_titles(library, session.tasks());
                 let chips: Vec<Chip> = library
                     .session_spaces(session.id())
                     .into_iter()
@@ -1247,8 +1331,8 @@ impl Render for FocusPage {
         let theme = *cx.global::<Theme>();
         let now = Clock::now(cx);
         let library = self.library.read(cx);
-        let face = Face::of(library.timer(), library.prefs(), now);
-        let mode = library.timer().mode();
+        let face = Face::of_library(library, now);
+        let mode = library.timer().picked_mode();
         let running = matches!(library.timer().state(), State::Running { .. });
         FocusReport::observe_face(
             cx,
@@ -1352,6 +1436,7 @@ mod tests {
             face(FaceState::Waiting, Some(Phase::Focus)),
             face(FaceState::Waiting, Some(Phase::ShortBreak)),
             face(FaceState::Waiting, Some(Phase::LongBreak)),
+            face(FaceState::Finished, None),
         ]
         .iter()
         .map(|face| {
@@ -1361,7 +1446,7 @@ mod tests {
                 .collect()
         })
         .collect();
-        let stop = (Verb::Stop, "Stop", false);
+        let stop = (Verb::Stop, "End session", false);
         let reset = (Verb::Reset, "Reset", false);
         assert_eq!(
             shown,
@@ -1374,6 +1459,7 @@ mod tests {
                 vec![(Verb::StartNext, "Start focus", true), stop, reset],
                 vec![(Verb::StartNext, "Start break", true), stop, reset],
                 vec![(Verb::StartNext, "Start break", true), stop, reset],
+                vec![(Verb::Stop, "End session", true)],
             ]
         );
     }

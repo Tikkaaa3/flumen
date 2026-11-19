@@ -56,9 +56,9 @@ pub use id::{
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
 pub use library::{
-    CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError, NeedsDocument,
-    NoteFilter, NoteSort, Persist, RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG, Snapshot,
-    SpaceFilter, SpacesView, ToTask, first_line,
+    Blocked, CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError,
+    NeedsDocument, NoteFilter, NoteSort, Persist, RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG,
+    Snapshot, SpaceFilter, SpacesView, ToTask, first_line,
 };
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
@@ -72,6 +72,6 @@ pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, NoRepeat, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{TextBox, TextBoxError};
 pub use time::Timestamp;
-pub use timer::{Interval, Phase, Picks, SHORTEST_SESSION_MS, State, Timer};
+pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};
 pub use ui::{Page, TasksView, UiState};
 pub use viewport::Viewport;

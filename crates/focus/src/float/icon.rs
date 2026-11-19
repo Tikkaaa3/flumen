@@ -107,7 +107,7 @@ impl Render for IconView {
         let library = self.library.read(cx);
         let timer = library.timer();
         let ring = ticker::ring(timer, now);
-        let face = Face::of(timer, library.prefs(), now);
+        let face = Face::of_library(library, now);
         let color = match face.phase {
             Some(Phase::ShortBreak | Phase::LongBreak) => theme.muted,
             Some(Phase::Focus) | None => theme.accent,

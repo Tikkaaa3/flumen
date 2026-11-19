@@ -283,7 +283,7 @@ $steps = @(
     (Mark 'forward' (Advance '5m')); Pause 1500
     (Mark 'stopwatch-stop' (Click 'focus-stop'))
     Click 'focus-mode' 2; (Mark 'countdown' (Click 'focus-start')); Pause 1200
-    (Mark 'countdown-end' (Advance '10m')); Wait 'focus-start'; Pause 300
+    (Mark 'countdown-end' (Advance '10m')); Wait 'focus-stop'; Pause 1200; Click 'focus-stop'; Wait 'focus-start'; Pause 300
     Click 'focus-mode' 0; (Mark 'reset-start' (Click 'focus-start')); Pause 1500
     (Mark 'reset' (Click 'focus-reset')); Wait 'focus-start'
 )
@@ -317,7 +317,7 @@ Check ($standing.Count -eq 0 -and $beforeBack.Shown -eq '00:02') "with the clock
 $countdown = @(Between $run $steps 'countdown' 'countdown-end' | Where-Object { $_.Mode -eq 'countdown' -and $_.State -eq 'running' })
 Check ($countdown[0].Shown -eq '10:00' -and $countdown[1].Shown -eq '09:59') "a countdown runs down from its 10 minutes ($(@($countdown | ForEach-Object { $_.Shown }) -join ','))"
 $afterCountdown = @($run.Timer | Where-Object { $_.Time -ge (Step-Time $run $steps 'countdown-end') })[0]
-Check ((Show-Timer $afterCountdown) -eq 'idle/countdown/- 10:00 [] cycle 0' -and $run.Sounds.Count -eq 1 -and $run.Sounds[0].Verb -eq 'tick') "a countdown that runs out goes back to idle and the chime sounds once ($($afterCountdown.Line); $($run.Sounds.Count) sound lines)"
+Check ((Show-Timer $afterCountdown) -eq 'finished/countdown/- 00:00 [] cycle 0' -and $run.Sounds.Count -eq 1 -and $run.Sounds[0].Verb -eq 'tick') "a countdown that runs out waits at zero for the session to be ended and the chime sounds once ($($afterCountdown.Line); $($run.Sounds.Count) sound lines)"
 $soundAfter = $run.Sounds[0].Time - (Step-Time $run $steps 'countdown-end')
 Check ($soundAfter -ge 0 -and $soundAfter -le 1100) "the chime came within a second of the end ($soundAfter ms)"
 $history = $run.History[-1]
@@ -395,7 +395,7 @@ $steps = @(
     Hover 'task-row' 0; Wait 'task-link' 0; Click 'task-link' 0; Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'
     Open-Focus; Click 'focus-task'; Wait 'task-picker-field'; Text 'plan'; Key 'enter'
     Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'escape'
-    (Mark 'picked-start' (Click 'focus-start')); Pause 1500; Click 'focus-stop'
+    (Mark 'picked-start' (Click 'focus-start')); Pause 1500; Open-Focus; Click 'focus-stop'
     Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus1' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
     Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus2' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
     (Mark 'done' (Advance '25m')); Wait 'focus-next'; Pause 300
@@ -431,7 +431,7 @@ $chips = New-Data 'chips' 'spaces'
 $steps = @(
     Open-Focus; Click 'focus-spaces'; Wait 'picker-field'
     Text 'space 1'; Key 'enter'; Key 'ctrl-a'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'
-    Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'history-more' 0
+    Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; Wait 'history-more' 0
     Click 'history-more' 0; Wait 'history-more-chip' 2; Click 'history-more-chip' 2; Wait 'note-name'
     Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'
     Open-Focus; Click 'history-more' 0; Wait 'history-more-restore' 2; (Mark 'restore' (Click 'history-more-restore' 2)); Pause 200
@@ -548,8 +548,8 @@ if ($Shots) {
                 , @('settings', @(Click 'focus-gear'; Wait 'pref-sound'))
                 , @('task-picker', @(Click 'focus-task'; Wait 'task-picker-field'))
                 , @('space-linked-sessions', @(Wait 'history-chip' 0; Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0))
-                , @('history-chips', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'; Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'history-more' 0; Click 'history-more' 0; Wait 'history-more-chip' 2))
-                , @('history', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-mode' 2; Click 'focus-start'; Advance '10m'; Wait 'focus-start'; Click 'focus-mode' 1; Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'history-row' 3; Hover 'history-row' 0))
+                , @('history-chips', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'; Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; Wait 'history-more' 0; Click 'history-more' 0; Wait 'history-more-chip' 2))
+                , @('history', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-mode' 2; Click 'focus-start'; Advance '10m'; Wait 'focus-stop'; Click 'focus-stop'; Wait 'focus-start'; Click 'focus-mode' 1; Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'history-row' 3; Hover 'history-row' 0))
             )) {
             Save-Shot 'links' "focus-$($shot[0])" $theme (@(Open-Focus) + $shot[1])
         }

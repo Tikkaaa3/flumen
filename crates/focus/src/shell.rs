@@ -19,6 +19,7 @@ use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
+use crate::session::SessionOverlay;
 use crate::settings::{SettingsJobs, SettingsPanel};
 use crate::spaces::{Landing, NoteMenu, SpacesPage};
 use crate::tabs::{self, View, Workspace};
@@ -215,6 +216,8 @@ pub struct Shell {
     spaces: Entity<SpacesPage>,
     tasks: Entity<TasksPage>,
     focus: Entity<FocusPage>,
+    /// The small timer and the message a focus session shows.
+    session: Entity<SessionOverlay>,
     _ticker: Entity<Ticker>,
     float: Entity<Float>,
     /// The popover behind the rail's gear, while it is open.
@@ -331,6 +334,7 @@ impl Shell {
         });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
+        let session = cx.new(|cx| SessionOverlay::new(library.clone(), &ticker, cx));
         // App-level, as `Navigate` is, so the editor and the Linked panel
         // reach the Tasks page, and the Tasks page the editor, wherever
         // focus is.
@@ -390,6 +394,7 @@ impl Shell {
             spaces,
             tasks,
             focus,
+            session,
             _ticker: ticker,
             float,
             settings: None,
@@ -680,6 +685,7 @@ impl Shell {
     ) -> impl IntoElement {
         let hover = theme.hover;
         let bar_open = self.workspace.read(cx).bar_open();
+        let in_session = self.library.read(cx).timer().run().is_some();
         div()
             .id("rail")
             .role(Role::TabList)
@@ -724,6 +730,9 @@ impl Shell {
                             })
                             .when(!selected, |item| {
                                 item.text_color(theme.muted).hover(move |s| s.bg(hover))
+                            })
+                            .when(entry == Rail::Page(Page::Focus) && in_session, |item| {
+                                item.text_color(theme.accent)
                             })
                             .on_click(move |_, window, cx| {
                                 let action = match entry {
@@ -868,7 +877,16 @@ impl Render for Shell {
                     .min_h_0()
                     .child(self.rail(current, &theme, cx))
                     .children(bar)
-                    .child(content),
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(content)
+                            .child(self.session.clone()),
+                    ),
             )
             .children(self.search.clone())
     }

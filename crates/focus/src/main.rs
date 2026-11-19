@@ -17,6 +17,7 @@ mod replay;
 mod report;
 mod rows;
 mod search;
+mod session;
 mod settings;
 mod shell;
 mod spaces;

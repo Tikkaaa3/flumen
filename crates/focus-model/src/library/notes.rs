@@ -208,17 +208,19 @@ impl<P: Persist> Library<P> {
     }
 
     /// Makes an empty note page tagged scratch, named after its first line
-    /// once it has one, and opens it in the tabs.
+    /// once it has one, and opens it in the tabs. During a session it joins
+    /// the session.
     pub fn create_scratch(&mut self, now: Timestamp) -> SpaceId {
         let id = self.create_space(Layout::Pages, now);
         self.tag_scratch(id, now, vec![]);
+        let _ = self.join_session(id, now);
         id
     }
 
     /// Saves `text` as a new note page tagged scratch, a paragraph per line
-    /// that isn't blank, named after its first line. It opens nothing and
-    /// asks the store to commit at once. `None`, and nothing changed, when
-    /// the text is blank.
+    /// that isn't blank, named after its first line. It opens nothing, joins
+    /// the session while one runs, and asks the store to commit at once.
+    /// `None`, and nothing changed, when the text is blank.
     pub fn save_scratch(&mut self, text: &str, now: Timestamp) -> Option<SpaceId> {
         let lines: Vec<String> = text
             .split(['\n', '\r'])
@@ -270,6 +272,7 @@ impl<P: Persist> Library<P> {
             now,
         );
         self.tag_scratch(id, now, batch);
+        let _ = self.join_session(id, now);
         self.sink.commit_now();
         Some(id)
     }

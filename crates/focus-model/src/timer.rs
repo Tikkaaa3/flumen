@@ -68,25 +68,56 @@ pub enum State {
     },
 }
 
-/// The task and Spaces "Working on" names. A focus interval starts with
+/// The tasks and Spaces "Working on" names. A focus interval starts with
 /// them, and changing them during one points its session at them.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Picks {
-    task: Option<TaskId>,
+    tasks: BTreeSet<TaskId>,
     spaces: BTreeSet<SpaceId>,
 }
 
 impl Picks {
-    pub fn new(task: Option<TaskId>, spaces: BTreeSet<SpaceId>) -> Picks {
-        Picks { task, spaces }
+    pub fn new(tasks: impl IntoIterator<Item = TaskId>, spaces: BTreeSet<SpaceId>) -> Picks {
+        Picks {
+            tasks: tasks.into_iter().collect(),
+            spaces,
+        }
     }
 
-    pub fn task(&self) -> Option<TaskId> {
-        self.task
+    pub fn tasks(&self) -> &BTreeSet<TaskId> {
+        &self.tasks
     }
 
     pub fn spaces(&self) -> &BTreeSet<SpaceId> {
         &self.spaces
+    }
+}
+
+/// The session the person sees, from Start until they end it. It spans a
+/// Pomodoro's focus intervals and the breaks between them, and a countdown
+/// that reached zero waits inside it until they end it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Run {
+    started_at: Timestamp,
+    restricted: bool,
+}
+
+impl Run {
+    pub fn new(started_at: Timestamp, restricted: bool) -> Run {
+        Run {
+            started_at,
+            restricted,
+        }
+    }
+
+    pub fn started_at(self) -> Timestamp {
+        self.started_at
+    }
+
+    /// Whether it started with notes picked, so only those notes open until
+    /// it ends.
+    pub fn restricted(self) -> bool {
+        self.restricted
     }
 }
 
@@ -95,7 +126,15 @@ pub struct Timer {
     state: State,
     /// The mode Start runs. It changes only in `Idle`.
     mode: Mode,
+    /// No mode is picked, so `mode` is the stopwatch and the session counts
+    /// up.
+    no_mode: bool,
     picks: Picks,
+    /// From Start until the person ends the session.
+    run: Option<Run>,
+    /// What the next countdown runs for, handed over just before a verb
+    /// starts one. It is never stored.
+    next_countdown_ms: Option<i64>,
     /// Pomodoro focus intervals finished since the last long break.
     done_in_cycle: u8,
     /// The latest time the timer has seen. The timer's time is
@@ -135,7 +174,10 @@ impl Default for Timer {
         Timer {
             state: State::Idle,
             mode: Mode::Pomodoro,
+            no_mode: false,
             picks: Picks::default(),
+            run: None,
+            next_countdown_ms: None,
             done_in_cycle: 0,
             high_water: Timestamp::from_millis(0),
         }
@@ -147,7 +189,8 @@ impl Timer {
     /// or `Waiting` outside a Pomodoro, a length that doesn't fit the mode,
     /// or banked time that is negative or reaches the length. A `since`
     /// after `high_water` raises `high_water` to it, so elapsed time can't
-    /// go negative.
+    /// go negative. A timer that is running, paused, or waiting is inside a
+    /// session, which `with_run` can name.
     pub fn from_stored(
         state: State,
         mode: Mode,
@@ -183,13 +226,33 @@ impl Timer {
             State::Running { since, .. } => high_water.max(since),
             _ => high_water,
         };
+        let run = (state != State::Idle).then_some(Run::new(high_water, false));
         ok.then_some(Timer {
             state,
             mode,
+            no_mode: false,
             picks,
+            run,
+            next_countdown_ms: None,
             done_in_cycle,
             high_water,
         })
+    }
+
+    /// The same timer with its session as stored. A timer that is running,
+    /// paused, or waiting keeps the session it has when none is stored.
+    pub fn with_run(mut self, run: Option<Run>) -> Timer {
+        if run.is_some() || self.state == State::Idle {
+            self.run = run;
+        }
+        self
+    }
+
+    /// The same timer with no mode picked, which counts up like the
+    /// stopwatch.
+    pub fn with_no_mode(mut self, no_mode: bool) -> Timer {
+        self.no_mode = no_mode && self.mode == Mode::Stopwatch;
+        self
     }
 
     pub fn state(&self) -> State {
@@ -198,6 +261,21 @@ impl Timer {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// The mode the person picked, if they picked one.
+    pub fn picked_mode(&self) -> Option<Mode> {
+        (!self.no_mode).then_some(self.mode)
+    }
+
+    /// The session the person sees, from Start until they end it.
+    pub fn run(&self) -> Option<Run> {
+        self.run
+    }
+
+    /// A countdown reached zero and waits for the person to end the session.
+    pub fn is_finished(&self) -> bool {
+        self.state == State::Idle && self.run.is_some()
     }
 
     pub fn picks(&self) -> &Picks {
@@ -252,14 +330,33 @@ impl Timer {
     /// The same timer apart from `high_water`, which moves on every verb.
     /// A change in anything else is a transition and is saved.
     pub(crate) fn same_state_as(&self, other: &Timer) -> bool {
-        (self.state, self.mode, &self.picks, self.done_in_cycle)
-            == (other.state, other.mode, &other.picks, other.done_in_cycle)
+        (
+            self.state,
+            self.mode,
+            self.no_mode,
+            &self.picks,
+            self.run,
+            self.done_in_cycle,
+        ) == (
+            other.state,
+            other.mode,
+            other.no_mode,
+            &other.picks,
+            other.run,
+            other.done_in_cycle,
+        )
+    }
+
+    /// Hands over what the next countdown runs for.
+    pub(crate) fn plan_countdown(&mut self, length_ms: i64) {
+        self.next_countdown_ms = Some(length_ms);
     }
 
     /// Ends an interval whose length was reached, at the time it was
     /// reached rather than now. A focus interval's session completes with
     /// its whole length, a Pomodoro then waits for the next phase, and a
-    /// countdown goes to `Idle`.
+    /// countdown goes to `Idle`, still inside its session until the person
+    /// ends it.
     pub(crate) fn catch_up(&mut self, now: Timestamp, prefs: &Prefs) -> Vec<Effect> {
         let t = self.advance(now);
         let mut effects = vec![];
@@ -310,9 +407,10 @@ impl Timer {
     }
 
     /// From `Idle`, opens a session and runs a focus interval in the mode.
+    /// A countdown that reached zero waits to be ended instead.
     pub(crate) fn start(&mut self, now: Timestamp, prefs: &Prefs) -> Vec<Effect> {
         let mut effects = self.catch_up(now, prefs);
-        if self.state == State::Idle {
+        if self.state == State::Idle && self.run.is_none() {
             self.begin_focus(prefs, &mut effects);
         }
         effects
@@ -362,8 +460,8 @@ impl Timer {
 
     /// In a focus interval, closes its session as stopped with the focused
     /// time so far, or removes it when that is under a second. In a break
-    /// or `Waiting` it changes only the timer. Always goes to `Idle` and
-    /// starts the Pomodoro count again.
+    /// or `Waiting` it changes only the timer. Always ends the person's
+    /// session, goes to `Idle`, and starts the Pomodoro count again.
     pub(crate) fn stop(&mut self, now: Timestamp, prefs: &Prefs) -> Vec<Effect> {
         let mut effects = self.catch_up(now, prefs);
         if let Some(session) = self.session()
@@ -381,18 +479,20 @@ impl Timer {
             });
         }
         self.state = State::Idle;
+        self.run = None;
         self.done_in_cycle = 0;
         effects
     }
 
-    /// Removes the open session with no history entry and goes to `Idle`.
-    /// The Pomodoro count is kept.
+    /// Removes the open session with no history entry, ends the person's
+    /// session, and goes to `Idle`. The Pomodoro count is kept.
     pub(crate) fn reset(&mut self, now: Timestamp, prefs: &Prefs) -> Vec<Effect> {
         let mut effects = self.catch_up(now, prefs);
         if let Some(session) = self.session() {
             effects.push(Effect::Removed { session });
         }
         self.state = State::Idle;
+        self.run = None;
         effects
     }
 
@@ -420,8 +520,19 @@ impl Timer {
 
     pub(crate) fn set_mode(&mut self, mode: Mode, now: Timestamp, prefs: &Prefs) -> Vec<Effect> {
         let effects = self.catch_up(now, prefs);
-        if self.state == State::Idle {
+        if self.state == State::Idle && self.run.is_none() {
             self.mode = mode;
+            self.no_mode = false;
+        }
+        effects
+    }
+
+    /// Picks no mode, so the next session counts up like the stopwatch.
+    pub(crate) fn clear_mode(&mut self, now: Timestamp, prefs: &Prefs) -> Vec<Effect> {
+        let effects = self.catch_up(now, prefs);
+        if self.state == State::Idle && self.run.is_none() {
+            self.mode = Mode::Stopwatch;
+            self.no_mode = true;
         }
         effects
     }
@@ -432,7 +543,7 @@ impl Timer {
         effects
     }
 
-    /// Picks a task and its Spaces. During a focus interval, running or
+    /// Picks tasks and their Spaces. During a focus interval, running or
     /// paused, that only points the open session at them. Otherwise it
     /// opens a session and runs focus at once, ending a break early.
     pub(crate) fn start_from_task(
@@ -455,6 +566,13 @@ impl Timer {
     /// which only a hand-edited file can hold. A repair at load.
     pub(crate) fn abandon(&mut self) {
         self.state = State::Idle;
+        self.run = None;
+    }
+
+    /// Takes `gone` out of the picks, as the end of a session does with the
+    /// scratch notes written during it.
+    pub(crate) fn drop_picked_spaces(&mut self, gone: &BTreeSet<SpaceId>) {
+        self.picks.spaces.retain(|space| !gone.contains(space));
     }
 
     fn repick(&mut self, picks: Picks, effects: &mut Vec<Effect>) {
@@ -469,11 +587,15 @@ impl Timer {
 
     fn begin_focus(&mut self, prefs: &Prefs, effects: &mut Vec<Effect>) {
         let session = SessionId::generate();
+        let countdown_ms = self.next_countdown_ms.take();
         let length_ms = match self.mode {
             Mode::Pomodoro => Some(prefs.phase_ms(Phase::Focus)),
-            Mode::Countdown => Some(prefs.countdown_ms()),
+            Mode::Countdown => Some(countdown_ms.unwrap_or_else(|| prefs.countdown_ms())),
             Mode::Stopwatch => None,
         };
+        let restricted = !self.picks.spaces.is_empty();
+        self.run
+            .get_or_insert(Run::new(self.high_water, restricted));
         self.state = State::Running {
             interval: Interval::Focus(session),
             since: self.high_water,

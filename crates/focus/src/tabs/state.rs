@@ -10,6 +10,9 @@ pub const SIDE_WIDTH: f32 = 420.;
 pub const SIDE_MIN: f32 = 260.;
 /// How many closed notes `Ctrl+Shift+T` can bring back.
 const CLOSED_KEPT: usize = 20;
+/// The keys in the tabs file that hold the tabs a focus session hid.
+const HIDDEN: &str = "hidden";
+const HIDDEN_SINCE: &str = "hidden_since";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -42,6 +45,15 @@ pub enum Place {
     Side,
 }
 
+/// The tabs a focus session hid, which come back as they were when it ends.
+#[derive(Clone, PartialEq, Debug)]
+struct Hidden {
+    tabs: Tabs,
+    /// When the session started, in milliseconds. A note made since then
+    /// was written during it.
+    since: i64,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tabs {
     /// Never empty: closing the last tab leaves the new tab page.
@@ -51,6 +63,8 @@ pub struct Tabs {
     side_width: f32,
     /// The notes closed this session, the last closed last.
     closed: Vec<SpaceId>,
+    /// While a focus session restricts what opens.
+    hidden: Option<Box<Hidden>>,
 }
 
 impl Default for Tabs {
@@ -61,6 +75,7 @@ impl Default for Tabs {
             side: None,
             side_width: SIDE_WIDTH,
             closed: Vec::new(),
+            hidden: None,
         }
     }
 }
@@ -90,6 +105,66 @@ impl Tabs {
         if width.is_finite() {
             self.side_width = width.max(SIDE_MIN);
         }
+    }
+
+    /// Whether a focus session has hidden the earlier tabs.
+    pub fn is_hiding(&self) -> bool {
+        self.hidden.is_some()
+    }
+
+    /// The notes a focus session hid, in tabs or to the side.
+    pub fn hidden_notes(&self) -> Vec<SpaceId> {
+        self.hidden
+            .iter()
+            .flat_map(|hidden| hidden.tabs.notes())
+            .collect()
+    }
+
+    /// Puts the tabs away for a focus session and shows only `notes`, the
+    /// first of them active. A session that already hid them changes
+    /// nothing, so hiding twice can't lose the earlier tabs.
+    pub fn hide_for_session(&mut self, notes: &[SpaceId], since: i64) {
+        if self.hidden.is_some() {
+            return;
+        }
+        let shown = Tabs {
+            side_width: self.side_width,
+            ..Tabs::default()
+        };
+        let tabs = std::mem::replace(self, shown);
+        self.hidden = Some(Box::new(Hidden { tabs, since }));
+        for note in notes {
+            self.open(*note);
+        }
+        self.active = 0;
+    }
+
+    /// Brings back the tabs a focus session hid, as they were. The session's
+    /// tabs close, except each note written during it, which stays open
+    /// beside them. `made_since` says which notes those are, given when the
+    /// session started. Returns whether anything came back.
+    pub fn bring_back(&mut self, made_since: impl Fn(SpaceId, i64) -> bool) -> bool {
+        let Some(hidden) = self.hidden.take() else {
+            return false;
+        };
+        let since = hidden.since;
+        let written: Vec<SpaceId> = self
+            .notes()
+            .filter(|note| made_since(*note, since))
+            .collect();
+        let width = self.side_width;
+        *self = hidden.tabs;
+        self.side_width = width;
+        for note in written {
+            if self.place(note).is_some() {
+                continue;
+            }
+            match self.tabs.as_slice() {
+                [Tab::New] => self.tabs[0] = Tab::Note(note),
+                _ => self.insert(self.tabs.len(), Tab::Note(note)),
+            }
+        }
+        true
     }
 
     /// Every note open in a tab or to the side.
@@ -277,6 +352,9 @@ impl Tabs {
             }
         }
         self.closed.retain(|note| live(*note));
+        if let Some(hidden) = &mut self.hidden {
+            changed |= hidden.tabs.retain(live);
+        }
         changed
     }
 
@@ -313,7 +391,7 @@ impl Tabs {
 
     /// What the tabs file holds. The reopen list stays with the session.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "tabs": self.tabs.iter().map(|tab| match tab {
                 Tab::Note(id) => hex(*id),
                 Tab::New => "new".to_owned(),
@@ -322,16 +400,31 @@ impl Tabs {
             "side": self.side.map(|side| hex(side.note)),
             "side_from": self.side.map_or(0, |side| side.from),
             "side_width": self.side_width,
-        })
+        });
+        if let Some(hidden) = &self.hidden {
+            value[HIDDEN] = hidden.tabs.to_json();
+            value[HIDDEN_SINCE] = hidden.since.into();
+        }
+        value
     }
 
     /// Reads what `to_json` wrote, keeping only the notes `live` allows,
     /// each in one place. Anything it can't read gives the default.
-    pub fn from_json(value: &Value, live: impl Fn(SpaceId) -> bool) -> Tabs {
+    pub fn from_json(value: &Value, live: impl Fn(SpaceId) -> bool + Copy) -> Tabs {
         let mut tabs = Tabs::default();
         let Some(list) = value.get("tabs").and_then(Value::as_array) else {
             return tabs;
         };
+        // A file from before focus sessions has neither key.
+        tabs.hidden = value.get(HIDDEN).map(|hidden| {
+            Box::new(Hidden {
+                tabs: Tabs::from_json(hidden, live),
+                since: value
+                    .get(HIDDEN_SINCE)
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::MAX),
+            })
+        });
         let active = value.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
         let side = value
             .get("side")
@@ -729,6 +822,150 @@ mod tests {
         }
         let saved = json!({"tabs": [hex(id(1))], "active": 5});
         assert_eq!(Tabs::from_json(&saved, |_| true).active_index(), 0);
+    }
+
+    /// Tabs 1 to 4 with 2 active, 4 to the side, and a reopen list.
+    fn working_tabs() -> Tabs {
+        let mut tabs = Tabs::default();
+        for n in 1..=5 {
+            tabs.open(id(n));
+        }
+        tabs.close(4);
+        tabs.open_to_side(id(4));
+        tabs.activate(1);
+        tabs.set_side_width(500.);
+        tabs
+    }
+
+    #[test]
+    fn a_session_hides_the_tabs_and_shows_only_its_notes() {
+        let mut tabs = working_tabs();
+
+        tabs.hide_for_session(&[id(2), id(7)], 1000);
+
+        assert_eq!(notes(&tabs), [Some(2), Some(7)]);
+        assert_eq!(tabs.active(), Tab::Note(id(2)), "the first one shows");
+        assert_eq!(tabs.side(), None, "the side pane is hidden with the tabs");
+        assert_eq!(tabs.side_width(), 500.);
+        assert_eq!(tabs.reopen(|_| true), None, "the reopen list stays hidden");
+        assert!(tabs.is_hiding());
+        assert_one_place(&tabs);
+    }
+
+    #[test]
+    fn ending_the_session_brings_the_tabs_back_as_they_were() {
+        let before = working_tabs();
+        let mut tabs = before.clone();
+        tabs.hide_for_session(&[id(2), id(7)], 1000);
+        tabs.activate(1);
+        tabs.close(0);
+
+        assert!(tabs.bring_back(|_, _| false));
+
+        assert_eq!(tabs, before);
+        assert!(!tabs.bring_back(|_, _| false), "nothing more to bring back");
+    }
+
+    #[test]
+    fn notes_written_during_the_session_stay_open_beside_the_earlier_tabs() {
+        let mut tabs = working_tabs();
+        tabs.hide_for_session(&[id(2)], 1000);
+        tabs.open(id(8));
+        tabs.open(id(9));
+
+        tabs.bring_back(|note, since| since == 1000 && note == id(8));
+
+        assert_eq!(notes(&tabs), [Some(1), Some(2), Some(3), Some(8)]);
+        assert_eq!(tabs.active(), Tab::Note(id(2)), "the earlier active tab");
+        assert_eq!(tabs.side(), Some(id(4)));
+        assert_one_place(&tabs);
+    }
+
+    #[test]
+    fn a_written_note_takes_the_place_of_a_lone_new_tab_page() {
+        let mut tabs = Tabs::default();
+        tabs.hide_for_session(&[id(2)], 1000);
+        tabs.open(id(8));
+
+        tabs.bring_back(|note, _| note == id(8));
+
+        assert_eq!(notes(&tabs), [Some(8)]);
+        assert_eq!(tabs.active_index(), 0);
+    }
+
+    #[test]
+    fn hiding_twice_keeps_the_first_tabs() {
+        let before = working_tabs();
+        let mut tabs = before.clone();
+        tabs.hide_for_session(&[id(2)], 1000);
+        tabs.hide_for_session(&[id(7)], 2000);
+
+        assert_eq!(notes(&tabs), [Some(2)]);
+        tabs.bring_back(|_, _| false);
+        assert_eq!(tabs, before);
+    }
+
+    #[test]
+    fn hidden_tabs_survive_a_restart() {
+        let before = working_tabs();
+        let mut tabs = before.clone();
+        tabs.hide_for_session(&[id(2), id(7)], 1000);
+
+        let text = tabs.to_json().to_string();
+        let mut read = Tabs::from_json(&serde_json::from_str(&text).unwrap(), |_| true);
+
+        assert_eq!(notes(&read), [Some(2), Some(7)]);
+        assert!(read.is_hiding());
+        assert_eq!(read.hidden_notes().len(), 4);
+        read.bring_back(|_, _| false);
+        assert_eq!(notes(&read), notes(&before));
+        assert_eq!(read.active_index(), before.active_index());
+        assert_eq!(read.side(), before.side());
+    }
+
+    #[test]
+    fn a_note_trashed_during_the_session_stays_away_when_the_tabs_return() {
+        let mut tabs = working_tabs();
+        tabs.hide_for_session(&[id(2)], 1000);
+
+        assert!(tabs.retain(|note| note != id(3)));
+        tabs.bring_back(|_, _| false);
+
+        assert_eq!(notes(&tabs), [Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn a_restart_drops_hidden_tabs_whose_notes_are_gone() {
+        let mut tabs = working_tabs();
+        tabs.hide_for_session(&[id(2)], 1000);
+
+        let mut read = Tabs::from_json(&tabs.to_json(), |note| note != id(1) && note != id(4));
+        read.bring_back(|_, _| false);
+
+        assert_eq!(notes(&read), [Some(2), Some(3)]);
+        assert_eq!(read.side(), None);
+    }
+
+    #[test]
+    fn a_tabs_file_from_before_sessions_loads_with_nothing_hidden() {
+        let saved = json!({"tabs": [hex(id(1)), "new"], "active": 1, "side": null, "side_from": 0, "side_width": 420.0});
+
+        let tabs = Tabs::from_json(&saved, |_| true);
+
+        assert!(!tabs.is_hiding());
+        assert_eq!(notes(&tabs), [Some(1), None]);
+        assert_eq!(tabs.active_index(), 1);
+    }
+
+    #[test]
+    fn hidden_tabs_nobody_can_read_come_back_as_the_new_tab_page() {
+        let saved = json!({"tabs": [hex(id(2))], "active": 0, "hidden": "nonsense"});
+
+        let mut tabs = Tabs::from_json(&saved, |_| true);
+
+        assert!(tabs.is_hiding());
+        assert!(tabs.bring_back(|_, _| false));
+        assert_eq!(tabs.tabs(), [Tab::New]);
     }
 
     #[test]

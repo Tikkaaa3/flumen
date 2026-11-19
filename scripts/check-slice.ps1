@@ -146,8 +146,8 @@ $steps = @(
     Hover 'task-row' 1; Wait 'task-link' 1; Click 'task-link' 1; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
     Hover 'task-row' 1; Wait 'task-focus' 1; Click 'task-focus' 1; Wait 'focus-pause'; Pause 1200
     @{ advance = '25m' }; Wait 'focus-next'; Pause 300
-    # Tab 0 is the scratch note a start with no tabs opens; Trip is tab 1.
-    Click 'tab' 1; Wait 'note-name'; Press 0 0 -17; Pause 200
+    # The task links Trip, so its session hides the other tabs and Trip is tab 0.
+    Click 'tab' 0; Wait 'note-name'; Press 0 0 -17; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
 )
 $first = Invoke-Focus $dir (Save-Replay 'first' $steps)

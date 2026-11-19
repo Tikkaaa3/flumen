@@ -152,8 +152,9 @@
                 @{ Page = 'Focus'; Action = 'Choose another task'; Pointer = 'focus-task', 'task-picker-field', 'task-picker-item'
                     Keys = 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:task-picker-field', 'down', 'enter'
                     Expect = '^timer snapshot=\d+ state=idle .* task="(?!Seeded task 5")' }
+                # The picker adds a task beside the one picked, so both are cleared.
                 @{ Page = 'Focus'; Action = 'Clear the task'; Pointer = 'focus-task-clear'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=idle .* task=- ' }
                 @{ Page = 'Focus'; Action = 'Pick a Space'; Pointer = 'focus-spaces'
                     Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'down', 'enter', 'escape'
@@ -162,10 +163,11 @@
                     Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="' }
                 @{ Page = 'Focus'; Action = 'Start the next interval'; Pointer = 'focus-next'
-                    Keys = 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'advance:26m', 'wait:focus-next', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'advance:26m', 'ctrl-3', 'wait:focus-next', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=running mode=pomodoro phase=short ' }
                 @{ Page = 'Focus'; Action = 'Open a Space from the history'; Pointer = 'history-chip'
-                    Keys = 'escape', 'shift-tab', 'enter'
+                    # End session first: during it, another note offers Add to this session.
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'shift-tab', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="' }
             )
         }
@@ -452,12 +454,15 @@
             'note-menu-side', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
             'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash', 'notes-new'
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s header, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
+        @{ Page = 'Focus'; Action = 'A session''s small timer, its message, and the buttons that change a countdown'
+            Pointer = 'session-timer', 'session-add', 'session-dismiss', 'focus-time-less', 'focus-time-more'
+            Reason = 'They are tab stops, and Ctrl+3 opens the Focus page. check-sessions.ps1 drives them; this inventory catches up with them in M19.' }
     )
     # Probes that mark a place or a state, which no pointer acts on.
     Shown = @(
         'settings-closed', 'settings-busy', 'history-row', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
-        'settings-backup-done', 'picker-more', 'settings-keys', 'side-name'
+        'settings-backup-done', 'picker-more', 'settings-keys', 'side-name', 'focus-task-chip', 'session-blocked'
     )
 }

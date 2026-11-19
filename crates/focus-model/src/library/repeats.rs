@@ -165,17 +165,16 @@ impl<P: Persist> Library<P> {
         all
     }
 
-    /// The focused time of this occurrence of a task, in milliseconds: the
-    /// sessions linked to it that started since its last completion, or all
-    /// of them when it has none. An open session counts what it has banked.
-    /// Earlier sessions stay in the history.
+    /// The focused time of this occurrence of a task, in milliseconds: its
+    /// share of the sessions linked to it that started since its last
+    /// completion, or of all of them when it has none. An open session
+    /// counts what it has banked. Earlier sessions stay in the history.
     pub fn time_worked_ms(&self, task: TaskId) -> i64 {
         let since = self.completions.latest(task).map(Completion::done_at);
         self.sessions
             .values()
-            .filter(|session| session.task() == Some(task))
             .filter(|session| since.is_none_or(|at| session.started_at() >= at))
-            .map(|session| session.worked_ms())
+            .map(|session| session.worked_on(task))
             .fold(0, i64::saturating_add)
     }
 
