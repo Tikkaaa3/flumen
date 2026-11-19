@@ -41,7 +41,10 @@ fn a_new_connection_has_one_arrowhead_at_its_end() {
         (made.from().head, made.to().head),
         (Head::None, Head::Arrow)
     );
-    assert_eq!((made.from().textbox, made.to().textbox), (bx(1), bx(2)));
+    assert_eq!(
+        (made.from().textbox(), made.to().textbox()),
+        (Some(bx(1)), Some(bx(2)))
+    );
     assert_eq!((made.tint(), made.label()), (Tint::Text, ""));
     assert_eq!(made.line(), LineStyle::Curve);
 }
@@ -224,11 +227,7 @@ fn a_border_is_set_undone_and_redone() {
 }
 
 fn stored(id: u8, from: u8, to: u8) -> Connection {
-    let end = |n| End {
-        textbox: bx(n),
-        side: BoxSide::Top,
-        head: Head::None,
-    };
+    let end = |n| End::on_box(bx(n), BoxSide::Top, Head::None);
     Connection::from_stored(
         ConnectionId::from_bytes(&[id; 16]).unwrap(),
         space_id(),

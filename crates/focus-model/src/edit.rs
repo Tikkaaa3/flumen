@@ -1,14 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::code_lang::CodeLang;
-use crate::connection::{BoxSide, ConnectionChange, Tint};
+use crate::connection::{BoxSide, ConnectionChange, End, EndAt, Head, LineStyle, Tint};
 use crate::document::{
-    Block, BlockKind, Cut, Document, HeadingLevel, Point, Selected, Selection, TextRange, Tx,
+    Block, BlockKind, Cut, Document, HeadingLevel, Held, Point, Selected, Selection, TextRange, Tx,
 };
-use crate::id::{BlockId, BoxId, ConnectionId, StrokeId};
+use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
-use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, check_points};
+use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook, check_points};
 use crate::marks::{Mark, MarkSet};
+use crate::shape::{Dash, Fill, Look, Rough, ShapeKind, check_box, within_reach};
 use crate::space::Layout;
 use crate::textbox::TextBox;
 
@@ -166,6 +167,182 @@ pub enum Edit {
         id: BoxId,
         border: Option<Tint>,
     },
+    /// A stroke with a look of its own: a highlighter's, or a pen's that
+    /// varied with speed. It paints above everything drawn before it.
+    AddInk {
+        anchor: InkAnchor,
+        width: InkWidth,
+        color: InkColor,
+        points: Vec<[f32; 2]>,
+        look: StrokeLook,
+    },
+    /// A shape, which is picked once it is made.
+    AddShape(NewShape),
+    /// A line or an arrow, which is picked once it is made.
+    AddLine(NewLine),
+    /// Removes shapes and lines. A line on a removed shape goes with it.
+    RemoveDrawn {
+        shapes: Vec<ShapeId>,
+        lines: Vec<ConnectionId>,
+    },
+    /// Gives each object named a new place, as one step: a move, a resize, a
+    /// turn, an align, or a spread. `at` is the pick afterwards.
+    PlaceObjects {
+        boxes: Vec<BoxPlacement>,
+        strokes: Vec<StrokePlacement>,
+        shapes: Vec<ShapePlacement>,
+        lines: Vec<LinePlacement>,
+    },
+    /// Changes one setting of the look of everything named that has it.
+    SetLook {
+        objects: ObjectIds,
+        change: LookChange,
+    },
+    /// Moves what is named one place forward or back in paint order.
+    Reorder {
+        objects: ObjectIds,
+        dir: Reorder,
+    },
+    /// Puts what is named in one new group.
+    GroupObjects {
+        objects: ObjectIds,
+    },
+    /// Takes what is named out of its groups.
+    UngroupObjects {
+        objects: ObjectIds,
+    },
+    /// Adds copies of objects, which are picked once made.
+    PasteObjects(Paste),
+    /// Several edits as one undo step, each checked against the note as it
+    /// is before any of them. `selected` is what is picked afterwards.
+    Many {
+        edits: Vec<Edit>,
+        selected: Selected,
+    },
+}
+
+/// A shape to add. `at` is the top-left corner of its box before it is
+/// turned, from its anchor's origin.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NewShape {
+    pub kind: ShapeKind,
+    pub anchor: InkAnchor,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+    pub angle: f32,
+    pub look: Look,
+}
+
+/// A line or an arrow to add.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NewLine {
+    pub anchor: InkAnchor,
+    pub from: End,
+    pub to: End,
+    pub line: LineStyle,
+    pub look: Look,
+}
+
+/// Where a moved box goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BoxPlacement {
+    pub id: BoxId,
+    pub origin: [f32; 2],
+}
+
+/// Where a moved, resized, or turned shape goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ShapePlacement {
+    pub id: ShapeId,
+    pub anchor: InkAnchor,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+    pub angle: f32,
+}
+
+/// Where a moved line's ends go.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LinePlacement {
+    pub id: ConnectionId,
+    pub anchor: InkAnchor,
+    pub from: EndAt,
+    pub to: EndAt,
+}
+
+/// The objects a change applies to, by kind.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ObjectIds {
+    pub boxes: Vec<BoxId>,
+    pub strokes: Vec<StrokeId>,
+    pub shapes: Vec<ShapeId>,
+    pub lines: Vec<ConnectionId>,
+}
+
+/// One setting of the settings panel, or a whole look pasted from another
+/// object. Each object takes the settings it has.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LookChange {
+    Stroke(InkColor),
+    Fill(Fill),
+    FillColor(InkColor),
+    Width(InkWidth),
+    Dash(Dash),
+    Rough(Rough),
+    Round(bool),
+    Opacity(u8),
+    Heads { from: Head, to: Head },
+    Line(LineStyle),
+    All(Look),
+}
+
+/// Which way a paint-order step goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reorder {
+    Forward,
+    Back,
+}
+
+/// Copies to add. Objects that shared a group share a new one, by the number
+/// in `group`. A line's end on a box or a shape in the copy lands on the copy
+/// of it, so `source` names the object each copy was made from. An end on
+/// anything else must be free already.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Paste {
+    pub boxes: Vec<PastedBox>,
+    pub strokes: Vec<PastedStroke>,
+    pub shapes: Vec<PastedShape>,
+    pub lines: Vec<PastedLine>,
+}
+
+/// A copy of a box of this note, with its text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PastedBox {
+    pub source: BoxId,
+    pub origin: [f32; 2],
+    pub group: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct PastedStroke {
+    pub anchor: InkAnchor,
+    pub width: InkWidth,
+    pub color: InkColor,
+    pub points: Vec<[f32; 2]>,
+    pub look: StrokeLook,
+    pub group: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct PastedShape {
+    pub source: ShapeId,
+    pub shape: NewShape,
+    pub group: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct PastedLine {
+    pub line: NewLine,
+    pub group: Option<u32>,
 }
 
 /// An image file already stored, and the width it shows at: its own on
@@ -262,7 +439,177 @@ impl Edit {
         let textbox = |id: BoxId| doc.textbox(id).map(|_| id);
         let points = |points: Vec<[f32; 2]>| check_points(&points).ok().map(|()| points);
         let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+        let shape_box = |anchor: InkAnchor, at: [f32; 2], size: [f32; 2], angle: f32| {
+            let anchor = doc.clamp_drawn_anchor(anchor)?;
+            check_box(anchor, at, size, angle).ok().map(|()| anchor)
+        };
+        let end_at = |at: EndAt| match at {
+            EndAt::Box { textbox, .. } => doc.textbox(textbox).map(|_| at),
+            EndAt::Shape { shape, .. } => doc.shape(shape).map(|_| at),
+            EndAt::Free { at: spot } => within_reach(&spot).then_some(at),
+        };
+        let new_shape = |new: NewShape| {
+            let anchor = shape_box(new.anchor, new.at, new.size, new.angle)?;
+            Some(NewShape { anchor, ..new })
+        };
+        let new_line = |new: NewLine| {
+            let anchor = doc.clamp_drawn_anchor(new.anchor)?;
+            end_at(new.from.at)?;
+            end_at(new.to.at)?;
+            Some(NewLine { anchor, ..new })
+        };
+        let known = |objects: &ObjectIds| {
+            objects.boxes.iter().all(|id| doc.textbox(*id).is_some())
+                && objects.strokes.iter().all(|id| doc.stroke(*id).is_some())
+                && objects.shapes.iter().all(|id| doc.shape(*id).is_some())
+                && objects.lines.iter().all(|id| doc.connection(*id).is_some())
+        };
         Some(match self {
+            Edit::AddInk {
+                anchor,
+                width,
+                color,
+                points: p,
+                look,
+            } => Edit::AddInk {
+                anchor: doc.clamp_anchor(anchor)?,
+                width,
+                color,
+                points: points(p)?,
+                look,
+            },
+            Edit::AddShape(new) => Edit::AddShape(new_shape(new)?),
+            Edit::AddLine(new) => Edit::AddLine(new_line(new)?),
+            Edit::RemoveDrawn { shapes, lines } => {
+                let shapes = shapes.into_iter().filter(|id| doc.shape(*id).is_some());
+                let lines = lines.into_iter().filter(|id| doc.connection(*id).is_some());
+                Edit::RemoveDrawn {
+                    shapes: shapes.collect(),
+                    lines: lines.collect(),
+                }
+            }
+            Edit::PlaceObjects {
+                boxes,
+                strokes,
+                shapes,
+                lines,
+            } => Edit::PlaceObjects {
+                boxes: boxes
+                    .into_iter()
+                    .map(|p| {
+                        Some(BoxPlacement {
+                            id: textbox(p.id)?,
+                            origin: finite(&p.origin).then_some(p.origin)?,
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+                strokes: strokes
+                    .into_iter()
+                    .map(|p| {
+                        Some(StrokePlacement {
+                            id: stroke(p.id)?,
+                            anchor: doc.clamp_anchor(p.anchor)?,
+                            points: points(p.points)?,
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+                shapes: shapes
+                    .into_iter()
+                    .map(|p| {
+                        doc.shape(p.id)?;
+                        let anchor = shape_box(p.anchor, p.at, p.size, p.angle)?;
+                        Some(ShapePlacement { anchor, ..p })
+                    })
+                    .collect::<Option<_>>()?,
+                lines: lines
+                    .into_iter()
+                    .map(|p| {
+                        doc.connection(p.id)?;
+                        Some(LinePlacement {
+                            id: p.id,
+                            anchor: doc.clamp_drawn_anchor(p.anchor)?,
+                            from: end_at(p.from)?,
+                            to: end_at(p.to)?,
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+            },
+            Edit::SetLook { objects, change } => {
+                known(&objects).then_some(Edit::SetLook { objects, change })?
+            }
+            Edit::Reorder { objects, dir } => {
+                known(&objects).then_some(Edit::Reorder { objects, dir })?
+            }
+            Edit::GroupObjects { objects } => {
+                known(&objects).then_some(Edit::GroupObjects { objects })?
+            }
+            Edit::UngroupObjects { objects } => {
+                known(&objects).then_some(Edit::UngroupObjects { objects })?
+            }
+            Edit::PasteObjects(paste) => {
+                let shapes: Vec<PastedShape> = paste
+                    .shapes
+                    .into_iter()
+                    .map(|p| {
+                        Some(PastedShape {
+                            shape: new_shape(p.shape)?,
+                            ..p
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                let sources: HashSet<ShapeId> = shapes.iter().map(|p| p.source).collect();
+                let boxes: HashSet<BoxId> = paste.boxes.iter().map(|p| p.source).collect();
+                // An end may name only what the copy holds, or be free.
+                let lands = |at: EndAt| match at {
+                    EndAt::Box { textbox, .. } => boxes.contains(&textbox),
+                    EndAt::Shape { shape, .. } => sources.contains(&shape),
+                    EndAt::Free { at } => within_reach(&at),
+                };
+                let lines: Vec<PastedLine> = paste
+                    .lines
+                    .into_iter()
+                    .map(|p| {
+                        let anchor = doc.clamp_drawn_anchor(p.line.anchor)?;
+                        let fits = lands(p.line.from.at) && lands(p.line.to.at);
+                        fits.then_some(PastedLine {
+                            line: NewLine { anchor, ..p.line },
+                            group: p.group,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                let strokes: Vec<PastedStroke> = paste
+                    .strokes
+                    .into_iter()
+                    .map(|p| {
+                        Some(PastedStroke {
+                            anchor: doc.clamp_anchor(p.anchor)?,
+                            points: points(p.points)?,
+                            ..p
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                let copies: Vec<PastedBox> = paste
+                    .boxes
+                    .into_iter()
+                    .map(|p| {
+                        textbox(p.source)?;
+                        finite(&p.origin).then_some(p)
+                    })
+                    .collect::<Option<_>>()?;
+                Edit::PasteObjects(Paste {
+                    boxes: copies,
+                    strokes,
+                    shapes,
+                    lines,
+                })
+            }
+            Edit::Many { edits, selected } => Edit::Many {
+                edits: edits
+                    .into_iter()
+                    .map(|edit| edit.validated(doc))
+                    .collect::<Option<_>>()?,
+                selected,
+            },
             Edit::Insert {
                 range: r,
                 text,
@@ -522,6 +869,86 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
     };
     let caret = |point| Selected::Text(Selection::caret(point));
     Some(match edit {
+        Edit::AddInk {
+            anchor,
+            width,
+            color,
+            points,
+            look,
+        } => {
+            tx.add_ink(*anchor, *width, *color, points.clone(), look.clone());
+            standalone(at.clone())
+        }
+        Edit::AddShape(new) => {
+            let id = tx.add_shape(new.kind, new.anchor, new.at, new.size, new.angle, new.look);
+            standalone(picked_objects(vec![], vec![], vec![id], vec![]))
+        }
+        Edit::AddLine(new) => {
+            let ends = (new.from, new.to);
+            let id = tx.add_line(new.anchor, ends, new.line, new.look)?;
+            standalone(picked_objects(vec![], vec![], vec![], vec![id]))
+        }
+        Edit::RemoveDrawn { shapes, lines } => {
+            for id in lines {
+                tx.remove_connection(*id);
+            }
+            for id in shapes {
+                tx.remove_shape(*id);
+            }
+            standalone(Selected::Nothing)
+        }
+        Edit::PlaceObjects {
+            boxes,
+            strokes,
+            shapes,
+            lines,
+        } => {
+            for p in boxes {
+                tx.move_box(p.id, p.origin);
+            }
+            for p in strokes {
+                tx.place_stroke(p.id, p.anchor, p.points.clone());
+            }
+            for p in shapes {
+                tx.place_shape(p.id, p.anchor, p.at, p.size, p.angle);
+            }
+            for p in lines {
+                tx.place_line(p.id, p.anchor, p.from, p.to);
+            }
+            standalone(at.clone())
+        }
+        Edit::SetLook { objects, change } => {
+            set_look(tx, objects, *change);
+            standalone(at.clone())
+        }
+        Edit::Reorder { objects, dir } => {
+            let forward = *dir == Reorder::Forward;
+            let drawn: HashSet<Held> = objects
+                .strokes
+                .iter()
+                .map(|id| Held::Stroke(*id))
+                .chain(objects.shapes.iter().map(|id| Held::Shape(*id)))
+                .chain(objects.lines.iter().map(|id| Held::Line(*id)))
+                .collect();
+            tx.reorder(&drawn, forward);
+            tx.reorder_boxes(&objects.boxes.iter().copied().collect(), forward);
+            standalone(at.clone())
+        }
+        Edit::GroupObjects { objects } => {
+            set_group(tx, objects, Some(GroupId::generate()));
+            standalone(at.clone())
+        }
+        Edit::UngroupObjects { objects } => {
+            set_group(tx, objects, None);
+            standalone(at.clone())
+        }
+        Edit::PasteObjects(paste) => standalone(paste_objects(tx, paste)),
+        Edit::Many { edits, selected } => {
+            for edit in edits {
+                apply(tx, at, edit)?;
+            }
+            standalone(selected.clone())
+        }
         Edit::Insert {
             range,
             text,
@@ -594,6 +1021,8 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             standalone(Selected::Objects {
                 boxes,
                 strokes: BTreeSet::new(),
+                shapes: BTreeSet::new(),
+                lines: BTreeSet::new(),
             })
         }
         Edit::ResizeImage { block, width } => {
@@ -720,12 +1149,17 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                     continue;
                 };
                 for piece in pieces {
+                    let look = StrokeLook {
+                        pace: stroke.pace_of(piece),
+                        ..stroke.look().clone()
+                    };
                     tx.add_stroke_at(
                         stroke.seq(),
                         stroke.anchor(),
                         stroke.width(),
                         stroke.color(),
                         piece.clone(),
+                        look,
                     );
                 }
             }
@@ -781,6 +1215,8 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             standalone(Selected::Objects {
                 boxes: boxes.iter().copied().collect(),
                 strokes: strokes.iter().copied().collect(),
+                shapes: BTreeSet::new(),
+                lines: BTreeSet::new(),
             })
         }
     })
@@ -788,6 +1224,149 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
 
 fn offset(origin: [f32; 2], by: [f32; 2]) -> [f32; 2] {
     [origin[0] + by[0], origin[1] + by[1]]
+}
+
+/// A pick of these objects.
+fn picked_objects(
+    boxes: Vec<BoxId>,
+    strokes: Vec<StrokeId>,
+    shapes: Vec<ShapeId>,
+    lines: Vec<ConnectionId>,
+) -> Selected {
+    Selected::Objects {
+        boxes: boxes.into_iter().collect(),
+        strokes: strokes.into_iter().collect(),
+        shapes: shapes.into_iter().collect(),
+        lines: lines.into_iter().collect(),
+    }
+}
+
+/// `look` with one setting changed.
+fn changed(look: Look, change: LookChange) -> Look {
+    match change {
+        LookChange::Stroke(stroke) => Look { stroke, ..look },
+        LookChange::Fill(fill) => Look { fill, ..look },
+        LookChange::FillColor(fill_color) => Look { fill_color, ..look },
+        LookChange::Width(width) => Look { width, ..look },
+        LookChange::Dash(dash) => Look { dash, ..look },
+        LookChange::Rough(rough) => Look { rough, ..look },
+        LookChange::Round(round) => Look { round, ..look },
+        LookChange::Opacity(opacity) => Look { opacity, ..look },
+        LookChange::Heads { .. } | LookChange::Line(_) => look,
+        LookChange::All(all) => all,
+    }
+}
+
+/// Gives everything named the setting it has of `change`. A stroke has a
+/// colour, a width, and an opacity, and a line all but the fill and corners.
+fn set_look(tx: &mut Tx, objects: &ObjectIds, change: LookChange) {
+    for id in &objects.shapes {
+        if let Some(look) = tx.document().shape(*id).map(|shape| shape.look()) {
+            tx.set_shape_look(*id, changed(look, change));
+        }
+    }
+    for id in &objects.lines {
+        tx.edit_line(*id, |line| match change {
+            LookChange::Heads { from, to } => line.set_heads(from, to),
+            LookChange::Line(style) => line.set_line(style),
+            change => line.set_look(changed(line.look(), change)),
+        });
+    }
+    for id in &objects.strokes {
+        tx.edit_stroke(*id, |stroke| match change {
+            LookChange::Stroke(color) => stroke.set_color(color),
+            LookChange::Width(width) => stroke.set_width(width),
+            LookChange::Opacity(opacity) => stroke.set_opacity(opacity),
+            LookChange::All(look) => {
+                stroke.set_color(look.stroke);
+                stroke.set_width(look.width);
+                stroke.set_opacity(look.opacity);
+            }
+            _ => {}
+        });
+    }
+}
+
+fn set_group(tx: &mut Tx, objects: &ObjectIds, group: Option<GroupId>) {
+    for id in &objects.boxes {
+        tx.edit_box(*id, |textbox| textbox.set_group(group));
+    }
+    for id in &objects.strokes {
+        tx.edit_stroke(*id, |stroke| stroke.set_group(group));
+    }
+    for id in &objects.shapes {
+        tx.set_shape_group(*id, group);
+    }
+    for id in &objects.lines {
+        tx.edit_line(*id, |line| line.set_group(group));
+    }
+}
+
+/// Adds the copies and picks them. Each copy of a box is a new box holding
+/// a copy of its text at its source's width.
+fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
+    let mut groups: HashMap<u32, GroupId> = HashMap::new();
+    let mut group = |number: Option<u32>| {
+        number.map(|number| *groups.entry(number).or_insert_with(GroupId::generate))
+    };
+    let mut boxes: HashMap<BoxId, BoxId> = HashMap::new();
+    for copy in &paste.boxes {
+        let id = tx.copy_box(copy.source, copy.origin);
+        let group = group(copy.group);
+        tx.edit_box(id, |textbox| textbox.set_group(group));
+        boxes.insert(copy.source, id);
+    }
+    let mut strokes = vec![];
+    for copy in &paste.strokes {
+        let look = StrokeLook {
+            group: group(copy.group),
+            ..copy.look.clone()
+        };
+        strokes.push(tx.add_ink(
+            copy.anchor,
+            copy.width,
+            copy.color,
+            copy.points.clone(),
+            look,
+        ));
+    }
+    let mut shapes: HashMap<ShapeId, ShapeId> = HashMap::new();
+    for copy in &paste.shapes {
+        let new = &copy.shape;
+        let id = tx.add_shape(new.kind, new.anchor, new.at, new.size, new.angle, new.look);
+        tx.set_shape_group(id, group(copy.group));
+        shapes.insert(copy.source, id);
+    }
+    let landed = |end: End| End {
+        at: match end.at {
+            EndAt::Box { textbox, side } => EndAt::Box {
+                textbox: boxes[&textbox],
+                side,
+            },
+            EndAt::Shape { shape, side } => EndAt::Shape {
+                shape: shapes[&shape],
+                side,
+            },
+            free => free,
+        },
+        head: end.head,
+    };
+    let mut lines = vec![];
+    for copy in &paste.lines {
+        let new = &copy.line;
+        let ends = (landed(new.from), landed(new.to));
+        if let Some(id) = tx.add_line(new.anchor, ends, new.line, new.look) {
+            let group = group(copy.group);
+            tx.edit_line(id, |line| line.set_group(group));
+            lines.push(id);
+        }
+    }
+    picked_objects(
+        boxes.into_values().collect(),
+        strokes,
+        shapes.into_values().collect(),
+        lines,
+    )
 }
 
 /// How inserted text groups into undo steps.

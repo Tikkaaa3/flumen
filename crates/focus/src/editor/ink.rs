@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BoxId, Document, InkAnchor, InkColor, InkWidth, Rev, Stroke, StrokeCut, StrokeId,
+    BoxId, ConnectionId, Document, InkAnchor, InkColor, InkWidth, LineStyle, Look, PenKind, Rev,
+    ShapeId, ShapeKind, Stroke, StrokeCut, StrokeId,
 };
 use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
@@ -60,7 +61,9 @@ pub struct InkCache {
 
 struct Tessellated {
     width: InkWidth,
+    pen: PenKind,
     points: Vec<[f32; 2]>,
+    pace: Vec<f32>,
     path: Rc<Path<Pixels>>,
 }
 
@@ -69,12 +72,8 @@ impl InkCache {
         if let Some(path) = self.cached(stroke) {
             return path;
         }
-        let path = Rc::new(tessellate(stroke.points(), stroke.width()));
-        let cached = Tessellated {
-            width: stroke.width(),
-            points: stroke.points().to_vec(),
-            path: path.clone(),
-        };
+        let path = Rc::new(stroke_path(stroke, stroke.points()));
+        let cached = Tessellated::of(stroke, path.clone());
         self.paths.insert(stroke.id(), cached);
         path
     }
@@ -98,12 +97,8 @@ impl InkCache {
             return None;
         }
         let points = simplify(stroke.points(), coarse_tolerance(step));
-        let path = Rc::new(tessellate(&points, stroke.width()));
-        let made = Tessellated {
-            width: stroke.width(),
-            points: stroke.points().to_vec(),
-            path: path.clone(),
-        };
+        let path = Rc::new(stroke_path(stroke, &points));
+        let made = Tessellated::of(stroke, path.clone());
         self.coarse.insert(stroke.id(), (step, made));
         Some(path)
     }
@@ -128,9 +123,41 @@ impl InkCache {
 }
 
 impl Tessellated {
-    fn made_from(&self, stroke: &Stroke) -> bool {
-        self.width == stroke.width() && self.points == stroke.points()
+    fn of(stroke: &Stroke, path: Rc<Path<Pixels>>) -> Tessellated {
+        Tessellated {
+            width: stroke.width(),
+            pen: stroke.pen(),
+            points: stroke.points().to_vec(),
+            pace: stroke.look().pace.clone(),
+            path,
+        }
     }
+
+    fn made_from(&self, stroke: &Stroke) -> bool {
+        self.width == stroke.width()
+            && self.pen == stroke.pen()
+            && self.points == stroke.points()
+            && self.pace == stroke.look().pace
+    }
+}
+
+/// How wide a stroke's line is drawn: a highlighter's is wider than its
+/// width setting says.
+pub fn drawn_width(stroke: &Stroke) -> f32 {
+    stroke.width().page_units() * stroke.pen().spread()
+}
+
+/// The path of `stroke` along `points`, which are its own or a coarser line
+/// through them. A speed-varied stroke keeps its widths only along its own
+/// points.
+fn stroke_path(stroke: &Stroke, points: &[[f32; 2]]) -> Path<Pixels> {
+    let pace = &stroke.look().pace;
+    if !pace.is_empty() && pace.len() == points.len() {
+        let full = drawn_width(stroke);
+        let widths: Vec<f32> = pace.iter().map(|p| p * full).collect();
+        return super::drawn::paced(points, &widths);
+    }
+    tessellate_at(points, drawn_width(stroke))
 }
 
 /// How a frame paints the ink in view: every stroke's full path, or on a
@@ -164,7 +191,7 @@ pub fn coarse_tolerance(step: i32) -> f32 {
 /// How many screen pixels across what a stroke covers is at `zoom`.
 fn across(stroke: &Stroke, zoom: f32) -> f32 {
     let [l, t, r, b] = stroke.bounds();
-    ((r - l).max(b - t) + stroke.width().page_units()) * zoom
+    ((r - l).max(b - t) + drawn_width(stroke)) * zoom
 }
 
 /// The size in screen pixels under which a stroke in view paints as a dot,
@@ -340,7 +367,8 @@ impl CanvasInks {
 /// What a stroke's path covers at `origin`: its points' box grown by half
 /// its width.
 pub fn reach(stroke: &Stroke, origin: PagePoint) -> PageRect {
-    PageRect::from_edges(origin, stroke.bounds()).grow(stroke.width().page_units() / 2.)
+    let widest = stroke.look().pace.iter().copied().fold(1f32, f32::max);
+    PageRect::from_edges(origin, stroke.bounds()).grow(drawn_width(stroke) * widest / 2.)
 }
 
 /// The strokes whose paths meet `rect` on a canvas, with where each
@@ -375,9 +403,14 @@ fn canvas_ink<'a>(
 /// A stroke as `PathBuilder::stroke` draws it. One point is a dot: a
 /// filled polygon as wide as the stroke, since a stroke of one point has
 /// no length to draw.
+#[cfg(test)]
 pub fn tessellate(points: &[[f32; 2]], width: InkWidth) -> Path<Pixels> {
+    tessellate_at(points, width.page_units())
+}
+
+/// A line of `width` page units through `points`, as `tessellate` draws it.
+pub fn tessellate_at(points: &[[f32; 2]], width: f32) -> Path<Pixels> {
     let at = |[x, y]: [f32; 2]| point(px(x), px(y));
-    let width = width.page_units();
     let built = if let [[x, y]] = points {
         let r = width / 2.;
         let ring: Vec<Point<Pixels>> = (0..DOT_SIDES)
@@ -407,9 +440,15 @@ pub fn tessellate(points: &[[f32; 2]], width: InkWidth) -> Path<Pixels> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Pen,
+    Highlighter,
     Eraser,
     StrokeEraser,
     Lasso,
+    Rectangle,
+    Diamond,
+    Ellipse,
+    Line,
+    Arrow,
 }
 
 impl Tool {
@@ -418,8 +457,33 @@ impl Tool {
         match self {
             Tool::Eraser => Some(EraseBy::Part),
             Tool::StrokeEraser => Some(EraseBy::Stroke),
-            Tool::Pen | Tool::Lasso => None,
+            _ => None,
         }
+    }
+
+    /// The shape the tool draws, when it draws one.
+    pub fn shape(self) -> Option<ShapeKind> {
+        match self {
+            Tool::Rectangle => Some(ShapeKind::Rectangle),
+            Tool::Diamond => Some(ShapeKind::Diamond),
+            Tool::Ellipse => Some(ShapeKind::Ellipse),
+            _ => None,
+        }
+    }
+
+    /// Whether the tool draws a line or an arrow.
+    pub fn draws_line(self) -> bool {
+        matches!(self, Tool::Line | Tool::Arrow)
+    }
+
+    /// Whether a press with this tool places a new shape or line.
+    pub fn places(self) -> bool {
+        self.shape().is_some() || self.draws_line()
+    }
+
+    /// Whether the tool draws ink with a pen.
+    pub fn inks(self) -> bool {
+        matches!(self, Tool::Pen | Tool::Highlighter)
     }
 }
 
@@ -440,11 +504,13 @@ impl EraseBy {
     }
 }
 
-/// The ink the pen draws with.
+/// The ink a pen or the highlighter draws with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PenStyle {
     pub width: InkWidth,
     pub color: InkColor,
+    /// In percent.
+    pub opacity: u8,
 }
 
 impl Default for PenStyle {
@@ -452,36 +518,54 @@ impl Default for PenStyle {
         PenStyle {
             width: InkWidth::Medium,
             color: InkColor::Ink,
+            opacity: 100,
         }
     }
 }
 
-/// What the draw tools draw and erase with: the pen's ink and the size
-/// both erasers share, apart from the pen's width so that sizing one
-/// leaves the other. It lasts for the editor's life, so it survives
-/// leaving draw mode.
+/// What the draw tools draw and erase with. The pen and the highlighter each
+/// keep their own ink, the shape and line tools share one look, and the
+/// erasers one size, so that sizing one leaves the others. It is the same in
+/// every note and survives a restart.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DrawStyle {
     pub pen: PenStyle,
+    pub highlighter: PenStyle,
     pub eraser: InkWidth,
+    /// The look of a new shape, line, or arrow.
+    pub look: Look,
+    /// How a new line or arrow runs between its ends.
+    pub line: LineStyle,
+    /// Whether the pen's width varies with its speed, for new strokes.
+    pub speed: bool,
 }
 
 impl Default for DrawStyle {
     fn default() -> DrawStyle {
         DrawStyle {
             pen: PenStyle::default(),
+            highlighter: PenStyle {
+                width: InkWidth::Bold,
+                color: InkColor::Tint(focus_model::Tint::Tag(focus_model::TagColor::Yellow)),
+                opacity: 40,
+            },
             eraser: InkWidth::Medium,
+            look: Look::default(),
+            line: LineStyle::Straight,
+            speed: true,
         }
     }
 }
 
 impl DrawStyle {
-    /// The width the toolbar's width buttons show and set while `tool` is
-    /// the tool: the erasers' size for an eraser, else the pen's width.
+    /// The width the settings panel shows and sets while `tool` is the tool:
+    /// the erasers' size for an eraser, a pen's own width, or the shapes'.
     pub fn width(&mut self, tool: Tool) -> &mut InkWidth {
-        match tool.erases() {
-            Some(_) => &mut self.eraser,
-            None => &mut self.pen.width,
+        match tool {
+            Tool::Eraser | Tool::StrokeEraser => &mut self.eraser,
+            Tool::Pen | Tool::Lasso => &mut self.pen.width,
+            Tool::Highlighter => &mut self.highlighter.width,
+            _ => &mut self.look.width,
         }
     }
 }
@@ -493,14 +577,61 @@ pub struct Draw {
     /// Whether the pointer was where a stroke may start at its last move,
     /// so the cursor changes when that changes.
     pub over_drawable: bool,
+    /// The shape or line just drawn, picked until the next one is started.
+    pub fresh: Option<super::pointer::Picked>,
+    /// What an eraser that is down has touched besides ink: shapes and lines
+    /// go whole, when it lifts.
+    pub erased_shapes: Vec<ShapeId>,
+    pub erased_lines: Vec<ConnectionId>,
 }
 
 impl Draw {
-    pub fn new() -> Draw {
+    pub fn new(tool: Tool) -> Draw {
         Draw {
-            gesture: Gesture::Idle(Tool::Pen),
+            gesture: Gesture::Idle(tool),
             over_drawable: false,
+            fresh: None,
+            erased_shapes: vec![],
+            erased_lines: vec![],
         }
+    }
+}
+
+/// A shape or line being dragged out. `shift` holds its sides equal or its
+/// angle to steps of 15 degrees.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Draft {
+    pub tool: Tool,
+    pub on: Drawable,
+    pub from: PagePoint,
+    pub to: PagePoint,
+    pub shift: bool,
+}
+
+impl Draft {
+    /// Where the drag ends, with `Shift`'s rule applied.
+    pub fn end(&self) -> PagePoint {
+        let [dx, dy] = self.to.from(self.from);
+        if !self.shift {
+            return self.to;
+        }
+        if self.tool.draws_line() {
+            let length = dx.hypot(dy);
+            let step = std::f32::consts::PI / 12.;
+            let angle = (dy.atan2(dx) / step).round() * step;
+            return self
+                .from
+                .offset([length * angle.cos(), length * angle.sin()]);
+        }
+        let side = dx.abs().max(dy.abs());
+        self.from.offset([side * dx.signum(), side * dy.signum()])
+    }
+
+    /// The box the drag spans, for a shape, once it is at least a few units
+    /// across.
+    pub fn rect(&self) -> Option<PageRect> {
+        let rect = PageRect::around([self.from, self.end()])?;
+        (f32::from(rect.width()) >= 4. || f32::from(rect.height()) >= 4.).then_some(rect)
     }
 }
 
@@ -518,6 +649,8 @@ pub enum Gesture {
     Erasing(Erase),
     /// The lasso is drawing its loop.
     Looping(Live),
+    /// A shape or a line is being dragged out.
+    Shaping(Draft),
     /// The lasso's strokes, with the button up.
     Selected(Picked),
     /// The selection follows the pointer from `from` to `to`.
@@ -552,6 +685,7 @@ pub struct Touched<'s> {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Done {
     Stroke(Live),
+    Shape(Draft),
     Erase(Vec<StrokeId>),
     Cut(Vec<StrokeCut>),
     /// Move the strokes by `by` page units and anchor each again.
@@ -565,7 +699,8 @@ impl Gesture {
     pub fn tool(&self) -> Tool {
         match self {
             Gesture::Idle(tool) => *tool,
-            Gesture::Drawing(_) => Tool::Pen,
+            Gesture::Drawing(live) => live.tool,
+            Gesture::Shaping(draft) => draft.tool,
             Gesture::Erasing(erase) => erase.by.tool(),
             Gesture::Looping(_) | Gesture::Selected(_) | Gesture::Moving { .. } => Tool::Lasso,
         }
@@ -593,6 +728,14 @@ impl Gesture {
         match self {
             Gesture::Erasing(erase) => &erase.cuts,
             _ => &[],
+        }
+    }
+
+    /// Where an eraser that is down goes next and how far it reaches.
+    pub fn erase_step(&self, to: PagePoint) -> Option<(PagePoint, PagePoint, f32)> {
+        match self {
+            Gesture::Erasing(erase) => Some((erase.last, to, erase.radius())),
+            _ => None,
         }
     }
 
@@ -654,8 +797,17 @@ impl Gesture {
                 erase.touch(at, at, strokes.under(at, at, erase.radius()));
                 Gesture::Erasing(erase)
             }
-            (Tool::Pen, _, Some(on)) => Gesture::Drawing(Live::new(on, at)),
-            (Tool::Lasso, _, Some(on)) => Gesture::Looping(Live::new(on, at)),
+            (Tool::Pen | Tool::Highlighter, _, Some(on)) => {
+                Gesture::Drawing(Live::new(on, at, tool))
+            }
+            (Tool::Lasso, _, Some(on)) => Gesture::Looping(Live::new(on, at, tool)),
+            (tool, _, Some(on)) if tool.places() => Gesture::Shaping(Draft {
+                tool,
+                on,
+                from: at,
+                to: at,
+                shift: false,
+            }),
             (tool, _, _) => Gesture::Idle(tool),
         };
     }
@@ -669,6 +821,7 @@ impl Gesture {
                 erase.touch(from, at, strokes.under(from, at, erase.radius()));
             }
             Gesture::Moving { to, .. } => *to = at,
+            Gesture::Shaping(draft) => draft.to = at,
             Gesture::Idle(_) | Gesture::Selected(_) => {}
         }
     }
@@ -679,6 +832,7 @@ impl Gesture {
         let tool = self.tool();
         let (rest, done) = match std::mem::replace(self, Gesture::Idle(tool)) {
             Gesture::Drawing(live) => (Gesture::Idle(tool), Some(Done::Stroke(live))),
+            Gesture::Shaping(draft) => (Gesture::Idle(tool), Some(Done::Shape(draft))),
             Gesture::Erasing(Erase { by, cuts, .. }) => {
                 let done = match by {
                     _ if cuts.is_empty() => None,
@@ -733,17 +887,43 @@ impl Gesture {
     }
 }
 
-/// A non-empty set of strokes the lasso holds.
+/// A non-empty set of what the lasso holds on a note page.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Picked(Vec<StrokeId>);
+pub struct Picked {
+    strokes: Vec<StrokeId>,
+    shapes: Vec<ShapeId>,
+    lines: Vec<ConnectionId>,
+}
 
 impl Picked {
     pub fn new(ids: Vec<StrokeId>) -> Option<Picked> {
-        (!ids.is_empty()).then_some(Picked(ids))
+        Picked::of(ids, vec![], vec![])
+    }
+
+    pub fn of(
+        strokes: Vec<StrokeId>,
+        shapes: Vec<ShapeId>,
+        lines: Vec<ConnectionId>,
+    ) -> Option<Picked> {
+        let picked = Picked {
+            strokes,
+            shapes,
+            lines,
+        };
+        (!picked.strokes.is_empty() || !picked.shapes.is_empty() || !picked.lines.is_empty())
+            .then_some(picked)
     }
 
     pub fn ids(&self) -> &[StrokeId] {
-        &self.0
+        &self.strokes
+    }
+
+    pub fn shapes(&self) -> &[ShapeId] {
+        &self.shapes
+    }
+
+    pub fn lines(&self) -> &[ConnectionId] {
+        &self.lines
     }
 }
 
@@ -809,13 +989,16 @@ impl Erase {
 pub struct Live {
     pub on: Drawable,
     pub points: Vec<PagePoint>,
+    /// The tool drawing it.
+    pub tool: Tool,
 }
 
 impl Live {
-    fn new(on: Drawable, at: PagePoint) -> Live {
+    fn new(on: Drawable, at: PagePoint, tool: Tool) -> Live {
         Live {
             on,
             points: vec![at],
+            tool,
         }
     }
 
@@ -853,6 +1036,9 @@ pub struct OnScreen<'a> {
     drawing: Drawing,
     painted: Painted,
     shown: Option<Vec<Shown<'a>>>,
+    /// The box around the shapes and lines of a pick, which a press inside
+    /// moves with its strokes.
+    pick_extra: Option<PageRect>,
 }
 
 /// A stroke on screen, with where its anchor resolves and what paints it.
@@ -893,7 +1079,14 @@ impl<'a> OnScreen<'a> {
             drawing: Drawing::Full,
             painted: Painted::default(),
             shown: None,
+            pick_extra: None,
         }
+    }
+
+    /// A press inside this box also counts as inside the pick.
+    pub fn with_pick_extra(mut self, extra: Option<PageRect>) -> OnScreen<'a> {
+        self.pick_extra = extra;
+        self
     }
 
     /// Makes new paths for at most `budget` from the first one, for
@@ -952,6 +1145,7 @@ impl<'a> OnScreen<'a> {
             drawing,
             painted,
             shown,
+            ..
         } = self;
         shown.get_or_insert_with(|| {
             let in_view = frame.ink_in_view(view);
@@ -1072,7 +1266,11 @@ impl<'a> OnScreen<'a> {
                 let at = shown.origin.at.offset(by);
                 shown.stroke.points().iter().map(move |p| at.offset(*p))
             });
-        Some(PageRect::around(points)?.grow(SELECTION_PAD))
+        let strokes = PageRect::around(points).map(|rect| rect.grow(SELECTION_PAD));
+        match (strokes, self.pick_extra.map(|rect| rect.offset(by))) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 
@@ -1196,6 +1394,31 @@ pub fn anchor(
         },
     };
     Some((anchor, points.iter().map(|p| p.from(origin.at)).collect()))
+}
+
+/// Anchors a shape or a line whose box on the page is `rect`, drawn `on` a
+/// sheet or a canvas, by the rule a stroke follows. A shape on a canvas that
+/// touches a box's text stays on the bare canvas: only ink rides a box.
+pub fn anchor_box(frame: &Frame, on: Drawable, rect: PageRect) -> Option<(InkAnchor, PagePoint)> {
+    let spot = match on {
+        Drawable::Sheet(page) => frame.anchor_ink(page, rect)?,
+        Drawable::Canvas => InkSpot::Canvas(rect.origin()),
+    };
+    let origin = frame.ink_origin(spot)?;
+    let anchor = match spot {
+        InkSpot::Text(at) => InkAnchor::Text {
+            block: frame.id(at.block),
+            at: at.offset,
+        },
+        InkSpot::Margin(at) => InkAnchor::Margin {
+            block: frame.id(at.block),
+            at: at.offset,
+        },
+        InkSpot::Canvas(at) => InkAnchor::Canvas {
+            origin: at.coords(),
+        },
+    };
+    Some((anchor, origin.at))
 }
 
 /// Whether the polyline `points` comes within `radius` of the segment
@@ -1713,7 +1936,7 @@ mod tests {
         );
         gesture.drag(at(18., 40.), &mut Columns);
         assert_eq!(gesture.shift(), [3., 40.], "moving, live");
-        assert_eq!(gesture.picked(), Some(&Picked(vec![id(1), id(2)])));
+        assert_eq!(gesture.picked(), Picked::new(vec![id(1), id(2)]).as_ref());
         assert_eq!(
             gesture.release(&mut Columns),
             Some(Done::Move {
@@ -1775,7 +1998,7 @@ mod tests {
         assert_eq!(gesture, Gesture::Idle(Tool::Pen), "another tool");
 
         let mut gesture = lasso(&[3, 3]);
-        assert_eq!(gesture.take_selection(), Some(Picked(vec![id(3)])));
+        assert_eq!(gesture.take_selection(), Picked::new(vec![id(3)]));
         assert_eq!(gesture, Gesture::Idle(Tool::Lasso), "Delete took it");
         assert_eq!(gesture.take_selection(), None, "and there is none left");
     }
@@ -1895,7 +2118,8 @@ mod tests {
             pen.release(&mut Columns),
             Some(Done::Stroke(Live {
                 on: Drawable::Sheet(2),
-                points: vec![at(1., 1.), at(4., 5.)]
+                points: vec![at(1., 1.), at(4., 5.)],
+                tool: Tool::Pen,
             }))
         );
     }

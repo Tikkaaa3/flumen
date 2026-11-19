@@ -320,7 +320,9 @@ where
         .collect();
     let mut connections: Vec<&Connection> = doc.connections().collect();
     connections.sort_by_key(|connection| (connection.seq(), connection.id()));
-    let edges: Vec<String> = connections.into_iter().map(edge).collect();
+    // A `.canvas` edge joins two nodes, so a line with a free end or an end
+    // on a shape has no place in the file.
+    let edges: Vec<String> = connections.into_iter().filter_map(edge).collect();
     let list = |items: &[String]| match items {
         [] => "[]".to_owned(),
         items => format!("[\n\t\t{}\n\t]", items.join(",\n\t\t")),
@@ -338,8 +340,10 @@ fn node_id(id: BoxId) -> String {
     id.to_string().replace('-', "")
 }
 
-fn edge(connection: &Connection) -> String {
+fn edge(connection: &Connection) -> Option<String> {
     let (from, to) = (connection.from(), connection.to());
+    let (from_box, from_side) = (from.textbox()?, from.side()?);
+    let (to_box, to_side) = (to.textbox()?, to.side()?);
     let color = canvas_color(connection.tint()).map_or(String::new(), |color| {
         format!(",\"color\":{}", json_string(&color))
     });
@@ -347,16 +351,16 @@ fn edge(connection: &Connection) -> String {
         "" => String::new(),
         label => format!(",\"label\":{}", json_string(label)),
     };
-    format!(
+    Some(format!(
         "{{\"id\":{},\"fromNode\":{},\"fromSide\":{},\"fromEnd\":{},\"toNode\":{},\"toSide\":{},\"toEnd\":{}{color}{label}}}",
         json_string(&connection.id().to_string().replace('-', "")),
-        json_string(&node_id(from.textbox)),
-        json_string(from.side.key()),
+        json_string(&node_id(from_box)),
+        json_string(from_side.key()),
         json_string(from.head.key()),
-        json_string(&node_id(to.textbox)),
-        json_string(to.side.key()),
+        json_string(&node_id(to_box)),
+        json_string(to_side.key()),
         json_string(to.head.key()),
-    )
+    ))
 }
 
 /// A tint as a `.canvas` colour: the format's six numbered presets where one

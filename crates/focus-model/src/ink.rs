@@ -1,5 +1,7 @@
+use crate::connection::Tint;
 use crate::document::Point;
-use crate::id::{BlockId, SpaceId, StrokeId};
+use crate::id::{BlockId, GroupId, SpaceId, StrokeId};
+use crate::tag::TagColor;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InkWidth {
@@ -18,15 +20,42 @@ impl InkWidth {
             InkWidth::Bold => 6.0,
         }
     }
+
+    /// The width a line or an arrow of this width is drawn at. A thin one is
+    /// the width a connection has always had.
+    pub fn line_units(self) -> f32 {
+        match self {
+            InkWidth::Fine => 1.75,
+            width => width.page_units(),
+        }
+    }
+
+    /// The stable name stored in the database.
+    pub fn key(self) -> &'static str {
+        match self {
+            InkWidth::Fine => "fine",
+            InkWidth::Medium => "medium",
+            InkWidth::Bold => "bold",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<InkWidth> {
+        InkWidth::ALL.into_iter().find(|width| width.key() == key)
+    }
 }
 
 /// `Ink` is the theme's text colour, so default ink reads in light and dark.
+/// `Red`, `Blue`, and `Green` are the three ink colours strokes have always
+/// had. `Tint` is a colour of the drawing palette, which follows the theme,
+/// and `Custom` an exact colour that stays the same in both themes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InkColor {
     Ink,
     Red,
     Blue,
     Green,
+    Tint(Tint),
+    Custom([u8; 3]),
 }
 
 impl InkColor {
@@ -36,6 +65,108 @@ impl InkColor {
         InkColor::Blue,
         InkColor::Green,
     ];
+
+    /// The stable name stored in the database. A custom colour is its hex
+    /// code.
+    pub fn key(self) -> String {
+        match self {
+            InkColor::Ink => "ink".into(),
+            InkColor::Red => "red".into(),
+            InkColor::Blue => "blue".into(),
+            InkColor::Green => "green".into(),
+            InkColor::Tint(Tint::Text) => "text".into(),
+            InkColor::Tint(Tint::Tag(color)) => format!("tag-{}", color.key()),
+            InkColor::Custom(rgb) => hex(rgb),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<InkColor> {
+        Some(match key {
+            "ink" => InkColor::Ink,
+            "red" => InkColor::Red,
+            "blue" => InkColor::Blue,
+            "green" => InkColor::Green,
+            "text" => InkColor::Tint(Tint::Text),
+            _ => match key.strip_prefix("tag-") {
+                Some(tag) => InkColor::Tint(Tint::Tag(TagColor::from_key(tag)?)),
+                None => InkColor::Custom(parse_hex(key).filter(|_| key.starts_with('#'))?),
+            },
+        })
+    }
+}
+
+/// `#rrggbb`.
+pub fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// A colour typed as `#rrggbb` or `rrggbb`, in either case.
+pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.trim();
+    let digits = digits.strip_prefix('#').unwrap_or(digits);
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// What drew a stroke. A highlighter's line is wide and see-through.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum PenKind {
+    #[default]
+    Pen,
+    Highlighter,
+}
+
+impl PenKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            PenKind::Pen => "pen",
+            PenKind::Highlighter => "highlighter",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<PenKind> {
+        [PenKind::Pen, PenKind::Highlighter]
+            .into_iter()
+            .find(|kind| kind.key() == key)
+    }
+
+    /// How many times wider than its width setting the line is drawn.
+    pub fn spread(self) -> f32 {
+        match self {
+            PenKind::Pen => 1.,
+            PenKind::Highlighter => 3.,
+        }
+    }
+}
+
+/// The range a stroke's, shape's, or line's opacity stays in, in percent.
+pub const OPACITY: std::ops::RangeInclusive<u8> = 10..=100;
+
+/// What a stroke holds beyond its line.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StrokeLook {
+    pub pen: PenKind,
+    /// In percent, within `OPACITY`.
+    pub opacity: u8,
+    /// How wide each point is drawn against the stroke's width, when the
+    /// pen varied with speed. Empty otherwise, and always empty or one per
+    /// point.
+    pub pace: Vec<f32>,
+    pub group: Option<GroupId>,
+}
+
+impl Default for StrokeLook {
+    fn default() -> StrokeLook {
+        StrokeLook {
+            pen: PenKind::Pen,
+            opacity: 100,
+            pace: vec![],
+            group: None,
+        }
+    }
 }
 
 /// Where a stroke is attached. `at` is a byte offset on a char boundary of
@@ -92,6 +223,7 @@ pub struct Stroke {
     /// Left, top, right, and bottom of `points`, kept with them, so a view
     /// can cull thousands of strokes without reading their points.
     bounds: [f32; 4],
+    look: StrokeLook,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,7 +256,40 @@ impl Stroke {
             seq,
             bounds: bounds(&points),
             points,
+            look: StrokeLook::default(),
         })
+    }
+
+    /// The same stroke with what a stored row holds beyond its line. A
+    /// `pace` that isn't one finite width per point is dropped, and the
+    /// opacity is kept within `OPACITY`.
+    pub fn with_look(mut self, look: StrokeLook) -> Stroke {
+        self.set_look(look);
+        self
+    }
+
+    pub(crate) fn set_look(&mut self, mut look: StrokeLook) {
+        if look.pace.len() != self.points.len() || look.pace.iter().any(|p| !p.is_finite()) {
+            look.pace = vec![];
+        }
+        look.opacity = look.opacity.clamp(*OPACITY.start(), *OPACITY.end());
+        self.look = look;
+    }
+
+    pub fn look(&self) -> &StrokeLook {
+        &self.look
+    }
+
+    pub fn pen(&self) -> PenKind {
+        self.look.pen
+    }
+
+    pub fn opacity(&self) -> u8 {
+        self.look.opacity
+    }
+
+    pub fn group(&self) -> Option<GroupId> {
+        self.look.group
     }
 
     pub fn id(&self) -> StrokeId {
@@ -179,6 +344,7 @@ impl Stroke {
             seq,
             bounds: bounds(&points),
             points,
+            look: StrokeLook::default(),
         }
     }
 
@@ -186,9 +352,33 @@ impl Stroke {
         self.anchor = anchor;
     }
 
+    pub(crate) fn set_color(&mut self, color: InkColor) {
+        self.color = color;
+    }
+
+    pub(crate) fn set_width(&mut self, width: InkWidth) {
+        self.width = width;
+    }
+
+    pub(crate) fn set_seq(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
+    pub(crate) fn set_opacity(&mut self, opacity: u8) {
+        self.look.opacity = opacity.clamp(*OPACITY.start(), *OPACITY.end());
+    }
+
+    pub(crate) fn set_group(&mut self, group: Option<GroupId>) {
+        self.look.group = group;
+    }
+
     /// The same stroke drawn somewhere else. The caller has checked the
-    /// points.
-    pub(crate) fn placed(self, anchor: InkAnchor, points: Vec<[f32; 2]>) -> Stroke {
+    /// points. A speed-varied width follows the points while there are as
+    /// many of them.
+    pub(crate) fn placed(mut self, anchor: InkAnchor, points: Vec<[f32; 2]>) -> Stroke {
+        if self.look.pace.len() != points.len() {
+            self.look.pace = vec![];
+        }
         Stroke {
             anchor,
             bounds: bounds(&points),
@@ -196,6 +386,39 @@ impl Stroke {
             ..self
         }
     }
+
+    /// The widths a piece cut out of this stroke keeps: each of its points
+    /// takes the width of the nearest place on the stroke, so a cut leaves
+    /// the rest of the line looking as it did. Empty for a stroke of one
+    /// width.
+    pub(crate) fn pace_of(&self, piece: &[[f32; 2]]) -> Vec<f32> {
+        if self.look.pace.is_empty() {
+            return vec![];
+        }
+        piece
+            .iter()
+            .map(|at| nearest_pace(&self.points, &self.look.pace, *at))
+            .collect()
+    }
+}
+
+/// The width at the place on the line `points` nearest `at`.
+fn nearest_pace(points: &[[f32; 2]], pace: &[f32], at: [f32; 2]) -> f32 {
+    let mut best = (f32::INFINITY, pace[0]);
+    for (ix, pair) in points.windows(2).enumerate() {
+        let ([ax, ay], [bx, by]) = (pair[0], pair[1]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let length = dx * dx + dy * dy;
+        let t = match length > 0. {
+            true => (((at[0] - ax) * dx + (at[1] - ay) * dy) / length).clamp(0., 1.),
+            false => 0.,
+        };
+        let far = (ax + t * dx - at[0]).hypot(ay + t * dy - at[1]);
+        if far < best.0 {
+            best = (far, pace[ix] + t * (pace[ix + 1] - pace[ix]));
+        }
+    }
+    best.1
 }
 
 fn bounds(points: &[[f32; 2]]) -> [f32; 4] {

@@ -92,6 +92,14 @@
 //! two scratch notes, a note a task links, and one in the Trash. Each
 //! note's line says what it shows, so a check can find it by name.
 //!
+//! `--shapes-dense` adds a Canvas Space of `n` hand-drawn shapes in a grid, all
+//! inside one screen at 100%, for measuring a pan over them.
+//!
+//! `--drawing` adds a note space and a note page to try the drawing tools on:
+//! every kind of shape in every fill, dash, and hand-drawn look, arrows that
+//! join shapes and boxes, a group, and on the note page shapes anchored to
+//! paragraphs and in the margin.
+//!
 //! `--damage-inbox` gives every stored block of the Inbox marks that reach
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
@@ -107,9 +115,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BlockKind, BoxId, BoxSide, CaptureFrom, Captured, CodeLang, Day, Edit, HeadingLevel,
-    Image, ImageAt, InkAnchor, InkColor, InkWidth, InsertBy, Layout, Library, MarkSet, NewImage,
-    Persist, Selected, Selection, SpaceId, TagName, TaskId, TextRange, Timestamp,
+    BlockId, BlockKind, BoxId, BoxSide, CaptureFrom, Captured, CodeLang, Dash, Day, Edit, End,
+    EndAt, Fill, Head, HeadingLevel, Image, ImageAt, InkAnchor, InkColor, InkWidth, InsertBy,
+    Layout, Library, LineStyle, Look, MarkSet, NewImage, NewLine, NewShape, ObjectIds, Persist,
+    Rough, Selected, Selection, ShapeId, ShapeKind, SpaceId, TagColor, TagName, TaskId, TextRange,
+    Timestamp, Tint,
 };
 use focus_model::{Estimate, Repeat, RepeatFrom, Rule, Unit, Weekday, Weekdays};
 use focus_store::ImageStore;
@@ -161,7 +171,9 @@ fn usage() -> ! {
        seed <data-dir> --export
        seed <data-dir> --images <n>
        seed <data-dir> --image-files <out-dir>
-       seed <data-dir> --notes"
+       seed <data-dir> --notes
+       seed <data-dir> --shapes-dense <n>
+       seed <data-dir> --drawing"
     );
     std::process::exit(2);
 }
@@ -353,6 +365,31 @@ fn main() {
         return;
     }
 
+    if what == "--shapes-dense" {
+        let n = number(args.next());
+        let id = library.create_space(Layout::Canvas, Timestamp::now());
+        library.rename_space(id, &format!("{n} shapes in one screen"), Timestamp::now());
+        draw_dense_shapes(&mut library, id, n);
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the canvas");
+        let document = library.document(id).expect("a Canvas Space has a document");
+        println!("seeded {} shapes in one screen", document.shapes().len());
+        return;
+    }
+
+    if what == "--drawing" {
+        let (canvas, pages) = seed_drawing(&mut library);
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the drawings");
+        println!(
+            "seeded a note space with {} shapes and {} lines, and a note page with {} shapes",
+            canvas.0, canvas.1, pages
+        );
+        return;
+    }
+
     if what == "--canvas" || what == "--canvas-dense" {
         let n = number(args.next());
         let strokes = match (what.as_str(), args.next().as_deref()) {
@@ -514,6 +551,297 @@ fn type_into<P: Persist>(library: &mut Library<P>, space: SpaceId, text: &str, a
 
 /// What `--notes` makes, a minute apart so each order differs. Returns how
 /// many notes it made.
+/// How many shapes fit across one screen of the dense grid, and the step
+/// between them, so a default window at 100% shows them all.
+const DENSE_SHAPE_COLUMNS: usize = 54;
+const DENSE_SHAPE_STEP: [f32; 2] = [16., 16.];
+
+/// `n` shapes in a grid over one screen, cycling through the kinds and the
+/// hand-drawn look a new shape has.
+fn draw_dense_shapes<P: Persist>(library: &mut Library<P>, id: SpaceId, n: usize) {
+    let kinds = [ShapeKind::Rectangle, ShapeKind::Diamond, ShapeKind::Ellipse];
+    for k in 0..n {
+        let (col, row) = (k % DENSE_SHAPE_COLUMNS, k / DENSE_SHAPE_COLUMNS);
+        let origin = [
+            16. + col as f32 * DENSE_SHAPE_STEP[0],
+            16. + row as f32 * DENSE_SHAPE_STEP[1],
+        ];
+        let shape = NewShape {
+            kind: kinds[k % kinds.len()],
+            anchor: InkAnchor::Canvas { origin },
+            at: [0., 0.],
+            size: [13., 13.],
+            angle: 0.,
+            look: Look {
+                width: InkWidth::Fine,
+                ..Look::default()
+            },
+        };
+        library.edit(
+            id,
+            Selected::Nothing,
+            Edit::AddShape(shape),
+            Timestamp::now(),
+        );
+    }
+}
+
+/// Adds one shape to a note space and returns its id.
+fn add_shape<P: Persist>(
+    library: &mut Library<P>,
+    id: SpaceId,
+    kind: ShapeKind,
+    origin: [f32; 2],
+    size: [f32; 2],
+    look: Look,
+) -> ShapeId {
+    let shape = NewShape {
+        kind,
+        anchor: InkAnchor::Canvas { origin },
+        at: [0., 0.],
+        size,
+        angle: 0.,
+        look,
+    };
+    let picked = library
+        .edit(
+            id,
+            Selected::Nothing,
+            Edit::AddShape(shape),
+            Timestamp::now(),
+        )
+        .expect("the shape is added");
+    let Selected::Objects { shapes, .. } = picked else {
+        panic!("a new shape is picked");
+    };
+    *shapes.iter().next().expect("the shape is picked")
+}
+
+/// A note space and a note page to try every drawing tool on. Returns the
+/// note space's shapes and lines, and the note page's shapes.
+fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize) {
+    let id = library.create_space(Layout::Canvas, Timestamp::now());
+    library.rename_space(id, "Drawing tools", Timestamp::now());
+    let kinds = [ShapeKind::Rectangle, ShapeKind::Diamond, ShapeKind::Ellipse];
+    let fills = [Fill::None, Fill::Hatch, Fill::Cross, Fill::Solid];
+    let dashes = [Dash::Solid, Dash::Dashed, Dash::Dotted];
+    let roughs = [Rough::None, Rough::Some, Rough::Full];
+    let colors = [
+        InkColor::Ink,
+        InkColor::Tint(Tint::Tag(TagColor::Blue)),
+        InkColor::Tint(Tint::Tag(TagColor::Red)),
+        InkColor::Custom([0x2a, 0x9d, 0x8f]),
+    ];
+    let mut first = vec![];
+    for (row, kind) in kinds.into_iter().enumerate() {
+        for (col, fill) in fills.into_iter().enumerate() {
+            let look = Look {
+                stroke: colors[col % colors.len()],
+                fill,
+                fill_color: colors[(col + 1) % colors.len()],
+                width: InkWidth::ALL[row % 3],
+                dash: dashes[col % dashes.len()],
+                rough: roughs[row % roughs.len()],
+                round: col % 2 == 1,
+                opacity: if col == 3 { 60 } else { 100 },
+            };
+            let origin = [60. + col as f32 * 220., 80. + row as f32 * 170.];
+            let shape = add_shape(library, id, kind, origin, [170., 120.], look);
+            if col == 0 {
+                first.push(shape);
+            }
+        }
+    }
+    library.edit(
+        id,
+        Selected::Nothing,
+        Edit::AddBox {
+            origin: [1000., 120.],
+            text: "A text box".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        Timestamp::now(),
+    );
+    let textbox = library
+        .document(id)
+        .expect("a Canvas Space has a document")
+        .boxes()
+        .next()
+        .expect("the box was added")
+        .id();
+    let arrow = |at: EndAt, head: Head| End { at, head };
+    let anchor = InkAnchor::Canvas { origin: [0., 0.] };
+    let lines = [
+        (
+            arrow(
+                EndAt::Shape {
+                    shape: first[0],
+                    side: BoxSide::Bottom,
+                },
+                Head::None,
+            ),
+            arrow(
+                EndAt::Shape {
+                    shape: first[1],
+                    side: BoxSide::Top,
+                },
+                Head::Arrow,
+            ),
+            LineStyle::Straight,
+        ),
+        (
+            arrow(
+                EndAt::Shape {
+                    shape: first[1],
+                    side: BoxSide::Bottom,
+                },
+                Head::None,
+            ),
+            arrow(
+                EndAt::Shape {
+                    shape: first[2],
+                    side: BoxSide::Top,
+                },
+                Head::Arrow,
+            ),
+            LineStyle::Curve,
+        ),
+        (
+            arrow(
+                EndAt::Shape {
+                    shape: first[0],
+                    side: BoxSide::Right,
+                },
+                Head::Arrow,
+            ),
+            arrow(
+                EndAt::Box {
+                    textbox,
+                    side: BoxSide::Left,
+                },
+                Head::Arrow,
+            ),
+            LineStyle::Elbow,
+        ),
+        (
+            arrow(EndAt::Free { at: [60., 620.] }, Head::None),
+            arrow(EndAt::Free { at: [420., 680.] }, Head::Arrow),
+            LineStyle::Straight,
+        ),
+    ];
+    for (from, to, line) in lines {
+        let new = NewLine {
+            anchor,
+            from,
+            to,
+            line,
+            look: Look::default(),
+        };
+        library.edit(id, Selected::Nothing, Edit::AddLine(new), Timestamp::now());
+    }
+    // The three shapes of the last row move as one.
+    let group: Vec<ShapeId> = library
+        .document(id)
+        .expect("a Canvas Space has a document")
+        .shapes()
+        .filter(|shape| shape.at() == [0., 0.] && shape.anchor() != anchor)
+        .filter(|shape| match shape.anchor() {
+            InkAnchor::Canvas { origin } => origin[1] > 400. && origin[0] < 400.,
+            _ => false,
+        })
+        .map(|shape| shape.id())
+        .collect();
+    library.edit(
+        id,
+        Selected::Nothing,
+        Edit::GroupObjects {
+            objects: ObjectIds {
+                shapes: group,
+                ..ObjectIds::default()
+            },
+        },
+        Timestamp::now(),
+    );
+    let canvas = {
+        let document = library.document(id).expect("a Canvas Space has a document");
+        (document.shapes().len(), document.connections().len())
+    };
+
+    let page = library.create_space(Layout::Pages, Timestamp::now());
+    library.rename_space(page, "Drawing on a page", Timestamp::now());
+    let document = library
+        .document(page)
+        .expect("a Pages Space has a document");
+    let start = document.start().expect("a note page holds a block");
+    let selection = Selection::caret(start);
+    let range = document
+        .range(start, start)
+        .expect("the caret is in the note");
+    library.edit(
+        page,
+        Selected::Text(selection),
+        Edit::Insert {
+            range,
+            text: "A first paragraph with a shape on it.\nA second paragraph.\nA third one, longer than the others so it wraps across more than one row of the sheet when it is shown at the usual width of a note page.".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        Timestamp::now(),
+    );
+    let block = |library: &Library<P>, ix: usize| {
+        library
+            .document(page)
+            .expect("a Pages Space has a document")
+            .get(ix)
+            .expect("the note holds three paragraphs")
+            .id()
+    };
+    let spots = [
+        (
+            InkAnchor::Text {
+                block: block(library, 0),
+                at: 8,
+            },
+            ShapeKind::Ellipse,
+            [-14., -12.],
+            [90., 40.],
+        ),
+        (
+            InkAnchor::Margin {
+                block: block(library, 1),
+                at: 0,
+            },
+            ShapeKind::Rectangle,
+            [-60., -4.],
+            [40., 30.],
+        ),
+    ];
+    for (anchor, kind, at, size) in spots {
+        let shape = NewShape {
+            kind,
+            anchor,
+            at,
+            size,
+            angle: 0.,
+            look: Look::default(),
+        };
+        library.edit(
+            page,
+            Selected::Nothing,
+            Edit::AddShape(shape),
+            Timestamp::now(),
+        );
+    }
+    let shapes = library
+        .document(page)
+        .expect("a Pages Space has a document")
+        .shapes()
+        .len();
+    library.open_space(id, Timestamp::now());
+    (canvas, shapes)
+}
+
 fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
     let first = Timestamp::now().as_millis() - 60 * 60_000;
     let at = |k: i64| Timestamp::from_millis(first + k * 60_000);

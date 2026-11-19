@@ -46,3 +46,6 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-registry = "=0.6.1"
+roughr = "=0.14.0"
+euclid = "=0.22.14"
+palette = { version = "=0.7.7", default-features = false, features = ["std"] }

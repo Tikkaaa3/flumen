@@ -60,6 +60,8 @@ fn picked(boxes: &[BoxId]) -> Selected {
     Selected::Objects {
         boxes: boxes.iter().copied().collect(),
         strokes: BTreeSet::new(),
+        shapes: Default::default(),
+        lines: Default::default(),
     }
 }
 

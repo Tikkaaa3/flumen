@@ -2271,7 +2271,6 @@ impl Frame {
                 bounds: view.viewport,
             }),
             |window| {
-                paint_lines(view, &overlay.lines, theme, window);
                 for ix in order {
                     if shown[ix] {
                         let _took = TookInto(&text_took, Instant::now());
@@ -2885,22 +2884,6 @@ fn paint_connectors(
 
 /// The connections, each run of one colour as one path. A picked one paints
 /// last, in the accent, over the others.
-fn paint_lines(view: &ViewMap, lines: &[LinePaint], theme: &Theme, window: &mut Window) {
-    let origin = Point::default();
-    let plain: Vec<&LinePaint> = lines.iter().filter(|line| !line.picked).collect();
-    for run in plain.chunk_by(|a, b| a.color == b.color) {
-        let vertices = run.iter().map(|line| line.drawn.path.vertices.len()).sum();
-        let mut joined = view.path_with_room(origin, &run[0].drawn.path, vertices);
-        for line in &run[1..] {
-            view.extend_path(&mut joined, origin, &line.drawn.path);
-        }
-        window.paint_path(joined, run[0].color);
-    }
-    for line in lines.iter().filter(|line| line.picked) {
-        window.paint_path(view.path(origin, &line.drawn.path), theme.accent);
-    }
-}
-
 /// Each label on the canvas's colour at its curve's middle, over the boxes.
 /// A view too far out to read text shows none.
 fn paint_line_labels(

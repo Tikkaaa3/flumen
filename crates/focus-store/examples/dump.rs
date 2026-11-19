@@ -53,9 +53,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use focus_model::{
-    Block, BlockKind, Companion, Day, Document, Ending, HeadingLevel, ImageFit, InkAnchor,
-    InkColor, InkWidth, Layout, LinkFrom, Mark, Mode, Phase, Picks, Prefs, Snapshot, Space,
-    SpaceId, State, Stroke, TaskId,
+    Block, BlockKind, Companion, Day, Document, End, EndAt, Ending, HeadingLevel, ImageFit,
+    InkAnchor, InkWidth, Layout, LinkFrom, Look, Mark, Mode, PenKind, Phase, Picks, Prefs,
+    Snapshot, Space, SpaceId, State, Stroke, TaskId,
 };
 
 use block_on::block_on;
@@ -128,18 +128,82 @@ fn stroke_line(document: &Document, stroke: &Stroke) -> String {
         InkWidth::Medium => "medium",
         InkWidth::Bold => "bold",
     };
-    let color = match stroke.color() {
-        InkColor::Ink => "ink",
-        InkColor::Red => "red",
-        InkColor::Blue => "blue",
-        InkColor::Green => "green",
-    };
+    let color = stroke.color().key();
     let [x, y] = stroke.points()[0];
+    let extra = match stroke.pen() {
+        PenKind::Pen => String::new(),
+        PenKind::Highlighter => format!(" highlighter opacity={}", stroke.opacity()),
+    };
     format!(
-        "stroke {} {anchor} {width} {color} {} {x},{y}",
+        "stroke {} {anchor} {width} {color} {} {x},{y}{extra}",
         stroke.seq(),
         stroke.points().len()
     )
+}
+
+/// A shape's anchor as a stroke's prints, with where its block is.
+fn anchor_line(document: &Document, anchor: InkAnchor) -> String {
+    let in_text = |word: &str, block| {
+        let ix = document
+            .index_of(block)
+            .expect("an anchor's block is loaded");
+        format!("{word} {ix}")
+    };
+    match anchor {
+        InkAnchor::Text { block, at } => format!("{} {at}", in_text("text", block)),
+        InkAnchor::Margin { block, at } => format!("{} {at}", in_text("margin", block)),
+        InkAnchor::Canvas { origin: [x, y] } => format!("canvas {x},{y}"),
+    }
+}
+
+/// The look of a shape or a line, one word per setting.
+fn look_line(look: Look) -> String {
+    format!(
+        "stroke={} fill={} fill-color={} width={} dash={} rough={} round={} opacity={}",
+        look.stroke.key(),
+        look.fill.key(),
+        look.fill_color.key(),
+        look.width.key(),
+        look.dash.key(),
+        look.rough.key(),
+        look.round,
+        look.opacity,
+    )
+}
+
+/// Where a line's end sits.
+fn end_line(document: &Document, end: End) -> String {
+    let at = match end.at {
+        EndAt::Box { textbox, side } => {
+            let seq = document.textbox(textbox).map_or(0, |textbox| textbox.seq());
+            format!("box:{seq}:{}", side.key())
+        }
+        EndAt::Shape { shape, side } => {
+            let seq = document.shape(shape).map_or(0, |shape| shape.seq());
+            format!("shape:{seq}:{}", side.key())
+        }
+        EndAt::Free { at: [x, y] } => format!("free:{x},{y}"),
+    };
+    format!("{at}:{}", end.head.key())
+}
+
+/// Each shape, by paint order, after everything else a note prints, so a
+/// note with none dumps as it did before them.
+fn print_shapes(document: &Document) {
+    let mut shapes: Vec<_> = document.shapes().collect();
+    shapes.sort_by_key(|shape| shape.seq());
+    for shape in shapes {
+        let ([x, y], [w, h]) = (shape.at(), shape.size());
+        println!(
+            "shape {} {} {} at={x},{y} size={w},{h} angle={} {} group={}",
+            shape.seq(),
+            shape.kind().key(),
+            anchor_line(document, shape.anchor()),
+            shape.angle(),
+            look_line(shape.look()),
+            shape.group().is_some(),
+        );
+    }
 }
 
 /// The blocks, each box's header before its run. `timed` adds each block's
@@ -179,18 +243,33 @@ fn print_connections(document: &Document) {
     connections.sort_by_key(|connection| connection.seq());
     for c in connections {
         let (from, to) = (c.from(), c.to());
-        println!(
-            "connection {} {}:{}:{} {}:{}:{} {} {:?}",
-            c.seq(),
-            seq(from.textbox),
-            from.side.key(),
-            from.head.key(),
-            seq(to.textbox),
-            to.side.key(),
-            to.head.key(),
-            c.tint().key(),
-            c.label()
-        );
+        if let (Some(a), Some(b), Some(out), Some(back)) =
+            (from.textbox(), to.textbox(), from.side(), to.side())
+        {
+            println!(
+                "connection {} {}:{}:{} {}:{}:{} {} {:?}",
+                c.seq(),
+                seq(a),
+                out.key(),
+                from.head.key(),
+                seq(b),
+                back.key(),
+                to.head.key(),
+                c.tint().key(),
+                c.label()
+            );
+        } else {
+            println!(
+                "line {} {} {} {} {} {} group={}",
+                c.seq(),
+                c.line().key(),
+                anchor_line(document, c.anchor()),
+                end_line(document, from),
+                end_line(document, to),
+                look_line(c.look()),
+                c.group().is_some(),
+            );
+        }
     }
 }
 
@@ -257,6 +336,7 @@ fn main() {
         }
         print_blocks(&document, every_time);
         print_strokes(&document);
+        print_shapes(&document);
         print_connections(&document);
     }
     match inbox {

@@ -21,6 +21,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_connections.sql"),
     include_str!("../migrations/0014_repeats.sql"),
     include_str!("../migrations/0015_sessions.sql"),
+    include_str!("../migrations/0016_drawing.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -261,7 +262,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=15 => {
+            11..=16 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -349,7 +350,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=15 => {
+            11..=16 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -371,7 +372,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=15 => vec![
+            6..=16 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -611,6 +612,8 @@ mod tests {
             // Migration 15 moves each session's task and the timer's pick to
             // their own tables, and nothing reads differently.
             15 => expected(14),
+            // Migration 16 adds drawing columns and tables, and no rows.
+            16 => expected(15),
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }

@@ -11,6 +11,7 @@ use crate::ink::Stroke;
 use crate::link::Link;
 use crate::repeat::Completion;
 use crate::session::FocusSession;
+use crate::shape::{Group, Shape};
 use crate::space::Space;
 use crate::tag::Tag;
 use crate::task::Task;
@@ -47,6 +48,8 @@ pub type TaskId = Id<Task>;
 pub type SessionId = Id<FocusSession>;
 pub type LinkId = Id<Link>;
 pub type CompletionId = Id<Completion>;
+pub type ShapeId = Id<Shape>;
+pub type GroupId = Id<Group>;
 
 impl SpaceId {
     /// The Inbox, the one Space every file holds. Its bytes spell "INBOX"

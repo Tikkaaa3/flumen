@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use focus_model::CompletionId;
 use focus_model::{
-    BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, SpaceId,
-    StrokeId, TagId, TaskId,
+    BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, ShapeId,
+    SpaceId, StrokeId, TagId, TaskId,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -96,6 +96,7 @@ enum Key {
     Block(BlockId),
     Stroke(StrokeId),
     Connection(ConnectionId),
+    Shape(ShapeId),
     View(SpaceId),
     Task(TaskId),
     Session(SessionId),
@@ -121,6 +122,8 @@ fn key(change: &Change) -> Key {
         Change::TextBoxRemoved { id, .. } => Key::TextBox(*id),
         Change::Connection(connection) => Key::Connection(connection.id()),
         Change::ConnectionRemoved { id, .. } => Key::Connection(*id),
+        Change::Shape(shape) => Key::Shape(shape.id()),
+        Change::ShapeRemoved { id, .. } => Key::Shape(*id),
         Change::View { space, .. } => Key::View(*space),
         Change::Task(task) => Key::Task(task.id()),
         Change::Session(session) => Key::Session(session.id()),
@@ -166,6 +169,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::TextBoxRemoved { space: of, .. } => *of == space,
         Change::Connection(connection) => connection.space() == space,
         Change::ConnectionRemoved { space: of, .. } => *of == space,
+        Change::Shape(shape) => shape.space() == space,
+        Change::ShapeRemoved { space: of, .. } => *of == space,
         Change::View { space: of, .. } => *of == space,
         Change::Space(_)
         | Change::Ui(_)
@@ -434,6 +439,7 @@ impl Storage {
                                 | Key::TextBox(_)
                                 | Key::Stroke(_)
                                 | Key::Connection(_)
+                                | Key::Shape(_)
                                 | Key::View(_)
                                 | Key::Task(_)
                                 | Key::Session(_)

@@ -1,8 +1,11 @@
-//! A line that joins two boxes on a canvas. Each end names its box, the side
-//! it meets, and its own arrowhead, and the line has a style, so M13's
-//! straight and elbowed arrows extend this record instead of replacing it.
+//! A line on a note: an M12 connection between two boxes, or a line or an
+//! arrow drawn with the draw tools. Each end sits on a box, on a shape, or
+//! free, with its own arrowhead, so an arrow dropped on a box is the same
+//! record as a connection made from a box's handle.
 
-use crate::id::{BoxId, ConnectionId, SpaceId};
+use crate::id::{BoxId, ConnectionId, GroupId, ShapeId, SpaceId};
+use crate::ink::{InkAnchor, InkColor};
+use crate::shape::Look;
 use crate::tag::TagColor;
 
 /// The most characters a label keeps.
@@ -70,21 +73,27 @@ impl Head {
     }
 }
 
-/// How a connection runs between its ends. M13 adds straight and elbowed.
+/// How a line runs between its ends.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LineStyle {
     Curve,
+    Straight,
+    Elbow,
 }
 
 impl LineStyle {
+    pub const ALL: [LineStyle; 3] = [LineStyle::Straight, LineStyle::Curve, LineStyle::Elbow];
+
     pub fn key(self) -> &'static str {
         match self {
             LineStyle::Curve => "curve",
+            LineStyle::Straight => "straight",
+            LineStyle::Elbow => "elbow",
         }
     }
 
     pub fn from_key(key: &str) -> Option<LineStyle> {
-        (key == "curve").then_some(LineStyle::Curve)
+        LineStyle::ALL.into_iter().find(|line| line.key() == key)
     }
 }
 
@@ -130,27 +139,80 @@ impl Tint {
     }
 }
 
-/// One end of a connection.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Where one end of a line sits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum EndAt {
+    /// The middle of a side of a text box or an image.
+    Box { textbox: BoxId, side: BoxSide },
+    /// The middle of a side of a shape.
+    Shape { shape: ShapeId, side: BoxSide },
+    /// Nowhere in particular, in page units from the line's anchor's origin.
+    Free { at: [f32; 2] },
+}
+
+/// One end of a line.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct End {
-    pub textbox: BoxId,
-    pub side: BoxSide,
+    pub at: EndAt,
     pub head: Head,
 }
 
-/// A line from one box to another. Its two boxes are different boxes of its
-/// Space. Several connections may join the same two boxes.
-#[derive(Clone, PartialEq, Eq, Debug)]
+impl End {
+    pub fn on_box(textbox: BoxId, side: BoxSide, head: Head) -> End {
+        End {
+            at: EndAt::Box { textbox, side },
+            head,
+        }
+    }
+
+    /// The box this end sits on, when it sits on one.
+    pub fn textbox(&self) -> Option<BoxId> {
+        match self.at {
+            EndAt::Box { textbox, .. } => Some(textbox),
+            _ => None,
+        }
+    }
+
+    /// The shape this end sits on, when it sits on one.
+    pub fn shape(&self) -> Option<ShapeId> {
+        match self.at {
+            EndAt::Shape { shape, .. } => Some(shape),
+            _ => None,
+        }
+    }
+
+    /// The side this end meets, when it sits on a box or a shape.
+    pub fn side(&self) -> Option<BoxSide> {
+        match self.at {
+            EndAt::Box { side, .. } | EndAt::Shape { side, .. } => Some(side),
+            EndAt::Free { .. } => None,
+        }
+    }
+}
+
+/// Two ends may not sit on one box or on one shape.
+fn ends_fit(from: End, to: End) -> bool {
+    let same_box = from.textbox().is_some() && from.textbox() == to.textbox();
+    let same_shape = from.shape().is_some() && from.shape() == to.shape();
+    !(same_box || same_shape)
+}
+
+/// A line on a note. On a canvas a free end is in canvas units, and on Pages
+/// `anchor` carries the line with its text, as a stroke's does. Several lines
+/// may join the same two boxes.
+#[derive(Clone, PartialEq, Debug)]
 pub struct Connection {
     id: ConnectionId,
     space: SpaceId,
     from: End,
     to: End,
-    tint: Tint,
+    look: Look,
     label: String,
     line: LineStyle,
-    /// Paint order: a newer connection paints over an older one.
+    /// Paint order, shared with the strokes and shapes of its Space.
     seq: u64,
+    anchor: InkAnchor,
+    group: Option<GroupId>,
 }
 
 /// What a change to a connection sets.
@@ -162,8 +224,9 @@ pub enum ConnectionChange {
 }
 
 impl Connection {
-    /// Rebuilds a stored connection. `None` for one that joins a box to
-    /// itself. The label is cleaned as a typed one is.
+    /// Rebuilds a stored connection, with the look a line between two boxes
+    /// has always had, on the bare canvas. `None` for one that joins a box
+    /// or a shape to itself. The label is cleaned as a typed one is.
     #[expect(clippy::too_many_arguments, reason = "one argument per stored column")]
     pub fn from_stored(
         id: ConnectionId,
@@ -175,16 +238,26 @@ impl Connection {
         line: LineStyle,
         seq: u64,
     ) -> Option<Connection> {
-        (from.textbox != to.textbox).then(|| Connection {
+        ends_fit(from, to).then(|| Connection {
             id,
             space,
             from,
             to,
-            tint,
+            look: Look::plain_line(InkColor::Tint(tint)),
             label: clean_label(label),
             line,
             seq,
+            anchor: InkAnchor::Canvas { origin: [0., 0.] },
+            group: None,
         })
+    }
+
+    /// The same line with a stored look, anchor, and group.
+    pub fn styled(mut self, look: Look, anchor: InkAnchor, group: Option<GroupId>) -> Connection {
+        self.look = look.clamped();
+        self.anchor = anchor;
+        self.group = group;
+        self
     }
 
     /// A new connection has one arrowhead, at its end, the text's colour,
@@ -198,26 +271,44 @@ impl Connection {
         Connection {
             id: ConnectionId::generate(),
             space,
-            from: End {
-                textbox: from.0,
-                side: from.1,
-                head: Head::None,
-            },
-            to: End {
-                textbox: to.0,
-                side: to.1,
-                head: Head::Arrow,
-            },
-            tint: Tint::Text,
+            from: End::on_box(from.0, from.1, Head::None),
+            to: End::on_box(to.0, to.1, Head::Arrow),
+            look: Look::plain_line(InkColor::Tint(Tint::Text)),
             label: String::new(),
             line: LineStyle::Curve,
             seq,
+            anchor: InkAnchor::Canvas { origin: [0., 0.] },
+            group: None,
         }
+    }
+
+    /// A line or an arrow drawn with the draw tools. `None` when both ends
+    /// sit on one box or one shape.
+    pub(crate) fn drawn(
+        space: SpaceId,
+        anchor: InkAnchor,
+        (from, to): (End, End),
+        line: LineStyle,
+        look: Look,
+        seq: u64,
+    ) -> Option<Connection> {
+        ends_fit(from, to).then(|| Connection {
+            id: ConnectionId::generate(),
+            space,
+            from,
+            to,
+            look: look.clamped(),
+            label: String::new(),
+            line,
+            seq,
+            anchor,
+            group: None,
+        })
     }
 
     pub(crate) fn change(&mut self, change: &ConnectionChange) {
         match change {
-            ConnectionChange::Tint(tint) => self.tint = *tint,
+            ConnectionChange::Tint(tint) => self.look.stroke = InkColor::Tint(*tint),
             ConnectionChange::Heads { from, to } => {
                 self.from.head = *from;
                 self.to.head = *to;
@@ -242,8 +333,69 @@ impl Connection {
         self.to
     }
 
+    /// The palette colour the line is, or the text's for a custom colour,
+    /// which the floating bar has no button for.
     pub fn tint(&self) -> Tint {
-        self.tint
+        match self.look.stroke {
+            InkColor::Tint(tint) => tint,
+            _ => Tint::Text,
+        }
+    }
+
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    pub fn anchor(&self) -> InkAnchor {
+        self.anchor
+    }
+
+    pub fn group(&self) -> Option<GroupId> {
+        self.group
+    }
+
+    pub(crate) fn set_look(&mut self, look: Look) {
+        self.look = look.clamped();
+    }
+
+    pub(crate) fn set_line(&mut self, line: LineStyle) {
+        self.line = line;
+    }
+
+    pub(crate) fn set_heads(&mut self, from: Head, to: Head) {
+        self.from.head = from;
+        self.to.head = to;
+    }
+
+    pub(crate) fn set_seq(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
+    pub(crate) fn set_group(&mut self, group: Option<GroupId>) {
+        self.group = group;
+    }
+
+    pub(crate) fn set_anchor(&mut self, anchor: InkAnchor) {
+        self.anchor = anchor;
+    }
+
+    /// Gives the line a new place. The ends keep their arrowheads, and when
+    /// both would sit on one box or shape the line keeps the ends it had.
+    pub(crate) fn place(&mut self, anchor: InkAnchor, from: EndAt, to: EndAt) {
+        let ends = (
+            End {
+                at: from,
+                head: self.from.head,
+            },
+            End {
+                at: to,
+                head: self.to.head,
+            },
+        );
+        self.anchor = anchor;
+        if ends_fit(ends.0, ends.1) {
+            (self.from, self.to) = ends;
+        }
     }
 
     pub fn label(&self) -> &str {
@@ -260,7 +412,12 @@ impl Connection {
 
     /// Whether either end is on `textbox`.
     pub fn touches(&self, textbox: BoxId) -> bool {
-        self.from.textbox == textbox || self.to.textbox == textbox
+        self.from.textbox() == Some(textbox) || self.to.textbox() == Some(textbox)
+    }
+
+    /// Whether either end is on `shape`.
+    pub fn touches_shape(&self, shape: ShapeId) -> bool {
+        self.from.shape() == Some(shape) || self.to.shape() == Some(shape)
     }
 }
 
@@ -293,11 +450,7 @@ mod tests {
     }
 
     fn end(n: u8) -> End {
-        End {
-            textbox: bx(n),
-            side: BoxSide::Left,
-            head: Head::None,
-        }
+        End::on_box(bx(n), BoxSide::Left, Head::None)
     }
 
     #[test]
@@ -334,7 +487,10 @@ mod tests {
             assert_eq!(Tint::from_key(tint.key()), Some(tint));
         }
         assert_eq!(Head::from_key("arrow"), Some(Head::Arrow));
-        assert_eq!(LineStyle::from_key("elbow"), None, "not until M13");
+        for line in LineStyle::ALL {
+            assert_eq!(LineStyle::from_key(line.key()), Some(line));
+        }
+        assert_eq!(LineStyle::from_key("wavy"), None);
         assert_eq!(Tint::ALL[8].next(), Tint::Text);
     }
 }

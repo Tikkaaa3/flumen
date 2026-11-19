@@ -5,13 +5,14 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use super::{Block, BlockKind, Document, Point};
-use crate::connection::{BoxSide, Connection, ConnectionChange, Tint};
-use crate::id::{BlockId, BoxId, ConnectionId, StrokeId};
+use super::{Block, BlockKind, Document, Held, Point};
+use crate::connection::{BoxSide, Connection, ConnectionChange, End, EndAt, LineStyle, Tint};
+use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
-use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke};
+use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
+use crate::shape::{Look, Shape, ShapeKind};
 use crate::space::Layout;
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
@@ -22,6 +23,7 @@ pub(crate) enum RecordId {
     Stroke(StrokeId),
     TextBox(BoxId),
     Connection(ConnectionId),
+    Shape(ShapeId),
 }
 
 /// The state of a record before a change touched it, `None` for one that
@@ -32,6 +34,7 @@ pub(crate) enum Record {
     Stroke(StrokeId, Option<Stroke>),
     TextBox(BoxId, Option<TextBox>),
     Connection(ConnectionId, Option<Connection>),
+    Shape(ShapeId, Option<Shape>),
 }
 
 impl Record {
@@ -41,6 +44,7 @@ impl Record {
             Record::Stroke(id, _) => RecordId::Stroke(*id),
             Record::TextBox(id, _) => RecordId::TextBox(*id),
             Record::Connection(id, _) => RecordId::Connection(*id),
+            Record::Shape(id, _) => RecordId::Shape(*id),
         }
     }
 }
@@ -55,6 +59,7 @@ impl Document {
             Record::Stroke(id, state) => self.stroke(*id) == state.as_ref(),
             Record::TextBox(id, state) => self.textbox(*id) == state.as_ref(),
             Record::Connection(id, state) => self.connection(*id) == state.as_ref(),
+            Record::Shape(id, state) => self.shape(*id) == state.as_ref(),
         }
     }
 }
@@ -65,7 +70,7 @@ impl Document {
 pub(crate) struct Cut {
     text: String,
     marks: Marks,
-    anchors: Vec<(StrokeId, u32)>,
+    anchors: Vec<(Held, u32)>,
     /// When the text began, for the whole text of a removed block. `None`
     /// for text split off a block that stays.
     began: Option<Option<Timestamp>>,
@@ -224,14 +229,25 @@ impl<'d> Tx<'d> {
         }
     }
 
+    fn touch_shape(&mut self, id: ShapeId) {
+        if self.seen.insert(RecordId::Shape(id)) {
+            let state = self.doc.shape(id).cloned();
+            self.before.push(Record::Shape(id, state));
+        }
+    }
+
     fn block_mut(&mut self, ix: usize) -> &mut Block {
         self.touch_block(self.block(ix).id());
         self.doc.slot_mut(ix)
     }
 
     /// The one place a text edit moves an anchor.
-    fn reanchor(&mut self, id: StrokeId, to: Point) {
-        self.touch_stroke(id);
+    fn reanchor(&mut self, id: Held, to: Point) {
+        match id {
+            Held::Stroke(id) => self.touch_stroke(id),
+            Held::Shape(id) => self.touch_shape(id),
+            Held::Line(id) => self.touch_connection(id),
+        }
         self.doc.set_anchor(id, to);
     }
 
@@ -246,7 +262,7 @@ impl<'d> Tx<'d> {
 
     /// Lifts the anchors at or after `from` out of `block`, at offsets from
     /// `from`.
-    fn lift_anchors(&mut self, block: BlockId, from: u32) -> Vec<(StrokeId, u32)> {
+    fn lift_anchors(&mut self, block: BlockId, from: u32) -> Vec<(Held, u32)> {
         self.doc
             .anchored_in(block)
             .into_iter()
@@ -335,12 +351,233 @@ impl<'d> Tx<'d> {
         from: (BoxId, BoxSide),
         to: (BoxId, BoxSide),
     ) -> ConnectionId {
-        let seq = self.doc.take_connection_seq();
+        let seq = self.doc.take_seq();
         let connection = Connection::new(self.doc.space(), from, to, seq);
         let id = connection.id();
         self.touch_connection(id);
-        self.doc.connections.insert(id, connection);
+        self.doc.put_line(connection);
         id
+    }
+
+    /// A new line or arrow above everything drawn before it, and its id.
+    /// `None` when both ends sit on one box or shape.
+    pub(crate) fn add_line(
+        &mut self,
+        anchor: InkAnchor,
+        ends: (End, End),
+        line: LineStyle,
+        look: Look,
+    ) -> Option<ConnectionId> {
+        let seq = self.doc.take_seq();
+        let connection = Connection::drawn(self.doc.space(), anchor, ends, line, look, seq)?;
+        let id = connection.id();
+        self.touch_connection(id);
+        self.doc.put_line(connection);
+        Some(id)
+    }
+
+    /// A new shape above everything drawn before it, and its id.
+    pub(crate) fn add_shape(
+        &mut self,
+        kind: ShapeKind,
+        anchor: InkAnchor,
+        at: [f32; 2],
+        size: [f32; 2],
+        angle: f32,
+        look: Look,
+    ) -> ShapeId {
+        let seq = self.doc.take_seq();
+        let shape = Shape::new(self.doc.space(), kind, anchor, at, size, angle, look, seq);
+        let id = shape.id();
+        self.touch_shape(id);
+        self.doc.put_shape(shape);
+        id
+    }
+
+    /// Removes a shape and every line that touches it, so one undo step
+    /// brings them all back.
+    pub(crate) fn remove_shape(&mut self, id: ShapeId) {
+        let joined: Vec<ConnectionId> = self
+            .doc
+            .connections()
+            .filter(|connection| connection.touches_shape(id))
+            .map(Connection::id)
+            .collect();
+        for line in joined {
+            self.remove_connection(line);
+        }
+        self.touch_shape(id);
+        self.doc.take_shape(id);
+    }
+
+    /// Gives a shape a new place.
+    pub(crate) fn place_shape(
+        &mut self,
+        id: ShapeId,
+        anchor: InkAnchor,
+        at: [f32; 2],
+        size: [f32; 2],
+        angle: f32,
+    ) {
+        self.touch_shape(id);
+        if let Some(mut shape) = self.doc.take_shape(id) {
+            shape.place(anchor, at, size, angle);
+            self.doc.put_shape(shape);
+        }
+    }
+
+    pub(crate) fn set_shape_look(&mut self, id: ShapeId, look: Look) {
+        self.touch_shape(id);
+        if let Some(shape) = self.doc.shapes.get_mut(&id) {
+            shape.set_look(look);
+        }
+    }
+
+    pub(crate) fn set_shape_group(&mut self, id: ShapeId, group: Option<GroupId>) {
+        self.touch_shape(id);
+        if let Some(shape) = self.doc.shapes.get_mut(&id) {
+            shape.set_group(group);
+        }
+    }
+
+    pub(crate) fn set_shape_seq(&mut self, id: ShapeId, seq: u64) {
+        self.touch_shape(id);
+        if let Some(shape) = self.doc.shapes.get_mut(&id) {
+            shape.set_seq(seq);
+        }
+    }
+
+    /// Gives a line a new place.
+    pub(crate) fn place_line(
+        &mut self,
+        id: ConnectionId,
+        anchor: InkAnchor,
+        from: EndAt,
+        to: EndAt,
+    ) {
+        self.touch_connection(id);
+        if let Some(mut line) = self.doc.take_line(id) {
+            line.place(anchor, from, to);
+            self.doc.put_line(line);
+        }
+    }
+
+    /// Changes a line in `change`, recording it for undo.
+    pub(crate) fn edit_line(&mut self, id: ConnectionId, change: impl FnOnce(&mut Connection)) {
+        self.touch_connection(id);
+        if let Some(line) = self.doc.connections.get_mut(&id) {
+            change(line);
+        }
+    }
+
+    /// Changes a stroke in `change`, recording it for undo.
+    pub(crate) fn edit_stroke(&mut self, id: StrokeId, change: impl FnOnce(&mut Stroke)) {
+        self.touch_stroke(id);
+        self.doc.ink_rev = self.doc.fresh_rev();
+        if let Some(stroke) = self.doc.strokes.get_mut(&id) {
+            change(stroke);
+        }
+    }
+
+    /// Changes a box in `change`, recording it for undo.
+    pub(crate) fn edit_box(&mut self, id: BoxId, change: impl FnOnce(&mut TextBox)) {
+        self.touch_box(id);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            change(textbox);
+        }
+    }
+
+    /// Moves the drawn objects `objects` one place forward or back among all
+    /// the strokes, shapes, and lines of the note, each past the nearest
+    /// thing not moving with it. Paint orders are spaced again only as far
+    /// as the move needs, so the rows of everything else stay as they were.
+    pub(crate) fn reorder(&mut self, picked: &HashSet<Held>, forward: bool) {
+        let mut order: Vec<(u64, Held)> = self
+            .doc
+            .strokes()
+            .map(|stroke| (stroke.seq(), Held::Stroke(stroke.id())))
+            .chain(
+                self.doc
+                    .shapes()
+                    .map(|shape| (shape.seq(), Held::Shape(shape.id()))),
+            )
+            .chain(
+                self.doc
+                    .connections()
+                    .map(|line| (line.seq(), Held::Line(line.id()))),
+            )
+            .collect();
+        order.sort();
+        let n = order.len();
+        match forward {
+            true => {
+                for ix in (0..n.saturating_sub(1)).rev() {
+                    if picked.contains(&order[ix].1) && !picked.contains(&order[ix + 1].1) {
+                        order.swap(ix, ix + 1);
+                    }
+                }
+            }
+            false => {
+                for ix in 1..n {
+                    if picked.contains(&order[ix].1) && !picked.contains(&order[ix - 1].1) {
+                        order.swap(ix, ix - 1);
+                    }
+                }
+            }
+        }
+        let mut last: Option<u64> = None;
+        for (seq, held) in order {
+            let want = last.map_or(seq, |last| seq.max(last + 1));
+            last = Some(want);
+            if want != seq {
+                self.set_seq(held, want);
+            }
+        }
+        self.doc.next_seq = self.doc.next_seq.max(last.map_or(0, |last| last + 1));
+    }
+
+    fn set_seq(&mut self, held: Held, seq: u64) {
+        match held {
+            Held::Stroke(id) => self.edit_stroke(id, |stroke| stroke.set_seq(seq)),
+            Held::Shape(id) => self.set_shape_seq(id, seq),
+            Held::Line(id) => self.edit_line(id, |line| line.set_seq(seq)),
+        }
+    }
+
+    /// Moves the boxes `picked` one place forward or back among the boxes.
+    pub(crate) fn reorder_boxes(&mut self, picked: &HashSet<BoxId>, forward: bool) {
+        let mut order: Vec<(u64, BoxId)> = self
+            .doc
+            .boxes()
+            .map(|textbox| (textbox.seq(), textbox.id()))
+            .collect();
+        order.sort();
+        let n = order.len();
+        match forward {
+            true => {
+                for ix in (0..n.saturating_sub(1)).rev() {
+                    if picked.contains(&order[ix].1) && !picked.contains(&order[ix + 1].1) {
+                        order.swap(ix, ix + 1);
+                    }
+                }
+            }
+            false => {
+                for ix in 1..n {
+                    if picked.contains(&order[ix].1) && !picked.contains(&order[ix - 1].1) {
+                        order.swap(ix, ix - 1);
+                    }
+                }
+            }
+        }
+        let mut last: Option<u64> = None;
+        for (seq, id) in order {
+            let want = last.map_or(seq, |last| seq.max(last + 1));
+            last = Some(want);
+            if want != seq {
+                self.edit_box(id, |textbox| textbox.set_seq(want));
+            }
+        }
+        self.doc.next_box_seq = self.doc.next_box_seq.max(last.map_or(0, |last| last + 1));
     }
 
     pub(crate) fn change_connection(&mut self, id: ConnectionId, change: &ConnectionChange) {
@@ -352,7 +589,7 @@ impl<'d> Tx<'d> {
 
     pub(crate) fn remove_connection(&mut self, id: ConnectionId) {
         self.touch_connection(id);
-        self.doc.connections.remove(&id);
+        self.doc.take_line(id);
     }
 
     pub(crate) fn set_border(&mut self, id: BoxId, border: Option<Tint>) {
@@ -617,6 +854,25 @@ impl<'d> Tx<'d> {
         self.write(first, copies);
     }
 
+    /// A new box at `origin` holding a copy of the text of `source`, at its
+    /// width, above every other box. An image box copies its image. Ink on
+    /// the source stays with the source.
+    pub(crate) fn copy_box(&mut self, source: BoxId, origin: [f32; 2]) -> BoxId {
+        let width = self
+            .doc
+            .textbox(source)
+            .map_or(TextBox::NEW_WIDTH, TextBox::width);
+        let copies: Vec<Copied> = self
+            .doc
+            .box_blocks(source)
+            .map(|run| run.map(|ix| self.block(ix).copied()).collect())
+            .unwrap_or_default();
+        let first = self.add_box_holding(origin, width, BlockKind::Paragraph);
+        let id = self.block(first).textbox().expect("the box just made");
+        self.write(first, copies);
+        id
+    }
+
     /// Block `first`, an empty paragraph, takes the first copy, and each
     /// later copy a new block after the one before. A copy keeps its own
     /// time.
@@ -647,9 +903,22 @@ impl<'d> Tx<'d> {
         width: InkWidth,
         color: InkColor,
         points: Vec<[f32; 2]>,
-    ) {
+    ) -> StrokeId {
         let seq = self.doc.take_seq();
-        self.add_stroke_at(seq, anchor, width, color, points);
+        self.add_stroke_at(seq, anchor, width, color, points, StrokeLook::default())
+    }
+
+    /// A new stroke with a look of its own, above every other one.
+    pub(crate) fn add_ink(
+        &mut self,
+        anchor: InkAnchor,
+        width: InkWidth,
+        color: InkColor,
+        points: Vec<[f32; 2]>,
+        look: StrokeLook,
+    ) -> StrokeId {
+        let seq = self.doc.take_seq();
+        self.add_stroke_at(seq, anchor, width, color, points, look)
     }
 
     /// A new stroke that paints at `seq`, as a piece of a cut stroke keeps
@@ -661,10 +930,14 @@ impl<'d> Tx<'d> {
         width: InkWidth,
         color: InkColor,
         points: Vec<[f32; 2]>,
-    ) {
-        let stroke = Stroke::new(self.doc.space(), anchor, width, color, seq, points);
-        self.touch_stroke(stroke.id());
+        look: StrokeLook,
+    ) -> StrokeId {
+        let mut stroke = Stroke::new(self.doc.space(), anchor, width, color, seq, points);
+        stroke.set_look(look);
+        let id = stroke.id();
+        self.touch_stroke(id);
         self.doc.put_stroke(stroke);
+        id
     }
 
     pub(crate) fn remove_stroke(&mut self, id: StrokeId) -> Option<Stroke> {
@@ -722,24 +995,29 @@ impl<'d> Tx<'d> {
             }
             Record::Connection(id, state) => {
                 self.touch_connection(id);
-                self.doc.connections.remove(&id);
+                self.doc.take_line(id);
                 if let Some(connection) = state {
-                    self.doc.connections.insert(id, connection);
+                    self.doc.put_line(connection);
+                }
+            }
+            Record::Shape(id, state) => {
+                self.touch_shape(id);
+                self.doc.take_shape(id);
+                if let Some(shape) = state {
+                    self.doc.put_shape(shape);
                 }
             }
         }
     }
 
-    /// Removes any connection left without a box at one of its ends. Every
-    /// edit keeps them joined, so this only guards a stored note from a bug.
+    /// Removes any line left without the box or shape at one of its ends.
+    /// Every edit keeps them joined, so this only guards a stored note from
+    /// a bug.
     fn drop_loose_connections(&mut self) {
         let loose: Vec<ConnectionId> = self
             .doc
             .connections()
-            .filter(|c| {
-                self.doc.textbox(c.from().textbox).is_none()
-                    || self.doc.textbox(c.to().textbox).is_none()
-            })
+            .filter(|c| !self.doc.holds_end(c.from()) || !self.doc.holds_end(c.to()))
             .map(Connection::id)
             .collect();
         for id in loose {

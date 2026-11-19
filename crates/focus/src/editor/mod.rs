@@ -7,7 +7,9 @@ mod capture;
 mod card_face;
 mod code;
 mod connect;
+mod draw_prefs;
 mod drawings;
+mod drawn;
 mod element;
 mod image;
 mod ink;
@@ -17,9 +19,12 @@ mod layout;
 mod line_control;
 mod motion;
 mod painter;
+mod panel;
 mod pick;
+mod picks;
 mod pointer;
 mod replay;
+mod sketch;
 mod surface;
 mod toolbar;
 
@@ -36,9 +41,9 @@ use focus_model::{
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription, Window, actions,
-    div, point, prelude::*, px,
+    Focusable, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription,
+    Window, actions, div, point, prelude::*, px,
 };
 
 use crate::clock::Clock;
@@ -50,11 +55,12 @@ use canvas::Canvas;
 use capture::Captures;
 pub use capture::MoveCapture;
 use card_face::CardFaces;
+pub use draw_prefs::load as load_draw_prefs;
 pub use drawings::drawings;
 use element::DocumentElement;
 pub use image::ImageFiles;
 use ink::{
-    Done, Draw, DrawStyle, Drawing as InkDrawing, Gesture, InkCache, Live, OnScreen, PenStyle,
+    Done, Draw, DrawStyle, Drawing as InkDrawing, Gesture, InkCache, Live, OnScreen,
     SIMPLIFY_TOLERANCE, Tool,
 };
 use layout::{Affinity, BlockLayout, BlockStyle, Cache, Room};
@@ -79,6 +85,8 @@ const NO_CARET: &str = "Editor NoCaret";
 const LINE_PICKED: &str = "Editor NoCaret LinePicked";
 /// The same with one box picked.
 const BOX_PICKED: &str = "Editor NoCaret BoxPicked";
+/// The editor while the draw row is open.
+const DRAW_ROW: &str = "Editor && DrawRow";
 /// How far `Alt+Left` and `Alt+Right` resize a box or an image, and with
 /// `Shift`.
 const RESIZE_STEP: f32 = 10.;
@@ -156,6 +164,18 @@ actions!(
         SelectEraser,
         SelectStrokeEraser,
         SelectLasso,
+        SelectHighlighter,
+        SelectRectangle,
+        SelectDiamond,
+        SelectEllipse,
+        SelectLine,
+        SelectArrow,
+        BringForward,
+        SendBack,
+        GroupPick,
+        UngroupPick,
+        CopyStyle,
+        PasteStyle,
         TrackLine,
         LineMenu,
         PickNext,
@@ -237,6 +257,26 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("c", StepTint, Some("Editor && LinePicked")),
         KeyBinding::new("a", StepHeads, Some("Editor && LinePicked")),
         KeyBinding::new("b", StepBorder, Some("Editor && BoxPicked")),
+        KeyBinding::new("ctrl-]", BringForward, context),
+        KeyBinding::new("ctrl-[", SendBack, context),
+        KeyBinding::new("ctrl-g", GroupPick, context),
+        KeyBinding::new("ctrl-shift-g", UngroupPick, context),
+        KeyBinding::new("ctrl-alt-c", CopyStyle, context),
+        KeyBinding::new("ctrl-alt-v", PasteStyle, context),
+        // While the draw row is open a letter takes a tool, and typing waits
+        // for the row to close.
+        KeyBinding::new("p", SelectPen, Some(DRAW_ROW)),
+        KeyBinding::new("h", SelectHighlighter, Some(DRAW_ROW)),
+        KeyBinding::new("e", SelectEraser, Some(DRAW_ROW)),
+        KeyBinding::new("x", SelectStrokeEraser, Some(DRAW_ROW)),
+        KeyBinding::new("s", SelectLasso, Some(DRAW_ROW)),
+        KeyBinding::new("r", SelectRectangle, Some(DRAW_ROW)),
+        KeyBinding::new("d", SelectDiamond, Some(DRAW_ROW)),
+        KeyBinding::new("o", SelectEllipse, Some(DRAW_ROW)),
+        KeyBinding::new("l", SelectLine, Some(DRAW_ROW)),
+        KeyBinding::new("a", SelectArrow, Some(DRAW_ROW)),
+        KeyBinding::new("tab", PickNext, Some(DRAW_ROW)),
+        KeyBinding::new("shift-tab", PickPrev, Some(DRAW_ROW)),
     ]);
 }
 
@@ -314,6 +354,14 @@ pub struct DocumentEditor {
     style: DrawStyle,
     layouts: Cache,
     inks: InkCache,
+    /// The paths of the shapes in view.
+    shape_cache: drawn::ShapeCache,
+    /// Every line's path.
+    curves: connect::Curves,
+    /// A handle of the pick being dragged.
+    pick_drag: Option<picks::PickDrag>,
+    /// The drawing settings panel.
+    panel: panel::Panel,
     /// The sheets of a Pages Space.
     surface: Surface,
     /// Where a canvas is viewed and what the pointer does on it. `Some`
@@ -419,9 +467,13 @@ impl DocumentEditor {
             text_row: false,
             hand: false,
             pointer: None,
-            style: DrawStyle::default(),
+            style: draw_prefs::style(cx),
             layouts: Cache::default(),
             inks: InkCache::default(),
+            shape_cache: drawn::ShapeCache::default(),
+            curves: connect::Curves::default(),
+            pick_drag: None,
+            panel: panel::Panel::default(),
             surface: Surface::a4(),
             canvas,
             captures,
@@ -455,8 +507,13 @@ impl DocumentEditor {
 
     fn watch_keys(cx: &mut Context<Self>) -> Subscription {
         let editor = cx.entity().downgrade();
-        cx.intercept_keystrokes(move |event, _, cx| {
+        cx.intercept_keystrokes(move |event, window, cx| {
             if let Some(editor) = editor.upgrade() {
+                // The hex field's keys are its own. Any of them would drop
+                // the pick, and the field with it.
+                if editor.read(cx).typing_hex(window, cx) {
+                    return;
+                }
                 editor.update(cx, |editor, cx| editor.key_down(&event.keystroke, cx));
             }
         })
@@ -955,31 +1012,66 @@ impl DocumentEditor {
         let pick_strokes: Vec<StrokeId> =
             pick.map_or(vec![], |pick| pick.strokes().iter().copied().collect());
         let selected = picked.map_or(&pick_strokes[..], |picked| picked.ids());
+        let carry = self.pick_preview(cx);
+        let extra = self.pick_extra(frame, cx);
         let mut screen = OnScreen::new(doc, frame, &self.view, &mut self.inks)
             .keeping(selected)
+            .with_pick_extra(extra)
             .budget(ink::TESSELLATE_BUDGET);
         let cuts: HashMap<StrokeId, &[Vec<[f32; 2]>]> = gesture
             .map_or(&[][..], Gesture::cuts)
             .iter()
             .map(|cut| (cut.id, &cut.pieces[..]))
             .collect();
-        let mut ink: Vec<PlacedInk> = screen
+        let mut ink: Vec<(u64, PlacedInk)> = screen
             .shown()
             .iter()
             .flat_map(|shown| {
                 let id = shown.stroke.id();
-                let color = theme.ink(shown.stroke.color());
+                let seq = shown.stroke.seq();
+                let color = theme
+                    .ink(shown.stroke.color())
+                    .opacity(f32::from(shown.stroke.opacity()) / 100.);
                 if let Some(pieces) = cuts.get(&id) {
-                    let width = shown.stroke.width();
+                    let width = ink::drawn_width(shown.stroke);
                     return pieces
                         .iter()
-                        .map(|piece| PlacedInk {
-                            on: shown.origin.on,
-                            origin: shown.origin.at,
-                            mark: InkMark::Path(Rc::new(ink::tessellate(piece, width))),
-                            color,
+                        .map(|piece| {
+                            (
+                                seq,
+                                PlacedInk {
+                                    on: shown.origin.on,
+                                    origin: shown.origin.at,
+                                    mark: InkMark::Path(Rc::new(ink::tessellate_at(piece, width))),
+                                    color,
+                                },
+                            )
                         })
                         .collect();
+                }
+                // A resize or a turn in progress draws the stroke again where
+                // it is going. A move only shifts its path.
+                if let Some(preview) = &carry
+                    && preview.carries_stroke(id)
+                    && !matches!(preview.xform(), picks::Xform::Move(_))
+                {
+                    let xform = preview.xform();
+                    let points: Vec<[f32; 2]> = shown
+                        .stroke
+                        .points()
+                        .iter()
+                        .map(|p| xform.point(shown.origin.at.offset(*p).coords()))
+                        .collect();
+                    let width = ink::drawn_width(shown.stroke);
+                    return vec![(
+                        seq,
+                        PlacedInk {
+                            on: shown.origin.on,
+                            origin: PagePoint::new(0., 0.),
+                            mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
+                            color,
+                        },
+                    )];
                 }
                 let moved = picked.is_some_and(|p| p.ids().contains(&id));
                 let carried = pick.is_some_and(|pick| {
@@ -996,12 +1088,15 @@ impl DocumentEditor {
                 } else {
                     (shown.origin.on, shown.origin.at)
                 };
-                vec![PlacedInk {
-                    on,
-                    origin,
-                    mark: shown.mark.offset(origin.from(shown.origin.at)),
-                    color,
-                }]
+                vec![(
+                    seq,
+                    PlacedInk {
+                        on,
+                        origin,
+                        mark: shown.mark.offset(origin.from(shown.origin.at)),
+                        color,
+                    },
+                )]
             })
             .collect();
         let selection = picked.and_then(|picked| screen.selection_box(picked, shift));
@@ -1031,6 +1126,12 @@ impl DocumentEditor {
         if self.inks.len() > doc.strokes().len() {
             self.inks.retain(|id| doc.stroke(id).is_some());
         }
+        let drawn = self.placed_drawn(frame, theme, window, cx);
+        if !drawn.is_empty() {
+            ink.extend(drawn);
+            ink.sort_by_key(|(seq, _)| *seq);
+        }
+        let mut ink: Vec<PlacedInk> = ink.into_iter().map(|(_, ink)| ink).collect();
         InkReport::painted(cx, ink.len(), deferred);
         if let Some(paint) = canvas_paint {
             InkReport::canvas_painted(cx, paint);
@@ -1039,11 +1140,24 @@ impl DocumentEditor {
                 report.canvas_frames.push((Instant::now(), filled))
             });
         }
+        let gesture = self.draw.as_ref().map(|draw| &draw.gesture);
         let live = match gesture {
             Some(Gesture::Drawing(live)) => {
-                Some((live, false, self.style.pen.width, self.style.pen.color))
+                let pen = match live.tool {
+                    Tool::Highlighter => self.style.highlighter,
+                    _ => self.style.pen,
+                };
+                let spread = match live.tool {
+                    Tool::Highlighter => focus_model::PenKind::Highlighter.spread(),
+                    _ => 1.,
+                };
+                let width = pen.width.page_units() * spread;
+                let color = theme.ink(pen.color).opacity(f32::from(pen.opacity) / 100.);
+                Some((live, false, width, color))
             }
-            Some(Gesture::Looping(live)) => Some((live, true, InkWidth::Fine, InkColor::Ink)),
+            Some(Gesture::Looping(live)) => {
+                Some((live, true, InkWidth::Fine.page_units(), theme.muted))
+            }
             _ => None,
         };
         if let Some((live, closed, width, color)) = live {
@@ -1055,12 +1169,8 @@ impl DocumentEditor {
             ink.push(PlacedInk {
                 on: live.on.into(),
                 origin: first,
-                mark: InkMark::Path(Rc::new(ink::tessellate(&points, width))),
-                color: if closed {
-                    theme.muted
-                } else {
-                    theme.ink(color)
-                },
+                mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
+                color,
             });
         }
         (ink, selection)
@@ -1347,8 +1457,6 @@ impl DocumentEditor {
                 cx.notify();
             }
             toolbar::Does::Tool(tool) => self.choose(tool, cx),
-            toolbar::Does::Width(width) => self.set_width(width, cx),
-            toolbar::Does::Color(color) => self.set_color(color, cx),
         }
     }
 
@@ -1367,7 +1475,6 @@ impl DocumentEditor {
         match (&self.draw, self.text_row) {
             (Some(draw), _) => toolbar::State::Draw {
                 tool: draw.gesture.tool(),
-                style: self.style,
             },
             (None, true) => toolbar::State::Text {
                 at: self
@@ -1388,7 +1495,10 @@ impl DocumentEditor {
 
     /// A picked image goes to the clipboard as its file. Text copies as
     /// text, which leaves out any image in the span.
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copy_pick(window, cx) {
+            return;
+        }
         if let Some(image) = self.picked_image(cx) {
             self.copy_image(image, cx);
             return;
@@ -1406,6 +1516,9 @@ impl DocumentEditor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cut_pick(window, cx) {
+            return;
+        }
         if self.picked_image(cx).is_some() {
             self.copy(&Copy, window, cx);
             if !self.delete_picked(window, cx) {
@@ -1421,6 +1534,9 @@ impl DocumentEditor {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_pick(window, cx) {
+            return;
+        }
         self.begin_input();
         if let Some(item) = cx.read_from_clipboard() {
             self.paste_item(&item, window, cx);
@@ -1523,6 +1639,9 @@ impl DocumentEditor {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place_by_keys(window, cx) {
+            return;
+        }
         if self.selection.is_none() {
             self.canvas_enter(window, cx);
             return;
@@ -1552,6 +1671,12 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if unit == Unit::Grapheme
+            && self.draw.is_some()
+            && self.nudge_pick([dir.sign(), 0.], select, window, cx)
+        {
+            return;
+        }
         let Some(selection) = self.selection else {
             if unit == Unit::Grapheme {
                 self.canvas_arrow([dir.sign(), 0.], select, window, cx);
@@ -1574,6 +1699,9 @@ impl DocumentEditor {
     }
 
     fn vertical(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draw.is_some() && self.nudge_pick([0., dir.sign()], select, window, cx) {
+            return;
+        }
         let Some(head) = self.selection.map(|selection| selection.head) else {
             self.canvas_arrow([0., dir.sign()], select, window, cx);
             return;
@@ -1769,16 +1897,8 @@ impl DocumentEditor {
         if self.draw.is_none() && self.press_image_handle(&frame, at, cx) {
             return;
         }
-        if let Some(draw) = &mut self.draw {
-            let doc = self
-                .library
-                .read(cx)
-                .document(self.space)
-                .expect("the editor's document stays loaded");
-            let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
-            draw.gesture
-                .press(at, frame.drawable_at(at), self.style.eraser, &mut screen);
-            cx.notify();
+        if self.draw.is_some() {
+            self.page_draw_press(&frame, at, event, window, cx);
             return;
         }
         self.press_text(&frame, at, event, window, cx);
@@ -1851,8 +1971,44 @@ impl DocumentEditor {
         (caret(start), caret(end))
     }
 
+    /// A left press in draw mode on a note page: on a handle of the pick it
+    /// takes the handle, the lasso picks what it lands on, and otherwise the
+    /// tool starts.
+    fn page_draw_press(
+        &mut self,
+        frame: &Rc<Frame>,
+        at: PagePoint,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.press_grip(event, window, cx) {
+            return;
+        }
+        let extra = self.pick_extra(frame, cx);
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        if let Some(draw) = &mut self.draw {
+            draw.fresh = None;
+            let mut screen =
+                OnScreen::new(doc, frame, &self.view, &mut self.inks).with_pick_extra(extra);
+            draw.gesture
+                .press(at, frame.drawable_at(at), self.style.eraser, &mut screen);
+            if let Some((from, to, radius)) = draw.gesture.erase_step(at) {
+                self.erase_drawn(frame, from, to, radius, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cards.pointer_moved(event.position);
+        if self.drag_grip(event, window, cx) {
+            return;
+        }
         if self.canvas_move(event, window, cx) || self.drag_image_handle(event, cx) {
             return;
         }
@@ -1876,6 +2032,7 @@ impl DocumentEditor {
     pub fn end_drag(&mut self) {
         self.drag = None;
         self.resizing = None;
+        self.pick_drag = None;
         if let Some(draw) = &mut self.draw {
             draw.gesture.cancel();
         }
@@ -1884,6 +2041,9 @@ impl DocumentEditor {
 
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_card_press(cx);
+        if self.release_grip(window, cx) {
+            return;
+        }
         if self.canvas.is_some() {
             self.canvas_release(window, cx);
             if self.draw.is_some() {
@@ -1906,32 +2066,44 @@ impl DocumentEditor {
         }
     }
 
+    /// `Ctrl+D` copies what is picked, and with nothing picked turns draw
+    /// mode on or off.
+    fn draw_key(&mut self, _: &ToggleDraw, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.duplicate_pick(window, cx) {
+            self.toggle_draw(&ToggleDraw, window, cx);
+        }
+    }
+
     fn toggle_draw(&mut self, _: &ToggleDraw, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.is_some() {
             self.canvas_draw_key(window, cx);
         }
         self.close_capture_menu(window, cx);
+        self.style = draw_prefs::style(cx);
         self.draw = match self.draw {
             Some(_) => None,
-            None => Some(Draw::new()),
+            None => Some(Draw::new(Tool::Pen)),
         };
         self.drag = None;
         self.resizing = None;
         cx.notify();
     }
 
-    /// Sizes the erasers while one is the tool, and else the pen.
+    /// Sizes the erasers while one is the tool, and else what the tool
+    /// draws with.
     fn set_width(&mut self, width: InkWidth, cx: &mut Context<Self>) {
         let tool = self
             .draw
             .as_ref()
             .map_or(Tool::Pen, |draw| draw.gesture.tool());
         *self.style.width(tool) = width;
+        draw_prefs::save_style(self.style, cx);
         cx.notify();
     }
 
     fn set_color(&mut self, color: InkColor, cx: &mut Context<Self>) {
         self.style.pen.color = color;
+        draw_prefs::save_style(self.style, cx);
         cx.notify();
     }
 
@@ -1948,7 +2120,7 @@ impl DocumentEditor {
             None if self.text_row => self.text_row = false,
             None => cx.propagate(),
             Some(draw) => {
-                if !draw.gesture.escape() {
+                if draw.fresh.take().is_none() && !draw.gesture.escape() {
                     self.draw = None;
                 }
             }
@@ -1956,9 +2128,21 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    /// Takes a tool and drops what was picked.
     fn choose(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if let Some(draw) = &mut self.draw {
             draw.gesture.choose(tool);
+            draw.fresh = None;
+            draw.erased_shapes.clear();
+            draw.erased_lines.clear();
+            if let Some(canvas) = &mut self.canvas
+                && matches!(
+                    canvas.pointer,
+                    Pointer::Selected { .. } | Pointer::Line { .. }
+                )
+            {
+                canvas.pointer = Pointer::Idle;
+            }
             cx.notify();
         }
     }
@@ -1982,6 +2166,7 @@ impl DocumentEditor {
             self.draw_up(window, cx);
             return;
         }
+        let erasing = draw.gesture.erase_step(at);
         let doc = self
             .library
             .read(cx)
@@ -1989,6 +2174,12 @@ impl DocumentEditor {
             .expect("the editor's document stays loaded");
         let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
         draw.gesture.drag(at, &mut screen);
+        if let Gesture::Shaping(draft) = &mut draw.gesture {
+            draft.shift = event.modifiers.shift;
+        }
+        if let Some((from, to, radius)) = erasing {
+            self.erase_drawn(&frame, from, to, radius, cx);
+        }
         cx.notify();
     }
 
@@ -2007,24 +2198,125 @@ impl DocumentEditor {
         {
             let ring = live.points.clone();
             draw.gesture = Gesture::Idle(Tool::Lasso);
-            self.pick_in_loop(&frame, &ring, cx);
+            if !self.lasso_click(&frame, &ring, cx) {
+                self.pick_in_loop(&frame, &ring, cx);
+            }
             cx.notify();
             return;
         }
+        let ring = match &draw.gesture {
+            Gesture::Looping(live) => Some(live.points.clone()),
+            _ => None,
+        };
+        let moved = draw.gesture.picked().and_then(pointer::Picked::of_ink);
+        let extra = self.pick_extra(&frame, cx);
         let doc = self
             .library
             .read(cx)
             .document(self.space)
             .expect("the editor's document stays loaded");
-        let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
+        let Some(draw) = &mut self.draw else {
+            return;
+        };
+        let mut screen =
+            OnScreen::new(doc, &frame, &self.view, &mut self.inks).with_pick_extra(extra);
         let done = draw.gesture.release(&mut screen);
+        let (shapes, lines) = (
+            std::mem::take(&mut draw.erased_shapes),
+            std::mem::take(&mut draw.erased_lines),
+        );
         cx.notify();
+        if let Some(ring) = ring
+            && !self.lasso_click(&frame, &ring, cx)
+        {
+            self.pick_page_loop(&frame, &ring, cx);
+        }
+        let gone = (!shapes.is_empty() || !lines.is_empty())
+            .then_some(Edit::RemoveDrawn { shapes, lines });
+        let (erased, done) = match done {
+            Some(Done::Erase(ids)) => (Some(Edit::RemoveStrokes { ids }), None),
+            Some(Done::Cut(cuts)) => (Some(Edit::CutStrokes { cuts }), None),
+            rest => (None, rest),
+        };
+        match (erased, gone) {
+            (Some(ink), Some(gone)) => {
+                let selected = self.canvas_or_caret();
+                let edit = Edit::Many {
+                    edits: vec![ink, gone],
+                    selected,
+                };
+                self.edit_ink(edit, window, cx);
+            }
+            (Some(edit), None) | (None, Some(edit)) => self.edit_ink(edit, window, cx),
+            (None, None) => {}
+        }
         match done {
             None => {}
             Some(Done::Stroke(live)) => self.add_stroke(live, window, cx),
-            Some(Done::Erase(ids)) => self.edit_ink(Edit::RemoveStrokes { ids }, window, cx),
-            Some(Done::Cut(cuts)) => self.edit_ink(Edit::CutStrokes { cuts }, window, cx),
-            Some(Done::Move { ids, by }) => self.move_strokes(&ids, by, window, cx),
+            Some(Done::Shape(draft)) => self.add_drafted(draft, window, cx),
+            Some(Done::Move { ids, by }) => match moved.filter(pointer::Picked::has_drawn) {
+                Some(picked) => {
+                    self.commit_xform(&picked, picks::Xform::Move(by), window, cx);
+                    self.hold_pick(picked, cx);
+                }
+                None => self.move_strokes(&ids, by, window, cx),
+            },
+            Some(Done::Erase(_) | Done::Cut(_)) => {}
+        }
+    }
+
+    /// A lasso that didn't really move picks what it was pressed on. True
+    /// when it picked something.
+    fn lasso_click(&mut self, frame: &Frame, ring: &[PagePoint], cx: &mut Context<Self>) -> bool {
+        let Some(&first) = ring.first() else {
+            return false;
+        };
+        let stayed = ring.iter().all(|at| {
+            let [dx, dy] = at.from(first);
+            dx.hypot(dy) < 4.
+        });
+        if !stayed {
+            return false;
+        }
+        let Some(picked) = self
+            .drawn_at(frame, first, true, cx)
+            .and_then(|hit| self.pick_of_hit(hit, cx))
+        else {
+            return false;
+        };
+        self.hold_pick(picked, cx);
+        true
+    }
+
+    /// The lasso's loop on a note page also holds the shapes and lines half
+    /// inside it.
+    fn pick_page_loop(&mut self, frame: &Frame, ring: &[PagePoint], cx: &mut Context<Self>) {
+        let (shapes, lines) = self.drawn_in_loop(frame, ring, cx);
+        if shapes.is_empty() && lines.is_empty() {
+            return;
+        }
+        let Some(draw) = &mut self.draw else {
+            return;
+        };
+        let strokes = match draw.gesture.picked() {
+            Some(held) => held.ids().to_vec(),
+            None => vec![],
+        };
+        if let Some(picked) = ink::Picked::of(
+            strokes,
+            shapes.into_iter().collect(),
+            lines.into_iter().collect(),
+        ) {
+            draw.gesture = Gesture::Selected(picked);
+        }
+    }
+
+    /// What an edit acts at: the pick on a note space, the caret on a note
+    /// page.
+    fn canvas_or_caret(&self) -> Selected {
+        match self.canvas {
+            Some(_) => self.canvas_selected(),
+            None => self.selection.map_or(Selected::Nothing, Selected::Text),
         }
     }
 
@@ -2066,6 +2358,16 @@ impl DocumentEditor {
     /// `Delete` and `Backspace` with strokes selected remove them, as one
     /// undo step, instead of editing text.
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fresh = self.draw.as_ref().is_some_and(|draw| draw.fresh.is_some());
+        let drawn = self
+            .draw
+            .as_ref()
+            .and_then(|draw| draw.gesture.picked())
+            .is_some_and(|picked| !picked.shapes().is_empty() || !picked.lines().is_empty());
+        if (fresh || drawn) && self.delete_drawn(window, cx) {
+            cx.notify();
+            return true;
+        }
         let Some(picked) = self
             .draw
             .as_mut()
@@ -2102,7 +2404,16 @@ impl DocumentEditor {
         let modified =
             keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform;
         let ink_key = matches!(keystroke.key.as_str(), "delete" | "backspace" | "escape");
+        // The commands on a pick keep it. The arrows move a pick that holds
+        // shapes or lines, and leave a pick of ink alone to go with the caret.
+        let drawn_pick = self.pick_now().is_some_and(|picked| picked.has_drawn());
+        let pick_key = match keystroke.key.as_str() {
+            "left" | "right" | "up" | "down" | "tab" => drawn_pick,
+            "d" | "g" | "c" | "x" | "v" | "]" | "[" => keystroke.modifiers.control,
+            _ => false,
+        };
         if (modified || !ink_key)
+            && !pick_key
             && let Some(draw) = &mut self.draw
             && draw.gesture.take_selection().is_some()
         {
@@ -2113,22 +2424,54 @@ impl DocumentEditor {
     /// Simplifies a drawn stroke, anchors it by the rule on the sheet where
     /// it started, and adds it.
     fn add_stroke(&mut self, live: Live, window: &mut Window, cx: &mut Context<Self>) {
-        let PenStyle { width, color } = self.style.pen;
+        let highlighter = live.tool == Tool::Highlighter;
+        let pen = if highlighter {
+            self.style.highlighter
+        } else {
+            self.style.pen
+        };
         let frame = self.fresh_frame(window, cx);
         let first = live.points[0];
-        let drawn: Vec<[f32; 2]> = live.points.iter().map(|at| at.from(first)).collect();
-        let kept: Vec<_> = ink::simplify(&drawn, SIMPLIFY_TOLERANCE)
-            .into_iter()
-            .map(|d| first.offset(d))
-            .collect();
+        let drawn_points: Vec<[f32; 2]> = live.points.iter().map(|at| at.from(first)).collect();
+        let simplified = ink::simplify(&drawn_points, SIMPLIFY_TOLERANCE);
+        // A pen that follows its speed keeps the width each kept point had
+        // when it was drawn.
+        let pace = match !highlighter && self.style.speed && simplified.len() > 1 {
+            true => {
+                let every = drawn::pace_of(&drawn_points);
+                let mut from = 0;
+                simplified
+                    .iter()
+                    .map(|point| {
+                        while from < drawn_points.len() - 1 && drawn_points[from] != *point {
+                            from += 1;
+                        }
+                        every[from]
+                    })
+                    .collect()
+            }
+            false => vec![],
+        };
+        let kept: Vec<_> = simplified.into_iter().map(|d| first.offset(d)).collect();
         let Some((anchor, points)) = ink::anchor(&frame, live.on, &kept) else {
             return;
         };
-        let edit = Edit::AddStroke {
+        let look = focus_model::StrokeLook {
+            pen: if highlighter {
+                focus_model::PenKind::Highlighter
+            } else {
+                focus_model::PenKind::Pen
+            },
+            opacity: pen.opacity,
+            pace,
+            group: None,
+        };
+        let edit = Edit::AddInk {
             anchor,
-            width,
-            color,
+            width: pen.width,
+            color: pen.color,
             points,
+            look,
         };
         self.edit_ink(edit, window, cx);
     }
@@ -2279,6 +2622,11 @@ impl Render for DocumentEditor {
             _ => CONTEXT,
         };
         let floating_bar = self.floating_bar(&theme, cx);
+        let settings_panel = self.settings_panel(&theme, window, cx);
+        let mut keys = KeyContext::parse(key_context).unwrap_or_default();
+        if self.draw.is_some() {
+            keys.add("DrawRow");
+        }
         let caret_block: SharedString = self
             .selection
             .map(|at| at.head.block)
@@ -2296,7 +2644,7 @@ impl Render for DocumentEditor {
                 "Page"
             })
             .aria_value(caret_block)
-            .key_context(key_context)
+            .key_context(keys)
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -2388,7 +2736,7 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|e, _: &Undo, w, cx| e.history(false, w, cx)))
             .on_action(cx.listener(|e, _: &Redo, w, cx| e.history(true, w, cx)))
-            .on_action(cx.listener(Self::toggle_draw))
+            .on_action(cx.listener(Self::draw_key))
             .on_action(cx.listener(Self::leave_draw))
             .on_action(cx.listener(|e, _: &WidthFine, _, cx| e.set_width(InkWidth::Fine, cx)))
             .on_action(cx.listener(|e, _: &WidthMedium, _, cx| e.set_width(InkWidth::Medium, cx)))
@@ -2403,6 +2751,24 @@ impl Render for DocumentEditor {
                 cx.listener(|e, _: &SelectStrokeEraser, _, cx| e.choose(Tool::StrokeEraser, cx)),
             )
             .on_action(cx.listener(|e, _: &SelectLasso, _, cx| e.choose(Tool::Lasso, cx)))
+            .on_action(
+                cx.listener(|e, _: &SelectHighlighter, _, cx| e.choose(Tool::Highlighter, cx)),
+            )
+            .on_action(cx.listener(|e, _: &SelectRectangle, _, cx| e.choose(Tool::Rectangle, cx)))
+            .on_action(cx.listener(|e, _: &SelectDiamond, _, cx| e.choose(Tool::Diamond, cx)))
+            .on_action(cx.listener(|e, _: &SelectEllipse, _, cx| e.choose(Tool::Ellipse, cx)))
+            .on_action(cx.listener(|e, _: &SelectLine, _, cx| e.choose(Tool::Line, cx)))
+            .on_action(cx.listener(|e, _: &SelectArrow, _, cx| e.choose(Tool::Arrow, cx)))
+            .on_action(cx.listener(|e, _: &BringForward, w, cx| {
+                e.reorder_pick(focus_model::Reorder::Forward, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &SendBack, w, cx| {
+                e.reorder_pick(focus_model::Reorder::Back, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &GroupPick, w, cx| e.group_pick(w, cx)))
+            .on_action(cx.listener(|e, _: &UngroupPick, w, cx| e.ungroup_pick(w, cx)))
+            .on_action(cx.listener(|e, _: &CopyStyle, _, cx| e.copy_style(cx)))
+            .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_action(cx.listener(|e, _: &LineMenu, window, cx| e.press_caret_control(window, cx)))
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
@@ -2454,6 +2820,7 @@ impl Render for DocumentEditor {
                 .left_0()
                 .right_0()
                 .bottom_0()
+                .children(settings_panel)
                 .children(floating_bar)
                 .children(foot_status)
                 .children(capture_menu)

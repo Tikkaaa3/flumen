@@ -508,6 +508,7 @@ impl Rows {
                 Change::TextBoxRemoved { id, .. } => {
                     self.boxes.remove(&id);
                 }
+                Change::Shape(_) | Change::ShapeRemoved { .. } => {}
                 Change::Space(_)
                 | Change::Connection(_)
                 | Change::ConnectionRemoved { .. }
@@ -812,6 +813,8 @@ fn objects(boxes: &[BoxId], strokes: &[StrokeId]) -> Selected {
     Selected::Objects {
         boxes: boxes.iter().copied().collect(),
         strokes: strokes.iter().copied().collect(),
+        shapes: Default::default(),
+        lines: Default::default(),
     }
 }
 

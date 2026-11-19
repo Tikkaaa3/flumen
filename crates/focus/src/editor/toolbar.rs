@@ -8,8 +8,7 @@
 //! and a note space's zoom, is `column`.
 
 use focus_model::{
-    BlockKind, CodeLang, Document, HeadingLevel, InkColor, InkWidth, Mark, MarkSet, Selection,
-    TextRange,
+    BlockKind, CodeLang, Document, HeadingLevel, Mark, MarkSet, Selection, TextRange,
 };
 use gpui::{
     AnyElement, App, Bounds, Entity, Hsla, Pixels, Render, Role, Toggled, Window, canvas, div,
@@ -17,7 +16,7 @@ use gpui::{
 };
 
 use super::DocumentEditor;
-use super::ink::{DrawStyle, Tool};
+use super::ink::Tool;
 use crate::keys;
 use crate::platform::{CAPTION_FONT, UI_FONT};
 use crate::replay::probe;
@@ -163,8 +162,6 @@ pub enum Does {
     Cycle(Cycle),
     Mark(Mark),
     Tool(Tool),
-    Width(InkWidth),
-    Color(InkColor),
     /// Back to the main row, as `Esc` is.
     Done,
 }
@@ -177,8 +174,11 @@ enum Icon {
     Arrow,
     Pan,
     Card,
-    Width(f32),
-    Color(InkColor),
+    Rectangle,
+    Diamond,
+    Ellipse,
+    Line,
+    LineArrow,
 }
 
 pub struct Item {
@@ -279,74 +279,66 @@ const TEXT: &[&[Item]] = &[
     )],
 ];
 
-/// The draw row. The width buttons size the erasers while one is the
-/// tool, and the pen otherwise.
+/// The draw row: the pens and erasers, the lasso, and the shape tools. What
+/// each draws with is in the settings panel.
 const DRAW: &[&[Item]] = &[
     &[
         item(
             "bar-pen",
             Icon::Glyph(crate::platform::GLYPH_PEN),
-            "Pen",
+            "Pen (P)",
             Does::Tool(Tool::Pen),
+        ),
+        item(
+            "bar-highlighter",
+            Icon::Glyph("\u{E7E6}"),
+            "Highlighter (H)",
+            Does::Tool(Tool::Highlighter),
         ),
         item(
             "bar-eraser",
             Icon::Glyph(crate::platform::GLYPH_ERASER),
-            "Eraser",
+            "Eraser (E)",
             Does::Tool(Tool::Eraser),
         ),
         item(
             "bar-stroke-eraser",
             Icon::Glyph(crate::platform::GLYPH_STROKE_ERASER),
-            "Stroke eraser",
+            "Stroke eraser (X)",
             Does::Tool(Tool::StrokeEraser),
         ),
-        item("bar-lasso", Icon::Lasso, "Lasso", Does::Tool(Tool::Lasso)),
-    ],
-    &[
         item(
-            "bar-thin",
-            Icon::Width(4.),
-            "Thin",
-            Does::Width(InkWidth::Fine),
-        ),
-        item(
-            "bar-medium",
-            Icon::Width(7.),
-            "Medium",
-            Does::Width(InkWidth::Medium),
-        ),
-        item(
-            "bar-thick",
-            Icon::Width(11.),
-            "Thick",
-            Does::Width(InkWidth::Bold),
+            "bar-lasso",
+            Icon::Lasso,
+            "Lasso (S)",
+            Does::Tool(Tool::Lasso),
         ),
     ],
     &[
         item(
-            "bar-ink",
-            Icon::Color(InkColor::Ink),
-            "Ink",
-            Does::Color(InkColor::Ink),
+            "bar-rectangle",
+            Icon::Rectangle,
+            "Rectangle (R)",
+            Does::Tool(Tool::Rectangle),
         ),
         item(
-            "bar-red",
-            Icon::Color(InkColor::Red),
-            "Red",
-            Does::Color(InkColor::Red),
+            "bar-diamond",
+            Icon::Diamond,
+            "Diamond (D)",
+            Does::Tool(Tool::Diamond),
         ),
         item(
-            "bar-blue",
-            Icon::Color(InkColor::Blue),
-            "Blue",
-            Does::Color(InkColor::Blue),
+            "bar-ellipse",
+            Icon::Ellipse,
+            "Ellipse (O)",
+            Does::Tool(Tool::Ellipse),
         ),
+        item("bar-line", Icon::Line, "Line (L)", Does::Tool(Tool::Line)),
         item(
-            "bar-green",
-            Icon::Color(InkColor::Green),
-            "Green",
-            Does::Color(InkColor::Green),
+            "bar-arrow",
+            Icon::LineArrow,
+            "Arrow (A)",
+            Does::Tool(Tool::Arrow),
         ),
     ],
     &[item(
@@ -373,7 +365,6 @@ pub enum State {
     },
     Draw {
         tool: Tool,
-        style: DrawStyle,
     },
 }
 
@@ -434,9 +425,7 @@ impl State {
             (State::Text { at: Some(at) }, Does::Mark(mark)) => {
                 at.marks.is_some_and(|marks| marks.contains(mark))
             }
-            (State::Draw { tool, .. }, Does::Tool(t)) => t == tool,
-            (State::Draw { tool, mut style }, Does::Width(w)) => *style.width(tool) == w,
-            (State::Draw { style, .. }, Does::Color(c)) => style.pen.color == c,
+            (State::Draw { tool }, Does::Tool(t)) => t == tool,
             _ => false,
         }
     }
@@ -684,8 +673,62 @@ fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
             .border_1()
             .border_color(color)
             .into_any_element(),
-        Icon::Width(size) => dot(size, theme.text),
-        Icon::Color(color) => dot(14., theme.ink(color)),
+        Icon::Rectangle => drawn(
+            color,
+            |at, path| {
+                path.move_to(at(-6.5, -4.5));
+                path.line_to(at(6.5, -4.5));
+                path.line_to(at(6.5, 4.5));
+                path.line_to(at(-6.5, 4.5));
+                path.close();
+            },
+            false,
+        ),
+        Icon::Diamond => drawn(
+            color,
+            |at, path| {
+                path.move_to(at(0., -6.5));
+                path.line_to(at(7., 0.));
+                path.line_to(at(0., 6.5));
+                path.line_to(at(-7., 0.));
+                path.close();
+            },
+            false,
+        ),
+        Icon::Ellipse => drawn(
+            color,
+            |at, path| {
+                let ring = |k: usize| {
+                    let a = std::f32::consts::TAU * k as f32 / 24.;
+                    at(7. * a.cos(), 5. * a.sin())
+                };
+                path.move_to(ring(0));
+                for k in 1..24 {
+                    path.line_to(ring(k));
+                }
+                path.close();
+            },
+            false,
+        ),
+        Icon::Line => drawn(
+            color,
+            |at, path| {
+                path.move_to(at(-6., 5.));
+                path.line_to(at(6., -5.));
+            },
+            false,
+        ),
+        Icon::LineArrow => drawn(
+            color,
+            |at, path| {
+                path.move_to(at(-6., 5.));
+                path.line_to(at(6., -5.));
+                path.move_to(at(1., -5.));
+                path.line_to(at(6., -5.));
+                path.line_to(at(6., 0.));
+            },
+            false,
+        ),
     }
 }
 
@@ -715,14 +758,6 @@ impl Render for Tip {
                     .map(|note| div().text_color(theme.muted).child(note)),
             )
     }
-}
-
-fn dot(size: f32, color: Hsla) -> AnyElement {
-    div()
-        .size(px(size))
-        .rounded_full()
-        .bg(color)
-        .into_any_element()
 }
 
 fn separator(theme: &Theme) -> impl IntoElement {

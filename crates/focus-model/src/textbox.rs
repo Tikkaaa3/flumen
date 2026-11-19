@@ -1,7 +1,7 @@
 use std::ops::RangeInclusive;
 
 use crate::connection::Tint;
-use crate::id::{BoxId, SpaceId};
+use crate::id::{BoxId, GroupId, SpaceId};
 use crate::image::ImageWidth;
 
 /// A piece of text on a canvas. Its blocks are one contiguous, non-empty run
@@ -19,6 +19,8 @@ pub struct TextBox {
     seq: u64,
     /// The colour of its border. A box has none until one is picked.
     border: Option<Tint>,
+    /// The group it moves and deletes with, if any.
+    group: Option<GroupId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +68,7 @@ impl TextBox {
             width,
             seq,
             border: None,
+            group: None,
         })
     }
 
@@ -94,6 +97,24 @@ impl TextBox {
         self.seq
     }
 
+    pub fn group(&self) -> Option<GroupId> {
+        self.group
+    }
+
+    /// The same box in `group`, as a stored row names it.
+    pub fn with_group(mut self, group: Option<GroupId>) -> TextBox {
+        self.group = group;
+        self
+    }
+
+    pub(crate) fn set_group(&mut self, group: Option<GroupId>) {
+        self.group = group;
+    }
+
+    pub(crate) fn set_seq(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
     pub fn border(&self) -> Option<Tint> {
         self.border
     }
@@ -108,6 +129,7 @@ impl TextBox {
             width,
             seq,
             border: None,
+            group: None,
         }
     }
 

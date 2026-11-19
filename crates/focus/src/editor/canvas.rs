@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::card_face::CardFaces;
-use super::connect::{Curves, LabelEdit};
+use super::connect::LabelEdit;
 use super::layout::{Cache, Room};
 use super::pointer::{PickInk, Pointer, Reshape, Under};
 use super::surface::{self, CanvasView, Frame, Metrics, Placed, Shown, Spot};
@@ -51,7 +51,6 @@ pub struct Canvas {
     /// What the pick's strokes cover, for `pick_bounds`.
     pub pick_ink: RefCell<Option<PickInk>>,
     /// Each connection's curve, kept until a box at its end moves.
-    pub curves: Curves,
     /// The label being typed in the floating bar.
     pub label: Option<LabelEdit>,
 }
@@ -67,7 +66,6 @@ impl Canvas {
             pinch_from: None,
             placed: None,
             pick_ink: RefCell::new(None),
-            curves: Curves::default(),
             label: None,
         }
     }
@@ -458,10 +456,16 @@ impl DocumentEditor {
             .filter_map(|line| {
                 let connection = document.connection(line.id)?;
                 let (from, to) = (connection.from(), connection.to());
+                let end = |end: focus_model::End| match end.at {
+                    focus_model::EndAt::Box { textbox, side } => (box_seq(textbox), side.key()),
+                    focus_model::EndAt::Shape { side, .. } => (0, side.key()),
+                    focus_model::EndAt::Free { .. } => (0, "free"),
+                };
+                let (from_end, to_end) = (end(from), end(to));
                 Some(ConnectionLine {
                     seq: line.seq,
-                    from: (box_seq(from.textbox), from.side.key(), from.head.key()),
-                    to: (box_seq(to.textbox), to.side.key(), to.head.key()),
+                    from: (from_end.0, from_end.1, from.head.key()),
+                    to: (to_end.0, to_end.1, to.head.key()),
                     tint: connection.tint().key(),
                     label: connection.label().to_owned(),
                     start: line.drawn.start(),

@@ -59,9 +59,8 @@ $textRow = [ordered]@{
     'bar-done' = 'Done (Esc)'
 }
 $drawRow = [ordered]@{
-    'bar-pen' = 'Pen'; 'bar-eraser' = 'Eraser'; 'bar-stroke-eraser' = 'Stroke eraser'; 'bar-lasso' = 'Lasso'
-    'bar-thin' = 'Thin'; 'bar-medium' = 'Medium'; 'bar-thick' = 'Thick'
-    'bar-ink' = 'Ink'; 'bar-red' = 'Red'; 'bar-blue' = 'Blue'; 'bar-green' = 'Green'
+    'bar-pen' = 'Pen (P)'; 'bar-highlighter' = 'Highlighter (H)'; 'bar-eraser' = 'Eraser (E)'; 'bar-stroke-eraser' = 'Stroke eraser (X)'; 'bar-lasso' = 'Lasso (S)'
+    'bar-rectangle' = 'Rectangle (R)'; 'bar-diamond' = 'Diamond (D)'; 'bar-ellipse' = 'Ellipse (O)'; 'bar-line' = 'Line (L)'; 'bar-arrow' = 'Arrow (A)'
     'bar-done' = 'Done (Esc)'
 }
 $inertNote = 'Click in a text box first'
@@ -234,7 +233,7 @@ $blocks = @($lines | Where-Object { $_ -notlike 'stroke *' })
 Check (($blocks -join "`n") -ceq ($expected -join "`n")) "every block button turns a line with text and an empty line into its kind, the keys stay with the editor after each press, a lit button gives a paragraph back, heading and list step through their kinds, one press turns three selected lines, undo takes a press back, and marks by button style the text typed next ($($blocks.Count) blocks)"
 if (($blocks -join "`n") -cne ($expected -join "`n")) { Compare-Object $expected $blocks -SyncWindow 0 | ForEach-Object { "  $($_.SideIndicator) $($_.InputObject)" } }
 $strokes = @($lines | Where-Object { $_ -like 'stroke *' })
-Check ($strokes.Count -eq 1 -and $strokes[0] -cmatch '^stroke \d+ (text|margin) \d+ \d+ bold red ') "a pen stroke after Draw takes the thick width and red picked on the bar ($($strokes -join ' | '))"
+Check ($strokes.Count -eq 1 -and $strokes[0] -cmatch '^stroke \d+ (text|margin) \d+ \d+ bold tag-red ') "a pen stroke after Draw takes the thick width and red picked on the bar ($($strokes -join ' | '))"
 
 $text = @($run.Bars | Where-Object Row -eq 'text')
 Check (@($text | Where-Object { $_.Items['bar-heading'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-code'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-card'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-list'].Lit }).Count -ge 1) 'the button of the caret line''s kind is lit'
@@ -250,7 +249,7 @@ $main = @($run.Bars | Where-Object Row -eq 'main')
 Check ($main.Count -ge 1 -and @($main | Where-Object { (Lit $_) -cne 'bar-select' }).Count -eq 0) 'on Pages the main row has no hand and lights Select'
 
 $drawLit = @(Draw-Lit $run)
-$wantLit = @('bar-pen,bar-medium,bar-ink', 'bar-eraser,bar-medium,bar-ink', 'bar-stroke-eraser,bar-medium,bar-ink', 'bar-lasso,bar-medium,bar-ink', 'bar-pen,bar-medium,bar-ink', 'bar-pen,bar-thin,bar-ink', 'bar-pen,bar-medium,bar-ink', 'bar-pen,bar-thick,bar-ink', 'bar-pen,bar-thick,bar-blue', 'bar-pen,bar-thick,bar-green', 'bar-pen,bar-thick,bar-red')
+$wantLit = @('bar-pen', 'bar-eraser', 'bar-stroke-eraser', 'bar-lasso', 'bar-pen')
 Check (($drawLit[0..($wantLit.Count - 1)] -join ' / ') -ceq ($wantLit -join ' / ')) "each draw button lights when clicked ($($drawLit -join ' / '))"
 $rows = @($run.Bars | ForEach-Object { $_.Row })
 $switches = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($i -eq 0 -or $rows[$i] -ne $rows[$i - 1]) { $rows[$i] } })

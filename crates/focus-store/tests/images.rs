@@ -250,7 +250,8 @@ fn a_version_10_file_keeps_every_block_with_its_rowid_and_every_stroke() {
     from_fixture(&path, 10);
     let blocks = "SELECT rowid, id, space, ord, kind, lang, done, text, marks, textbox, created_at
                   FROM block ORDER BY rowid";
-    let strokes = "SELECT * FROM stroke ORDER BY id";
+    let strokes = "SELECT id, space, block, anchor, at, x, y, width, color, seq, points
+                   FROM stroke ORDER BY id";
     let conn = Connection::open(&path).unwrap();
     let before = (rows(&conn, blocks), rows(&conn, strokes));
     drop(conn);

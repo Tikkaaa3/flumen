@@ -435,7 +435,9 @@
     Exceptions = @(
         @{ Page = 'Space'; Action = 'Draw, erase, or lasso ink'; Pointer = @()
             Reason = 'An ink stroke is the path the pointer or pen takes.' }
-        @{ Page = 'Space'; Action = 'Pick an ink tool, width, or colour'; Pointer = 'bar-pen', 'bar-eraser', 'bar-stroke-eraser', 'bar-lasso', 'bar-thin', 'bar-medium', 'bar-thick', 'bar-ink', 'bar-red', 'bar-blue', 'bar-green'
+        @{ Page = 'Space'; Action = 'Pick an ink tool, width, or colour'; Pointer = 'bar-pen', 'bar-highlighter', 'bar-eraser', 'bar-stroke-eraser', 'bar-lasso', 'bar-rectangle', 'bar-diamond', 'bar-ellipse', 'bar-line', 'bar-arrow',
+            'bar-thin', 'bar-medium', 'bar-thick', 'bar-ink', 'bar-red', 'bar-blue', 'bar-green', 'panel-orange', 'panel-yellow', 'panel-teal', 'panel-purple', 'panel-pink',
+            'panel-custom-color', 'panel-opacity', 'panel-speed'
             Reason = 'Each only changes what the next pointer stroke does.' }
         @{ Page = 'Floating mode'; Action = 'Drag the companion icon'; Pointer = 'float-icon'
             Reason = 'Moving the icon is a drag on the desktop; the global hotkey opens its popup from the keys.' }

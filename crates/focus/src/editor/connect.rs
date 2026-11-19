@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use focus_model::{
-    BoxId, BoxSide, Connection, ConnectionChange, ConnectionId, Document, Edit, Head, Rev,
-    Selected, Tint,
+    BoxId, BoxSide, Connection, ConnectionChange, ConnectionId, Dash, Document, Edit, End, EndAt,
+    Head, InkColor, InkWidth, LineStyle, Rev, Rough, Selected, ShapeId, Tint,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, Focusable, Hsla, Path, PathBuilder, Pixels, Role,
@@ -16,8 +16,12 @@ use gpui::{
 };
 
 use super::DocumentEditor;
+use super::drawn::{self, Placed};
+use super::ink;
+use super::picks::PickPreview;
 use super::pointer::{Picked, Pointer};
-use super::surface::{Frame, PagePoint, PageRect};
+use super::sketch;
+use super::surface::{Frame, InkOn, PagePoint, PageRect};
 use crate::clock::Clock;
 use crate::keys;
 use crate::platform::{CAPTION_FONT, UI_FONT};
@@ -25,8 +29,6 @@ use crate::replay::probe;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 
-/// How wide a connection is drawn, in canvas units.
-const LINE_WIDTH: f32 = 1.75;
 /// Straight pieces a curve is drawn and hit-tested with.
 const SEGMENTS: usize = 24;
 /// How far a curve runs straight out of its side, at least and at most.
@@ -173,33 +175,121 @@ pub fn distance_to(points: &[[f32; 2]], at: [f32; 2]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// A connection's shape in canvas units.
+/// A line's shape in page units.
 pub struct Drawn {
-    pub path: Path<Pixels>,
+    pub path: Rc<Path<Pixels>>,
     pub samples: Vec<[f32; 2]>,
     /// Where its label sits.
     pub middle: [f32; 2],
     pub bounds: Edges,
 }
 
-impl Drawn {
-    fn of(curve: Curve, heads: (Head, Head)) -> Drawn {
-        let samples = curve.samples();
-        let at = |[x, y]: [f32; 2]| point(px(x), px(y));
-        let mut builder = PathBuilder::stroke(px(LINE_WIDTH));
-        builder.move_to(at(samples[0]));
-        for sample in &samples[1..] {
-            builder.line_to(at(*sample));
+/// The look a line's path depends on.
+#[derive(Clone, Copy, PartialEq)]
+pub struct LineLook {
+    pub line: LineStyle,
+    pub width: InkWidth,
+    pub dash: Dash,
+    pub rough: Rough,
+    pub seed: u64,
+}
+
+/// The way out of the end of a line toward its other end, for a free end,
+/// which has no side of its own.
+fn free_side(from: [f32; 2], to: [f32; 2]) -> BoxSide {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    match (dx.abs() >= dy.abs(), dx >= 0., dy >= 0.) {
+        (true, true, _) => BoxSide::Right,
+        (true, false, _) => BoxSide::Left,
+        (false, _, true) => BoxSide::Bottom,
+        (false, _, false) => BoxSide::Top,
+    }
+}
+
+/// The corners of an elbowed line: out of each end along its side, then
+/// across at the middle.
+fn elbow_points(from: EndSpot, to: EndSpot) -> Vec<[f32; 2]> {
+    const OUT: f32 = 24.;
+    let out_side = from.side.unwrap_or_else(|| free_side(from.at, to.at));
+    let back_side = to.side.unwrap_or_else(|| free_side(to.at, from.at));
+    let stub = |at: [f32; 2], side: BoxSide| {
+        let [x, y] = side.outward();
+        [at[0] + x * OUT, at[1] + y * OUT]
+    };
+    let (a, b) = (stub(from.at, out_side), stub(to.at, back_side));
+    let across = |side: BoxSide| matches!(side, BoxSide::Left | BoxSide::Right);
+    let mut points = vec![from.at, a];
+    match (across(out_side), across(back_side)) {
+        (true, true) => {
+            let mid = (a[0] + b[0]) / 2.;
+            points.extend([[mid, a[1]], [mid, b[1]]]);
         }
-        let mut path = builder
-            .build()
-            .unwrap_or_else(|_| Path::new(Default::default()));
+        (false, false) => {
+            let mid = (a[1] + b[1]) / 2.;
+            points.extend([[a[0], mid], [b[0], mid]]);
+        }
+        (true, false) => points.push([b[0], a[1]]),
+        (false, true) => points.push([a[0], b[1]]),
+    }
+    points.extend([b, to.at]);
+    points
+}
+
+/// The middle of a line along its length.
+fn halfway(points: &[[f32; 2]]) -> [f32; 2] {
+    let total: f32 = points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    let mut left = total / 2.;
+    for pair in points.windows(2) {
+        let length = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        if length >= left && length > 0. {
+            let t = left / length;
+            return [
+                pair[0][0] + (pair[1][0] - pair[0][0]) * t,
+                pair[0][1] + (pair[1][1] - pair[0][1]) * t,
+            ];
+        }
+        left -= length;
+    }
+    points[0]
+}
+
+impl Drawn {
+    /// A line being dragged out with a line tool.
+    pub fn draft_line(from: EndSpot, to: EndSpot, heads: (Head, Head), look: LineLook) -> Drawn {
+        Drawn::line(from, to, heads, look)
+    }
+
+    /// A line from `from` to `to` in `look`, with `heads` at its ends.
+    fn line(from: EndSpot, to: EndSpot, heads: (Head, Head), look: LineLook) -> Drawn {
+        let samples: Vec<[f32; 2]> = match look.line {
+            LineStyle::Straight => vec![from.at, to.at],
+            LineStyle::Elbow => elbow_points(from, to),
+            LineStyle::Curve => Curve::new(
+                from.at,
+                from.side.unwrap_or_else(|| free_side(from.at, to.at)),
+                to.at,
+                to.side.unwrap_or_else(|| free_side(to.at, from.at)),
+            )
+            .samples(),
+        };
+        let full = focus_model::Look {
+            width: look.width,
+            dash: look.dash,
+            rough: look.rough,
+            ..focus_model::Look::default()
+        };
+        let lines = sketch::line_sketch(&samples, &full, look.seed, false);
+        let width = look.width.line_units();
+        let mut path = drawn::stroked(&lines, width);
         let last = samples.len() - 1;
         if heads.0 == Head::Arrow {
-            add_head(&mut path, samples[0], samples[1]);
+            add_head(&mut path, samples[0], samples[1], width);
         }
         if heads.1 == Head::Arrow {
-            add_head(&mut path, samples[last], samples[last - 1]);
+            add_head(&mut path, samples[last], samples[last - 1], width);
         }
         let fold = |pick: fn(f32, f32) -> f32, k: usize| {
             samples
@@ -208,10 +298,10 @@ impl Drawn {
                 .reduce(pick)
                 .unwrap_or(0.)
         };
-        let pad = HEAD_LENGTH;
+        let pad = head_length(width);
         Drawn {
-            path,
-            middle: curve.at(0.5),
+            path: Rc::new(path),
+            middle: halfway(&samples),
             bounds: [
                 fold(f32::min, 0) - pad,
                 fold(f32::min, 1) - pad,
@@ -231,19 +321,103 @@ impl Drawn {
     }
 }
 
+/// A line of a note, drawn for a Markdown export's image.
+pub struct ExportLine {
+    pub seq: u64,
+    /// The block whose text it follows, on a note page.
+    pub block: Option<focus_model::BlockId>,
+    pub lines: Vec<sketch::Polyline>,
+    /// Each arrowhead, a closed ring.
+    pub heads: Vec<[[f32; 2]; 3]>,
+    pub width: f32,
+    pub color: InkColor,
+    pub opacity: u8,
+}
+
+/// Every line of `doc` where `frame` puts it, for a drawing image.
+pub fn export_lines(frame: &Frame, doc: &Document) -> Vec<ExportLine> {
+    let boxes: HashMap<BoxId, Edges> = frame
+        .boxes()
+        .iter()
+        .map(|column| (column.id, edges(column.bounds)))
+        .collect();
+    let shapes: HashMap<ShapeId, Placed> = doc
+        .shapes()
+        .filter_map(|shape| Some((shape.id(), super::picks::placed_shape(frame, shape)?)))
+        .collect();
+    doc.connections()
+        .filter_map(|line| {
+            let origin = ink::origin_of(frame, line.anchor())?.at.coords();
+            let from = end_spot(line.from(), origin, &boxes, &shapes)?;
+            let to = end_spot(line.to(), origin, &boxes, &shapes)?;
+            let look = line.look();
+            let key = LineLook {
+                line: line.line(),
+                width: look.width,
+                dash: look.dash,
+                rough: look.rough,
+                seed: sketch::seed_of(line.id().to_bytes()),
+            };
+            let heads = (line.from().head, line.to().head);
+            let drawn = Drawn::line(from, to, heads, key);
+            let width = look.width.line_units();
+            let samples = &drawn.samples;
+            let last = samples.len() - 1;
+            let rings = [
+                (heads.0 == Head::Arrow).then(|| head_ring(samples[0], samples[1], width)),
+                (heads.1 == Head::Arrow)
+                    .then(|| head_ring(samples[last], samples[last - 1], width)),
+            ];
+            Some(ExportLine {
+                seq: line.seq(),
+                block: line.anchor().point().map(|at| at.block),
+                lines: sketch::line_sketch(samples, &look, key.seed, false),
+                heads: rings.into_iter().flatten().flatten().collect(),
+                width,
+                color: look.stroke,
+                opacity: look.opacity,
+            })
+        })
+        .collect()
+}
+
+/// The three corners of an arrowhead, or `None` where the line has no
+/// direction.
+fn head_ring(tip: [f32; 2], before: [f32; 2], width: f32) -> Option<[[f32; 2]; 3]> {
+    let (dx, dy) = (tip[0] - before[0], tip[1] - before[1]);
+    let length = dx.hypot(dy);
+    if length <= 0. {
+        return None;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let long = head_length(width);
+    let half = HEAD_HALF * long / HEAD_LENGTH;
+    let base = [tip[0] - ux * long, tip[1] - uy * long];
+    let corner = |side: f32| [base[0] - uy * half * side, base[1] + ux * half * side];
+    Some([tip, corner(1.), corner(-1.)])
+}
+
+/// How long an arrowhead is on a line of `width`: a thin line's has always
+/// been `HEAD_LENGTH` long, and wider lines take larger heads.
+fn head_length(width: f32) -> f32 {
+    HEAD_LENGTH + (width - 1.75).max(0.) * 2.2
+}
+
 /// An arrowhead with its tip on `tip`, pointing away from `before`.
-fn add_head(path: &mut Path<Pixels>, tip: [f32; 2], before: [f32; 2]) {
+fn add_head(path: &mut Path<Pixels>, tip: [f32; 2], before: [f32; 2], width: f32) {
     let (dx, dy) = (tip[0] - before[0], tip[1] - before[1]);
     let length = dx.hypot(dy);
     if length <= 0. {
         return;
     }
     let (ux, uy) = (dx / length, dy / length);
-    let base = [tip[0] - ux * HEAD_LENGTH, tip[1] - uy * HEAD_LENGTH];
+    let long = head_length(width);
+    let half = HEAD_HALF * long / HEAD_LENGTH;
+    let base = [tip[0] - ux * long, tip[1] - uy * long];
     let corner = |side: f32| {
         point(
-            px(base[0] - uy * HEAD_HALF * side),
-            px(base[1] + ux * HEAD_HALF * side),
+            px(base[0] - uy * half * side),
+            px(base[1] + ux * half * side),
         )
     };
     let mut builder = PathBuilder::fill();
@@ -257,43 +431,89 @@ fn add_head(path: &mut Path<Pixels>, tip: [f32; 2], before: [f32; 2]) {
     }
 }
 
-/// What a kept curve was built from.
-#[derive(Clone, Copy, PartialEq)]
-struct Shape {
-    from: Edges,
-    to: Edges,
-    sides: (BoxSide, BoxSide),
-    heads: (Head, Head),
+/// Where one end of a line resolves in a frame: the point, and the side it
+/// leaves by when it sits on a box or a shape.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EndSpot {
+    pub at: [f32; 2],
+    pub side: Option<BoxSide>,
 }
 
-/// One connection as a frame shows it.
+/// What a kept line was built from.
+#[derive(Clone, Copy, PartialEq)]
+struct LineKey {
+    from: EndSpot,
+    to: EndSpot,
+    heads: (Head, Head),
+    look: LineLook,
+}
+
+/// One line as a frame shows it.
 #[derive(Clone)]
 pub struct Line {
     pub id: ConnectionId,
     pub seq: u64,
-    pub tint: Tint,
+    pub color: InkColor,
+    pub opacity: u8,
     pub label: SharedString,
     pub drawn: Rc<Drawn>,
+    /// Where it paints: a sheet of a note page, or over the boxes of a note
+    /// space.
+    pub on: InkOn,
 }
 
 /// The lines of one frame of one revision of the document.
 type KeptLines = (Rc<Frame>, Rev, Rc<Vec<Line>>);
 
-/// Every connection's curve. A curve is built again only when a box at one
-/// of its ends moved or changed size, so dragging a box costs the curves
-/// that touch it.
+/// Every line's path. A path is built again only when one of its ends moved
+/// or its look changed, so dragging a box costs the lines that touch it.
 #[derive(Default)]
 pub struct Curves {
-    kept: RefCell<HashMap<ConnectionId, (Shape, Rc<Drawn>)>>,
-    /// The lines of the last frame and document asked about.
+    kept: RefCell<HashMap<ConnectionId, (LineKey, Rc<Drawn>)>>,
+    /// The lines of the last frame and document asked about, with no pick
+    /// being moved.
     lines: RefCell<Option<KeptLines>>,
 }
 
+/// Where a line's end sits in `frame`, or `None` while what it sits on isn't
+/// shown.
+fn end_spot(
+    end: End,
+    origin: [f32; 2],
+    boxes: &HashMap<BoxId, Edges>,
+    shapes: &HashMap<ShapeId, Placed>,
+) -> Option<EndSpot> {
+    Some(match end.at {
+        EndAt::Box { textbox, side } => EndSpot {
+            at: side_point(*boxes.get(&textbox)?, side),
+            side: Some(side),
+        },
+        EndAt::Shape { shape, side } => EndSpot {
+            at: shapes.get(&shape)?.side_point(side),
+            side: Some(side),
+        },
+        EndAt::Free { at: [x, y] } => EndSpot {
+            at: [origin[0] + x, origin[1] + y],
+            side: None,
+        },
+    })
+}
+
 impl Curves {
-    /// The connections of `doc` where `frame` shows their boxes, oldest
-    /// first, with one whose box `frame` doesn't hold left out.
-    fn lines(&self, frame: &Rc<Frame>, doc: &Document) -> Rc<Vec<Line>> {
-        if let Some((kept, rev, lines)) = &*self.lines.borrow()
+    /// The lines of `doc` as `frame` shows them, oldest first, with one whose
+    /// box, shape, or anchor `frame` doesn't hold left out. A line a pick's
+    /// drag carries shows where the drag has taken it.
+    fn lines(
+        &self,
+        frame: &Rc<Frame>,
+        doc: &Document,
+        preview: Option<&PickPreview>,
+    ) -> Rc<Vec<Line>> {
+        if doc.connections().len() == 0 {
+            return Rc::default();
+        }
+        if preview.is_none()
+            && let Some((kept, rev, lines)) = &*self.lines.borrow()
             && Rc::ptr_eq(kept, frame)
             && *rev == doc.rev()
         {
@@ -304,52 +524,70 @@ impl Curves {
             .iter()
             .map(|column| (column.id, edges(column.bounds)))
             .collect();
+        let shapes: HashMap<ShapeId, Placed> = doc
+            .shapes()
+            .filter_map(|shape| {
+                let placed = super::picks::placed_shape(frame, shape)?;
+                let placed = preview.map_or(placed, |preview| preview.shape(shape.id(), placed));
+                Some((shape.id(), placed))
+            })
+            .collect();
         let mut kept = self.kept.borrow_mut();
         kept.retain(|id, _| doc.connection(*id).is_some());
         let mut lines: Vec<Line> = doc
             .connections()
             .filter_map(|connection| {
+                let origin = ink::origin_of(frame, connection.anchor())?;
+                let spot = |end: End, from_end: bool| {
+                    let end = preview.map_or(end, |preview| {
+                        preview.line_end(connection.id(), end, origin.at, from_end)
+                    });
+                    end_spot(end, origin.at.coords(), &boxes, &shapes)
+                };
                 let (from, to) = (connection.from(), connection.to());
-                let shape = Shape {
-                    from: *boxes.get(&from.textbox)?,
-                    to: *boxes.get(&to.textbox)?,
-                    sides: (from.side, to.side),
+                let look = connection.look();
+                let key = LineKey {
+                    from: spot(from, true)?,
+                    to: spot(to, false)?,
                     heads: (from.head, to.head),
+                    look: LineLook {
+                        line: connection.line(),
+                        width: look.width,
+                        dash: look.dash,
+                        rough: look.rough,
+                        seed: sketch::seed_of(connection.id().to_bytes()),
+                    },
                 };
                 let drawn = match kept.get(&connection.id()) {
-                    Some((was, drawn)) if *was == shape => drawn.clone(),
+                    Some((was, drawn)) if *was == key => drawn.clone(),
                     _ => {
-                        let drawn = Rc::new(Drawn::of(curve_of(&shape), shape.heads));
-                        kept.insert(connection.id(), (shape, drawn.clone()));
+                        let drawn = Rc::new(Drawn::line(key.from, key.to, key.heads, key.look));
+                        kept.insert(connection.id(), (key, drawn.clone()));
                         drawn
                     }
                 };
-                Some(line_of(connection, drawn))
+                Some(line_of(connection, drawn, origin.on))
             })
             .collect();
         lines.sort_by_key(|line| (line.seq, line.id));
         let lines = Rc::new(lines);
-        *self.lines.borrow_mut() = Some((frame.clone(), doc.rev(), lines.clone()));
+        if preview.is_none() {
+            *self.lines.borrow_mut() = Some((frame.clone(), doc.rev(), lines.clone()));
+        }
         lines
     }
 }
 
-fn curve_of(shape: &Shape) -> Curve {
-    Curve::new(
-        side_point(shape.from, shape.sides.0),
-        shape.sides.0,
-        side_point(shape.to, shape.sides.1),
-        shape.sides.1,
-    )
-}
-
-fn line_of(connection: &Connection, drawn: Rc<Drawn>) -> Line {
+fn line_of(connection: &Connection, drawn: Rc<Drawn>, on: InkOn) -> Line {
+    let look = connection.look();
     Line {
         id: connection.id(),
         seq: connection.seq(),
-        tint: connection.tint(),
+        color: look.stroke,
+        opacity: look.opacity,
         label: connection.label().to_owned().into(),
         drawn,
+        on,
     }
 }
 
@@ -371,13 +609,26 @@ pub struct LabelEdit {
 impl DocumentEditor {
     /// The connections as the last painted frame shows them.
     pub(super) fn canvas_lines(&self, frame: &Frame, cx: &App) -> Rc<Vec<Line>> {
-        let (Some(canvas), Some(current)) = (&self.canvas, &self.frame) else {
+        let Some(current) = &self.frame else {
             return Rc::default();
         };
         if !std::ptr::eq(frame, &**current) {
             return Rc::default();
         }
-        canvas.curves.lines(current, self.document(cx))
+        self.curves.lines(current, self.document(cx), None)
+    }
+
+    /// The lines as the pick being dragged shows them, or as they are.
+    pub(super) fn lines_now(&self, frame: &Frame, cx: &App) -> Rc<Vec<Line>> {
+        let preview = self.pick_preview(cx);
+        let Some(current) = &self.frame else {
+            return Rc::default();
+        };
+        if !std::ptr::eq(frame, &**current) {
+            return Rc::default();
+        }
+        self.curves
+            .lines(current, self.document(cx), preview.as_ref())
     }
 
     /// The connection a press at `at` lands on: its curve or its label,
@@ -419,7 +670,7 @@ impl DocumentEditor {
             _ => None,
         };
         let paints = self
-            .canvas_lines(frame, cx)
+            .lines_now(frame, cx)
             .iter()
             .filter(|line| {
                 let [l, t, r, b] = line.drawn.bounds;
@@ -427,7 +678,7 @@ impl DocumentEditor {
             })
             .map(|line| LinePaint {
                 drawn: line.drawn.clone(),
-                color: theme.tint(line.tint),
+                color: theme.ink(line.color),
                 label: line.label.clone(),
                 picked: picked == Some(line.id),
             })
@@ -469,9 +720,23 @@ impl DocumentEditor {
             }
             _ => return None,
         };
-        Some(Rc::new(Drawn::of(
-            Curve::new(from, out, to, back),
+        Some(Rc::new(Drawn::line(
+            EndSpot {
+                at: from,
+                side: Some(out),
+            },
+            EndSpot {
+                at: to,
+                side: Some(back),
+            },
             (Head::None, Head::Arrow),
+            LineLook {
+                line: LineStyle::Curve,
+                width: InkWidth::Fine,
+                dash: Dash::Solid,
+                rough: Rough::None,
+                seed: 0,
+            },
         )))
     }
 
@@ -619,7 +884,7 @@ impl DocumentEditor {
     }
 
     /// The box picked now, when it is the whole pick.
-    fn lone_box(&self) -> Option<BoxId> {
+    pub(super) fn lone_box(&self) -> Option<BoxId> {
         match &self.canvas.as_ref()?.pointer {
             Pointer::Selected { picked } => lone(picked),
             _ => None,
@@ -930,7 +1195,7 @@ impl DocumentEditor {
 pub(super) fn lone(picked: &Picked) -> Option<BoxId> {
     let boxes: Vec<BoxId> = picked.boxes().iter().copied().collect();
     match boxes[..] {
-        [id] if picked.strokes().is_empty() => Some(id),
+        [id] if picked.only_boxes() => Some(id),
         _ => None,
     }
 }

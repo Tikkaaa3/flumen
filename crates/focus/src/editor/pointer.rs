@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use focus_model::{
-    Block, BlockKind, BoxId, BoxSide, ConnectionId, Edit, InkAnchor, InsertBy, MarkSet,
-    Point as Caret, Rev, Selected, Selection, Stroke, StrokeId, StrokeOrigin, StrokePlacement,
-    TextBox,
+    Block, BlockKind, BoxId, BoxSide, ConnectionId, Edit, InkAnchor, InsertBy, MarkSet, ObjectIds,
+    Point as Caret, Rev, Selected, Selection, ShapeId, Stroke, StrokeId, StrokeOrigin,
+    StrokePlacement, TextBox,
 };
 use gpui::{
     App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -22,6 +22,7 @@ use gpui::{
 use super::ink::{OnScreen, Strokes};
 use super::layout::BlockStyle;
 use super::motion::Dir;
+use super::picks::{Hit, Xform};
 use super::surface::{
     BoxPart, CanvasMarks, Drawable, Frame, Handle, InkOn, InkOrigin, PagePoint, PageRect, Shown,
 };
@@ -149,30 +150,88 @@ impl PanBy {
     }
 }
 
-/// Boxes and strokes picked together, never none: by a marquee, the lasso,
-/// a grip, or a second `Ctrl+A`.
+/// Boxes, strokes, shapes, and lines picked together, never none: by a
+/// marquee, the lasso, a click, a grip, or a second `Ctrl+A`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Picked {
     boxes: BTreeSet<BoxId>,
     strokes: BTreeSet<StrokeId>,
+    shapes: BTreeSet<ShapeId>,
+    lines: BTreeSet<ConnectionId>,
 }
 
 impl Picked {
     pub fn new(boxes: BTreeSet<BoxId>, strokes: BTreeSet<StrokeId>) -> Option<Picked> {
-        (!boxes.is_empty() || !strokes.is_empty()).then_some(Picked { boxes, strokes })
+        Picked::with(boxes, strokes, BTreeSet::new(), BTreeSet::new())
+    }
+
+    pub fn with(
+        boxes: BTreeSet<BoxId>,
+        strokes: BTreeSet<StrokeId>,
+        shapes: BTreeSet<ShapeId>,
+        lines: BTreeSet<ConnectionId>,
+    ) -> Option<Picked> {
+        let empty = boxes.is_empty() && strokes.is_empty() && shapes.is_empty() && lines.is_empty();
+        (!empty).then_some(Picked {
+            boxes,
+            strokes,
+            shapes,
+            lines,
+        })
     }
 
     fn single(textbox: BoxId) -> Picked {
         Picked {
             boxes: BTreeSet::from([textbox]),
             strokes: BTreeSet::new(),
+            shapes: BTreeSet::new(),
+            lines: BTreeSet::new(),
         }
+    }
+
+    /// A pick of lines alone.
+    pub fn of_lines(lines: impl IntoIterator<Item = ConnectionId>) -> Option<Picked> {
+        Picked::with(
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            lines.into_iter().collect(),
+        )
+    }
+
+    /// What the lasso holds on a note page.
+    pub fn of_ink(picked: &ink::Picked) -> Option<Picked> {
+        Picked::with(
+            BTreeSet::new(),
+            picked.ids().iter().copied().collect(),
+            picked.shapes().iter().copied().collect(),
+            picked.lines().iter().copied().collect(),
+        )
+    }
+
+    /// The same pick as the lasso keeps it on a note page.
+    pub fn as_ink(&self) -> Option<ink::Picked> {
+        ink::Picked::of(
+            self.strokes.iter().copied().collect(),
+            self.shapes.iter().copied().collect(),
+            self.lines.iter().copied().collect(),
+        )
     }
 
     /// The pick an object selection names, as undo and redo return one.
     pub fn of(selected: &Selected) -> Option<Picked> {
         match selected {
-            Selected::Objects { boxes, strokes } => Picked::new(boxes.clone(), strokes.clone()),
+            Selected::Objects {
+                boxes,
+                strokes,
+                shapes,
+                lines,
+            } => Picked::with(
+                boxes.clone(),
+                strokes.clone(),
+                shapes.clone(),
+                lines.clone(),
+            ),
             Selected::Nothing | Selected::Text(_) | Selected::Connection(_) => None,
         }
     }
@@ -181,6 +240,8 @@ impl Picked {
         Selected::Objects {
             boxes: self.boxes.clone(),
             strokes: self.strokes.clone(),
+            shapes: self.shapes.clone(),
+            lines: self.lines.clone(),
         }
     }
 
@@ -190,6 +251,66 @@ impl Picked {
 
     pub fn strokes(&self) -> &BTreeSet<StrokeId> {
         &self.strokes
+    }
+
+    pub fn shapes(&self) -> &BTreeSet<ShapeId> {
+        &self.shapes
+    }
+
+    pub fn lines(&self) -> &BTreeSet<ConnectionId> {
+        &self.lines
+    }
+
+    /// Whether it holds a shape or a line, which only the drawing tools make.
+    pub fn has_drawn(&self) -> bool {
+        !self.shapes.is_empty() || !self.lines.is_empty()
+    }
+
+    /// Whether it holds boxes and nothing else.
+    pub fn only_boxes(&self) -> bool {
+        self.strokes.is_empty() && !self.has_drawn()
+    }
+
+    pub fn count(&self) -> usize {
+        self.boxes.len() + self.strokes.len() + self.shapes.len() + self.lines.len()
+    }
+
+    /// The line it is, when it is one line and nothing else.
+    pub fn lone_line(&self) -> Option<ConnectionId> {
+        let [id] = self.lines.iter().copied().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        (self.count() == 1).then_some(id)
+    }
+
+    /// Everything in this pick and in `other`.
+    pub fn union(mut self, other: Picked) -> Picked {
+        self.boxes.extend(other.boxes);
+        self.strokes.extend(other.strokes);
+        self.shapes.extend(other.shapes);
+        self.lines.extend(other.lines);
+        self
+    }
+
+    /// The ids an edit of what is picked takes.
+    pub fn ids(&self) -> ObjectIds {
+        ObjectIds {
+            boxes: self.boxes.iter().copied().collect(),
+            strokes: self.strokes.iter().copied().collect(),
+            shapes: self.shapes.iter().copied().collect(),
+            lines: self.lines.iter().copied().collect(),
+        }
+    }
+
+    /// The pointer that holds this pick on a note space: one line is picked
+    /// as a line, with its floating bar.
+    pub fn rest_pointer(&self) -> Pointer {
+        match self.lone_line() {
+            Some(id) => Pointer::Line { id },
+            None => Pointer::Selected {
+                picked: self.clone(),
+            },
+        }
     }
 }
 
@@ -216,6 +337,8 @@ pub enum Under {
     Text(BoxId),
     /// A connection, on bare canvas.
     Line(ConnectionId),
+    /// A shape's outline or filled inside, or a stroke.
+    Drawn(Hit),
     Empty,
 }
 
@@ -225,7 +348,7 @@ impl Under {
             Under::Handle(id, _) | Under::Connector(id, _) | Under::Grip(id) | Under::Text(id) => {
                 Some(id)
             }
-            Under::Picked | Under::Line(_) | Under::Empty => None,
+            Under::Picked | Under::Line(_) | Under::Drawn(_) | Under::Empty => None,
         }
     }
 }
@@ -428,7 +551,7 @@ impl DocumentEditor {
 
     /// What a press at `at` lands on: a box's handle or grip, the box
     /// around the selection, a box's text, or empty canvas.
-    fn under(&self, frame: &Frame, at: PagePoint, cx: &App) -> Under {
+    fn under(&mut self, frame: &Frame, at: PagePoint, pressed: bool, cx: &App) -> Under {
         if let Some((id, side)) = frame.connector_at(at, &self.view, &self.connectable()) {
             return Under::Connector(id, side);
         }
@@ -442,6 +565,11 @@ impl DocumentEditor {
         }
         if self.in_pick(frame, at, cx) {
             return Under::Picked;
+        }
+        match self.drawn_at(frame, at, pressed, cx) {
+            Some(Hit::Line(id)) => return Under::Line(id),
+            Some(hit) => return Under::Drawn(hit),
+            None => {}
         }
         match part {
             Some((id, BoxPart::Text)) => Under::Text(id),
@@ -474,6 +602,15 @@ impl DocumentEditor {
             .and_then(Pointer::picked)
             .and_then(|picked| self.pick_bounds(frame, picked, [0., 0.], cx))
             .is_some_and(|group| group.contains(at))
+    }
+
+    /// The pick a press on what is drawn takes, whole groups and all.
+    fn pick_hit(&mut self, hit: Hit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picked) = self.pick_of_hit(hit, cx) else {
+            return;
+        };
+        self.leave(&picked.selected(), window, cx);
+        self.set_pointer(picked.rest_pointer());
     }
 
     /// Each picked stroke where it resolves in `frame`, and whether it
@@ -556,7 +693,18 @@ impl DocumentEditor {
         let ink = riding
             .into_iter()
             .chain(loose.map(|loose| loose.offset(by)));
-        frame.group_bounds(|id| picked.boxes.contains(&id), ink)
+        let bounds = frame.group_bounds(|id| picked.boxes.contains(&id), ink);
+        if !picked.has_drawn() {
+            return bounds;
+        }
+        // Shapes and lines show where the drag carrying them has gone.
+        let drawn = self
+            .pick_rect(frame, picked, None, cx)
+            .map(|rect| rect.offset(by));
+        match (bounds, drawn) {
+            (Some(bounds), Some(drawn)) => Some(bounds.union(drawn)),
+            (bounds, drawn) => bounds.or(drawn),
+        }
     }
 
     /// Where each picked stroke on the text of a box that isn't picked goes
@@ -590,7 +738,7 @@ impl DocumentEditor {
 
     /// Every stroke on the text of `boxes` that isn't in `picked`, at the
     /// canvas origin it resolves to in `frame`, which a removal pins it to.
-    fn kept(
+    pub(super) fn kept(
         &self,
         frame: &Frame,
         boxes: &[BoxId],
@@ -664,6 +812,9 @@ impl DocumentEditor {
         let Some(pointer) = self.pointer().cloned() else {
             return;
         };
+        if !matches!(pointer, Pointer::Panning { .. }) && self.press_grip(event, window, cx) {
+            return;
+        }
         match pointer {
             Pointer::Panning {
                 by: PanBy::Space,
@@ -687,7 +838,7 @@ impl DocumentEditor {
         self.drag = None;
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
-        let under = self.under(&frame, at, cx);
+        let under = self.under(&frame, at, true, cx);
         let pointer = self.pointer().cloned().unwrap_or(Pointer::Idle);
         let caret = frame.hit(at).map(|(spot, _)| Caret {
             block: frame.id(spot.block),
@@ -705,9 +856,22 @@ impl DocumentEditor {
             }
             (Under::Line(id), _) => {
                 self.leave(&Selected::Connection(id), window, cx);
-                self.set_pointer(Pointer::Line { id });
+                self.pick_hit(Hit::Line(id), window, cx);
                 if event.click_count >= 2 {
                     self.open_label(id, window, cx);
+                }
+            }
+            (Under::Drawn(hit), _) => {
+                self.pick_hit(hit, window, cx);
+                // The press goes on to drag what it picked.
+                if let Some(Pointer::Selected { picked }) = self.pointer().cloned() {
+                    self.set_pointer(Pointer::Moving {
+                        picked,
+                        from: at,
+                        to: at,
+                        down: event.position,
+                        moved: false,
+                    });
                 }
             }
             (Under::Handle(id, handle), _) => {
@@ -746,13 +910,14 @@ impl DocumentEditor {
                     {
                         picked
                     }
-                    (Under::Grip(id), _) => Picked::single(id),
+                    (Under::Grip(id), _) => self.with_groups(Picked::single(id), cx),
                     _ => return,
                 };
                 self.leave(&picked.selected(), window, cx);
                 let doc = self.document(cx);
                 if picked.boxes.iter().all(|id| doc.textbox(*id).is_none())
                     && picked.strokes.is_empty()
+                    && !picked.has_drawn()
                 {
                     return;
                 }
@@ -907,7 +1072,7 @@ impl DocumentEditor {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        let under = self.under(&frame, at, cx);
+        let under = self.under(&frame, at, false, cx);
         if let Some(canvas) = &mut self.canvas
             && canvas.hover != under
         {
@@ -967,8 +1132,11 @@ impl DocumentEditor {
                             .held_by(rect)
                             .into_iter()
                             .collect();
-                        Picked::new(boxes, strokes)
-                            .map_or(Pointer::Idle, |picked| Pointer::Selected { picked })
+                        let (shapes, lines) = self.drawn_in(&frame, rect, cx);
+                        Picked::with(boxes, strokes, shapes, lines)
+                            .map_or(Pointer::Idle, |picked| {
+                                self.with_groups(picked, cx).rest_pointer()
+                            })
                     }
                     _ => Pointer::Idle,
                 }
@@ -986,6 +1154,11 @@ impl DocumentEditor {
                 self.set_pointer(Pointer::Selected {
                     picked: picked.clone(),
                 });
+                if by != [0., 0.] && picked.has_drawn() {
+                    self.commit_xform(&picked, Xform::Move(by), window, cx);
+                    cx.notify();
+                    return;
+                }
                 if by != [0., 0.] {
                     self.begin_input();
                     let edit = Edit::MoveObjects {
@@ -1081,6 +1254,16 @@ impl DocumentEditor {
     ) {
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
+        if self.press_grip(event, window, cx) {
+            return;
+        }
+        let tool = self.draw.as_ref().map(|draw| draw.gesture.tool());
+        if let Some(draw) = &mut self.draw {
+            draw.fresh = None;
+        }
+        if tool.is_some_and(ink::Tool::places) {
+            self.set_pointer(Pointer::Idle);
+        }
         if let Some(Pointer::Selected { picked }) = self.pointer().cloned() {
             if self.in_pick(&frame, at, cx) {
                 self.set_pointer(Pointer::Moving {
@@ -1104,6 +1287,9 @@ impl DocumentEditor {
             let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
             draw.gesture
                 .press(at, frame.drawable_at(at), self.style.eraser, &mut screen);
+            if let Some((from, to, radius)) = draw.gesture.erase_step(at) {
+                self.erase_drawn(&frame, from, to, radius, cx);
+            }
         }
         cx.notify();
     }
@@ -1125,6 +1311,7 @@ impl DocumentEditor {
             .in_loop(ring)
             .into_iter()
             .collect();
+        let (shapes, lines) = self.drawn_in_loop(frame, ring, cx);
         let loop_points: Vec<[f32; 2]> = ring.iter().map(|p| p.from(first)).collect();
         let [x, y] = first.coords();
         let boxes = frame
@@ -1140,10 +1327,10 @@ impl DocumentEditor {
             })
             .map(|column| column.id)
             .collect();
-        self.set_pointer(
-            Picked::new(boxes, strokes)
-                .map_or(Pointer::Idle, |picked| Pointer::Selected { picked }),
-        );
+        let pointer = Picked::with(boxes, strokes, shapes, lines).map_or(Pointer::Idle, |picked| {
+            self.with_groups(picked, cx).rest_pointer()
+        });
+        self.set_pointer(pointer);
     }
 
     /// The second `Ctrl+A`, or one with no caret: picks every box and
@@ -1168,7 +1355,9 @@ impl DocumentEditor {
         let doc = self.document(cx);
         let boxes = doc.boxes().map(TextBox::id).collect();
         let strokes = doc.strokes().map(|stroke| stroke.id()).collect();
-        let Some(picked) = Picked::new(boxes, strokes) else {
+        let shapes = doc.shapes().map(|shape| shape.id()).collect();
+        let lines = doc.connections().map(|line| line.id()).collect();
+        let Some(picked) = Picked::with(boxes, strokes, shapes, lines) else {
             self.set_pointer(Pointer::Idle);
             cx.notify();
             return true;
@@ -1190,6 +1379,9 @@ impl DocumentEditor {
         let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
             return false;
         };
+        if picked.has_drawn() {
+            return self.delete_drawn(window, cx);
+        }
         let boxes: Vec<BoxId> = picked.boxes.iter().copied().collect();
         let frame = self.frame_shaping(boxes.iter().copied(), window, cx);
         let kept = self.kept(&frame, &boxes, &picked.strokes, cx);
@@ -1234,6 +1426,9 @@ impl DocumentEditor {
     /// Resizes a lone picked box by `by`, committed as a drag of its handle
     /// that far is, within the widths the handle keeps.
     pub(super) fn resize_pick(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resize_drawn(by, window, cx) {
+            return;
+        }
         let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
             return;
         };
@@ -1269,15 +1464,29 @@ impl DocumentEditor {
     /// picked, and show it. `Shift+Tab` with nothing picked goes on to leave
     /// the editor.
     pub(super) fn pick_in_turn(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        // In draw mode, and on a note page, `Tab` walks what is drawn.
+        if self.draw.is_some() || self.canvas.is_none() {
+            if !self.pick_next_drawn(dir == Dir::Forward, window, cx) {
+                cx.propagate();
+            }
+            return;
+        }
         let frame = self.fresh_frame(window, cx);
         if matches!(self.pointer(), Some(Pointer::Aiming { .. })) {
             self.aim_in_turn(dir == Dir::Forward, &frame, cx);
             return;
         }
         let boxes = frame.boxes();
-        // The connections come after the boxes, oldest first.
+        // The connections come after the boxes, oldest first, and the shapes
+        // after them, in the order they paint.
         let lines = self.canvas_lines(&frame, cx);
-        let n = boxes.len() + lines.len();
+        let shapes: Vec<ShapeId> = {
+            let doc = self.document(cx);
+            let mut shapes: Vec<_> = doc.shapes().collect();
+            shapes.sort_by_key(|shape| shape.seq());
+            shapes.into_iter().map(|shape| shape.id()).collect()
+        };
+        let n = boxes.len() + lines.len() + shapes.len();
         let at = match self.pointer() {
             Some(Pointer::Line { id }) => lines
                 .iter()
@@ -1287,6 +1496,10 @@ impl DocumentEditor {
                 boxes
                     .iter()
                     .position(|column| picked.boxes.contains(&column.id))
+                    .or_else(|| {
+                        let ix = shapes.iter().position(|id| picked.shapes.contains(id))?;
+                        Some(boxes.len() + lines.len() + ix)
+                    })
             }),
         };
         let next = match (at, dir) {
@@ -1300,6 +1513,19 @@ impl DocumentEditor {
             cx.propagate();
             return;
         };
+        if let Some(shape) = next
+            .checked_sub(boxes.len() + lines.len())
+            .and_then(|ix| shapes.get(ix))
+        {
+            if let Some(picked) = self.pick_of_hit(Hit::Shape(*shape), cx) {
+                let rect = self.pick_rect(&frame, &picked, None, cx);
+                self.set_pointer(Pointer::Selected { picked });
+                if let Some(rect) = rect {
+                    self.on_canvas(cx, |canvas, viewport| canvas.view.reveal(rect, viewport));
+                }
+            }
+            return;
+        }
         if let Some(line) = next.checked_sub(boxes.len()).and_then(|ix| lines.get(ix)) {
             let id = line.id;
             let [x, y] = line.drawn.middle;
@@ -1387,10 +1613,13 @@ impl DocumentEditor {
         let modifiers = keystroke.modifiers;
         let (control, alt) = (modifiers.control, modifiers.alt);
         let plain = !(control || alt);
+        let shift = modifiers.shift;
         let keeps = !modifiers.platform
             && match keystroke.key.as_str() {
+                "d" | "g" | "]" | "[" => control && !alt,
+                "c" | "x" | "v" if control => true,
                 "delete" | "backspace" | "escape" | "tab" | "enter" => !(control || alt),
-                "left" | "right" | "up" | "down" => !control,
+                "left" | "right" | "up" | "down" => !control || (alt && shift),
                 "z" | "y" => control && !alt,
                 "=" | "-" | "0" => control && !alt,
                 "l" => control && !alt,
@@ -1520,7 +1749,9 @@ impl DocumentEditor {
             _ => match canvas.hover {
                 Under::Handle(_, handle) => handle_cursor(handle),
                 Under::Connector(..) => CursorStyle::Crosshair,
-                Under::Grip(_) | Under::Picked | Under::Line(_) => CursorStyle::PointingHand,
+                Under::Grip(_) | Under::Picked | Under::Line(_) | Under::Drawn(_) => {
+                    CursorStyle::PointingHand
+                }
                 Under::Text(_) => CursorStyle::IBeam,
                 Under::Empty => CursorStyle::Arrow,
             },
@@ -1556,7 +1787,7 @@ impl DocumentEditor {
                     Pointer::Moving { from, to, .. } => to.from(from),
                     _ => [0., 0.],
                 };
-                if picked.boxes.len() + picked.strokes.len() > 1 || !picked.strokes.is_empty() {
+                if picked.only_boxes() && picked.boxes.len() > 1 {
                     marks.group = self.pick_bounds(frame, picked, by, cx);
                 }
                 hover = matches!(canvas.pointer, Pointer::Selected { .. });

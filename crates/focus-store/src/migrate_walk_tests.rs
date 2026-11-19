@@ -222,6 +222,10 @@ fn stroke_row(
         vt(color),
         vi(seq),
         vb(points),
+        vt("pen"),
+        vi(100),
+        vn(),
+        vn(),
     ]
 }
 
@@ -616,6 +620,30 @@ fn seed(conn: &Connection, v: usize) {
             "INSERT INTO timer_pick (space) VALUES (?1)",
             params![pages],
         );
+        if v >= 15 {
+            // From version 15 a session's tasks and the timer's picked task
+            // have their own tables, and the old columns stay empty.
+            exec(conn, v, "UPDATE session SET task = NULL", params![]);
+            exec(
+                conn,
+                v,
+                "INSERT INTO session_task (session, task, worked_ms)
+                 VALUES (?1, ?2, 1500000), (?3, ?4, 60000)",
+                params![id(0xf0, 1), id(0xe0, 2), id(0xf0, 3), id(0xe0, 1)],
+            );
+            exec(
+                conn,
+                v,
+                "UPDATE timer SET pick_task = NULL, run_started_at = 3100000",
+                params![],
+            );
+            exec(
+                conn,
+                v,
+                "INSERT INTO timer_pick_task (task) VALUES (?1)",
+                params![id(0xe0, 1)],
+            );
+        }
         exec(
             conn,
             v,
@@ -1085,6 +1113,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vf(320.0),
             vi(0),
             vn(),
+            vn(),
         ]);
         textboxes.push(vec![
             vb(&id(0xd0, 2)),
@@ -1093,6 +1122,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vf(-80.25),
             vf(200.0),
             vi(1),
+            vn(),
             vn(),
         ]);
     }
@@ -1105,11 +1135,14 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vf(240.0),
             vi(2),
             vn(),
+            vn(),
         ]);
     }
     tables.insert("textbox", textboxes);
     // Migration 13 adds connections, and no older file holds one.
     tables.insert("connection", Vec::new());
+    // Migration 16 adds shapes, and no older file holds one.
+    tables.insert("shape", Vec::new());
 
     let mut views = Vec::new();
     if v >= 4 {

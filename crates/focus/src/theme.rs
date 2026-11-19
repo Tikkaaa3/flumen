@@ -126,6 +126,10 @@ impl Theme {
             InkColor::Red => self.ink_red,
             InkColor::Blue => self.ink_blue,
             InkColor::Green => self.ink_green,
+            InkColor::Tint(tint) => self.tint(tint),
+            InkColor::Custom([r, g, b]) => {
+                rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
+            }
         }
     }
 

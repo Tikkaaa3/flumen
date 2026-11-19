@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::code_lang::CodeLang;
-use crate::connection::Connection;
-use crate::id::{BlockId, BoxId, ConnectionId, SpaceId, StrokeId};
+use crate::connection::{Connection, End, EndAt};
+use crate::id::{BlockId, BoxId, ConnectionId, ShapeId, SpaceId, StrokeId};
 use crate::image::{Image, ImageFit};
 use crate::ink::{InkAnchor, Stroke, check_origin};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
+use crate::shape::Shape;
 use crate::space::Layout;
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
@@ -346,6 +347,8 @@ pub enum Selected {
     Objects {
         boxes: BTreeSet<BoxId>,
         strokes: BTreeSet<StrokeId>,
+        shapes: BTreeSet<ShapeId>,
+        lines: BTreeSet<ConnectionId>,
     },
     /// A connection, which is picked on its own.
     Connection(ConnectionId),
@@ -419,15 +422,17 @@ pub struct Document {
     unsaved: Option<BlockId>,
     boxes: BTreeMap<BoxId, TextBox>,
     next_box_seq: u64,
-    /// The lines joining a canvas's boxes. Both ends of each are in `boxes`.
+    /// The lines of a note. An end on a box or a shape names one this
+    /// document holds.
     connections: BTreeMap<ConnectionId, Connection>,
-    next_connection_seq: u64,
+    shapes: BTreeMap<ShapeId, Shape>,
     /// Where a canvas was last viewed. Not content, so no edit changes it.
     view: Option<Viewport>,
     strokes: BTreeMap<StrokeId, Stroke>,
-    /// The strokes anchored in each block, so an edit touches only the
-    /// strokes of the blocks it changes.
+    /// What is anchored in each block, so an edit touches only the strokes,
+    /// shapes, and lines of the blocks it changes.
     anchored: HashMap<BlockId, Anchored>,
+    /// The next paint order for a stroke, a shape, or a line.
     next_seq: u64,
     /// Changes whenever any stroke is added, removed, or moved.
     ink_rev: Rev,
@@ -439,11 +444,19 @@ pub struct Document {
 /// The room left between what is on a canvas and a box put beside it.
 const BESIDE_GAP: f32 = 48.0;
 
-/// The strokes anchored in one block, and a revision that changes whenever
-/// one of them is added, removed, or moved.
+/// Something anchored in a block's text.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Held {
+    Stroke(StrokeId),
+    Shape(ShapeId),
+    Line(ConnectionId),
+}
+
+/// What is anchored in one block, and a revision that changes whenever one
+/// of them is added, removed, or moved.
 #[derive(Clone, PartialEq, Debug)]
 struct Anchored {
-    ids: BTreeSet<StrokeId>,
+    ids: BTreeSet<Held>,
     rev: Rev,
 }
 
@@ -551,7 +564,7 @@ impl Document {
                 boxes: BTreeMap::new(),
                 next_box_seq: 0,
                 connections: BTreeMap::new(),
-                next_connection_seq: 0,
+                shapes: BTreeMap::new(),
                 view: None,
                 strokes: BTreeMap::new(),
                 anchored: HashMap::new(),
@@ -624,7 +637,7 @@ impl Document {
             boxes: BTreeMap::new(),
             next_box_seq: 0,
             connections: BTreeMap::new(),
-            next_connection_seq: 0,
+            shapes: BTreeMap::new(),
             view: None,
             strokes: BTreeMap::new(),
             anchored: HashMap::new(),
@@ -634,21 +647,48 @@ impl Document {
         }
     }
 
-    /// This document with its stored connections. One that names a box this
-    /// document doesn't hold, belongs to another Space, or repeats an id is
-    /// dropped, so a damaged row costs that line and never the note.
-    pub fn with_connections(mut self, connections: Vec<Connection>) -> Document {
-        for connection in connections {
-            let fits = connection.space() == self.space
-                && self.boxes.contains_key(&connection.from().textbox)
-                && self.boxes.contains_key(&connection.to().textbox)
-                && !self.connections.contains_key(&connection.id());
+    /// This document with its stored shapes. One whose anchor doesn't fit
+    /// the document, belongs to another Space, or repeats an id is dropped,
+    /// so a damaged row costs that shape and never the note.
+    pub fn with_shapes(mut self, shapes: Vec<Shape>) -> Document {
+        for shape in shapes {
+            let fits = shape.space() == self.space
+                && !self.shapes.contains_key(&shape.id())
+                && self.clamp_drawn_anchor(shape.anchor()) == Some(shape.anchor());
             if fits {
-                self.next_connection_seq = self.next_connection_seq.max(connection.seq() + 1);
-                self.connections.insert(connection.id(), connection);
+                self.next_seq = self.next_seq.max(shape.seq() + 1);
+                self.put_shape(shape);
             }
         }
         self
+    }
+
+    /// This document with its stored lines. One that names a box or a shape
+    /// this document doesn't hold, whose anchor doesn't fit the document,
+    /// belongs to another Space, or repeats an id is dropped, so a damaged
+    /// row costs that line and never the note. Load the shapes first.
+    pub fn with_connections(mut self, connections: Vec<Connection>) -> Document {
+        for connection in connections {
+            let fits = connection.space() == self.space
+                && self.holds_end(connection.from())
+                && self.holds_end(connection.to())
+                && !self.connections.contains_key(&connection.id())
+                && self.clamp_drawn_anchor(connection.anchor()) == Some(connection.anchor());
+            if fits {
+                self.next_seq = self.next_seq.max(connection.seq() + 1);
+                self.put_line(connection);
+            }
+        }
+        self
+    }
+
+    /// Whether what a line's end sits on is here.
+    pub(crate) fn holds_end(&self, end: End) -> bool {
+        match end.at {
+            EndAt::Box { textbox, .. } => self.boxes.contains_key(&textbox),
+            EndAt::Shape { shape, .. } => self.shapes.contains_key(&shape),
+            EndAt::Free { at } => crate::shape::within_reach(&at),
+        }
     }
 
     pub fn space(&self) -> SpaceId {
@@ -692,6 +732,38 @@ impl Document {
     /// Every connection, in id order. None on Pages.
     pub fn connections(&self) -> impl ExactSizeIterator<Item = &Connection> + '_ {
         self.connections.values()
+    }
+
+    /// Every shape, in id order.
+    pub fn shapes(&self) -> impl ExactSizeIterator<Item = &Shape> + '_ {
+        self.shapes.values()
+    }
+
+    pub fn shape(&self, id: ShapeId) -> Option<&Shape> {
+        self.shapes.get(&id)
+    }
+
+    /// The shapes anchored in `block`.
+    pub fn shapes_in(&self, block: BlockId) -> impl Iterator<Item = &Shape> + '_ {
+        self.held_in(block).filter_map(|held| match held {
+            Held::Shape(id) => self.shapes.get(id),
+            _ => None,
+        })
+    }
+
+    /// The drawn lines anchored in `block`.
+    pub fn drawn_lines_in(&self, block: BlockId) -> impl Iterator<Item = &Connection> + '_ {
+        self.held_in(block).filter_map(|held| match held {
+            Held::Line(id) => self.connections.get(id),
+            _ => None,
+        })
+    }
+
+    fn held_in(&self, block: BlockId) -> impl Iterator<Item = &Held> + '_ {
+        self.anchored
+            .get(&block)
+            .into_iter()
+            .flat_map(|anchored| &anchored.ids)
     }
 
     pub fn connection(&self, id: ConnectionId) -> Option<&Connection> {
@@ -880,11 +952,10 @@ impl Document {
     /// The strokes anchored in `block`, so a view resolves only the ink of
     /// the blocks it shows. A `Canvas` stroke is in no block.
     pub fn strokes_in(&self, block: BlockId) -> impl Iterator<Item = &Stroke> + '_ {
-        self.anchored
-            .get(&block)
-            .into_iter()
-            .flat_map(|anchored| &anchored.ids)
-            .map(|id| &self.strokes[id])
+        self.held_in(block).filter_map(|held| match held {
+            Held::Stroke(id) => self.strokes.get(id),
+            _ => None,
+        })
     }
 
     /// `None` only for an empty canvas.
@@ -931,6 +1002,16 @@ impl Document {
                 .clamp(Point { block, offset: at })
                 .map(|at| anchor.moved_to(at)),
         }
+    }
+
+    /// `clamp_anchor` for a shape or a line. On a canvas only ink rides a
+    /// box, so a shape or line there must sit on the canvas itself: removing
+    /// a box carries its ink and nothing else.
+    pub fn clamp_drawn_anchor(&self, anchor: InkAnchor) -> Option<InkAnchor> {
+        if self.layout == Layout::Canvas && !matches!(anchor, InkAnchor::Canvas { .. }) {
+            return None;
+        }
+        self.clamp_anchor(anchor)
     }
 
     pub fn range(&self, a: Point, b: Point) -> Option<TextRange> {
@@ -1113,7 +1194,12 @@ impl Document {
         Some(match at {
             Selected::Nothing => Selected::Nothing,
             Selected::Text(selection) => Selected::Text(self.clamp_selection(selection)?),
-            Selected::Objects { boxes, strokes } => {
+            Selected::Objects {
+                boxes,
+                strokes,
+                shapes,
+                lines,
+            } => {
                 let boxes: BTreeSet<BoxId> = boxes
                     .into_iter()
                     .filter(|id| self.boxes.contains_key(id))
@@ -1122,10 +1208,23 @@ impl Document {
                     .into_iter()
                     .filter(|id| self.strokes.contains_key(id))
                     .collect();
-                if boxes.is_empty() && strokes.is_empty() {
+                let shapes: BTreeSet<ShapeId> = shapes
+                    .into_iter()
+                    .filter(|id| self.shapes.contains_key(id))
+                    .collect();
+                let lines: BTreeSet<ConnectionId> = lines
+                    .into_iter()
+                    .filter(|id| self.connections.contains_key(id))
+                    .collect();
+                if boxes.is_empty() && strokes.is_empty() && shapes.is_empty() && lines.is_empty() {
                     Selected::Nothing
                 } else {
-                    Selected::Objects { boxes, strokes }
+                    Selected::Objects {
+                        boxes,
+                        strokes,
+                        shapes,
+                        lines,
+                    }
                 }
             }
             Selected::Connection(id) if self.connections.contains_key(&id) => {
@@ -1168,13 +1267,37 @@ impl Document {
     fn put_stroke(&mut self, stroke: Stroke) {
         self.ink_rev = self.fresh_rev();
         if let Some(at) = stroke.anchor().point() {
-            self.index(at.block, stroke.id());
+            self.index(at.block, Held::Stroke(stroke.id()));
         }
         self.strokes.insert(stroke.id(), stroke);
     }
 
-    /// Adds a stroke to a block's index.
-    fn index(&mut self, block: BlockId, id: StrokeId) {
+    fn put_shape(&mut self, shape: Shape) {
+        if let Some(at) = shape.anchor().point() {
+            self.index(at.block, Held::Shape(shape.id()));
+        }
+        self.shapes.insert(shape.id(), shape);
+    }
+
+    fn take_shape(&mut self, id: ShapeId) -> Option<Shape> {
+        self.unindex(Held::Shape(id));
+        self.shapes.remove(&id)
+    }
+
+    fn put_line(&mut self, line: Connection) {
+        if let Some(at) = line.anchor().point() {
+            self.index(at.block, Held::Line(line.id()));
+        }
+        self.connections.insert(line.id(), line);
+    }
+
+    fn take_line(&mut self, id: ConnectionId) -> Option<Connection> {
+        self.unindex(Held::Line(id));
+        self.connections.remove(&id)
+    }
+
+    /// Adds what is anchored to a block's index.
+    fn index(&mut self, block: BlockId, id: Held) {
         let rev = self.fresh_rev();
         let anchored = self.anchored.entry(block).or_insert_with(|| Anchored {
             ids: BTreeSet::new(),
@@ -1206,20 +1329,25 @@ impl Document {
         self.boxes.remove(&id)
     }
 
-    fn take_connection_seq(&mut self) -> u64 {
-        self.next_connection_seq += 1;
-        self.next_connection_seq - 1
-    }
-
     fn take_stroke(&mut self, id: StrokeId) -> Option<Stroke> {
         self.ink_rev = self.fresh_rev();
-        self.unindex(id);
+        self.unindex(Held::Stroke(id));
         self.strokes.remove(&id)
     }
 
-    /// Drops a stroke from the block index until `set_anchor` places it.
-    fn unindex(&mut self, id: StrokeId) {
-        let Some(at) = self.strokes.get(&id).and_then(|s| s.anchor().point()) else {
+    /// Where what is anchored resolves in the text, if it is there.
+    fn held_at(&self, held: Held) -> Option<Point> {
+        match held {
+            Held::Stroke(id) => self.strokes.get(&id)?.anchor().point(),
+            Held::Shape(id) => self.shapes.get(&id)?.anchor().point(),
+            Held::Line(id) => self.connections.get(&id)?.anchor().point(),
+        }
+    }
+
+    /// Drops what is anchored from the block index until `set_anchor` places
+    /// it.
+    fn unindex(&mut self, id: Held) {
+        let Some(at) = self.held_at(id) else {
             return;
         };
         let rev = self.fresh_rev();
@@ -1232,21 +1360,33 @@ impl Document {
         }
     }
 
-    fn set_anchor(&mut self, id: StrokeId, to: Point) {
+    fn set_anchor(&mut self, id: Held, to: Point) {
         self.ink_rev = self.fresh_rev();
         self.unindex(id);
-        let stroke = self.strokes.get_mut(&id).expect("an anchored stroke");
-        stroke.set_anchor(stroke.anchor().moved_to(to));
+        match id {
+            Held::Stroke(id) => {
+                let stroke = self.strokes.get_mut(&id).expect("an anchored stroke");
+                stroke.set_anchor(stroke.anchor().moved_to(to));
+            }
+            Held::Shape(id) => {
+                let shape = self.shapes.get_mut(&id).expect("an anchored shape");
+                shape.set_anchor(shape.anchor().moved_to(to));
+            }
+            Held::Line(id) => {
+                let line = self.connections.get_mut(&id).expect("an anchored line");
+                line.set_anchor(line.anchor().moved_to(to));
+            }
+        }
         self.index(to.block, id);
     }
 
-    /// The strokes anchored in `block` and their offsets.
-    fn anchored_in(&self, block: BlockId) -> Vec<(StrokeId, u32)> {
+    /// What is anchored in `block` and at which offsets.
+    fn anchored_in(&self, block: BlockId) -> Vec<(Held, u32)> {
         self.anchored.get(&block).map_or(vec![], |anchored| {
             anchored
                 .ids
                 .iter()
-                .filter_map(|id| Some((*id, self.strokes[id].anchor().point()?.offset)))
+                .filter_map(|id| Some((*id, self.held_at(*id)?.offset)))
                 .collect()
         })
     }

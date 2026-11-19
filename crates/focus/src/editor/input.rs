@@ -138,6 +138,10 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Letters pick tools while the draw row is open, and text waits.
+        if self.draw.is_some() {
+            return;
+        }
         self.begin_input();
         if self.start_box(text, InsertBy::Typing, window, cx) {
             return;
@@ -162,6 +166,9 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.draw.is_some() {
+            return;
+        }
         self.begin_input();
         let start = if self.pending().is_some() {
             if !self.start_box(text, InsertBy::Composition, window, cx) {

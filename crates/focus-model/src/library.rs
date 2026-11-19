@@ -7,12 +7,15 @@ use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
 use crate::id::ConnectionId;
-use crate::id::{BlockId, BoxId, CompletionId, LinkId, SessionId, SpaceId, StrokeId, TagId};
+use crate::id::{
+    BlockId, BoxId, CompletionId, LinkId, SessionId, ShapeId, SpaceId, StrokeId, TagId,
+};
 use crate::ink::Stroke;
 use crate::link::Link;
 use crate::prefs::Prefs;
 use crate::repeat::Completion;
 use crate::session::FocusSession;
+use crate::shape::Shape;
 use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::tag::Tag;
 use crate::task::Task;
@@ -53,6 +56,12 @@ pub enum Change {
     ConnectionRemoved {
         space: SpaceId,
         id: ConnectionId,
+    },
+    Shape(Shape),
+    /// Keyed like `Shape`, as `BlockRemoved` is keyed like `Block`.
+    ShapeRemoved {
+        space: SpaceId,
+        id: ShapeId,
     },
     /// Where a canvas was last viewed, one per Space.
     View {
@@ -681,6 +690,10 @@ fn changes(
                 Some(connection) => Change::Connection(connection.clone()),
                 None => Change::ConnectionRemoved { space, id },
             }),
+            RecordId::Shape(id) => batch.push(match document.shape(id) {
+                Some(shape) => Change::Shape(shape.clone()),
+                None => Change::ShapeRemoved { space, id },
+            }),
         }
     }
     batch
@@ -747,6 +760,8 @@ mod ink_tests;
 mod notes_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod tags_tests;
 #[cfg(test)]

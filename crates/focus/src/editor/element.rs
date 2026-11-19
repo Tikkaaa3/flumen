@@ -18,13 +18,16 @@ use gpui::{
 use super::code::label_line;
 use super::line_control::{Control, LineControl, LineControls};
 use super::painter;
-use super::surface::{Frame, Overlay, PageRect, PlacedInk, ViewMap};
+use super::picks::PickFrame;
+use super::surface::{Frame, Overlay, PagePoint, PageRect, PlacedInk, ViewMap};
 use super::{DocumentEditor, PrepareMode, Wheeled};
 use crate::platform::{CAPTION_FONT, GLYPH_LINE, GLYPH_MORE, UI_FONT};
 use crate::replay::{self, Replay};
 use crate::report::Report;
 use crate::theme::Theme;
 
+/// How far above a pick its turn handle sits, on screen.
+const TURN_GAP: Pixels = px(22.);
 pub(super) const STRIP_HEIGHT: Pixels = px(28.);
 const STRIP_FONT: Pixels = px(12.);
 const STRIP_PADDING: Pixels = px(16.);
@@ -204,12 +207,21 @@ impl Element for DocumentElement {
             window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
         }
         let painted = started.elapsed();
-        if let Some(rect) = selection {
+        let pick_frame = self.editor.read(cx).pick_frame(frame, cx);
+        if let Some(rect) = selection.filter(|_| pick_frame.is_none()) {
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: sheets(bounds),
                 }),
-                |window| paint_selection(view.to_screen(*rect), &theme, window),
+                |window| paint_selection(view.to_screen(rect), &theme, window),
+            );
+        }
+        if let Some(shown) = &pick_frame {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: sheets(bounds),
+                }),
+                |window| paint_pick_frame(shown, view, &theme, window),
             );
         }
         let label = match frame.page_number(view) {
@@ -229,7 +241,8 @@ impl Element for DocumentElement {
         paint_strip(bounds, label, &theme, window, cx);
         let editor = self.editor.read(cx);
         if let Some(cursor) = editor
-            .draw_cursor(frame, view, selection.or(overlay.marks.group), window)
+            .grip_cursor(frame, view.to_page(window.mouse_position()), cx)
+            .or_else(|| editor.draw_cursor(frame, view, selection.or(overlay.marks.group), window))
             .or_else(|| editor.card_cursor(frame, view, window))
             .or_else(|| editor.canvas_cursor())
             .or_else(|| editor.image_cursor(frame, view, window))
@@ -480,6 +493,69 @@ fn paint_selection(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
         theme.muted,
         BorderStyle::Dashed,
     ));
+}
+
+/// The frame around a pick: its dashed box, a handle at each corner and side
+/// and one above it to turn it, or a lone line's two ends.
+fn paint_pick_frame(shown: &PickFrame, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    const HANDLE: Pixels = px(8.);
+    let square = |at: gpui::Point<Pixels>, window: &mut Window| {
+        let rect = Bounds::new(at - point(HANDLE, HANDLE) / 2., size(HANDLE, HANDLE));
+        window.paint_quad(quad(
+            rect,
+            px(2.),
+            theme.surface,
+            px(1.5),
+            theme.accent,
+            BorderStyle::Solid,
+        ));
+    };
+    if let Some((_, start, end)) = shown.ends {
+        let spot = |[x, y]: [f32; 2]| view.to_window(PagePoint::new(x, y));
+        square(spot(start), window);
+        square(spot(end), window);
+        return;
+    }
+    let rect = view.to_screen(shown.rect);
+    window.paint_quad(quad(
+        rect,
+        px(2.),
+        transparent_black(),
+        px(1.),
+        theme.accent,
+        BorderStyle::Dashed,
+    ));
+    let (l, r) = (rect.left(), rect.right());
+    let (t, b) = (rect.top(), rect.bottom());
+    let (cx, cy) = (rect.center().x, rect.center().y);
+    for at in [
+        point(l, t),
+        point(r, t),
+        point(r, b),
+        point(l, b),
+        point(cx, t),
+        point(r, cy),
+        point(cx, b),
+        point(l, cy),
+    ] {
+        square(at, window);
+    }
+    if shown.turns {
+        let at = point(cx, t - TURN_GAP);
+        window.paint_quad(fill(
+            Bounds::new(point(cx - px(0.5), t - TURN_GAP), size(px(1.), TURN_GAP)),
+            theme.accent,
+        ));
+        let dot = Bounds::new(at - point(HANDLE, HANDLE) / 2., size(HANDLE, HANDLE));
+        window.paint_quad(quad(
+            dot,
+            HANDLE / 2.,
+            theme.surface,
+            px(1.5),
+            theme.accent,
+            BorderStyle::Solid,
+        ));
+    }
 }
 
 /// The eraser's reach around the pointer, as wide as its radius at this

@@ -20,6 +20,7 @@ mod prefs;
 mod repeat;
 mod review;
 mod session;
+mod shape;
 mod space;
 mod tag;
 mod task;
@@ -34,7 +35,8 @@ pub use companion::{
     Companion, Hotkey, HotkeyKey, IconOffset, IconPlace, KeyKind, Mods, MonitorKey,
 };
 pub use connection::{
-    BoxSide, Connection, ConnectionChange, End, Head, LABEL_MAX, LineStyle, Tint, clean_label,
+    BoxSide, Connection, ConnectionChange, End, EndAt, Head, LABEL_MAX, LineStyle, Tint,
+    clean_label,
 };
 pub use day::{Day, Weekday};
 pub use document::{
@@ -42,7 +44,9 @@ pub use document::{
     Rev, Selected, Selection, TextRange,
 };
 pub use edit::{
-    DeleteBy, Edit, ImageAt, InsertBy, NewImage, StrokeCut, StrokeOrigin, StrokePlacement,
+    BoxPlacement, DeleteBy, Edit, ImageAt, InsertBy, LinePlacement, LookChange, NewImage, NewLine,
+    NewShape, ObjectIds, Paste, PastedBox, PastedLine, PastedShape, PastedStroke, Reorder,
+    ShapePlacement, StrokeCut, StrokeOrigin, StrokePlacement,
 };
 pub use estimate::Estimate;
 pub use export::{
@@ -50,11 +54,14 @@ pub use export::{
     files_dir_name, is_asset_name, json_canvas, markdown, sanitize_file_stem, sniff_ext,
 };
 pub use id::{
-    BlockId, BoxId, CompletionId, ConnectionId, Id, LinkId, SessionId, SpaceId, StrokeId, TagId,
-    TaskId,
+    BlockId, BoxId, CompletionId, ConnectionId, GroupId, Id, LinkId, SessionId, ShapeId, SpaceId,
+    StrokeId, TagId, TaskId,
 };
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
-pub use ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeError, cut};
+pub use ink::{
+    InkAnchor, InkColor, InkWidth, OPACITY, PenKind, Stroke, StrokeError, StrokeLook, cut, hex,
+    parse_hex,
+};
 pub use library::{
     Blocked, CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError,
     NeedsDocument, NoteFilter, NoteSort, Persist, RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG,
@@ -67,6 +74,7 @@ pub use prefs::Prefs;
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
 pub use review::{Face, Grade, Review, Side};
 pub use session::{Ending, FocusSession, Mode};
+pub use shape::{Dash, Fill, Group, Look, Rough, Shape, ShapeError, ShapeKind};
 pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, NoRepeat, Task, TaskError, UNTITLED_TASK};

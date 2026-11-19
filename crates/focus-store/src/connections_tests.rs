@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use focus_model::{
-    BoxSide, ConnectionChange, Edit, Head, InsertBy, Layout, Library, MarkSet, Selected, SpaceId,
-    TagColor, Timestamp, Tint,
+    BoxSide, ConnectionChange, Dash, Edit, End, EndAt, Fill, Head, InkAnchor, InkColor, InkWidth,
+    InsertBy, Layout, Library, LineStyle, Look, MarkSet, NewLine, NewShape, ObjectIds, PenKind,
+    Rough, Selected, ShapeKind, SpaceId, StrokeLook, TagColor, Timestamp, Tint,
 };
 use rusqlite::{Connection, params};
 
@@ -65,8 +66,7 @@ fn seeded(path: &std::path::Path) -> SpaceId {
 }
 
 /// Polls the load on this thread until the writer answers.
-fn reopen(path: &std::path::Path, space: SpaceId) -> focus_model::Document {
-    let (writer, _) = crate::start(path.to_owned()).wait().unwrap();
+fn load_note(writer: &crate::Writer, space: SpaceId) -> focus_model::Document {
     let load = writer.load_document(space, Layout::Canvas);
     let mut load = std::pin::pin!(load);
     let waker = std::task::Waker::noop();
@@ -77,6 +77,11 @@ fn reopen(path: &std::path::Path, space: SpaceId) -> focus_model::Document {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn reopen(path: &std::path::Path, space: SpaceId) -> focus_model::Document {
+    let (writer, _) = crate::start(path.to_owned()).wait().unwrap();
+    load_note(&writer, space)
 }
 
 #[test]
@@ -90,13 +95,19 @@ fn a_connection_and_a_border_come_back_as_they_were_saved() {
         panic!("one connection comes back");
     };
     let (from, to) = (connection.from(), connection.to());
-    assert_eq!((from.side, from.head), (BoxSide::Bottom, Head::Arrow));
-    assert_eq!((to.side, to.head), (BoxSide::Top, Head::Arrow));
+    assert_eq!(
+        (from.side(), from.head),
+        (Some(BoxSide::Bottom), Head::Arrow)
+    );
+    assert_eq!((to.side(), to.head), (Some(BoxSide::Top), Head::Arrow));
     assert_eq!(connection.tint(), Tint::Tag(TagColor::Purple));
     assert_eq!(connection.label(), "depends on");
-    let border = document.textbox(from.textbox).unwrap().border();
+    let border = document.textbox(from.textbox().unwrap()).unwrap().border();
     assert_eq!(border, Some(Tint::Tag(TagColor::Green)));
-    assert_eq!(document.textbox(to.textbox).unwrap().border(), None);
+    assert_eq!(
+        document.textbox(to.textbox().unwrap()).unwrap().border(),
+        None
+    );
 }
 
 #[test]
@@ -133,4 +144,196 @@ fn a_stored_connection_with_a_line_this_build_cannot_draw_is_dropped() {
     let document = reopen(&path, space);
     assert_eq!(document.connections().len(), 0);
     assert_eq!(document.boxes().len(), 2, "the note opens without it");
+}
+
+#[test]
+fn every_setting_of_a_drawing_comes_back_as_it_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let space = library.create_space(Layout::Canvas, Timestamp::now());
+    let now = Timestamp::now();
+    add_box(&mut library, space, 0., "one");
+    let textbox = library
+        .document(space)
+        .unwrap()
+        .boxes()
+        .next()
+        .unwrap()
+        .id();
+    let anchor = InkAnchor::Canvas { origin: [10., 20.] };
+    let custom = InkColor::Custom([0x12, 0xab, 0xef]);
+    let look = Look {
+        stroke: custom,
+        fill: Fill::Cross,
+        fill_color: InkColor::Tint(Tint::Tag(TagColor::Teal)),
+        width: InkWidth::Bold,
+        dash: Dash::Dashed,
+        rough: Rough::Full,
+        round: true,
+        opacity: 55,
+    };
+    let shape = NewShape {
+        kind: ShapeKind::Diamond,
+        anchor,
+        at: [1., 2.],
+        size: [30., 40.],
+        angle: 0.75,
+        look,
+    };
+    let Some(Selected::Objects { shapes, .. }) =
+        library.edit(space, Selected::Nothing, Edit::AddShape(shape), now)
+    else {
+        panic!("the shape is added");
+    };
+    let shape = *shapes.iter().next().unwrap();
+    let line = NewLine {
+        anchor,
+        from: End {
+            at: EndAt::Shape {
+                shape,
+                side: BoxSide::Left,
+            },
+            head: Head::Arrow,
+        },
+        to: End {
+            at: EndAt::Free { at: [100., -5.5] },
+            head: Head::None,
+        },
+        line: LineStyle::Elbow,
+        look: Look {
+            rough: Rough::Some,
+            ..look
+        },
+    };
+    let Some(Selected::Objects { lines, .. }) =
+        library.edit(space, Selected::Nothing, Edit::AddLine(line), now)
+    else {
+        panic!("the line is added");
+    };
+    let line = *lines.iter().next().unwrap();
+    let ink = Edit::AddInk {
+        anchor,
+        width: InkWidth::Fine,
+        color: custom,
+        points: vec![[0., 0.], [4., 4.], [8., 0.]],
+        look: StrokeLook {
+            pen: PenKind::Highlighter,
+            opacity: 40,
+            pace: vec![1., 0.5, 1.25],
+            group: None,
+        },
+    };
+    library.edit(space, Selected::Nothing, ink, now);
+    let stroke = library
+        .document(space)
+        .unwrap()
+        .strokes()
+        .next()
+        .unwrap()
+        .id();
+    let objects = ObjectIds {
+        boxes: vec![textbox],
+        strokes: vec![stroke],
+        shapes: vec![shape],
+        lines: vec![line],
+    };
+    library.edit(
+        space,
+        Selected::Nothing,
+        Edit::GroupObjects { objects },
+        now,
+    );
+    let group = library
+        .document(space)
+        .unwrap()
+        .shape(shape)
+        .unwrap()
+        .group();
+    assert!(group.is_some());
+    writer.flush(SAVE).unwrap();
+    drop(library);
+    drop(writer);
+
+    let document = reopen(&path, space);
+    let stored = document.shape(shape).expect("the shape comes back");
+    assert_eq!(stored.kind(), ShapeKind::Diamond);
+    assert_eq!(
+        (stored.at(), stored.size(), stored.angle()),
+        ([1., 2.], [30., 40.], 0.75)
+    );
+    assert_eq!(stored.anchor(), anchor);
+    assert_eq!(stored.look(), look);
+    assert_eq!(stored.group(), group);
+    let drawn = document.connection(line).expect("the line comes back");
+    assert_eq!(drawn.from().shape(), Some(shape));
+    assert_eq!(drawn.from().side(), Some(BoxSide::Left));
+    assert_eq!(drawn.from().head, Head::Arrow);
+    assert_eq!(drawn.to().at, EndAt::Free { at: [100., -5.5] });
+    assert_eq!(drawn.line(), LineStyle::Elbow);
+    assert_eq!(drawn.look().stroke, custom);
+    assert_eq!(drawn.look().rough, Rough::Some);
+    assert_eq!(drawn.look().dash, Dash::Dashed);
+    assert_eq!(drawn.look().width, InkWidth::Bold);
+    assert_eq!(drawn.look().opacity, 55);
+    assert_eq!(drawn.group(), group);
+    let ink = document.stroke(stroke).expect("the stroke comes back");
+    assert_eq!(
+        (ink.pen(), ink.opacity(), ink.color()),
+        (PenKind::Highlighter, 40, custom)
+    );
+    assert_eq!(ink.look().pace, vec![1., 0.5, 1.25]);
+    assert_eq!(ink.group(), group);
+    assert_eq!(document.textbox(textbox).unwrap().group(), group);
+}
+
+/// A version 14 file's connections keep their boxes, sides, arrowheads, and
+/// colours through migration 16.
+#[test]
+fn an_old_connection_keeps_its_colour_word_through_the_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let mut conn = Connection::open(&path).unwrap();
+    crate::migrate::migrate(&mut conn, &crate::migrate::MIGRATIONS[..14]).unwrap();
+    let (space, a, b) = ([1u8; 16], [2u8; 16], [3u8; 16]);
+    conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    conn.execute(
+        "INSERT INTO space (id, layout, created_at, updated_at) VALUES (?1, 'canvas', 0, 0)",
+        params![space],
+    )
+    .unwrap();
+    for (n, id) in [(0, a), (1, b)] {
+        conn.execute(
+            "INSERT INTO textbox (id, space, x, y, width, seq) VALUES (?1, ?2, 0.0, 0.0, 200.0, ?3)",
+            params![id, space, n],
+        )
+        .unwrap();
+    }
+    for (n, color) in [(1u8, "text"), (2, "purple")] {
+        conn.execute(
+            "INSERT INTO connection (id, space, from_box, from_side, from_head, to_box, to_side,
+                 to_head, color, label, line, seq)
+             VALUES (?1, ?2, ?3, 'right', 'none', ?4, 'left', 'arrow', ?5, 'why', 'curve', ?6)",
+            params![[n; 16], space, a, b, color, i64::from(n)],
+        )
+        .unwrap();
+    }
+    crate::migrate::migrate(&mut conn, crate::migrate::MIGRATIONS).unwrap();
+    let colors: Vec<String> = conn
+        .prepare("SELECT color FROM connection ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(colors, ["text", "tag-purple"]);
+    let (width, rough, x): (String, String, f64) = conn
+        .query_row(
+            "SELECT width, rough, x FROM connection WHERE seq = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((width.as_str(), rough.as_str(), x), ("fine", "none", 0.0));
 }

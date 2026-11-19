@@ -133,6 +133,9 @@ impl DocumentEditor {
     /// `Alt+Left` and `Alt+Right`: resizes a canvas's lone picked box, or a
     /// picked Pages image, by `by`, committed as a drag of its handle is.
     pub(super) fn resize_by(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draw.is_some() && self.resize_drawn(by, window, cx) {
+            return;
+        }
         if self.canvas.is_some() {
             self.resize_pick(by, window, cx);
             return;

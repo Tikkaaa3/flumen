@@ -174,6 +174,8 @@ fn picked(boxes: &[BoxId], strokes: &[StrokeId]) -> Selected {
     Selected::Objects {
         boxes: boxes.iter().copied().collect(),
         strokes: strokes.iter().copied().collect(),
+        shapes: Default::default(),
+        lines: Default::default(),
     }
 }
 

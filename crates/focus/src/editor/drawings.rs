@@ -9,12 +9,15 @@ use std::rc::Rc;
 
 use ::image::imageops::{FilterType, resize};
 use ::image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use focus_model::{BlockId, Document, ImageHash, InkColor, Layout, Stroke};
+use focus_model::{BlockId, Document, ImageHash, InkColor, Layout, Shape, Stroke, TagColor, Tint};
 use gpui::{Bounds, Pixels, WindowTextSystem, px};
 
+use super::connect::{self, ExportLine};
+use super::drawn;
 use super::image::upright;
 use super::ink;
 use super::layout;
+use super::picks::placed_shape;
 use super::surface::{self, Frame, InkOn, Metrics, PagePoint, PageRect, Placed, Shown, Surface};
 
 /// Pixels per page unit before any cap scaling.
@@ -40,7 +43,10 @@ pub fn drawings(
     text_system: &WindowTextSystem,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Vec<Drawing> {
-    if document.strokes().len() == 0 {
+    if document.strokes().len() == 0
+        && document.shapes().len() == 0
+        && document.connections().len() == 0
+    {
         return vec![];
     }
     let frame = place_document(document, text_system);
@@ -109,27 +115,163 @@ pub(crate) fn drawings_in_frame(
     }
 }
 
+/// One thing an image draws, by paint order, in page units.
+enum Art {
+    /// A line of one width, or of one width per point.
+    Line {
+        points: Vec<[f32; 2]>,
+        width: f32,
+        pace: Vec<f32>,
+        color: InkColor,
+        opacity: u8,
+    },
+    /// The inside of a closed ring.
+    Fill {
+        ring: Vec<[f32; 2]>,
+        color: InkColor,
+        opacity: u8,
+    },
+}
+
+impl Art {
+    fn bounds(&self) -> Option<PageRect> {
+        let (points, grow): (&[[f32; 2]], f32) = match self {
+            Art::Line {
+                points,
+                width,
+                pace,
+                ..
+            } => {
+                let widest = pace.iter().copied().fold(1f32, f32::max);
+                (points, width * widest / 2.)
+            }
+            Art::Fill { ring, .. } => (ring, 0.),
+        };
+        let rect = PageRect::around(points.iter().map(|[x, y]| PagePoint::new(*x, *y)))?;
+        Some(rect.grow(grow))
+    }
+}
+
+fn stroke_art(stroke: &Stroke, origin: PagePoint) -> Art {
+    let [ox, oy] = origin.coords();
+    Art::Line {
+        points: stroke
+            .points()
+            .iter()
+            .map(|[x, y]| [x + ox, y + oy])
+            .collect(),
+        width: ink::drawn_width(stroke),
+        pace: stroke.look().pace.clone(),
+        color: stroke.color(),
+        opacity: stroke.opacity(),
+    }
+}
+
+/// What a shape draws: its fill, then its hatching, then its outline.
+fn shape_art(shape: &Shape, placed: &drawn::Placed) -> Vec<Art> {
+    let sketch = drawn::sketch_of(shape, placed, false);
+    let look = shape.look();
+    let [x, y] = placed.at;
+    let moved = |line: &Vec<[f32; 2]>| -> Vec<[f32; 2]> {
+        line.iter().map(|[px, py]| [px + x, py + y]).collect()
+    };
+    let width = look.width.page_units();
+    let line = |points: Vec<[f32; 2]>, width: f32, color: InkColor| Art::Line {
+        points,
+        width,
+        pace: vec![],
+        color,
+        opacity: look.opacity,
+    };
+    let mut art = vec![];
+    if let Some(solid) = &sketch.solid {
+        art.push(Art::Fill {
+            ring: moved(solid),
+            color: look.fill_color,
+            opacity: look.opacity,
+        });
+    }
+    art.extend(
+        sketch
+            .hatch
+            .iter()
+            .map(|points| line(moved(points), (width * 0.5).max(0.75), look.fill_color)),
+    );
+    art.extend(
+        sketch
+            .outline
+            .iter()
+            .map(|points| line(moved(points), width, look.stroke)),
+    );
+    art
+}
+
+fn line_art(line: ExportLine) -> Vec<Art> {
+    let ExportLine {
+        lines,
+        heads,
+        width,
+        color,
+        opacity,
+        ..
+    } = line;
+    lines
+        .into_iter()
+        .map(|points| Art::Line {
+            points,
+            width,
+            pace: vec![],
+            color,
+            opacity,
+        })
+        .chain(heads.into_iter().map(|ring| Art::Fill {
+            ring: ring.to_vec(),
+            color,
+            opacity,
+        }))
+        .collect()
+}
+
 fn pages_drawings(document: &Document, frame: &Frame) -> Vec<Drawing> {
+    let mut lines: Vec<ExportLine> = connect::export_lines(frame, document);
     let mut out = vec![];
     for (ix, (block, _)) in document.iter().enumerate() {
-        let mut strokes: Vec<(&Stroke, PagePoint)> = document
+        let mut art: Vec<(u64, Art)> = document
             .strokes_in(block.id())
             .filter_map(|stroke| {
                 let origin = frame.ink_origin(ink::spot(stroke.anchor(), ix))?;
-                Some((stroke, origin.at))
+                Some((stroke.seq(), stroke_art(stroke, origin.at)))
             })
             .collect();
-        if strokes.is_empty() {
+        for shape in document.shapes_in(block.id()) {
+            if let Some(placed) = placed_shape(frame, shape) {
+                art.extend(
+                    shape_art(shape, &placed)
+                        .into_iter()
+                        .map(|a| (shape.seq(), a)),
+                );
+            }
+        }
+        let (here, rest): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .partition(|line| line.block == Some(block.id()));
+        lines = rest;
+        for line in here {
+            let seq = line.seq;
+            art.extend(line_art(line).into_iter().map(|a| (seq, a)));
+        }
+        if art.is_empty() {
             continue;
         }
-        strokes.sort_by_key(|(stroke, _)| stroke.seq());
-        let bounds = strokes
+        art.sort_by_key(|(seq, _)| *seq);
+        let art: Vec<Art> = art.into_iter().map(|(_, art)| art).collect();
+        let bounds = art
             .iter()
-            .map(|(stroke, origin)| ink::reach(stroke, *origin))
+            .filter_map(Art::bounds)
             .reduce(PageRect::union)
-            .expect("non-empty strokes")
+            .expect("non-empty art")
             .grow(PAD);
-        let png = render_png(bounds, &[], &strokes);
+        let png = render_png(bounds, &[], &art);
         out.push(Drawing {
             after: Some(block.id()),
             png,
@@ -143,25 +285,34 @@ fn canvas_drawing(
     frame: &Frame,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Option<Drawing> {
-    let mut strokes: Vec<((u8, u64), &Stroke, PagePoint)> = document
+    // Ink on a box's text paints with that box, under what is on the bare
+    // canvas, and everything keeps its paint order within its layer.
+    let mut art: Vec<((u8, u64, u64), Art)> = document
         .strokes()
         .filter_map(|stroke| {
             let origin = ink::origin_of(frame, stroke.anchor())?;
             let layer = match origin.on {
-                InkOn::Box(ix) => (0, frame.boxes()[ix].seq),
-                _ => (1, 0),
+                InkOn::Box(ix) => (0, frame.boxes()[ix].seq, stroke.seq()),
+                _ => (1, 0, stroke.seq()),
             };
-            Some(((layer), stroke, origin.at))
+            Some((layer, stroke_art(stroke, origin.at)))
         })
         .collect();
-    if strokes.is_empty() {
+    for shape in document.shapes() {
+        if let Some(placed) = placed_shape(frame, shape) {
+            let layer = (1, 0, shape.seq());
+            art.extend(shape_art(shape, &placed).into_iter().map(|a| (layer, a)));
+        }
+    }
+    for line in connect::export_lines(frame, document) {
+        let layer = (1, 0, line.seq);
+        art.extend(line_art(line).into_iter().map(|a| (layer, a)));
+    }
+    if art.is_empty() {
         return None;
     }
-    strokes.sort_by_key(|(layer, stroke, _)| (*layer, stroke.seq()));
-    let strokes: Vec<(&Stroke, PagePoint)> = strokes
-        .into_iter()
-        .map(|(_, stroke, origin)| (stroke, origin))
-        .collect();
+    art.sort_by_key(|(layer, _)| *layer);
+    let art: Vec<Art> = art.into_iter().map(|(_, art)| art).collect();
 
     let mut pieces = frame.image_pieces();
     pieces.sort_by_key(|piece| frame.boxes()[piece.on].seq);
@@ -180,25 +331,19 @@ fn canvas_drawing(
         }
     }
 
-    let stroke_bounds = strokes
-        .iter()
-        .map(|(stroke, origin)| ink::reach(stroke, *origin))
-        .reduce(PageRect::union)
-        .expect("non-empty strokes");
+    let art_bounds = art.iter().filter_map(Art::bounds).reduce(PageRect::union)?;
     let bounds = images
         .iter()
-        .fold(stroke_bounds, |acc, (rect, _)| {
-            acc.union(PageRect::of(*rect))
-        })
+        .fold(art_bounds, |acc, (rect, _)| acc.union(PageRect::of(*rect)))
         .grow(PAD);
-    let png = render_png(bounds, &images, &strokes);
+    let png = render_png(bounds, &images, &art);
     Some(Drawing { after: None, png })
 }
 
 fn render_png(
     bounds: PageRect,
     images: &[(Bounds<Pixels>, Rc<DynamicImage>)],
-    strokes: &[(&Stroke, PagePoint)],
+    art: &[Art],
 ) -> Vec<u8> {
     let [left, top] = bounds.origin().coords();
     let width_units = f32::from(bounds.width()).max(1.0);
@@ -216,28 +361,63 @@ fn render_png(
     for (rect, image) in images {
         raster.draw_image(*rect, image, [left, top], scale);
     }
-    for (stroke, origin) in strokes {
-        let [ox, oy] = origin.coords();
-        let shift = [ox - left, oy - top];
-        let points: Vec<[f32; 2]> = stroke
-            .points()
-            .iter()
-            .map(|[x, y]| [(x + shift[0]) * scale, (y + shift[1]) * scale])
-            .collect();
-        let radius = stroke.width().page_units() * scale * 0.5;
-        raster.draw_stroke(&points, radius, ink_rgb(stroke.color()));
+    let at = |[x, y]: [f32; 2]| [(x - left) * scale, (y - top) * scale];
+    for item in art {
+        match item {
+            Art::Line {
+                points,
+                width,
+                pace,
+                color,
+                opacity,
+            } => {
+                let points: Vec<[f32; 2]> = points.iter().copied().map(at).collect();
+                let radius = width * scale * 0.5;
+                let alpha = f32::from(*opacity) / 100.;
+                if pace.len() == points.len() && points.len() > 1 {
+                    for (pair, widths) in points.windows(2).zip(pace.windows(2)) {
+                        let radius = radius * (widths[0] + widths[1]) / 2.;
+                        raster.draw_stroke(pair, radius, ink_rgb(*color), alpha);
+                    }
+                } else {
+                    raster.draw_stroke(&points, radius, ink_rgb(*color), alpha);
+                }
+            }
+            Art::Fill {
+                ring,
+                color,
+                opacity,
+            } => {
+                let ring: Vec<[f32; 2]> = ring.iter().copied().map(at).collect();
+                raster.fill_ring(&ring, ink_rgb(*color), f32::from(*opacity) / 100.);
+            }
+        }
     }
     raster.into_png()
 }
 
 /// Light-palette ink colours so `InkColor::Ink` and the three accents read
 /// on the exported PNG's white background regardless of the window theme.
-fn ink_rgb(color: InkColor) -> [u8; 3] {
+/// The colour a drawing image shows, in the light palette, since an exported
+/// file has no theme of its own.
+pub(crate) fn ink_rgb(color: InkColor) -> [u8; 3] {
     match color {
         InkColor::Ink => [0x29, 0x25, 0x24],
         InkColor::Red => [0xc4, 0x30, 0x2b],
         InkColor::Blue => [0x1f, 0x4f, 0xbf],
         InkColor::Green => [0x2f, 0x7d, 0x32],
+        InkColor::Tint(Tint::Text) => [0x29, 0x25, 0x24],
+        InkColor::Tint(Tint::Tag(color)) => match color {
+            TagColor::Red => [0x9b, 0x2c, 0x2c],
+            TagColor::Orange => [0x8a, 0x4a, 0x16],
+            TagColor::Yellow => [0x6e, 0x54, 0x0a],
+            TagColor::Green => [0x2f, 0x6b, 0x30],
+            TagColor::Teal => [0x1f, 0x63, 0x66],
+            TagColor::Blue => [0x2b, 0x4f, 0x9b],
+            TagColor::Purple => [0x6b, 0x3f, 0x97],
+            TagColor::Pink => [0x96, 0x3a, 0x68],
+        },
+        InkColor::Custom(rgb) => rgb,
     }
 }
 
@@ -308,7 +488,7 @@ impl Raster {
     /// from a pixel centre to the polyline is the minimum distance to its
     /// segments, so taking the maximum capsule coverage across segments gives
     /// exact round caps and round joins without double-darkening overlaps.
-    fn draw_stroke(&mut self, points: &[[f32; 2]], radius: f32, color: [u8; 3]) {
+    fn draw_stroke(&mut self, points: &[[f32; 2]], radius: f32, color: [u8; 3], alpha: f32) {
         if points.is_empty() {
             return;
         }
@@ -354,12 +534,58 @@ impl Raster {
         }
         let pixels = self.image.as_mut();
         for idx in self.touched.drain(..) {
-            let a = self.mask[idx] as u32;
+            let a = (f32::from(self.mask[idx]) * alpha).round() as u32;
             self.mask[idx] = 0;
             let base = idx * 4;
             for c in 0..3 {
                 let dst = pixels[base + c] as u32;
                 pixels[base + c] = ((color[c] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
+            }
+        }
+    }
+
+    /// Fills the closed ring `ring` by the even-odd rule, a row of pixels at
+    /// a time.
+    fn fill_ring(&mut self, ring: &[[f32; 2]], color: [u8; 3], alpha: f32) {
+        let (width, height) = (self.image.width(), self.image.height());
+        if ring.len() < 3 || width == 0 || height == 0 {
+            return;
+        }
+        let top = ring
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::MAX, f32::min)
+            .floor()
+            .max(0.) as u32;
+        let bottom = (ring
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::MIN, f32::max)
+            .ceil()
+            .max(0.) as u32)
+            .min(height);
+        let a = (alpha * 255.).round() as u32;
+        let pixels = self.image.as_mut();
+        for y in top..bottom {
+            let py = y as f32 + 0.5;
+            let mut crossings: Vec<f32> = ring
+                .iter()
+                .zip(ring.iter().cycle().skip(1))
+                .filter(|(p, q)| (p[1] > py) != (q[1] > py))
+                .map(|(p, q)| p[0] + (py - p[1]) * (q[0] - p[0]) / (q[1] - p[1]))
+                .collect();
+            crossings.sort_by(f32::total_cmp);
+            for span in crossings.chunks_exact(2) {
+                let from = span[0].max(0.).round() as u32;
+                let to = (span[1].max(0.).round() as u32).min(width);
+                for x in from..to {
+                    let base = (y as usize * width as usize + x as usize) * 4;
+                    for c in 0..3 {
+                        let dst = pixels[base + c] as u32;
+                        pixels[base + c] =
+                            ((color[c] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
+                    }
+                }
             }
         }
     }
@@ -463,7 +689,7 @@ mod tests {
         let red = ink_rgb(InkColor::Red);
         // Horizontal Bold stroke (6 page units -> radius 6 px at 2x) from (20, 20) to (50, 20),
         // then down to (50, 38) to form a 90-degree corner at (50, 20).
-        raster.draw_stroke(&[[20.0, 20.0], [50.0, 20.0], [50.0, 38.0]], 6.0, red);
+        raster.draw_stroke(&[[20.0, 20.0], [50.0, 20.0], [50.0, 38.0]], 6.0, red, 1.0);
         let img = decode_png(&raster.into_png());
         let expected_red = [red[0], red[1], red[2], 255];
         let white = [255, 255, 255, 255];
@@ -783,6 +1009,70 @@ mod tests {
         let red = ink_rgb(InkColor::Red);
         // Page point origin + (10, 0) lands on pixel ((10 + 11) * 2, (0 + 11) * 2).
         assert_eq!(out.get_pixel(42, 22).0, [red[0], red[1], red[2], 255]);
+    }
+
+    #[test]
+    fn a_shape_and_an_arrow_show_in_the_canvas_drawing() {
+        use focus_model::{Connection, End, EndAt, Fill, Head, InkAnchor, LineStyle, Look, Rough};
+        let solid = Look {
+            stroke: InkColor::Custom([200, 0, 0]),
+            fill: Fill::Solid,
+            fill_color: InkColor::Custom([0, 0, 200]),
+            rough: Rough::None,
+            ..Look::default()
+        };
+        let shape = Shape::from_stored(
+            focus_model::ShapeId::from_bytes(&[9; 16]).unwrap(),
+            space_id(),
+            focus_model::ShapeKind::Rectangle,
+            InkAnchor::Canvas { origin: [10., 10.] },
+            [0., 0.],
+            [100., 60.],
+            0.,
+            solid,
+            0,
+            None,
+        )
+        .unwrap();
+        let end = |x: f32, head| End {
+            at: EndAt::Free { at: [x, 120.] },
+            head,
+        };
+        let arrow = Connection::from_stored(
+            focus_model::ConnectionId::from_bytes(&[8; 16]).unwrap(),
+            space_id(),
+            end(10., Head::None),
+            end(110., Head::Arrow),
+            focus_model::Tint::Text,
+            "",
+            LineStyle::Straight,
+            1,
+        )
+        .unwrap()
+        .styled(
+            Look {
+                stroke: InkColor::Custom([0, 150, 0]),
+                rough: Rough::None,
+                ..Look::default()
+            },
+            InkAnchor::Canvas { origin: [0., 0.] },
+            None,
+        );
+        let document = Document::canvas(space_id(), None, vec![], vec![], vec![])
+            .unwrap()
+            .with_shapes(vec![shape])
+            .with_connections(vec![arrow]);
+        let frame = place_canvas_without_boxes();
+        let drawing = canvas_drawing(&document, &frame, |_| None).expect("the shapes draw");
+        let img = decode_png(&drawing.png);
+        let count = |want: [u8; 3]| {
+            img.pixels()
+                .filter(|p| p.0[0] == want[0] && p.0[1] == want[1] && p.0[2] == want[2])
+                .count()
+        };
+        assert!(count([0, 0, 200]) > 1000, "the solid fill paints");
+        assert!(count([200, 0, 0]) > 100, "the outline paints over it");
+        assert!(count([0, 150, 0]) > 100, "the arrow paints");
     }
 
     #[test]

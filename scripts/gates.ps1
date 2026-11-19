@@ -92,6 +92,8 @@ $gates = @(
         Paths = @($float, $timer, 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
     @{ Name = 'check-connections'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-connections.ps1') }
+    @{ Name = 'check-drawing'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-drawing.ps1') }
     @{ Name = 'check-tabs'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-tabs.ps1') }
     @{ Name = 'check-notes'; Run = 'beside'; Args = @()

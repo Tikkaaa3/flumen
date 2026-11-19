@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, BoxSide, Change, CodeLang, Companion, ConnectionId, Day,
-    Document, End, Ending, FocusSession, Head, HeadingLevel, IconOffset, IconPlace, Image,
-    ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle,
-    Line, LineStyle, Link, LinkFrom, LinkId, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
-    Page, Phase, Picks, PixelSize, Prefs, Run, SessionId, Snapshot, Space, SpaceId, State, Stroke,
-    StrokeId, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
-    Tint, Title, UiState, Viewport,
+    Block, BlockId, BlockKind, BoxId, BoxSide, Change, CodeLang, Companion, ConnectionId, Dash,
+    Day, Document, End, EndAt, Ending, Fill, FocusSession, GroupId, Head, HeadingLevel, IconOffset,
+    IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval,
+    Layout, Lifecycle, Line, LineStyle, Link, LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode,
+    MonitorKey, OrderKey, Page, PenKind, Phase, Picks, PixelSize, Prefs, Rough, Run, SessionId,
+    Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId, StrokeLook, Tag,
+    TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
+    UiState, Viewport,
 };
 use focus_model::{Completion, CompletionId, Estimate, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -201,29 +202,42 @@ fn anchor_from_key(
     }
 }
 
-fn width_key(width: InkWidth) -> &'static str {
-    match width {
-        InkWidth::Fine => "fine",
-        InkWidth::Medium => "medium",
-        InkWidth::Bold => "bold",
+/// A speed-varied stroke's widths, little-endian `f32`s, or `NULL` for a
+/// stroke of one width.
+fn pace_blob(pace: &[f32]) -> Option<Vec<u8>> {
+    (!pace.is_empty()).then(|| pace.iter().flat_map(|v| v.to_le_bytes()).collect())
+}
+
+/// Parses what `pace_blob` writes. A length that isn't whole widths reads as
+/// one width all along, which costs the stroke its varied width and no more.
+fn pace_from_blob(blob: Option<Vec<u8>>) -> Vec<f32> {
+    let Some(blob) = blob.filter(|blob| blob.len().is_multiple_of(4)) else {
+        return vec![];
+    };
+    blob.chunks_exact(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().expect("4 bytes")))
+        .collect()
+}
+
+/// What a line's end writes: its box, its shape, its side, and its free place.
+type EndColumns = (
+    Option<[u8; 16]>,
+    Option<[u8; 16]>,
+    Option<&'static str>,
+    Option<f64>,
+    Option<f64>,
+);
+
+fn end_columns(at: EndAt) -> EndColumns {
+    match at {
+        EndAt::Box { textbox, side } => {
+            (Some(textbox.to_bytes()), None, Some(side.key()), None, None)
+        }
+        EndAt::Shape { shape, side } => {
+            (None, Some(shape.to_bytes()), Some(side.key()), None, None)
+        }
+        EndAt::Free { at: [x, y] } => (None, None, None, Some(f64::from(x)), Some(f64::from(y))),
     }
-}
-
-fn width_from_key(key: &str) -> Option<InkWidth> {
-    InkWidth::ALL.into_iter().find(|w| width_key(*w) == key)
-}
-
-fn color_key(color: InkColor) -> &'static str {
-    match color {
-        InkColor::Ink => "ink",
-        InkColor::Red => "red",
-        InkColor::Blue => "blue",
-        InkColor::Green => "green",
-    }
-}
-
-fn color_from_key(key: &str) -> Option<InkColor> {
-    InkColor::ALL.into_iter().find(|c| color_key(*c) == key)
 }
 
 /// Little-endian `f32` pairs, 8 bytes a point.
@@ -385,8 +399,9 @@ commit_statements! {
                      image_h = excluded.image_h,
                      width = excluded.width";
     BLOCK_DELETE = "DELETE FROM block WHERE id = ?1";
-    STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points,
+                     pen, opacity, pace, grp)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT (id) DO UPDATE SET
                      block = excluded.block,
                      anchor = excluded.anchor,
@@ -396,32 +411,83 @@ commit_statements! {
                      width = excluded.width,
                      color = excluded.color,
                      seq = excluded.seq,
-                     points = excluded.points";
+                     points = excluded.points,
+                     pen = excluded.pen,
+                     opacity = excluded.opacity,
+                     pace = excluded.pace,
+                     grp = excluded.grp";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
-    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
                      width = excluded.width,
                      seq = excluded.seq,
-                     border = excluded.border";
+                     border = excluded.border,
+                     grp = excluded.grp";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
-    CONNECTION_UPSERT = "INSERT INTO connection (id, space, from_box, from_side, from_head, to_box,
-                     to_side, to_head, color, label, line, seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+    CONNECTION_UPSERT = "INSERT INTO connection (id, space, from_box, from_shape, from_side, from_x,
+                     from_y, from_head, to_box, to_shape, to_side, to_x, to_y, to_head, color, label,
+                     line, seq, width, dash, rough, opacity, anchor, block, at, x, y, grp)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
                  ON CONFLICT (id) DO UPDATE SET
                      from_box = excluded.from_box,
+                     from_shape = excluded.from_shape,
                      from_side = excluded.from_side,
+                     from_x = excluded.from_x,
+                     from_y = excluded.from_y,
                      from_head = excluded.from_head,
                      to_box = excluded.to_box,
+                     to_shape = excluded.to_shape,
                      to_side = excluded.to_side,
+                     to_x = excluded.to_x,
+                     to_y = excluded.to_y,
                      to_head = excluded.to_head,
                      color = excluded.color,
                      label = excluded.label,
                      line = excluded.line,
-                     seq = excluded.seq";
+                     seq = excluded.seq,
+                     width = excluded.width,
+                     dash = excluded.dash,
+                     rough = excluded.rough,
+                     opacity = excluded.opacity,
+                     anchor = excluded.anchor,
+                     block = excluded.block,
+                     at = excluded.at,
+                     x = excluded.x,
+                     y = excluded.y,
+                     grp = excluded.grp";
     CONNECTION_DELETE = "DELETE FROM connection WHERE id = ?1";
+    SHAPE_UPSERT = "INSERT INTO shape (id, space, kind, block, anchor, at, x, y, box_x, box_y, box_w,
+                     box_h, angle, stroke, fill, fill_color, width, dash, rough, round, opacity, seq,
+                     grp)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18, ?19, ?20, ?21, ?22, ?23)
+                 ON CONFLICT (id) DO UPDATE SET
+                     kind = excluded.kind,
+                     block = excluded.block,
+                     anchor = excluded.anchor,
+                     at = excluded.at,
+                     x = excluded.x,
+                     y = excluded.y,
+                     box_x = excluded.box_x,
+                     box_y = excluded.box_y,
+                     box_w = excluded.box_w,
+                     box_h = excluded.box_h,
+                     angle = excluded.angle,
+                     stroke = excluded.stroke,
+                     fill = excluded.fill,
+                     fill_color = excluded.fill_color,
+                     width = excluded.width,
+                     dash = excluded.dash,
+                     rough = excluded.rough,
+                     round = excluded.round,
+                     opacity = excluded.opacity,
+                     seq = excluded.seq,
+                     grp = excluded.grp";
+    SHAPE_DELETE = "DELETE FROM shape WHERE id = ?1";
     VIEW_UPSERT = "INSERT INTO canvas_view (space, x, y, zoom) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (space) DO UPDATE SET
                      x = excluded.x,
@@ -582,10 +648,14 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 at,
                 x,
                 y,
-                width_key(stroke.width()),
-                color_key(stroke.color()),
+                stroke.width().key(),
+                stroke.color().key(),
                 stroke.seq() as i64,
                 points_blob(stroke.points()),
+                stroke.pen().key(),
+                i64::from(stroke.opacity()),
+                pace_blob(&stroke.look().pace),
+                stroke.group().map(|id| id.to_bytes()),
             ])?;
         }
         Change::StrokeRemoved { id, .. } => {
@@ -602,6 +672,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 f64::from(textbox.width()),
                 textbox.seq() as i64,
                 textbox.border().map(Tint::key),
+                textbox.group().map(|id| id.to_bytes()),
             ])?;
         }
         Change::TextBoxRemoved { id, .. } => {
@@ -610,23 +681,77 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::Connection(connection) => {
             let (from, to) = (connection.from(), connection.to());
+            let (from_box, from_shape, from_side, from_x, from_y) = end_columns(from.at);
+            let (to_box, to_shape, to_side, to_x, to_y) = end_columns(to.at);
+            let look = connection.look();
+            let (anchor, block, at, x, y) = anchor_key(connection.anchor());
             conn.prepare_cached(CONNECTION_UPSERT)?.execute(params![
                 connection.id().to_bytes(),
                 connection.space().to_bytes(),
-                from.textbox.to_bytes(),
-                from.side.key(),
+                from_box,
+                from_shape,
+                from_side,
+                from_x,
+                from_y,
                 from.head.key(),
-                to.textbox.to_bytes(),
-                to.side.key(),
+                to_box,
+                to_shape,
+                to_side,
+                to_x,
+                to_y,
                 to.head.key(),
-                connection.tint().key(),
+                look.stroke.key(),
                 connection.label(),
                 connection.line().key(),
                 connection.seq() as i64,
+                look.width.key(),
+                look.dash.key(),
+                look.rough.key(),
+                i64::from(look.opacity),
+                anchor,
+                block,
+                at,
+                x,
+                y,
+                connection.group().map(|id| id.to_bytes()),
             ])?;
         }
         Change::ConnectionRemoved { id, .. } => {
             conn.prepare_cached(CONNECTION_DELETE)?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::Shape(shape) => {
+            let (anchor, block, at, x, y) = anchor_key(shape.anchor());
+            let look = shape.look();
+            let ([box_x, box_y], [box_w, box_h]) = (shape.at(), shape.size());
+            conn.prepare_cached(SHAPE_UPSERT)?.execute(params![
+                shape.id().to_bytes(),
+                shape.space().to_bytes(),
+                shape.kind().key(),
+                block,
+                anchor,
+                at,
+                x,
+                y,
+                f64::from(box_x),
+                f64::from(box_y),
+                f64::from(box_w),
+                f64::from(box_h),
+                f64::from(shape.angle()),
+                look.stroke.key(),
+                look.fill.key(),
+                look.fill_color.key(),
+                look.width.key(),
+                look.dash.key(),
+                look.rough.key(),
+                i64::from(look.round),
+                i64::from(look.opacity),
+                shape.seq() as i64,
+                shape.group().map(|id| id.to_bytes()),
+            ])?;
+        }
+        Change::ShapeRemoved { id, .. } => {
+            conn.prepare_cached(SHAPE_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
         Change::View { space, view } => {
@@ -1385,8 +1510,8 @@ pub(crate) fn load_document(
     let sql = |e: rusqlite::Error| format!("stroke: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, block, anchor, at, x, y, width, color, seq, points FROM stroke
-             WHERE space = ?1 ORDER BY seq, id",
+            "SELECT id, block, anchor, at, x, y, width, color, seq, points, pen, opacity, pace, grp
+             FROM stroke WHERE space = ?1 ORDER BY seq, id",
         )
         .map_err(sql)?;
     let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
@@ -1405,10 +1530,67 @@ pub(crate) fn load_document(
         ),
     };
     let document = document.map_err(|e| format!("document {space}: {e:?}"))?;
-    Ok(match layout {
-        Layout::Pages => document,
-        Layout::Canvas => document.with_connections(load_connections(conn, space)?),
-    })
+    Ok(document
+        .with_shapes(load_shapes(conn, space)?)
+        .with_connections(load_connections(conn, space)?))
+}
+
+/// The note's shapes. A row that doesn't parse is left out, as a line's is,
+/// so one bad shape never keeps a note from opening.
+fn load_shapes(conn: &Connection, space: SpaceId) -> Result<Vec<Shape>, String> {
+    let sql = |e: rusqlite::Error| format!("shape: {e}");
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, kind, block, anchor, at, x, y, box_x, box_y, box_w, box_h, angle, stroke,
+                 fill, fill_color, width, dash, rough, round, opacity, seq, grp
+             FROM shape WHERE space = ?1 ORDER BY seq, id",
+        )
+        .map_err(sql)?;
+    let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
+    let mut shapes = vec![];
+    while let Some(row) = rows.next().map_err(sql)? {
+        shapes.extend(shape_from_row(row, space));
+    }
+    Ok(shapes)
+}
+
+fn group_from(raw: Option<Vec<u8>>) -> Option<GroupId> {
+    GroupId::from_bytes(&raw?)
+}
+
+fn shape_from_row(row: &Row, space: SpaceId) -> Option<Shape> {
+    let text = |ix: usize| row.get::<_, String>(ix).ok();
+    let real = |ix: usize| row.get::<_, f64>(ix).ok().map(|v| v as f32);
+    let anchor = anchor_from_key(
+        &text(3)?,
+        row.get(2).ok()?,
+        row.get(4).ok()?,
+        (row.get(5).ok()?, row.get(6).ok()?),
+    )
+    .ok()?;
+    let look = Look {
+        stroke: InkColor::from_key(&text(12)?)?,
+        fill: Fill::from_key(&text(13)?)?,
+        fill_color: InkColor::from_key(&text(14)?)?,
+        width: InkWidth::from_key(&text(15)?)?,
+        dash: Dash::from_key(&text(16)?)?,
+        rough: Rough::from_key(&text(17)?)?,
+        round: row.get::<_, i64>(18).ok()? != 0,
+        opacity: u8::try_from(row.get::<_, i64>(19).ok()?).ok()?,
+    };
+    Shape::from_stored(
+        ShapeId::from_bytes(&row.get::<_, Vec<u8>>(0).ok()?)?,
+        space,
+        ShapeKind::from_key(&text(1)?)?,
+        anchor,
+        [real(7)?, real(8)?],
+        [real(9)?, real(10)?],
+        real(11)?,
+        look,
+        u64::try_from(row.get::<_, i64>(20).ok()?).ok()?,
+        group_from(row.get(21).ok()?),
+    )
+    .ok()
 }
 
 /// The note space's connections. A row that doesn't parse is left out, as
@@ -1421,8 +1603,10 @@ fn load_connections(
     let sql = |e: rusqlite::Error| format!("connection: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, from_box, from_side, from_head, to_box, to_side, to_head, color, label,
-                 line, seq
+            "SELECT id, from_box, from_shape, from_side, from_x, from_y, from_head,
+                 to_box, to_shape, to_side, to_x, to_y, to_head,
+                 color, label, line, seq, width, dash, rough, opacity,
+                 anchor, block, at, x, y, grp
              FROM connection WHERE space = ?1 ORDER BY seq, id",
         )
         .map_err(sql)?;
@@ -1436,23 +1620,59 @@ fn load_connections(
 
 fn connection_from_row(row: &Row, space: SpaceId) -> Option<focus_model::Connection> {
     let text = |ix: usize| row.get::<_, String>(ix).ok();
-    let end = |textbox: usize, side: usize, head: usize| {
+    // The six columns of one end, from `at`: box, shape, side, x, y, head.
+    let end = |at: usize| {
+        let side = |ix: usize| BoxSide::from_key(&text(ix)?);
+        let textbox: Option<Vec<u8>> = row.get(at).ok()?;
+        let shape: Option<Vec<u8>> = row.get(at + 1).ok()?;
+        let place = match (textbox, shape) {
+            (Some(raw), _) => EndAt::Box {
+                textbox: BoxId::from_bytes(&raw)?,
+                side: side(at + 2)?,
+            },
+            (None, Some(raw)) => EndAt::Shape {
+                shape: ShapeId::from_bytes(&raw)?,
+                side: side(at + 2)?,
+            },
+            (None, None) => EndAt::Free {
+                at: [
+                    row.get::<_, f64>(at + 3).ok()? as f32,
+                    row.get::<_, f64>(at + 4).ok()? as f32,
+                ],
+            },
+        };
         Some(End {
-            textbox: BoxId::from_bytes(&row.get::<_, Vec<u8>>(textbox).ok()?)?,
-            side: BoxSide::from_key(&text(side)?)?,
-            head: Head::from_key(&text(head)?)?,
+            at: place,
+            head: Head::from_key(&text(at + 5)?)?,
         })
     };
-    focus_model::Connection::from_stored(
+    let color = InkColor::from_key(&text(13)?)?;
+    let look = Look {
+        stroke: color,
+        width: InkWidth::from_key(&text(17)?)?,
+        dash: Dash::from_key(&text(18)?)?,
+        rough: Rough::from_key(&text(19)?)?,
+        opacity: u8::try_from(row.get::<_, i64>(20).ok()?).ok()?,
+        ..Look::plain_line(color)
+    };
+    let anchor = anchor_from_key(
+        &text(21)?,
+        row.get(22).ok()?,
+        row.get(23).ok()?,
+        (row.get(24).ok()?, row.get(25).ok()?),
+    )
+    .ok()?;
+    let line = focus_model::Connection::from_stored(
         ConnectionId::from_bytes(&row.get::<_, Vec<u8>>(0).ok()?)?,
         space,
-        end(1, 2, 3)?,
-        end(4, 5, 6)?,
-        Tint::from_key(&text(7)?)?,
-        &text(8)?,
-        LineStyle::from_key(&text(9)?)?,
-        u64::try_from(row.get::<_, i64>(10).ok()?).ok()?,
-    )
+        end(1)?,
+        end(7)?,
+        Tint::Text,
+        &text(14)?,
+        LineStyle::from_key(&text(15)?)?,
+        u64::try_from(row.get::<_, i64>(16).ok()?).ok()?,
+    )?;
+    Some(line.styled(look, anchor, group_from(row.get(26).ok()?)))
 }
 
 fn load_view(conn: &Connection, space: SpaceId) -> Result<Option<Viewport>, String> {
@@ -1477,7 +1697,8 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let sql = |e: rusqlite::Error| format!("textbox: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, x, y, width, seq, border FROM textbox WHERE space = ?1 ORDER BY seq, id",
+            "SELECT id, x, y, width, seq, border, grp FROM textbox WHERE space = ?1
+             ORDER BY seq, id",
         )
         .map_err(sql)?;
     let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
@@ -1507,8 +1728,9 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
         }
         None => None,
     };
+    let group = group_from(row.get(6).map_err(column)?);
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
-        .map(|textbox| textbox.with_border(border))
+        .map(|textbox| textbox.with_border(border).with_group(group))
         .map_err(|e| bad(format!("{e:?}")))
 }
 
@@ -1582,15 +1804,27 @@ fn stroke_from_row(row: &Row, space: SpaceId) -> Result<Stroke, String> {
     let origin = (row.get(4).map_err(column)?, row.get(5).map_err(column)?);
     let anchor = anchor_from_key(&key, block, at, origin).map_err(bad)?;
     let width: String = row.get(6).map_err(column)?;
-    let width = width_from_key(&width).ok_or_else(|| bad(format!("unknown width {width:?}")))?;
+    let width =
+        InkWidth::from_key(&width).ok_or_else(|| bad(format!("unknown width {width:?}")))?;
     let color: String = row.get(7).map_err(column)?;
-    let color = color_from_key(&color).ok_or_else(|| bad(format!("unknown color {color:?}")))?;
+    let color =
+        InkColor::from_key(&color).ok_or_else(|| bad(format!("unknown color {color:?}")))?;
     let seq: i64 = row.get(8).map_err(column)?;
     let seq = u64::try_from(seq).map_err(|_| bad(format!("seq {seq} is negative")))?;
     let blob: Vec<u8> = row.get(9).map_err(column)?;
     let points = points_from_blob(&blob)
         .ok_or_else(|| bad(format!("points are {} bytes, not whole points", blob.len())))?;
+    let pen: String = row.get(10).map_err(column)?;
+    let pen = PenKind::from_key(&pen).ok_or_else(|| bad(format!("unknown pen {pen:?}")))?;
+    let opacity: i64 = row.get(11).map_err(column)?;
+    let look = StrokeLook {
+        pen,
+        opacity: u8::try_from(opacity).map_err(|_| bad(format!("opacity {opacity}")))?,
+        pace: pace_from_blob(row.get(12).map_err(column)?),
+        group: group_from(row.get(13).map_err(column)?),
+    };
     Stroke::from_stored(id, space, anchor, width, color, seq, points)
+        .map(|stroke| stroke.with_look(look))
         .map_err(|e| bad(format!("{e:?}")))
 }
 

@@ -264,6 +264,8 @@ $word = Find-Word $texts[$break[0]] ($break[1] - 60) ($break[1] - 1) 3 -Last
 New-Replay
 Send-Key 'ctrl-d'
 Send-Stroke (Get-Loop $break[0] $word[0] $word[1])
+# Letters pick tools while the draw row is open, so typing leaves it first.
+Send-Key 'ctrl-d'
 foreach ($ch in 'push push p'.ToCharArray()) { Send-Text "$ch" }
 $push = Invoke-Focus (New-Data 'push') (Save-Replay 'push' -Quit)
 $was = Find-Snapshot $push 1
@@ -305,8 +307,11 @@ New-Replay
 Send-Click (At-Char 3 0 1 13)
 Send-Key 'ctrl-d'
 Send-Stroke (Get-Loop 1 $w1[0] $w1[1])
+Send-Key 'ctrl-d'
 Send-Text 'abc'
+Send-Key 'ctrl-d'
 Send-Stroke (Get-Loop 2 $w2[0] $w2[1])
+Send-Key 'ctrl-d'
 Send-Text 'de'
 1..4 | ForEach-Object { Send-Key 'ctrl-z' }
 1..4 | ForEach-Object { Send-Key 'ctrl-y' }
