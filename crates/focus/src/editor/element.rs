@@ -230,6 +230,7 @@ impl Element for DocumentElement {
         let editor = self.editor.read(cx);
         if let Some(cursor) = editor
             .draw_cursor(frame, view, selection.or(overlay.marks.group), window)
+            .or_else(|| editor.card_cursor(frame, view, window))
             .or_else(|| editor.canvas_cursor())
             .or_else(|| editor.image_cursor(frame, view, window))
         {

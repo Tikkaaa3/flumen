@@ -245,6 +245,25 @@ pub const APP_ID: &str = "Focus.App";
 
 /// Registers `APP_ID` under the current user, so an unpackaged app can show
 /// toasts under it with the name Focus. Writing it again changes nothing.
+/// Whether Windows is set to show no animations, under Settings,
+/// Accessibility, Visual effects.
+pub fn reduced_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut animates = windows::core::BOOL(1);
+    // SAFETY: this action writes one BOOL through the pointer it is given.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::from_mut(&mut animates).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    asked.is_ok() && !animates.as_bool()
+}
+
 pub fn register_app_id() -> windows::core::Result<()> {
     let key = windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;

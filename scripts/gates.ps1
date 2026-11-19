@@ -80,6 +80,8 @@ $gates = @(
         Paths = @($spaces, $editor, 'crates/focus/src/picker.rs', 'scripts/check-tags.ps1') }
     @{ Name = 'check-cards'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-cards.ps1') }
+    @{ Name = 'check-card-faces'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, 'scripts/check-card-faces.ps1') }
     @{ Name = 'check-review'; Run = 'beside'; Args = @()
         Paths = @($spaces, $editor, 'scripts/check-review.ps1') }
     @{ Name = 'check-search'; Run = 'beside'; Args = @()

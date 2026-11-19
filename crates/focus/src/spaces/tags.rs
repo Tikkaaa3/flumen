@@ -63,6 +63,8 @@ pub(super) enum Control {
     Toggle(usize),
     /// The open note's link button.
     Link,
+    /// The open note's Study button.
+    Study,
     /// The open note's `...`, and an item of its menu by its place.
     NoteMore,
     NoteMenuItem(usize),
@@ -135,6 +137,7 @@ impl Control {
             Control::MenuItem(k) => format!("menu-item:{k}"),
             Control::Toggle(k) => format!("toggle:{}", TOGGLES[k].1),
             Control::Link => "link".into(),
+            Control::Study => "study".into(),
             Control::NoteMore => "note-more".into(),
             Control::NoteMenuItem(k) => format!("note-item:{k}"),
             Control::Chip(id) => format!("tag:{}", tag(id)),

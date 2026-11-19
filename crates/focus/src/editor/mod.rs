@@ -4,6 +4,7 @@
 
 mod canvas;
 mod capture;
+mod card_face;
 mod code;
 mod connect;
 mod drawings;
@@ -48,6 +49,7 @@ use crate::theme::Theme;
 use canvas::Canvas;
 use capture::Captures;
 pub use capture::MoveCapture;
+use card_face::CardFaces;
 pub use drawings::drawings;
 use element::DocumentElement;
 pub use image::ImageFiles;
@@ -321,6 +323,8 @@ pub struct DocumentEditor {
     /// exactly when the Space is the Inbox, the only Space whose lines are
     /// captures.
     captures: Option<Captures>,
+    /// What the note's cards show: their faces, and which one is written in.
+    cards: CardFaces,
     /// Code blocks' colours and the language picker.
     code: code::Code,
     images: image::Images,
@@ -421,6 +425,7 @@ impl DocumentEditor {
             surface: Surface::a4(),
             canvas,
             captures,
+            cards: CardFaces::default(),
             code: code::Code::default(),
             images,
             intakes: intake::Intakes::default(),
@@ -606,6 +611,7 @@ impl DocumentEditor {
             .read(cx)
             .document(self.space)
             .expect("the editor's document stays loaded");
+        self.cards.sync(document, self.selection);
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
         let room = self.surface.room();
         let mut metrics: Vec<Metrics> = blocks
@@ -614,6 +620,7 @@ impl DocumentEditor {
             .collect();
         let markers = document.markers();
         let surface = &self.surface;
+        let cards = &self.cards;
         let place = |metrics: &[Metrics]| {
             surface.place(
                 blocks
@@ -622,7 +629,7 @@ impl DocumentEditor {
                     .zip(&markers)
                     .map(|(((block, _), metrics), marker)| Placed {
                         id: block.id(),
-                        metrics: metrics.clone(),
+                        metrics: cards.shown(block, metrics.clone()),
                         marker: *marker,
                     })
                     .collect(),
@@ -758,13 +765,15 @@ impl DocumentEditor {
             self.track_measuring(shaped, started.elapsed(), pending, &frame, cx);
             self.observe_pages(&frame, cx);
             self.observe_pick(&frame, cx);
+            self.observe_faces(&frame, cx);
             self.observe_ink(&frame, cx);
             self.reveal = reveal && top < desired;
             self.centre &= self.reveal;
             if drag_scroll != px(0.) {
                 self.extend_drag(cx);
             }
-            self.wants_next_frame = pending || self.reveal || drag_scroll != px(0.);
+            self.wants_next_frame =
+                pending || self.reveal || drag_scroll != px(0.) || self.cards.animating();
             if self.wants_next_frame {
                 let editor = cx.entity();
                 window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
@@ -1089,19 +1098,24 @@ impl DocumentEditor {
             images: HashMap::new(),
             lines: vec![],
             preview: None,
+            flip: self
+                .cards
+                .flipping(Instant::now())
+                .and_then(|(id, done)| Some((frame.index_of(id)?, done))),
         }
     }
 
     /// Moves the head, and the anchor too unless `select`. Every caret move
     /// ends here.
     fn move_head(&mut self, head: Caret, select: bool, affinity: Affinity, cx: &mut Context<Self>) {
-        self.selection = Some(match self.selection.filter(|_| select) {
+        let selection = match self.selection.filter(|_| select) {
             Some(selection) => Selection {
                 anchor: selection.anchor,
                 head,
             },
             None => Selection::caret(head),
-        });
+        };
+        self.place_selection(selection, cx);
         self.affinity = affinity;
         self.goal_x = None;
         self.marked = None;
@@ -1109,6 +1123,17 @@ impl DocumentEditor {
         self.reveal = true;
         self.centre = false;
         cx.notify();
+    }
+
+    /// Sets the selection, which takes a card's face whole.
+    fn place_selection(&mut self, selection: Selection, cx: &App) {
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        self.cards.sync(doc, Some(selection));
+        self.selection = Some(self.cards.snap(doc, selection));
     }
 
     /// The one path from a user intent at the caret to `Library`. Every
@@ -1169,6 +1194,12 @@ impl DocumentEditor {
             Some(_) => self.land_canvas(selected, cx),
             None => self.selection = selected.text(),
         }
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        self.cards.landed(doc, self.selection);
         self.affinity = Affinity::Downstream;
         self.goal_x = None;
         self.marked = None;
@@ -1424,6 +1455,11 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A face shows one side of a card, so nothing is typed into it.
+        if self.caret_on_face(cx) {
+            self.input_at = None;
+            return false;
+        }
         let typing_marks = self.typing_marks;
         self.apply(
             |doc, _| {
@@ -1445,6 +1481,9 @@ impl DocumentEditor {
     /// turns a list item into a paragraph or joins a paragraph to the block
     /// above.
     fn delete(&mut self, dir: Dir, unit: Unit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.caret_on_face(cx) {
+            return;
+        }
         self.begin_input();
         self.apply(
             |doc, at| {
@@ -1488,6 +1527,9 @@ impl DocumentEditor {
             self.canvas_enter(window, cx);
             return;
         }
+        if self.write_in_picked(cx) {
+            return;
+        }
         self.begin_input();
         self.apply(
             |doc, at| {
@@ -1517,6 +1559,10 @@ impl DocumentEditor {
             return;
         };
         let doc = self.document(cx);
+        if let Some(head) = self.cards.step(doc, selection.head, dir) {
+            self.move_head(head, select, Affinity::Downstream, cx);
+            return;
+        }
         let head = match doc.range(selection.anchor, selection.head) {
             Some(range) if !select && !range.is_empty() && unit == Unit::Grapheme => match dir {
                 Dir::Back => range.start(),
@@ -1532,6 +1578,10 @@ impl DocumentEditor {
             self.canvas_arrow([0., dir.sign()], select, window, cx);
             return;
         };
+        if let Some(head) = self.cards.step(self.document(cx), head, dir) {
+            self.move_head(head, select, Affinity::Downstream, cx);
+            return;
+        }
         let frame = self.fresh_frame(window, cx);
         let Some(block) = frame.index_of(head.block) else {
             return;
@@ -1681,13 +1731,19 @@ impl DocumentEditor {
             return;
         };
         self.move_head(end, false, Affinity::Downstream, cx);
-        self.set_anchor(start);
+        self.set_anchor(start, cx);
     }
 
     /// Moves the anchor of the selection a caret move just made.
-    fn set_anchor(&mut self, anchor: Caret) {
-        if let Some(selection) = &mut self.selection {
-            selection.anchor = anchor;
+    fn set_anchor(&mut self, anchor: Caret, cx: &App) {
+        if let Some(selection) = self.selection {
+            self.place_selection(
+                Selection {
+                    anchor,
+                    ..selection
+                },
+                cx,
+            );
         }
     }
 
@@ -1745,6 +1801,9 @@ impl DocumentEditor {
             }
             return;
         }
+        if self.press_card_face(frame, at, event, cx) {
+            return;
+        }
         let Some((spot, affinity)) = frame.hit(at) else {
             return;
         };
@@ -1769,7 +1828,7 @@ impl DocumentEditor {
         }
         let first = self.unit_at(at, unit, cx);
         self.move_head(first.1, false, affinity, cx);
-        self.set_anchor(first.0);
+        self.set_anchor(first.0, cx);
         self.drag = Some(Drag {
             unit,
             first,
@@ -1793,6 +1852,7 @@ impl DocumentEditor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.cards.pointer_moved(event.position);
         if self.canvas_move(event, window, cx) || self.drag_image_handle(event, cx) {
             return;
         }
@@ -1823,6 +1883,7 @@ impl DocumentEditor {
     }
 
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_card_press(cx);
         if self.canvas.is_some() {
             self.canvas_release(window, cx);
             if self.draw.is_some() {
@@ -1877,7 +1938,10 @@ impl DocumentEditor {
     /// `Esc` cancels what the pointer is doing, and otherwise leaves draw
     /// mode.
     fn leave_draw(&mut self, _: &LeaveDraw, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_capture_menu(window, cx) || self.canvas_escape(window, cx) {
+        if self.close_capture_menu(window, cx)
+            || (self.draw.is_none() && self.stop_writing_card(cx))
+            || self.canvas_escape(window, cx)
+        {
             return;
         }
         match &mut self.draw {
@@ -2154,7 +2218,7 @@ impl DocumentEditor {
             (first.0, end)
         };
         self.move_head(head, true, affinity, cx);
-        self.set_anchor(anchor);
+        self.set_anchor(anchor, cx);
     }
 
     /// How far to scroll this frame while a drag holds the mouse past the
@@ -2217,10 +2281,11 @@ impl Render for DocumentEditor {
         let floating_bar = self.floating_bar(&theme, cx);
         let caret_block: SharedString = self
             .selection
-            .as_ref()
+            .map(|at| at.head.block)
+            .or_else(|| self.picked_card(cx))
             .filter(|_| window.is_a11y_active())
-            .and_then(|at| self.document(cx).block(at.head.block))
-            .map(|block| block.text().to_owned().into())
+            .and_then(|id| self.document(cx).block(id))
+            .map(|block| self.cards.spoken(block).into())
             .unwrap_or_default();
         let keyed = div()
             .id("editor")
@@ -2350,7 +2415,11 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &StepTint, w, cx| e.step_tint(w, cx)))
             .on_action(cx.listener(|e, _: &StepHeads, w, cx| e.step_heads(w, cx)))
             .on_action(cx.listener(|e, _: &StepBorder, w, cx| e.step_border(w, cx)))
-            .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| e.canvas_key_down(event, cx)))
+            .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| {
+                if !e.card_key(event, cx) {
+                    e.canvas_key_down(event, cx)
+                }
+            }))
             .on_key_up(cx.listener(|e, event: &KeyUpEvent, _, cx| e.canvas_key_up(event, cx)))
             .child(
                 div()

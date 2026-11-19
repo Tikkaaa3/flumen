@@ -14,6 +14,7 @@ use gpui::{
     point, px,
 };
 
+use super::card_face::CardFaces;
 use super::connect::{Curves, LabelEdit};
 use super::layout::{Cache, Room};
 use super::pointer::{PickInk, Pointer, Reshape, Under};
@@ -83,6 +84,8 @@ pub struct Placement {
     shapes: u64,
     /// Where a move or a resize in progress shows boxes.
     reshape: Reshape,
+    /// Which faces the cards show.
+    faces: u64,
 }
 
 /// What placing a canvas reads from its document: each block with the
@@ -97,8 +100,9 @@ struct Placing<'a> {
 }
 
 impl Placing<'_> {
-    /// Places every box from what is known now.
-    fn place(&self) -> Frame {
+    /// Places every box from what is known now, each card as `cards` shows
+    /// it.
+    fn place(&self, cards: &CardFaces) -> Frame {
         let placed = self
             .blocks
             .iter()
@@ -106,7 +110,7 @@ impl Placing<'_> {
             .zip(&self.markers)
             .map(|(((block, _), metrics), marker)| Placed {
                 id: block.id(),
-                metrics: metrics.clone(),
+                metrics: cards.shown(block, metrics.clone()),
                 marker: *marker,
             })
             .collect();
@@ -215,7 +219,7 @@ impl DocumentEditor {
             .expect("the editor's document stays loaded");
         let mut placing = self.placing(document, &reshape);
         placing.shape(&mut self.layouts, unshaped, None, window);
-        let frame = Rc::new(placing.place());
+        let frame = Rc::new(placing.place(&self.cards));
         self.frame = Some(frame.clone());
         frame
     }
@@ -242,10 +246,13 @@ impl DocumentEditor {
             .read(cx)
             .document(self.space)
             .expect("the editor's document stays loaded");
+        self.cards.sync(document, self.selection);
+        let faces = self.cards.generation();
         let placement = |shapes| Placement {
             rev: document.rev(),
             shapes,
             reshape: reshape.clone(),
+            faces,
         };
         let kept = (canvas.placed.as_ref() == Some(&placement(self.layouts.shapes())))
             .then(|| self.frame.clone())
@@ -258,7 +265,7 @@ impl DocumentEditor {
             None => Rc::new(
                 placing
                     .get_or_insert_with(|| self.placing(document, &reshape))
-                    .place(),
+                    .place(&self.cards),
             ),
         };
         let mut shaped = 0;
@@ -276,7 +283,7 @@ impl DocumentEditor {
         if let Some(blocks) = caret_box {
             let placing = placing.get_or_insert_with(|| self.placing(document, &reshape));
             shaped += placing.shape(&mut self.layouts, blocks, None, window);
-            frame = Rc::new(placing.place());
+            frame = Rc::new(placing.place(&self.cards));
         }
         let mut revealed = false;
         if mode == PrepareMode::Paint {
@@ -307,7 +314,7 @@ impl DocumentEditor {
             }
             let placing = placing.get_or_insert_with(|| self.placing(document, &reshape));
             shaped += placing.shape(&mut self.layouts, unshaped, None, window);
-            frame = Rc::new(placing.place());
+            frame = Rc::new(placing.place(&self.cards));
         }
         if mode == PrepareMode::Paint && !frame.measured() {
             let placing = placing.get_or_insert_with(|| self.placing(document, &reshape));
@@ -319,7 +326,7 @@ impl DocumentEditor {
             );
             if ahead > 0 {
                 shaped += ahead;
-                frame = Rc::new(placing.place());
+                frame = Rc::new(placing.place(&self.cards));
             }
         }
         let pending = !frame.measured();
@@ -342,11 +349,12 @@ impl DocumentEditor {
             let _ = FIRST_FRAME_SHAPING.set((shaped, took));
             self.track_measuring(shaped, took, pending, &frame, cx);
             self.observe_canvas(&frame, cx);
+            self.observe_faces(&frame, cx);
             if revealed {
                 self.view_moved(cx);
             }
-            self.wants_next_frame = pending;
-            if pending {
+            self.wants_next_frame = pending || self.cards.animating();
+            if self.wants_next_frame {
                 let editor = cx.entity();
                 window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
             }

@@ -1168,7 +1168,18 @@ impl SpacesPage {
                 theme,
             ),
         };
-        let review = self.review_button(id, display_title(space).to_string(), theme, cx);
+        // The linked panel's column sits 44 from the right edge, 8 in.
+        let past = if open {
+            44. + LINKED_WIDTH + 16. + 8.
+        } else {
+            0.
+        };
+        let title = display_title(space).to_string();
+        let study = self.review_button(id, title, past, theme, window, cx);
+        let (study_keys, study_face) = match study {
+            Some(study) => (Some(study.keys), study.face),
+            None => (None, None),
+        };
         let overlay = self.review_overlay(theme, cx);
         let link = self.link_button(id, theme, cx);
         let more = self.note_more(space, theme, cx);
@@ -1177,6 +1188,7 @@ impl SpacesPage {
             .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
             .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -1186,6 +1198,7 @@ impl SpacesPage {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.surface)
+            .children(study_face)
             .child(
                 div()
                     .relative()
@@ -1197,7 +1210,7 @@ impl SpacesPage {
             )
             .child(link)
             .child(div().flex_1())
-            .children(review)
+            .children(study_keys)
             .when(count > 0, |header| {
                 header.child(
                     button("linked", "Linked", theme)

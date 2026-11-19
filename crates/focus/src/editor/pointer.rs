@@ -10,8 +10,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use focus_model::{
-    Block, BoxId, BoxSide, ConnectionId, Edit, InkAnchor, InsertBy, MarkSet, Point as Caret, Rev,
-    Selected, Selection, Stroke, StrokeId, StrokeOrigin, StrokePlacement, TextBox,
+    Block, BlockKind, BoxId, BoxSide, ConnectionId, Edit, InkAnchor, InsertBy, MarkSet,
+    Point as Caret, Rev, Selected, Selection, Stroke, StrokeId, StrokeOrigin, StrokePlacement,
+    TextBox,
 };
 use gpui::{
     App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -733,6 +734,11 @@ impl DocumentEditor {
                 });
             }
             (Under::Grip(_) | Under::Picked, _) => {
+                // A second click on a picked card writes in it.
+                if event.click_count >= 2 && self.picked_card(cx).is_some() {
+                    self.canvas_enter(window, cx);
+                    return;
+                }
                 let picked = match (under, pointer) {
                     (Under::Picked, Pointer::Selected { picked }) => picked,
                     (Under::Grip(id), Pointer::Selected { picked })
@@ -989,6 +995,9 @@ impl DocumentEditor {
                         placed,
                     };
                     self.commit(picked.selected(), edit, window, cx);
+                } else if let Some(card) = self.picked_card(cx) {
+                    // A click on a picked card that didn't move it flips it.
+                    self.flip_card(card, cx);
                 }
                 cx.notify();
                 return;
@@ -1342,6 +1351,13 @@ impl DocumentEditor {
                     offset: last.text().len() as u32,
                 };
                 self.land_canvas(Selected::Text(Selection::caret(end)), cx);
+                if self
+                    .document(cx)
+                    .block(end.block)
+                    .is_some_and(|b| b.kind() == BlockKind::Card)
+                {
+                    self.write_in_card(end.block, end.offset, cx);
+                }
                 self.reveal = true;
                 window.notify_text_input_changed(&self.focus);
             }
@@ -1362,6 +1378,7 @@ impl DocumentEditor {
         }
         let line = matches!(self.pointer(), Some(Pointer::Line { .. }));
         let aiming = matches!(self.pointer(), Some(Pointer::Aiming { .. }));
+        let card = self.picked_card(cx).is_some();
         let lone = match self.pointer() {
             Some(Pointer::Selected { picked }) => super::connect::lone(picked).is_some(),
             Some(_) if line || aiming => false,
@@ -1379,6 +1396,7 @@ impl DocumentEditor {
                 "l" => control && !alt,
                 "c" | "a" => line && plain,
                 "b" => lone && plain,
+                "space" => card && plain,
                 _ => false,
             };
         if !keeps {

@@ -2,10 +2,10 @@
 # on Pages, Enter moving from the question to the answer and Enter on an
 # empty last answer line leaving the card, the Q and A letters, the
 # Question and Answer placeholders and the divider, undo turning the
-# shortcut back into text, a card whose question is long enough for a page
-# break to cut it framed on each piece, open at the cut, with each letter
-# on the piece that holds its row, a card typed into a box on a canvas,
-# and a restart showing the same dump and the same card pieces.
+# shortcut back into text, a card taller than a whole page starting at the
+# top of a page and cut only then, framed on each piece, open at the cut,
+# with each letter on the piece that holds its row, a card typed into a box
+# on a canvas, and a restart showing the same dump and each card's face.
 #   pwsh -File scripts/check-cards.ps1 [-Shots <folder>]
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
@@ -48,15 +48,21 @@ function Get-Dump([string]$dir) {
 # Each snapshot of card pieces, as one string per piece.
 function Read-Report([string[]]$lines) {
     $cards = [Collections.Generic.List[object]]::new()
+    $faces = [Collections.Generic.List[object]]::new()
     foreach ($line in $lines) {
         if ($line -match '^cards snapshot=\d+ pieces=\d+$') {
             $cards.Add([Collections.Generic.List[string]]::new())
         } elseif ($line -match '^card-piece (.*)$') {
             $cards[$cards.Count - 1].Add($Matches[1])
+        } elseif ($line -match '^faces snapshot=\d+ count=\d+$') {
+            $faces.Add([Collections.Generic.List[string]]::new())
+        } elseif ($line -match '^card-face (.*)$') {
+            $faces[$faces.Count - 1].Add($Matches[1])
         }
     }
     [pscustomobject]@{
         Cards = $cards.ToArray()
+        Faces = $faces.ToArray()
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
     }
 }
@@ -115,7 +121,7 @@ Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
 $dir = Join-Path $Data 'cards'
 
-$long = (1..40 | ForEach-Object { "Line $_ of a question long enough to wrap onto rows of its own." }) -join ' '
+$long = (1..60 | ForEach-Object { "Line $_ of a question long enough to wrap onto rows of its own." }) -join ' '
 $pages = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
     Click 'note-name'; Text 'Deck'; Pause 300; Key 'enter'; Pause 300
@@ -146,12 +152,13 @@ Check (@($seen | Where-Object { $_ -cmatch '^block=3 page=1 rows=0..1 top=edge b
 
 $last = $first.Cards[-1]
 $cut = @($last | Where-Object { $_ -like 'block=4 *' })
-Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=1 rows=0\.\.(\d+) top=edge bottom=cut divider=false placeholder=- letters=q$' -and $cut[1] -cmatch "^block=4 page=2 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=true placeholder=- letters=a$") "a page break cuts the long question into two framed pieces, open at the cut, with Q on the first piece and the divider and A on the second, by the answer's first row ($($cut -join ' / '))"
-Check ($last.Count -eq 4) "the last placement draws four card pieces ($($last.Count))"
+Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=2 rows=0\.\.(\d+) top=edge bottom=cut divider=false placeholder=- letters=q$' -and $cut[1] -cmatch "^block=4 page=3 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=true placeholder=- letters=a$") "a card taller than a page starts at the top of one and a page break cuts it into two framed pieces, open at the cut, with Q on the first piece and the divider and A on the second, by the answer's first row ($($cut -join ' / '))"
+Check ($last.Count -eq 2) "only the card being written draws its pieces, and the others show their faces ($($last.Count))"
 
 $again = Invoke-Focus $dir (Save-Replay 'reopen' @(Pause 1500))
 Check ((Get-Dump $dir) -join "`n" -ceq ($dump -join "`n")) 'a restart shows the same dump'
-Check ($again.Cards.Count -ge 1 -and ($again.Cards[-1] -join "`n") -ceq ($last -join "`n")) "a restart draws the same card pieces ($(if ($again.Cards.Count) { $again.Cards[-1] -join ' / ' }))"
+$shown = if ($again.Faces.Count) { @($again.Faces[-1]) } else { @() }
+Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=2 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=4 page=2 rows=0\.\.\d+ side=question ' }).Count -eq 1) "a restart shows every card's question as a face ($($shown -join ' / '))"
 
 Copy-Item -Recurse $dir (Join-Path $Data 'deck')
 $canvas = @(

@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use focus_model::{
-    Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev,
+    Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev, Side,
 };
 use gpui::{
     FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, Size, TextRun,
@@ -35,6 +35,8 @@ pub struct BlockStyle {
     /// Space inside the block above and below the text, for a code block's
     /// background or a card's frame.
     pub pad: Pixels,
+    /// A page break moves the block whole, as long as it fits on one sheet.
+    pub whole: bool,
 }
 
 impl BlockStyle {
@@ -48,6 +50,7 @@ impl BlockStyle {
             right: px(0.),
             before: px(8.),
             pad: px(0.),
+            whole: false,
         };
         let heading = |size: f32, line: f32, before: f32, weight| BlockStyle {
             font_size: px(size),
@@ -70,6 +73,7 @@ impl BlockStyle {
                 right: px(16.),
                 before: px(12.),
                 pad: px(10.),
+                whole: true,
                 ..text
             },
             BlockKind::Heading(HeadingLevel::One) => heading(28., 38., 20., FontWeight::BOLD),
@@ -135,9 +139,26 @@ pub struct BlockLayout {
     ink: Vec<RowInk>,
     muted: bool,
     pub style: BlockStyle,
-    /// Set only for a card.
+    /// Set only for a card in its editable form.
     pub card: Option<CardRows>,
+    /// Set only for a card's face.
+    pub face: Option<FaceRows>,
     image: Option<ImageRow>,
+}
+
+/// The fewest rows a card's face takes, so a short question still reads as
+/// a card.
+const FACE_ROWS: usize = 3;
+
+/// What a card's face shows: one side's rows, centred in as many rows as the
+/// longer side needs, so a flip moves nothing on the page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FaceRows {
+    pub side: Side,
+    /// The row the side's text starts on.
+    pub first: usize,
+    /// The side has no text yet.
+    pub blank: bool,
 }
 
 /// What a block is laid out in: its column's width, and on Pages the
@@ -213,8 +234,66 @@ impl BlockLayout {
             muted: false,
             style,
             card: None,
+            face: None,
             image: None,
         }
+    }
+
+    /// The layout of this card's face showing `side`, or `None` when this
+    /// is not a card in its editable form. Its rows keep their byte offsets
+    /// in the card's text, so a click on a face lands where it points.
+    pub fn face(&self, side: Side) -> Option<BlockLayout> {
+        let card = self.card?;
+        let split = card.answer.map_or(self.rows.len(), |answer| answer.first);
+        let (shown, blank) = match side {
+            Side::Question => (0..split, card.blank_question),
+            Side::Answer => (
+                split..self.rows.len(),
+                card.answer.is_none_or(|answer| answer.blank),
+            ),
+        };
+        let answer_rows = (self.rows.len() - split).max(1);
+        let count = split.max(answer_rows).max(FACE_ROWS);
+        let first = (count - shown.len().max(1)) / 2;
+        let end_of_text = self.rows.last().map_or(0, |row| row.bytes.end);
+        let start = self
+            .rows
+            .get(shown.start)
+            .map_or(end_of_text, |row| row.bytes.start);
+        let end = shown
+            .end
+            .checked_sub(1)
+            .filter(|_| !shown.is_empty())
+            .map_or(end_of_text, |last| self.rows[last].bytes.end);
+        let empty = |at: u32| Row {
+            line: 0,
+            bytes: at..at,
+            stops: vec![(at, px(0.))],
+        };
+        let mut rows = Vec::with_capacity(count);
+        let mut ink = Vec::with_capacity(count);
+        for row in 0..count {
+            let from = row.checked_sub(first).map(|k| shown.start + k);
+            match from.filter(|ix| shown.contains(ix)) {
+                Some(ix) => {
+                    rows.push(self.rows[ix].clone());
+                    ink.push(self.ink[ix].clone());
+                }
+                None => {
+                    rows.push(empty(if row < first { start } else { end }));
+                    ink.push(RowInk::default());
+                }
+            }
+        }
+        Some(BlockLayout {
+            rows,
+            ink,
+            muted: false,
+            style: self.style,
+            card: None,
+            face: Some(FaceRows { side, first, blank }),
+            image: None,
+        })
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -315,6 +394,7 @@ pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) 
         muted,
         style,
         card,
+        face: None,
         image: None,
     }
 }
@@ -359,6 +439,7 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
             ..BlockStyle::of(block.kind())
         },
         card: None,
+        face: None,
         image: Some(ImageRow {
             hash: image.hash,
             size,
@@ -901,6 +982,88 @@ pub(crate) mod tests {
             }),
             "an empty answer line under the divider"
         );
+    }
+
+    fn card_layout(text: &str, rows: Vec<Row>) -> BlockLayout {
+        let mut layout = BlockLayout::from_rows(rows, BlockStyle::of(BlockKind::Card));
+        layout.card = Some(CardRows::of(text, &layout.rows));
+        layout
+    }
+
+    fn bytes(layout: &BlockLayout) -> Vec<Range<u32>> {
+        layout.rows().iter().map(|row| row.bytes.clone()).collect()
+    }
+
+    #[test]
+    fn a_face_shows_one_side_and_flipping_keeps_its_height() {
+        let full = card_layout(
+            "ab cd\nx",
+            vec![
+                row(0, &[(0, 0.), (3, 30.)]),
+                row(0, &[(3, 0.), (5, 20.)]),
+                row(1, &[(6, 0.), (7, 10.)]),
+            ],
+        );
+        let question = full.face(Side::Question).unwrap();
+        let answer = full.face(Side::Answer).unwrap();
+        assert_eq!(question.rows().len(), 3, "at least three rows");
+        assert_eq!(answer.rows().len(), 3, "the same height after a flip");
+        assert_eq!(
+            bytes(&question),
+            vec![0..3, 3..5, 5..5],
+            "the question's rows keep their offsets, with an empty row after"
+        );
+        assert_eq!(
+            bytes(&answer),
+            vec![6..6, 6..7, 7..7],
+            "one row of answer, centred"
+        );
+        assert_eq!(
+            question.face,
+            Some(FaceRows {
+                side: Side::Question,
+                first: 0,
+                blank: false
+            })
+        );
+        assert_eq!(answer.face.unwrap().first, 1);
+        assert!(question.card.is_none(), "a face is not the editable form");
+    }
+
+    #[test]
+    fn a_face_is_as_tall_as_its_longer_side() {
+        let rows = (0..5)
+            .map(|k| row(k, &[(k as u32 * 2, 0.), (k as u32 * 2 + 1, 10.)]))
+            .collect();
+        let full = card_layout("a\nb\nc\nd\ne", rows);
+        assert_eq!(full.face(Side::Question).unwrap().rows().len(), 4);
+        assert_eq!(full.face(Side::Answer).unwrap().rows().len(), 4);
+    }
+
+    #[test]
+    fn a_face_with_no_answer_yet_is_blank_on_its_answer_side() {
+        let full = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
+        let answer = full.face(Side::Answer).unwrap();
+        assert!(answer.face.unwrap().blank);
+        assert_eq!(answer.rows().len(), 3);
+        assert!(
+            answer.rows().iter().all(|row| row.bytes == (1..1)),
+            "no row claims text the card doesn't have"
+        );
+        let typed = card_layout(
+            "q\n",
+            vec![row(0, &[(0, 0.), (1, 10.)]), row(1, &[(2, 0.)])],
+        );
+        assert!(typed.face(Side::Answer).unwrap().face.unwrap().blank);
+        assert!(!typed.face(Side::Question).unwrap().face.unwrap().blank);
+    }
+
+    #[test]
+    fn only_a_card_in_its_editable_form_has_a_face() {
+        assert!(layout().face(Side::Question).is_none());
+        let full = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
+        let face = full.face(Side::Question).unwrap();
+        assert!(face.face(Side::Answer).is_none(), "a face of a face");
     }
 
     #[test]

@@ -7,12 +7,14 @@
 
 use focus_model::{Document, Face, Grade, Review, Side, SpaceId};
 use gpui::{
-    AnyElement, App, Context, KeyBinding, KeyDownEvent, Role, SharedString, Window, actions, div,
-    prelude::*, px,
+    AnyElement, App, Context, KeyBinding, KeyDownEvent, Pixels, Role, SharedString, Window,
+    actions, deferred, div, prelude::*, px,
 };
 
+use super::tags::Control;
 use super::{FocusNext, FocusPrev, SpacesPage, button};
 use crate::clock::Clock;
+use crate::keys;
 use crate::replay::probe;
 use crate::report::{FocusReport, ReviewProgress, ReviewShows, ReviewSnapshot};
 use crate::theme::Theme;
@@ -21,6 +23,20 @@ actions!(review, [CloseReview]);
 
 const CONTEXT: &str = "Review";
 const CARD_WIDTH: f32 = 560.;
+/// How far the Study button sits from the note's top edge, and from its
+/// right edge, which clears the undo and zoom column.
+const STUDY_TOP: Pixels = px(8.);
+const STUDY_RIGHT: f32 = 56.;
+
+/// The Study button of a note that has cards. It shows over the note's top
+/// right corner, so it floats above the document, while the keys meet it
+/// where it has always been among the header's controls.
+pub(super) struct StudyButton {
+    /// In the header's order: the keys and a screen reader use this one.
+    pub(super) keys: AnyElement,
+    /// What shows and takes the pointer, except while a review covers it.
+    pub(super) face: Option<AnyElement>,
+}
 
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseReview, Some(CONTEXT))]);
@@ -119,16 +135,19 @@ impl SpacesPage {
         }
     }
 
-    /// The Study button in the open Space's header, which says how many
-    /// cards a review takes, or `None` when the document holds none. It also
+    /// The Study button of the open note, which says how many cards a
+    /// review takes, or `None` when the document holds none. `past` is how
+    /// far from the note's right edge the panel beside it reaches. It also
     /// tells `--report-focus` what the overlay shows.
     pub(super) fn review_button(
         &mut self,
         space: SpaceId,
         title: String,
+        past: f32,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<StudyButton> {
         let library = self.library.read(cx);
         let doc = library.document(space);
         let cards = doc.map_or(0, |doc| Review::cards(doc).count());
@@ -144,16 +163,51 @@ impl SpacesPage {
                 shows,
             },
         );
-        (cards > 0).then(|| {
-            button("review", study_label(cards), theme)
+        if cards == 0 {
+            return None;
+        }
+        let label = study_label(cards);
+        let handle = self.controls.handle(Control::Study, cx);
+        let keys = div()
+            .id("review")
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .absolute()
+            .size(px(1.))
+            .on_click(cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)))
+            .into_any_element();
+        let (hover, accent) = (theme.hover, theme.accent);
+        let focused = handle.is_focused(window);
+        let face = self.reviewing.is_none().then(|| {
+            let shown = keys::keep_keys_on_click(div().id("review-face"))
                 .relative()
-                .when(self.reviewing.is_some(), |button| button.bg(theme.selected))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if focused { accent } else { theme.border })
+                .bg(theme.surface)
+                .shadow_sm()
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(label)
                 .child(probe("space-review", 0))
                 .on_click(
                     cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)),
-                )
-                .into_any_element()
-        })
+                );
+            deferred(
+                div()
+                    .absolute()
+                    .top_full()
+                    .mt(STUDY_TOP)
+                    .right(px(STUDY_RIGHT.max(past)))
+                    .child(shown),
+            )
+            .into_any_element()
+        });
+        Some(StudyButton { keys, face })
     }
 
     /// The overlay over the editor while a review is open.

@@ -343,6 +343,9 @@ pub struct PageReport {
     /// Each settled placement's card pieces that differ from the ones
     /// before them, in order. Empty while the document has no card.
     pub cards: Vec<Vec<CardPieceLine>>,
+    /// Each settled placement's card faces that differ from the ones before
+    /// them, in order.
+    pub faces: Vec<Vec<CardFaceLine>>,
     pub images: Vec<Vec<ImagePieceLine>>,
     /// Each picked image the editor draws, or `None` once none is, from
     /// the first pick on.
@@ -396,6 +399,20 @@ pub struct CardPieceLine {
     pub answer: PartShown,
 }
 
+/// A card's face on one piece. On a note space `page` is the box's place.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CardFaceLine {
+    pub block: usize,
+    pub page: usize,
+    pub rows: Range<usize>,
+    /// It shows its answer.
+    pub answer: bool,
+    /// The side it shows has no text yet.
+    pub blank: bool,
+    /// The keys act on it.
+    pub picked: bool,
+}
+
 /// What a card piece paints of one part of its card. A piece that holds
 /// the part's first row paints its letter there, and its name too while
 /// the part is empty. The answer's first row also carries the divider.
@@ -438,6 +455,17 @@ impl PageReport {
         }
         let first = report.shapes.map_or(shapes, |(first, _)| first);
         report.shapes = Some((first, shapes));
+    }
+
+    pub fn observe_faces(cx: &mut App, faces: Vec<CardFaceLine>) {
+        if !cx.has_global::<PageReport>() {
+            return;
+        }
+        let report = cx.global_mut::<PageReport>();
+        let last = report.faces.last().map_or(&[][..], |last| &last[..]);
+        if last != &faces[..] {
+            report.faces.push(faces);
+        }
     }
 
     pub fn observe_images(cx: &mut App, images: Vec<ImagePieceLine>) {
@@ -525,6 +553,21 @@ impl PageReport {
                     letter(a),
                     named([(placeholder(q), "question"), (placeholder(a), "answer")]),
                     named([(letter(q), "q"), (letter(a), "a")]),
+                ));
+            }
+        }
+        for (k, faces) in self.faces.iter().enumerate() {
+            lines.push(format!("faces snapshot={k} count={}", faces.len()));
+            for face in faces {
+                lines.push(format!(
+                    "card-face block={} page={} rows={}..{} side={} blank={} picked={}",
+                    face.block,
+                    face.page + 1,
+                    face.rows.start,
+                    face.rows.end,
+                    if face.answer { "answer" } else { "question" },
+                    face.blank,
+                    face.picked,
                 ));
             }
         }

@@ -18,13 +18,14 @@ use gpui::{
     transparent_black,
 };
 
+use super::card_face::{self, FacePiece};
 use super::connect::{Drawn, LinePaint};
 use super::image::ImagePaint;
 use super::layout::{Affinity, BlockLayout, BlockStyle, Room, RowInk, label_ink};
 use super::painter::{self, Ink, Place};
 use crate::highlight::Span;
 use crate::platform::UI_FONT;
-use crate::report::{CardPieceLine, PartShown};
+use crate::report::{CardFaceLine, CardPieceLine, PartShown};
 use crate::theme::Theme;
 
 /// Screen pixels, so the caret stays visible on a shrunk page.
@@ -33,10 +34,10 @@ const CHECKBOX: Pixels = px(14.);
 /// How far a selection reaches past a row it continues from, so a selected
 /// line break or empty block shows.
 const BREAK_WIDTH: Pixels = px(6.);
-const PANEL_RADIUS: Pixels = px(6.);
+pub(super) const PANEL_RADIUS: Pixels = px(6.);
 /// A card's Q and A, in the card's left inset.
-const CARD_LETTER_SIZE: Pixels = px(12.);
-const CARD_LETTER_X: Pixels = px(12.);
+pub(super) const CARD_LETTER_SIZE: Pixels = px(12.);
+pub(super) const CARD_LETTER_X: Pixels = px(12.);
 /// The least desk that shows left and right of the sheet, in screen pixels.
 const DESK_SIDE: Pixels = px(16.);
 /// The zoom moves in steps of 1/40, so a resize drag rasterizes glyphs at a
@@ -179,7 +180,8 @@ impl Surface {
     /// Breaks every block's rows onto sheets, line by line. A row fits when
     /// its line box fits, plus `before` and `pad` when it is the block's
     /// first row and `pad` when it is the last. `before` collapses at a
-    /// sheet top.
+    /// sheet top. A card that doesn't fit what is left of a sheet starts on
+    /// the next one, so only a card taller than a whole sheet is cut.
     pub fn place(&self, blocks: Vec<Placed>) -> Frame {
         let paper = self.paper;
         let mut pieces = Vec::with_capacity(blocks.len() + blocks.len() / 4);
@@ -194,6 +196,12 @@ impl Surface {
             let style = placed.style();
             let height = style.line_height;
             let count = placed.rows();
+            let tall = style.pad * 2. + height * count as f32;
+            if style.whole && !at_top && y + style.before + tall > paper.content_bottom(page) {
+                page += 1;
+                y = paper.content_top(page);
+                at_top = true;
+            }
             let mut start = 0;
             let mut top = None;
             for row in 0..count {
@@ -308,6 +316,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
                     .layout()
                     .is_some_and(|layout| layout.image().is_some())
             }),
+            lone_card: held.len() == 1 && held[0].style().whole,
             blocks: run,
             bounds: Bounds::new(point(x, top), size(px(textbox.width), y - top)),
         });
@@ -434,6 +443,8 @@ pub struct Column {
     /// Whether it holds an image, which fills it. An image is always
     /// measured, so this never changes as the box is shaped.
     pub image: bool,
+    /// Whether it holds one card and nothing else, so the box is the card.
+    pub lone_card: bool,
 }
 
 /// Where on a text box a point is.
@@ -971,6 +982,9 @@ pub struct Overlay {
     pub lines: Vec<LinePaint>,
     /// The line of a connection being made.
     pub preview: Option<Rc<Drawn>>,
+    /// The card being flipped, by block index, and how far the flip has
+    /// gone, from 0 to 1.
+    pub flip: Option<(usize, f32)>,
 }
 
 impl Frame {
@@ -1539,6 +1553,11 @@ impl Frame {
         let Some(layout) = self.blocks[piece.block].layout() else {
             return rects;
         };
+        // A selection takes a face whole, since only one side of it shows.
+        if layout.face.is_some() {
+            rects.extend(self.panel(piece).map(|(frame, ..)| frame));
+            return rects;
+        }
         if let Some(image) = layout.image() {
             // A range covers an image when it starts at or before it and
             // ends after it, and then the image is tinted whole. As in the
@@ -2003,6 +2022,55 @@ impl Frame {
         })
     }
 
+    /// A card's face on one piece, when `piece` shows one.
+    fn face_piece(&self, piece: &Piece) -> Option<FacePiece> {
+        let layout = self.blocks[piece.block].layout()?;
+        let rows = layout.face?;
+        let (frame, top, bottom) = self.panel(piece)?;
+        let text_top = piece.rows.contains(&rows.first).then(|| {
+            piece.origin.y + layout.line_height() * (rows.first - piece.rows.start) as f32
+        });
+        Some(FacePiece {
+            frame,
+            top,
+            bottom,
+            rows,
+            text_top,
+        })
+    }
+
+    /// The card whose face is under `at`, by block index.
+    pub fn face_at(&self, at: PagePoint) -> Option<usize> {
+        let over = |piece: &&Piece| {
+            self.face_piece(piece)
+                .is_some_and(|face| face.frame.contains(&at.0))
+        };
+        let piece = match &self.ground {
+            Ground::Sheets(_) => self.visible(at.0.y, at.0.y).find(over),
+            Ground::Canvas(_) => self.pieces_at(at).iter().find(over),
+        };
+        piece.map(|piece| piece.block)
+    }
+
+    /// Each face in flow order, for `--report-pages`. `picked` is the card
+    /// the keys act on, by block index.
+    pub fn card_faces(&self, picked: Option<usize>) -> Vec<CardFaceLine> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| {
+                let face = self.face_piece(piece)?;
+                Some(CardFaceLine {
+                    block: piece.block,
+                    page: piece.page,
+                    rows: piece.rows.clone(),
+                    answer: face.rows.side == focus_model::Side::Answer,
+                    blank: face.rows.blank,
+                    picked: picked == Some(piece.block),
+                })
+            })
+            .collect()
+    }
+
     pub fn image_pieces(&self) -> Vec<ImagePiece> {
         self.pieces
             .iter()
@@ -2217,8 +2285,8 @@ impl Frame {
                     paint_ink(&layers[ix], window);
                     let (id, bounds) = (boxes[ix].id, boxes[ix].bounds);
                     // An image's outline hugs it, so its corner handle sits
-                    // on the outline's corner.
-                    let outline = if boxes[ix].image {
+                    // on the outline's corner, and a lone card is the box.
+                    let outline = if boxes[ix].image || boxes[ix].lone_card {
                         bounds
                     } else {
                         bounds.dilate(BOX_PAD)
@@ -2289,6 +2357,18 @@ impl Frame {
             paint_pick(view.rect(image), theme, window);
             return;
         }
+        // The caret on a face is its pick, and no caret shows in it.
+        if let Some((at, _)) = overlay.caret
+            && let Some(face) = self
+                .pieces_of(at.block)
+                .next()
+                .and_then(|piece| self.face_piece(piece))
+        {
+            if self.settled_block(at.block) {
+                paint_outline(view.rect(face.frame), theme, window);
+            }
+            return;
+        }
         if let Some((at, affinity)) = overlay.caret
             && self.settled_block(at.block)
             && let Some(caret) = self.caret_bounds(at, affinity)
@@ -2312,8 +2392,18 @@ impl Frame {
         window: &mut Window,
     ) -> Option<Duration> {
         let radius = PANEL_RADIUS * view.zoom;
+        let turning = |piece: &Piece| {
+            overlay
+                .flip
+                .filter(|(block, _)| *block == piece.block)
+                .map(|(_, done)| done)
+        };
         for piece in pieces {
-            if let Some(card) = self.card_piece(piece) {
+            if let Some(face) = self.face_piece(piece) {
+                let style = self.blocks[piece.block].style();
+                let done = turning(piece);
+                card_face::paint_face(&face, style, text, done, view, theme, window);
+            } else if let Some(card) = self.card_piece(piece) {
                 let style = self.blocks[piece.block].style();
                 // On a canvas a card has no fill, as no box there has.
                 let ground = match self.ground {
@@ -2391,6 +2481,12 @@ impl Frame {
             } else {
                 theme.text
             };
+            // A face turning over shows its new side once it is edge-on.
+            let shows = turning(piece).map_or(1., card_face::text_shows);
+            if shows <= 0. {
+                continue;
+            }
+            let color = color.opacity(shows);
             if text == Text::Bars {
                 self.paint_rows(piece, view, window, |row, layout, at, window| {
                     painter::bar(layout.ink(row), layout.style.font_size, at, color, window);
@@ -2548,7 +2644,13 @@ fn nearest_character((piece, layout, row, line): SheetRow<'_>, centre: Point<Pix
     })
 }
 
-fn paint_label(line: &ShapedLine, font_size: Pixels, at: Place, color: Hsla, window: &mut Window) {
+pub(super) fn paint_label(
+    line: &ShapedLine,
+    font_size: Pixels,
+    at: Place,
+    color: Hsla,
+    window: &mut Window,
+) {
     let ink = Ink {
         text: color,
         strike: color,
@@ -2645,7 +2747,7 @@ fn paint_card(
 
 /// A card letter's ink on the baseline its row's text sits on, which is
 /// lower in the line box than a smaller font's own.
-fn letter_ink(letter: &ShapedLine, style: &BlockStyle) -> RowInk {
+pub(super) fn letter_ink(letter: &ShapedLine, style: &BlockStyle) -> RowInk {
     let mut ink = label_ink(letter, style.line_height);
     let scale = style.font_size / CARD_LETTER_SIZE;
     let (ascent, descent) = (letter.ascent * scale, letter.descent * scale);
@@ -2873,7 +2975,7 @@ fn paint_handles(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     }
 }
 
-fn label(text: SharedString, font_size: Pixels, window: &Window) -> ShapedLine {
+pub(super) fn label(text: SharedString, font_size: Pixels, window: &Window) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
         font: font(UI_FONT),
@@ -2928,6 +3030,10 @@ impl ViewMap {
 
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    pub(super) fn text_zoom(&self) -> f32 {
+        self.text_zoom
     }
 
     /// What the viewport shows, in page units.
@@ -3010,7 +3116,7 @@ impl ViewMap {
         self.viewport.left() + (self.viewport.size.width - width * self.zoom) / 2.
     }
 
-    fn point(&self, at: Point<Pixels>) -> Point<Pixels> {
+    pub(super) fn point(&self, at: Point<Pixels>) -> Point<Pixels> {
         let x = match self.across {
             Across::Centred(_) => self.left() + at.x * self.zoom,
             Across::Left(left) => self.viewport.left() + (at.x - left) * self.zoom,
@@ -3018,7 +3124,7 @@ impl ViewMap {
         point(x, self.viewport.top() + (at.y - self.top) * self.zoom)
     }
 
-    fn rect(&self, rect: Bounds<Pixels>) -> Bounds<Pixels> {
+    pub(super) fn rect(&self, rect: Bounds<Pixels>) -> Bounds<Pixels> {
         Bounds::new(
             self.point(rect.origin),
             size(rect.size.width * self.zoom, rect.size.height * self.zoom),
@@ -3462,8 +3568,47 @@ mod tests {
     }
 
     #[test]
-    fn a_card_cut_by_a_page_break_frames_each_piece_open_at_the_cut() {
+    fn a_page_break_moves_a_card_whole() {
         let frame = place(vec![paragraph(3), card(4, Some((2, false)), false)]);
+        assert_eq!(
+            pieces(&frame),
+            vec![(0, 0, 0..3, 30.), (1, 1, 0..4, 246.)],
+            "three paragraph rows leave too little of the sheet for the card, \
+             so it starts at the top of the next one, 236 plus its 10 of pad"
+        );
+        let fits = place(vec![paragraph(1), card(3, Some((2, false)), false)]);
+        assert_eq!(
+            pieces(&fits),
+            vec![(0, 0, 0..1, 30.), (1, 0, 0..3, 78.)],
+            "a card that fits what is left of the sheet stays on it"
+        );
+        let after = place(vec![
+            paragraph(3),
+            card(3, Some((2, false)), false),
+            paragraph(1),
+        ]);
+        assert_eq!(after.pieces[2].page, 1, "the text after it follows it");
+    }
+
+    #[test]
+    fn a_card_taller_than_a_sheet_starts_at_the_top_of_one_and_goes_on() {
+        let frame = place(vec![card(7, Some((5, false)), false)]);
+        assert_eq!(
+            pieces(&frame),
+            vec![(0, 0, 0..4, 40.), (0, 1, 4..7, 236.)],
+            "first in the note it leaves no empty sheet behind"
+        );
+        let later = place(vec![paragraph(1), card(7, Some((5, false)), false)]);
+        assert_eq!(
+            pieces(&later),
+            vec![(0, 0, 0..1, 30.), (1, 1, 0..4, 246.), (1, 2, 4..7, 442.)],
+            "after other text it starts on a sheet of its own"
+        );
+    }
+
+    #[test]
+    fn a_card_cut_by_a_page_break_frames_each_piece_open_at_the_cut() {
+        let frame = place(vec![card(7, Some((5, false)), false)]);
         let lines = frame.card_pieces();
         let shown: Vec<(usize, Range<usize>, bool, bool, PartShown, PartShown)> = lines
             .iter()
@@ -3481,16 +3626,16 @@ mod tests {
         assert_eq!(
             shown,
             vec![
-                (0, 0..1, true, false, PartShown::Letter, PartShown::Absent),
-                (1, 1..4, false, true, PartShown::Absent, PartShown::Letter)
+                (0, 0..4, true, false, PartShown::Letter, PartShown::Absent),
+                (1, 4..7, false, true, PartShown::Absent, PartShown::Letter)
             ],
-            "a 30-unit row after 12 before and 10 pad fits under three paragraph rows; \
-             each letter is on the piece that holds its part's first row"
+            "only a card taller than a sheet is cut, and each letter is on the \
+             piece that holds its part's first row"
         );
-        let divider = frame.card_piece(&frame.pieces[2]).unwrap().divider();
+        let divider = frame.card_piece(&frame.pieces[1]).unwrap().divider();
         assert_eq!(
             divider,
-            Some(frame.pieces[2].origin.y + px(30.)),
+            Some(frame.pieces[1].origin.y + px(30.)),
             "along the top of the answer's first row"
         );
     }
