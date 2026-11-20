@@ -23,6 +23,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_sessions.sql"),
     include_str!("../migrations/0016_drawing.sql"),
     include_str!("../migrations/0017_pdfs.sql"),
+    include_str!("../migrations/0018_calendars.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -263,7 +264,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=17 => {
+            11..=18 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -351,7 +352,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=17 => {
+            11..=18 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -373,7 +374,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=17 => vec![
+            6..=18 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -617,7 +618,61 @@ mod tests {
             16 => expected(15),
             // Migration 17 adds the PDF tables, and no rows.
             17 => expected(16),
-
+            // Migration 18 adds calendars.
+            18 => {
+                use focus_model::{
+                    Calendar, CalendarEntry, CalendarSource, EventState, GoogleAccount, Synced,
+                    TaskEvent,
+                };
+                let mut snapshot = expected(17);
+                snapshot.calendars = vec![
+                    Calendar {
+                        id: row(0xca, 1),
+                        source: CalendarSource::Ics {
+                            url: "https://example.com/team.ics".into(),
+                        },
+                        name: "Team".into(),
+                        shown: true,
+                        tasks: false,
+                        token: Some("\"etag-1\"".into()),
+                        read_at: Some(t(9500)),
+                        created_at: t(9400),
+                    },
+                    Calendar {
+                        id: row(0xca, 2),
+                        source: CalendarSource::Google {
+                            id: "focus-cal@group.calendar.google.com".into(),
+                        },
+                        name: "Focus".into(),
+                        shown: true,
+                        tasks: true,
+                        token: Some("sync-1".into()),
+                        read_at: Some(t(9600)),
+                        created_at: t(9450),
+                    },
+                ];
+                snapshot.calendar_entries = vec![CalendarEntry {
+                    calendar: row(0xca, 1),
+                    key: String::new(),
+                    body: "BEGIN:VCALENDAR\nEND:VCALENDAR\n".into(),
+                }];
+                snapshot.task_events = vec![TaskEvent {
+                    task: row(0xe0, 2),
+                    event: "focus0190000000000000000000000000e002".into(),
+                    state: EventState::Synced,
+                    synced: Synced {
+                        title: "Call the bank".into(),
+                        due: Day::from_days(20766),
+                        done: false,
+                        rule: Some("FREQ=WEEKLY;BYDAY=MO".into()),
+                    },
+                    remote_at: t(9700),
+                }];
+                snapshot.google = Some(GoogleAccount {
+                    email: "me@example.com".into(),
+                });
+                snapshot
+            }
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }

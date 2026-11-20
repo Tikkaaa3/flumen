@@ -4,7 +4,7 @@
 pub mod dates;
 mod plan;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use focus_model::{
@@ -18,6 +18,7 @@ use gpui::{
     Toggled, Window, actions, div, prelude::*, px,
 };
 
+use crate::calendars::strip::{self, StripEvent};
 use crate::clock::Clock;
 use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
@@ -51,6 +52,11 @@ const CHIPS_PER_ROW: usize = 10;
 const FADED_TIMES: usize = 3;
 /// The width of a row's buttons, kept clear on rows that have none.
 const ACTIONS_WIDTH: f32 = 132.;
+/// How many days ahead Upcoming shows a day that has events and no tasks.
+const EVENT_DAYS: i32 = 14;
+
+/// Pushes a day's strip of events once, noting the day as shown.
+type DayStrip<'a> = dyn FnMut(Day, &mut Vec<AnyElement>, &mut HashSet<Day>) + 'a;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -485,6 +491,9 @@ impl TasksPage {
         })
         .detach();
         let shown = shown_view(library.read(cx).ui());
+        if let Some(calendars) = crate::calendars::get(cx) {
+            cx.observe(&calendars, |_, _, cx| cx.notify()).detach();
+        }
         let loading = cx.new(|_| LoadQueue::new(library.clone(), store));
         cx.subscribe(&loading, |page, _, settled, cx| {
             if let Settled::Failed(reason) = settled {
@@ -982,6 +991,32 @@ impl TasksPage {
             completions,
             faded,
         }
+    }
+
+    /// The events each day of the view has, from the shown calendars.
+    fn event_days(
+        view: TasksView,
+        today: Day,
+        rows: &[RowData],
+        cx: &App,
+    ) -> BTreeMap<Day, Vec<StripEvent>> {
+        let Some(calendars) = crate::calendars::get(cx) else {
+            return BTreeMap::new();
+        };
+        let (from, to) = match view {
+            TasksView::Today => (today, today),
+            TasksView::Upcoming => {
+                let last = rows.iter().filter_map(|row| row.due).max().unwrap_or(today);
+                (
+                    today.plus(1),
+                    last.max(today.plus(EVENT_DAYS)).min(today.plus(400)),
+                )
+            }
+            TasksView::All => return BTreeMap::new(),
+        };
+        let calendars = calendars.read(cx);
+        let found = calendars.occurrences(from, to, cx);
+        strip::by_day(calendars, &found, from, to)
     }
 
     fn header(&self, view: TasksView, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1831,17 +1866,60 @@ impl Render for TasksPage {
                 .child(heading.clone())
                 .into_any_element()
         };
+        // Each day's events, in a strip under its heading, or at the top of
+        // Today. Upcoming also gives a day of the next two weeks that has
+        // events and no tasks a heading of its own.
+        let event_days = Self::event_days(view, today, &rows, cx);
+        let mut shown_days: HashSet<Day> = HashSet::new();
+        let mut events_shown = 0;
+        let mut lone = event_days
+            .keys()
+            .copied()
+            .filter(|day| view == TasksView::Upcoming && *day <= today.plus(EVENT_DAYS))
+            .collect::<Vec<Day>>()
+            .into_iter()
+            .peekable();
+        let mut day_strip = |day: Day, list: &mut Vec<AnyElement>, shown: &mut HashSet<Day>| {
+            if let Some(events) = event_days.get(&day)
+                && shown.insert(day)
+            {
+                list.push(strip::strip(events, events_shown, &theme));
+                events_shown += events.len();
+            }
+        };
+        let mut lone_days = |before: Option<Day>,
+                             list: &mut Vec<AnyElement>,
+                             shown: &mut HashSet<Day>,
+                             day_strip: &mut DayStrip| {
+            while let Some(day) = lone.next_if(|day| before.is_none_or(|before| *day < before)) {
+                if !shown.contains(&day) {
+                    list.push(day_heading(&dates::heading(day, today), list.is_empty()));
+                    day_strip(day, list, shown);
+                }
+            }
+        };
+        if view == TasksView::Today {
+            day_strip(today, &mut list, &mut shown_days);
+        }
         // A day's tasks come before its faded times.
         let mut later = faded.iter().enumerate().peekable();
         for (ix, row) in rows.iter().enumerate() {
             while let Some((k, time)) = later.next_if(|(_, time)| Some(time.day) < row.due) {
                 if let Some(heading) = &time.heading {
+                    lone_days(Some(time.day), &mut list, &mut shown_days, &mut day_strip);
                     list.push(day_heading(heading, list.is_empty()));
+                    day_strip(time.day, &mut list, &mut shown_days);
                 }
                 list.push(Self::faded_row(k, time, today, &theme));
             }
             if let Some(heading) = &row.heading {
+                if let Some(due) = row.due {
+                    lone_days(Some(due), &mut list, &mut shown_days, &mut day_strip);
+                }
                 list.push(day_heading(heading, list.is_empty()));
+                if let Some(due) = row.due {
+                    day_strip(due, &mut list, &mut shown_days);
+                }
             }
             if self.reveal == Some(row.id) {
                 reveal = Some(list.len());
@@ -1850,10 +1928,24 @@ impl Render for TasksPage {
         }
         for (k, time) in later {
             if let Some(heading) = &time.heading {
+                lone_days(Some(time.day), &mut list, &mut shown_days, &mut day_strip);
                 list.push(day_heading(heading, list.is_empty()));
+                day_strip(time.day, &mut list, &mut shown_days);
             }
             list.push(Self::faded_row(k, time, today, &theme));
         }
+        lone_days(None, &mut list, &mut shown_days, &mut day_strip);
+        FocusReport::observe_calendars(
+            cx,
+            crate::report::CalendarSnapshot {
+                place: "tasks",
+                lines: event_days
+                    .iter()
+                    .filter(|(day, _)| shown_days.contains(day))
+                    .flat_map(|(day, events)| events.iter().map(|e| strip::report_line(*day, e)))
+                    .collect(),
+            },
+        );
         let before_list = usize::from(empty.is_some());
         let add = div()
             .relative()

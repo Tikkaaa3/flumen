@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use focus_model::CompletionId;
 use focus_model::{
     BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, ShapeId,
     SpaceId, StrokeId, TagId, TaskId,
 };
+use focus_model::{CalendarId, CompletionId};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
@@ -108,6 +108,10 @@ enum Key {
     IconPlace(MonitorKey),
     Tag(TagId),
     Completion(CompletionId),
+    Calendar(CalendarId),
+    CalendarEntry(CalendarId, String),
+    TaskEvent(TaskId),
+    Google,
     Pdf(SpaceId),
     PdfText(SpaceId),
 }
@@ -142,6 +146,15 @@ fn key(change: &Change) -> Key {
         Change::SpaceRemoved { id } => Key::Space(*id),
         Change::Completion(completion) => Key::Completion(completion.id()),
         Change::CompletionRemoved { id } => Key::Completion(*id),
+        Change::Calendar(calendar) => Key::Calendar(calendar.id),
+        Change::CalendarRemoved { id } => Key::Calendar(*id),
+        Change::CalendarEntry(entry) => Key::CalendarEntry(entry.calendar, entry.key.clone()),
+        Change::CalendarEntryRemoved { calendar, key } => {
+            Key::CalendarEntry(*calendar, key.clone())
+        }
+        Change::TaskEvent(link) => Key::TaskEvent(link.task),
+        Change::TaskEventRemoved { task } => Key::TaskEvent(*task),
+        Change::Google(_) => Key::Google,
         Change::Pdf(pdf) => Key::Pdf(pdf.space()),
         Change::PdfText { space, .. } => Key::PdfText(*space),
     }
@@ -194,7 +207,14 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::TagRemoved { .. }
         | Change::SpaceRemoved { .. }
         | Change::Completion(_)
-        | Change::CompletionRemoved { .. } => false,
+        | Change::CompletionRemoved { .. }
+        | Change::Calendar(_)
+        | Change::CalendarRemoved { .. }
+        | Change::CalendarEntry(_)
+        | Change::CalendarEntryRemoved { .. }
+        | Change::TaskEvent(_)
+        | Change::TaskEventRemoved { .. }
+        | Change::Google(_) => false,
     }
 }
 
@@ -457,6 +477,10 @@ impl Storage {
                                 | Key::IconPlace(_)
                                 | Key::Tag(_)
                                 | Key::Completion(_)
+                                | Key::Calendar(_)
+                                | Key::CalendarEntry(..)
+                                | Key::TaskEvent(_)
+                                | Key::Google
                                 | Key::Pdf(_)
                                 | Key::PdfText(_) => None,
                             })

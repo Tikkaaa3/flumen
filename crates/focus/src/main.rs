@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod calendars;
 mod capture;
 mod chime;
 mod clock;
@@ -63,6 +64,8 @@ struct Args {
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
     clock_offset_ms: i64,
+    google_endpoint: Option<String>,
+    google_task_calendar: Option<String>,
     /// `--report-pdf` prints what the PDF panes did when the app quits.
     report_pdf: bool,
     /// Files named on the command line, as Explorer's **Open with** passes
@@ -104,6 +107,10 @@ impl Args {
     /// clock that far from the system's, and the app prints the offset as
     /// `clock-offset=<ms>` when it quits, so a check can restart on the
     /// same timeline.
+    /// `--google-endpoint <url>` talks to a stand-in for Google on this
+    /// computer, such as `http://127.0.0.1:5000`, and takes no other host.
+    /// `--google-task-calendar <name>` gives Focus's own calendar in Google
+    /// another name than "Focus", so a test never writes in the real one.
     fn from_env() -> Result<Args, String> {
         let mut data_dir = None;
         let mut exit_after_first_frame = false;
@@ -123,6 +130,8 @@ impl Args {
         let mut replay = None;
         let mut appearance = None;
         let mut clock_offset_ms = 0;
+        let mut google_endpoint = None;
+        let mut google_task_calendar = None;
         let mut report_pdf = false;
         let mut open = Vec::new();
         let mut args = std::env::args_os().skip(1);
@@ -181,6 +190,14 @@ impl Args {
                         .and_then(|a| a.parse().ok())
                         .ok_or("--clock-offset needs whole milliseconds")?;
                 }
+                Some("--google-endpoint") => {
+                    let url = args.next().and_then(|a| a.into_string().ok());
+                    google_endpoint = Some(url.ok_or("--google-endpoint needs a link")?);
+                }
+                Some("--google-task-calendar") => {
+                    let name = args.next().and_then(|a| a.into_string().ok());
+                    google_task_calendar = Some(name.ok_or("--google-task-calendar needs a name")?);
+                }
                 Some("--theme") => {
                     appearance = match args.next().as_ref().and_then(|a| a.to_str()) {
                         Some("light") => Some(WindowAppearance::Light),
@@ -215,6 +232,8 @@ impl Args {
             replay,
             appearance,
             clock_offset_ms,
+            google_endpoint,
+            google_task_calendar,
             report_pdf,
             open,
         })
@@ -267,6 +286,14 @@ fn restore_still_waiting(pending_before: bool, pending_after: bool) -> bool {
 fn main() {
     let started = Instant::now();
     let mut args = Args::from_env().unwrap_or_else(|problem| {
+        eprintln!("focus: {problem}");
+        std::process::exit(2);
+    });
+    let google = calendars::GoogleSetup::from_flags(
+        args.google_endpoint.as_deref(),
+        args.google_task_calendar.as_deref(),
+    )
+    .unwrap_or_else(|problem| {
         eprintln!("focus: {problem}");
         std::process::exit(2);
     });
@@ -513,6 +540,7 @@ fn main() {
         pdf::bind_keys(cx);
         let now = Clock::now(cx);
         let library = cx.new(|_| Library::open(snapshot, writer.clone(), now));
+        calendars::init(library.clone(), args.data_dir.clone(), google, cx);
         shell::bind_navigation(library.clone(), cx);
         let opens = library.clone();
         shell::open_main_window(

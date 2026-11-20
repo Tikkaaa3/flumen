@@ -17,6 +17,7 @@ use gpui::{
     Keystroke, PathPromptOptions, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 
+use crate::calendars::settings::CalendarSettings;
 use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
 use crate::focus_page::{primary, secondary, switch_row};
@@ -375,6 +376,8 @@ pub struct SettingsPanel {
     float: Entity<Float>,
     jobs: Entity<SettingsJobs>,
     recorder: Recorder,
+    /// The Calendars section, M18's own block.
+    calendars: Option<Entity<CalendarSettings>>,
     _keys: Subscription,
     /// Around the panel, so `Ctrl+,` can give it the keys and `Tab` and the
     /// arrows go on to its first control.
@@ -404,11 +407,16 @@ impl SettingsPanel {
         cx.observe(&float, |_, _, cx| cx.notify()).detach();
         // The jobs outlive this popover, so a reopened one draws their state.
         cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
+        let calendars = crate::calendars::get(cx).map(|calendars| {
+            let library = library.clone();
+            cx.new(|cx| CalendarSettings::new(calendars, library, window, cx))
+        });
         SettingsPanel {
             library,
             float,
             jobs,
             recorder: Recorder::Idle,
+            calendars,
             _keys: Self::watch_keys(window.window_handle(), cx),
             focus: cx.focus_handle(),
             storage: Storage::measure(cx),
@@ -677,6 +685,7 @@ impl SettingsPanel {
             }))
             .children(notice)
             .child(self.storage_section(theme, cx))
+            .children(self.calendars.clone())
             .into_any_element()
     }
 

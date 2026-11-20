@@ -13,6 +13,10 @@ use focus_model::{
     StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
     Tint, Title, UiState, Viewport,
 };
+use focus_model::{
+    Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
+    TaskEvent,
+};
 use focus_model::{Completion, CompletionId, Estimate, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -581,6 +585,33 @@ commit_statements! {
     TAG_UPSERT = "INSERT INTO tag (id, name, created_at, color) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color";
     TAG_DELETE = "DELETE FROM tag WHERE id = ?1";
+    CALENDAR_UPSERT = "INSERT INTO calendar (id, kind, source, name, shown, tasks, token, read_at,
+                                    created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (id) DO UPDATE SET
+                     name = excluded.name,
+                     shown = excluded.shown,
+                     tasks = excluded.tasks,
+                     token = excluded.token,
+                     read_at = excluded.read_at";
+    CALENDAR_DELETE = "DELETE FROM calendar WHERE id = ?1";
+    CALENDAR_ENTRY_UPSERT = "INSERT INTO calendar_entry (calendar, key, body) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (calendar, key) DO UPDATE SET body = excluded.body";
+    CALENDAR_ENTRY_DELETE = "DELETE FROM calendar_entry WHERE calendar = ?1 AND key = ?2";
+    TASK_EVENT_UPSERT = "INSERT INTO task_event (task, event, state, title, due, done, rule, remote_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (task) DO UPDATE SET
+                     event = excluded.event,
+                     state = excluded.state,
+                     title = excluded.title,
+                     due = excluded.due,
+                     done = excluded.done,
+                     rule = excluded.rule,
+                     remote_at = excluded.remote_at";
+    TASK_EVENT_DELETE = "DELETE FROM task_event WHERE task = ?1";
+    GOOGLE_UPSERT = "INSERT INTO google_account (id, email) VALUES (1, ?1)
+                 ON CONFLICT (id) DO UPDATE SET email = excluded.email";
+    GOOGLE_DELETE = "DELETE FROM google_account";
     PDF_UPSERT = "INSERT INTO pdf (space, path, hash, size, modified, pages, kept)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (space) DO UPDATE SET
@@ -943,6 +974,73 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 insert.execute(params![space.to_bytes(), page as i64, text])?;
             }
         }
+        Change::Calendar(_)
+        | Change::CalendarRemoved { .. }
+        | Change::CalendarEntry(_)
+        | Change::CalendarEntryRemoved { .. }
+        | Change::TaskEvent(_)
+        | Change::TaskEventRemoved { .. }
+        | Change::Google(_) => apply_calendar(conn, change)?,
+    }
+    Ok(())
+}
+
+/// The calendar rows of `apply`.
+fn apply_calendar(conn: &Connection, change: &Change) -> rusqlite::Result<()> {
+    match change {
+        Change::Calendar(calendar) => {
+            let (kind, source) = match &calendar.source {
+                CalendarSource::Ics { url } => ("ics", url.as_str()),
+                CalendarSource::Google { id } => ("google", id.as_str()),
+            };
+            conn.prepare_cached(CALENDAR_UPSERT)?.execute(params![
+                calendar.id.to_bytes(),
+                kind,
+                source,
+                calendar.name,
+                calendar.shown,
+                calendar.tasks,
+                calendar.token,
+                calendar.read_at.map(Timestamp::as_millis),
+                calendar.created_at.as_millis(),
+            ])?;
+        }
+        Change::CalendarRemoved { id } => {
+            conn.prepare_cached(CALENDAR_DELETE)?
+                .execute(params![id.to_bytes()])?;
+        }
+        Change::CalendarEntry(entry) => {
+            conn.prepare_cached(CALENDAR_ENTRY_UPSERT)?
+                .execute(params![entry.calendar.to_bytes(), entry.key, entry.body])?;
+        }
+        Change::CalendarEntryRemoved { calendar, key } => {
+            conn.prepare_cached(CALENDAR_ENTRY_DELETE)?
+                .execute(params![calendar.to_bytes(), key])?;
+        }
+        Change::TaskEvent(link) => {
+            conn.prepare_cached(TASK_EVENT_UPSERT)?.execute(params![
+                link.task.to_bytes(),
+                link.event,
+                link.state.key(),
+                link.synced.title,
+                link.synced.due.days(),
+                link.synced.done,
+                link.synced.rule,
+                link.remote_at.as_millis(),
+            ])?;
+        }
+        Change::TaskEventRemoved { task } => {
+            conn.prepare_cached(TASK_EVENT_DELETE)?
+                .execute(params![task.to_bytes()])?;
+        }
+        Change::Google(Some(account)) => {
+            conn.prepare_cached(GOOGLE_UPSERT)?
+                .execute(params![account.email])?;
+        }
+        Change::Google(None) => {
+            conn.prepare_cached(GOOGLE_DELETE)?.execute([])?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1031,12 +1129,128 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             place_from_row,
         )?,
         tags: tags.into_values().collect(),
+        calendars: load_calendars(conn)?,
+        calendar_entries: load_calendar_entries(conn)?,
+        task_events: load_task_events(conn)?,
+        google: conn
+            .query_row("SELECT email FROM google_account WHERE id = 1", [], |row| {
+                Ok(GoogleAccount { email: row.get(0)? })
+            })
+            .optional()
+            .map_err(sql_error)?,
         pdfs: rows_of(
             conn,
             "SELECT space, path, hash, size, modified, pages, kept FROM pdf ORDER BY space",
             pdf_from_row,
         )?,
     })
+}
+
+/// Calendar rows are what a calendar sent, which the next read sends again,
+/// so one that doesn't parse is left out rather than refusing the file.
+fn load_calendars(conn: &Connection) -> Result<Vec<Calendar>, OpenError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, source, name, shown, tasks, token, read_at, created_at
+             FROM calendar ORDER BY created_at, id",
+        )
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let id: Vec<u8> = row.get(0)?;
+            let kind: String = row.get(1)?;
+            let source: String = row.get(2)?;
+            let source = match kind.as_str() {
+                "ics" => Some(CalendarSource::Ics { url: source }),
+                "google" => Some(CalendarSource::Google { id: source }),
+                _ => None,
+            };
+            let read_at: Option<i64> = row.get(7)?;
+            Ok(CalendarId::from_bytes(&id).zip(source).map(
+                |(id, source)| -> rusqlite::Result<Calendar> {
+                    Ok(Calendar {
+                        id,
+                        source,
+                        name: row.get(3)?,
+                        shown: row.get(4)?,
+                        tasks: row.get(5)?,
+                        token: row.get(6)?,
+                        read_at: read_at.map(Timestamp::from_millis),
+                        created_at: Timestamp::from_millis(row.get(8)?),
+                    })
+                },
+            ))
+        })
+        .map_err(sql_error)?;
+    let mut all = vec![];
+    for row in rows {
+        if let Some(Ok(calendar)) = row.map_err(sql_error)? {
+            all.push(calendar);
+        }
+    }
+    Ok(all)
+}
+
+fn load_calendar_entries(conn: &Connection) -> Result<Vec<CalendarEntry>, OpenError> {
+    let mut stmt = conn
+        .prepare("SELECT calendar, key, body FROM calendar_entry ORDER BY calendar, key")
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let calendar: Vec<u8> = row.get(0)?;
+            Ok(
+                CalendarId::from_bytes(&calendar).map(|calendar| CalendarEntry {
+                    calendar,
+                    key: row.get(1).unwrap_or_default(),
+                    body: row.get(2).unwrap_or_default(),
+                }),
+            )
+        })
+        .map_err(sql_error)?;
+    let mut all = vec![];
+    for row in rows {
+        all.extend(row.map_err(sql_error)?);
+    }
+    Ok(all)
+}
+
+fn load_task_events(conn: &Connection) -> Result<Vec<TaskEvent>, OpenError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT task, event, state, title, due, done, rule, remote_at
+             FROM task_event ORDER BY task",
+        )
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let task: Vec<u8> = row.get(0)?;
+            let state: String = row.get(2)?;
+            let due: i64 = row.get(4)?;
+            let parts = TaskId::from_bytes(&task)
+                .zip(EventState::from_key(&state))
+                .zip(i32::try_from(due).ok());
+            Ok(match parts {
+                Some(((task, state), due)) => Some(TaskEvent {
+                    task,
+                    event: row.get(1)?,
+                    state,
+                    synced: Synced {
+                        title: row.get(3)?,
+                        due: Day::from_days(due),
+                        done: row.get(5)?,
+                        rule: row.get(6)?,
+                    },
+                    remote_at: Timestamp::from_millis(row.get(7)?),
+                }),
+                None => None,
+            })
+        })
+        .map_err(sql_error)?;
+    let mut all = vec![];
+    for row in rows {
+        all.extend(row.map_err(sql_error)?);
+    }
+    Ok(all)
 }
 
 fn pdf_from_row(row: &Row) -> Result<PdfFile, OpenError> {

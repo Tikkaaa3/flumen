@@ -1143,6 +1143,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("connection", Vec::new());
     // Migration 16 adds shapes, and no older file holds one.
     tables.insert("shape", Vec::new());
+    // Migration 18 adds calendars, and no older file holds one.
+    for table in ["calendar", "calendar_entry", "task_event", "google_account"] {
+        tables.insert(table, Vec::new());
+    }
     // Migration 17 adds PDF notes and their text, and no older file holds one.
     tables.insert("pdf", Vec::new());
     tables.insert("pdf_page", Vec::new());

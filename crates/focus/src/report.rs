@@ -1051,6 +1051,18 @@ pub struct FocusReport {
     pub sounds: Vec<(u128, &'static str)>,
     /// The verb, the title, and the line of each toast the app would show.
     pub toasts: Vec<(u128, &'static str, &'static str, &'static str)>,
+    /// Each place calendars show, by its key: `tasks`, `focus`, or
+    /// `settings`, with one line per thing it showed.
+    pub calendars: Vec<(u128, CalendarSnapshot)>,
+}
+
+/// What one place showed of the calendars: `tasks` prints a line per event
+/// in the day strips, `focus` the next event, `settings` each calendar and
+/// the Google status.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CalendarSnapshot {
+    pub place: &'static str,
+    pub lines: Vec<String>,
 }
 
 /// The tabs as the title bar last drew them: each tab's name, the active
@@ -1445,6 +1457,18 @@ impl FocusReport {
         if cx.has_global::<FocusReport>() {
             let snapshot = snapshot();
             keep_changed(&mut cx.global_mut::<FocusReport>().tabs, snapshot);
+        }
+    }
+
+    /// Keeps a place's calendar lines when they differ from that place's
+    /// last ones.
+    pub fn observe_calendars(cx: &mut App, snapshot: CalendarSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            let kept = &mut cx.global_mut::<FocusReport>().calendars;
+            let last = kept.iter().rev().find(|(_, s)| s.place == snapshot.place);
+            if last.map(|(_, s)| s) != Some(&snapshot) {
+                kept.push((unix_ms(), snapshot));
+            }
         }
     }
 
@@ -1890,6 +1914,17 @@ impl FocusReport {
             lines.push(format!(
                 "toast verb={verb} title={title:?} body={body:?} unix-ms={at}"
             ));
+        }
+        for (n, (at, s)) in self.calendars.iter().enumerate() {
+            lines.push(format!(
+                "calendars snapshot={} place={} lines={} unix-ms={at}",
+                n + 1,
+                s.place,
+                s.lines.len()
+            ));
+            for line in &s.lines {
+                lines.push(format!("calendar-{} {line}", s.place));
+            }
         }
         lines
     }

@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 
 use uuid::Uuid;
 
+use crate::calendar::Calendar;
 use crate::connection::Connection;
 use crate::document::Block;
 use crate::ink::Stroke;
@@ -50,6 +51,7 @@ pub type LinkId = Id<Link>;
 pub type CompletionId = Id<Completion>;
 pub type ShapeId = Id<Shape>;
 pub type GroupId = Id<Group>;
+pub type CalendarId = Id<Calendar>;
 
 impl SpaceId {
     /// The Inbox, the one Space every file holds. Its bytes spell "INBOX"

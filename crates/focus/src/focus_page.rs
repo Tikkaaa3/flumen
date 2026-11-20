@@ -318,6 +318,9 @@ impl FocusPage {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(ticker, |_, _, cx| cx.notify()).detach();
+        if let Some(calendars) = crate::calendars::get(cx) {
+            cx.observe(&calendars, |_, _, cx| cx.notify()).detach();
+        }
         cx.observe(&library, |page, library, cx| {
             if library.read(cx).ui().page() != Page::Focus {
                 page.popup = None;
@@ -1206,6 +1209,47 @@ fn inline_chips(chips: &[Chip]) -> usize {
     }
 }
 
+/// The next event of the shown calendars, such as "Meeting in 25 min",
+/// under the timer's card.
+fn next_event(now: Timestamp, theme: &Theme, cx: &mut App) -> Option<AnyElement> {
+    let calendars = crate::calendars::get(cx)?;
+    let today = Clock::today(cx);
+    let text = {
+        let calendars = calendars.read(cx);
+        calendars
+            .next_event(now, cx)
+            .map(|next| crate::calendars::strip::next_text(calendars, &next, now, today))
+    };
+    FocusReport::observe_calendars(
+        cx,
+        crate::report::CalendarSnapshot {
+            place: "focus",
+            lines: text.iter().map(|t| format!("next={t:?}")).collect(),
+        },
+    );
+    let text = text?;
+    Some(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mx(px(20.))
+            .mt(px(10.))
+            .text_size(px(13.))
+            .text_color(theme.muted)
+            .child(probe("focus-next-event", 0))
+            .child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(12.))
+                    .child(crate::platform::GLYPH_CALENDAR),
+            )
+            .child(text)
+            .into_any_element(),
+    )
+}
+
 /// A settings row: its label, and a switch showing `on`, with a probe named
 /// `name`. The caller says what a click does.
 pub fn switch_row(
@@ -1396,6 +1440,7 @@ impl Render for FocusPage {
                     .child(self.face(face, mode, &theme, cx))
                     .child(self.working_on(&theme, cx)),
             )
+            .children(next_event(now, &theme, cx))
             .child(
                 div()
                     .px(px(20.))

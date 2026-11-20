@@ -1,5 +1,6 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
+mod calendar;
 mod code_lang;
 mod companion;
 mod connection;
@@ -31,6 +32,10 @@ mod timer;
 mod ui;
 mod viewport;
 
+pub use calendar::{
+    Calendar, CalendarEntry, CalendarRead, CalendarSource, EventState, GoogleAccount, IcsRefused,
+    ListedCalendar, Synced, TaskEvent, TaskFields, TaskSync, clean_ics_link,
+};
 pub use code_lang::CodeLang;
 pub use companion::{
     Companion, Hotkey, HotkeyKey, IconOffset, IconPlace, KeyKind, Mods, MonitorKey,
@@ -55,8 +60,8 @@ pub use export::{
     files_dir_name, is_asset_name, json_canvas, markdown, sanitize_file_stem, sniff_ext,
 };
 pub use id::{
-    BlockId, BoxId, CompletionId, ConnectionId, GroupId, Id, LinkId, SessionId, ShapeId, SpaceId,
-    StrokeId, TagId, TaskId,
+    BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, SessionId,
+    ShapeId, SpaceId, StrokeId, TagId, TaskId,
 };
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{

@@ -107,6 +107,9 @@ $gates = @(
         Paths = @($editor, 'crates/focus/src/highlight.rs', 'crates/focus/src/picker.rs', 'scripts/check-code.ps1') }
     @{ Name = 'check-export'; Run = 'beside'; Args = @()
         Paths = @($spaces, $editor, 'crates/focus-model/src/export.rs', 'crates/focus-store/src/export.rs', 'scripts/check-export.ps1') }
+    @{ Name = 'check-calendars'; Run = 'beside'; Args = @()
+        Paths = @('crates/focus-calendar/**', 'crates/focus/src/calendars.rs', 'crates/focus/src/calendars/**',
+            $tasks, $timer, 'crates/focus/src/settings.rs', 'scripts/check-calendars.ps1') }
     @{ Name = 'check-backup'; Run = 'beside'; Args = @()
         Paths = @('crates/focus/src/settings.rs', 'crates/focus/src/main.rs', 'crates/focus-store/src/backup.rs', 'scripts/check-backup.ps1') }
     # The crash test kills a real app at random points, so a slow neighbour

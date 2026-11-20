@@ -987,9 +987,48 @@ fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
 
     let ideas = library.create_space(Layout::Canvas, at(16));
     library.rename_space(ideas, "Ideas", at(17));
+    seed_calendar(library, today, at(18));
     // No note stays open, so the app starts on a new scratch note.
     library.close_space();
     8
+}
+
+/// An `.ics` calendar with events around `today`, as if it was just read.
+/// Its link is a closed port on this computer, so the app's next read of
+/// it fails at once and never reaches the network, and the events stay.
+fn seed_calendar<P: Persist>(library: &mut Library<P>, today: Day, now: Timestamp) {
+    let date = |day: Day| {
+        let (y, m, d) = day.civil();
+        format!("{y:04}{m:02}{d:02}")
+    };
+    let (t, t1, t2, t7) = (
+        date(today),
+        date(today.plus(1)),
+        date(today.plus(2)),
+        date(today.plus(7)),
+    );
+    let feed = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Focus//Seed//EN\r\nX-WR-CALNAME:Team\r\n\
+         BEGIN:VEVENT\r\nUID:standup@seed\r\nSUMMARY:Stand-up\r\nDTSTART:{t}T093000\r\nDTEND:{t}T094500\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:review@seed\r\nSUMMARY:Weekly review\r\nDTSTART:{t}T160000\r\nDTEND:{t}T170000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nEXDATE:{t7}T160000\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:late@seed\r\nSUMMARY:Release call\r\nDTSTART:{t}T233000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:offsite@seed\r\nSUMMARY:Team offsite\r\nDTSTART;VALUE=DATE:{t1}\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:dentist@seed\r\nSUMMARY:Dentist\r\nDTSTART:{t2}T140000\r\nDTEND:{t2}T143000\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    if let Ok(calendar) = library.subscribe_ics("http://127.0.0.1:9/team.ics", now) {
+        library.calendar_read(
+            calendar,
+            focus_model::CalendarRead {
+                name: Some("Team".into()),
+                token: None,
+                full: true,
+                entries: vec![(String::new(), Some(feed))],
+            },
+            now,
+        );
+    }
 }
 
 struct SeededImages {

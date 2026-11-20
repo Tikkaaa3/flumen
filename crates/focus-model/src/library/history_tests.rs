@@ -528,6 +528,13 @@ impl Rows {
                 | Change::Companion(_)
                 | Change::IconPlace(_)
                 | Change::Completion(_)
+                | Change::Calendar(_)
+                | Change::CalendarRemoved { .. }
+                | Change::CalendarEntry(_)
+                | Change::CalendarEntryRemoved { .. }
+                | Change::TaskEvent(_)
+                | Change::TaskEventRemoved { .. }
+                | Change::Google(_)
                 | Change::CompletionRemoved { .. }
                 | Change::Pdf(_)
                 | Change::PdfText { .. } => {}

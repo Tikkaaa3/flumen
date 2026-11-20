@@ -1,15 +1,16 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::calendar::{Calendar, CalendarEntry, GoogleAccount, TaskEvent};
 use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::connection::Connection;
 use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
 use crate::edit::{Edit, apply, apply_shortcut, shortcut};
 use crate::history::{History, Step};
-use crate::id::ConnectionId;
 use crate::id::{
     BlockId, BoxId, CompletionId, LinkId, SessionId, ShapeId, SpaceId, StrokeId, TagId,
 };
+use crate::id::{CalendarId, ConnectionId, TaskId};
 use crate::ink::Stroke;
 use crate::link::Link;
 use crate::pdf::PdfFile;
@@ -109,6 +110,28 @@ pub enum Change {
     CompletionRemoved {
         id: CompletionId,
     },
+    /// A calendar Focus reads. Removing one removes each of its entries in
+    /// the same batch.
+    Calendar(Calendar),
+    /// Keyed like `Calendar`.
+    CalendarRemoved {
+        id: CalendarId,
+    },
+    /// What a calendar sent, keyed by its calendar and key.
+    CalendarEntry(CalendarEntry),
+    /// Keyed like `CalendarEntry`.
+    CalendarEntryRemoved {
+        calendar: CalendarId,
+        key: String,
+    },
+    /// A task's link to its Google event, keyed by its task.
+    TaskEvent(TaskEvent),
+    /// Keyed like `TaskEvent`.
+    TaskEventRemoved {
+        task: TaskId,
+    },
+    /// The signed-in Google account, or none. One per database.
+    Google(Option<GoogleAccount>),
     /// A PDF note's file record. Keyed by its Space.
     Pdf(PdfFile),
     /// A PDF's text, one entry per page, for search. Keyed by its Space.
@@ -190,6 +213,10 @@ pub struct Snapshot {
     pub tags: Vec<Tag>,
     /// Every check of a repeating task, oldest first.
     pub completions: Vec<Completion>,
+    pub calendars: Vec<Calendar>,
+    pub calendar_entries: Vec<CalendarEntry>,
+    pub task_events: Vec<TaskEvent>,
+    pub google: Option<GoogleAccount>,
     /// Every PDF note's file record.
     pub pdfs: Vec<PdfFile>,
 }
@@ -226,6 +253,7 @@ pub struct Library<P: Persist> {
     capture_draft: String,
     companion: Companion,
     icon_places: BTreeMap<MonitorKey, IconPlace>,
+    calendars: calendars::Calendars,
     /// Each PDF note's file, by its Space.
     pdfs: BTreeMap<SpaceId, PdfFile>,
     sink: P,
@@ -286,6 +314,12 @@ impl<P: Persist> Library<P> {
                 .into_iter()
                 .map(|place| (place.monitor().clone(), place))
                 .collect(),
+            calendars: calendars::Calendars::new(
+                snapshot.calendars,
+                snapshot.calendar_entries,
+                snapshot.task_events,
+                snapshot.google,
+            ),
             pdfs: snapshot
                 .pdfs
                 .into_iter()
@@ -736,6 +770,7 @@ fn touch(
     }
 }
 
+mod calendars;
 mod capture;
 mod companion;
 mod focus;
