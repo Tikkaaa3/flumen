@@ -81,6 +81,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -124,7 +131,7 @@ $dir = Join-Path $Data 'cards'
 $long = (1..60 | ForEach-Object { "Line $_ of a question long enough to wrap onto rows of its own." }) -join ' '
 $pages = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-    Click 'note-name'; Text 'Deck'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Deck'; Pause 300; Key 'enter'; Pause 300
     Text '?? What is WAL?'; Key 'enter'; Text 'Write-ahead log'; Key 'enter'; Key 'enter'; Text 'After the card'
     Key 'enter'; Text '?? Second'; Key 'enter'; Pause 300; Key 'enter'
     Text '?? '; Pause 300; Key 'ctrl-z'; Pause 300
@@ -163,7 +170,7 @@ Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.3 side=que
 Copy-Item -Recurse $dir (Join-Path $Data 'deck')
 $canvas = @(
     Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
-    Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     Press 200 160; Text '?? Canvas question'; Key 'enter'; Text 'Canvas answer'; Pause 300; Key 'escape'
 )
 $run = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)

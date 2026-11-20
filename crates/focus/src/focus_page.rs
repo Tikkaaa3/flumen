@@ -675,8 +675,12 @@ impl FocusPage {
                 .text_size(px(13.))
                 .border_1()
                 .border_color(gpui::transparent_black())
+                // The timer mode you're in is in the accent colour, as your
+                // page on the rail and the tab you work in are.
                 .when(selected, |tab| {
-                    tab.bg(theme.surface).border_color(theme.border)
+                    tab.bg(theme.accent_soft)
+                        .border_color(theme.accent)
+                        .text_color(theme.accent)
                 })
                 .when(!selected, |tab| tab.text_color(theme.muted))
                 .when(!selected && idle, |tab| tab.hover(move |s| s.bg(hover)))

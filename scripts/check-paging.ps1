@@ -28,7 +28,9 @@ function Check([bool]$ok, [string]$what) {
 }
 
 # The dark palette, which every launch but the light one forces.
-$Desk = 0x161514; $Sheet = 0x2b2a28; $Accent = 0x8aa9f0; $Background = 0x1c1b1a
+$Desk = 0x1f1f23; $Sheet = 0x28282d; $Accent = 0xff6b6b; $Background = 0x232327
+# The sheet's 1 px frame, between the sheet and the desk.
+$Frame = 0x313137
 
 function Retry([scriptblock]$send) {
     for ($try = 1; ; $try++) {
@@ -150,17 +152,21 @@ function Find-SheetLeft($bmp) {
     throw 'no sheet in the middle row'
 }
 
-# The caret is the only accent mark taller than a checkbox: a column with
-# at least 16 accent pixels in a run. Returns its x and top.
+# The caret is the only narrow accent mark taller than a checkbox: a column
+# with at least 16 accent pixels in a run, and none 3 pixels to either side,
+# which rules out the app mark's filled square in the title bar. Returns its
+# x and top.
 function Find-Caret([string]$shot) {
     $bmp = [Drawing.Bitmap]::new($shot)
     try {
         for ($y = 0; $y -lt $bmp.Height; $y += 8) {
-            for ($x = 0; $x -lt $bmp.Width; $x++) {
+            for ($x = 3; $x -lt $bmp.Width - 3; $x++) {
                 if ((Read-Pixel $bmp $x $y) -ne $Accent) { continue }
                 $top = $y; while ($top -gt 0 -and (Read-Pixel $bmp $x ($top - 1)) -eq $Accent) { $top-- }
                 $bottom = $y; while ($bottom -lt $bmp.Height - 1 -and (Read-Pixel $bmp $x ($bottom + 1)) -eq $Accent) { $bottom++ }
-                if ($bottom - $top + 1 -ge 16) { return @($x, $top) }
+                $mid = [int](($top + $bottom) / 2)
+                $wide = (Read-Pixel $bmp ($x - 3) $mid) -eq $Accent -or (Read-Pixel $bmp ($x + 3) $mid) -eq $Accent
+                if ($bottom - $top + 1 -ge 16 -and -not $wide) { return @($x, $top) }
             }
         }
     } finally { $bmp.Dispose() }
@@ -173,7 +179,9 @@ function Find-Gap([string]$shot) {
     try {
         $x = (Find-SheetLeft $bmp) + 10
         for ($y = 1; $y -lt $bmp.Height; $y++) {
-            if ((Read-Pixel $bmp $x $y) -eq $Desk -and (Read-Pixel $bmp $x ($y - 1)) -eq $Sheet) {
+            $above = Read-Pixel $bmp $x ($y - 1)
+            $framed = $above -eq $Frame -and $y -ge 2 -and (Read-Pixel $bmp $x ($y - 2)) -eq $Sheet
+            if ((Read-Pixel $bmp $x $y) -eq $Desk -and ($above -eq $Sheet -or $framed)) {
                 for ($end = $y; $end -lt $bmp.Height; $end++) {
                     if ((Read-Pixel $bmp $x $end) -eq $Sheet) { return @($y, $end) }
                 }
@@ -183,15 +191,18 @@ function Find-Gap([string]$shot) {
     throw "no gap between sheets in $shot"
 }
 
-# The status strip: the band above the editor's bottom border, from the
-# sheet's left edge to the window's right edge.
+# The page indicator, small in the bottom-right corner since M19a took the
+# status strip away: the corner right of the sheet, over the desk, so only
+# the label changes there as the view scrolls. Then the sheet's left part
+# above it, which moves.
 function Find-Strip([string]$shot, [double]$scale) {
     $bmp = [Drawing.Bitmap]::new($shot)
     try {
-        $x = (Find-SheetLeft $bmp) + 10
+        $left = Find-SheetLeft $bmp
         $bottom = $bmp.Height - 1
-        while ((Read-Pixel $bmp $x $bottom) -eq $Background) { $bottom-- }
-        return @($x, [int]($bottom - 26 * $scale), ($bmp.Width - 20), ($bottom - 1))
+        $label = @([int]($bmp.Width - 90 * $scale), [int]($bottom - 26 * $scale), ($bmp.Width - 4), ($bottom - 1))
+        $sheet = @(($left + 10), [int](48 * $scale), ($left + [int](300 * $scale)), ($label[1] - 1))
+        return @($label, $sheet)
     } finally { $bmp.Dispose() }
 }
 
@@ -338,7 +349,7 @@ try {
         param($h)
         $scale = [FocusWin]::Dpi($h) / 96.0
         Save-WindowShot $h "$Out\wheel-0.png"
-        $strip = Find-Strip "$Out\wheel-0.png" $scale
+        $strip, $sheets = Find-Strip "$Out\wheel-0.png" $scale
         $c = [FocusWin]::ClientRect($h)
         for ($round = 1; $round -le 15; $round++) {
             Retry { Send-Wheel $h ([int]($c[2] * 0.6)) ([int]($c[3] * 0.5)) 3 }
@@ -347,12 +358,11 @@ try {
             $label = Measure-Difference "$Out\wheel-0.png" "$Out\wheel-$round.png" $strip
             if ($label -gt 0) { break }
         }
-        $sheets = @($strip[0], 0, $strip[2], ($strip[1] - 1))
         $script:scrolled = @($round, $label, (Measure-Difference "$Out\wheel-0.png" "$Out\wheel-$round.png" $sheets))
     }
     $round, $label, $moved = $script:scrolled
     Check ($moved -gt 0) "the wheel moved the view ($moved pixels changed over the sheets after $($round * 3) notches)"
-    Check ($label -gt 0) "the page indicator changed ($label pixels in the strip)"
+    Check ($label -gt 0) "the page indicator changed ($label pixels in the corner)"
     $last = $wheel.Placements[-1]
     Check ($last.ViewPage -eq 2 -and $last.Head[0] -eq 0 -and $last.Head[1] -eq 0) "the indicator shows page 2 and the caret stayed at the start (view-page $($last.ViewPage), head $($last.Head -join ':'))"
 

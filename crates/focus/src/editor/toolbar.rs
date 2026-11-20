@@ -23,10 +23,10 @@ use crate::replay::probe;
 use crate::report::{ToolbarItemLine, ToolbarReport, ToolbarSnapshot};
 use crate::theme::Theme;
 
-pub const HEIGHT: Pixels = px(36.);
-/// The strip the bar sits in, at the top of the main pane.
-pub const STRIP: Pixels = px(48.);
-const BUTTON: Pixels = px(28.);
+pub const HEIGHT: Pixels = px(38.);
+/// How far the floating toolbar sits below the pane's top.
+pub const TOP: Pixels = px(10.);
+const BUTTON: Pixels = px(30.);
 /// How narrow a button gets in a narrow pane, where the buttons shrink so
 /// the whole row stays in view.
 const NARROWEST: Pixels = px(22.);
@@ -482,15 +482,15 @@ pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyEl
         .flex_shrink(1.)
         .min_w_0()
         .h(HEIGHT)
-        .px(px(4.))
+        .px(px(3.))
         .items_center()
         .gap(px(2.))
         .overflow_hidden()
-        .rounded(px(8.))
+        .rounded(px(11.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.surface)
-        .shadow_sm()
+        .bg(theme.raised)
+        .shadow_md()
         .cursor_default()
         .children(rows.iter().enumerate().map(|(ix, group)| {
             div()
@@ -506,13 +506,14 @@ pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyEl
                         .map(|item| button(item, state, editor.clone(), theme).into_any_element()),
                 )
         }));
+    // It floats over the note at the top centre, where the 48 px band was.
     div()
+        .absolute()
+        .top(TOP)
+        .left_0()
+        .right_0()
         .flex()
-        .flex_none()
-        .h(STRIP)
-        .w_full()
-        .px(px(12.))
-        .items_center()
+        .px(px(56.))
         .justify_center()
         .child(pill)
         .into_any_element()
@@ -529,7 +530,8 @@ fn button(
     let inert = note.is_some();
     let hover = theme.hover;
     let wide = matches!(item.icon, Icon::Word(_));
-    let color = if lit { theme.text } else { theme.muted };
+    // The tool you hold is in the accent colour, as where you are is.
+    let color = if lit { theme.accent } else { theme.muted };
     keys::keep_keys_on_click(div().id(item.id))
         .role(Role::Button)
         .aria_label(item.tip)
@@ -546,7 +548,7 @@ fn button(
         })
         .rounded(px(6.))
         .text_color(color)
-        .when(lit, |b| b.bg(theme.selected))
+        .when(lit, |b| b.bg(theme.accent_soft))
         .when(inert, |b| keys::disabled(b.opacity(0.4), true))
         .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
         .when(!inert, |b| {
@@ -578,9 +580,13 @@ pub enum PaneDoes {
     Fit,
 }
 
-/// The column at a pane's right edge: undo and redo, and on a note space
-/// zoom in, zoom out, and fit. It sits inside the editor's own keyed div,
-/// so a press gives the editor the keys.
+/// Where the pill sits: under the pane's `...`, at its right edge.
+pub const PILL_TOP: Pixels = px(52.);
+pub const PILL_RIGHT: Pixels = px(10.);
+
+/// The pill at a pane's right edge: undo and redo, and on a note space
+/// zoom in, zoom out, and fit under a line. It sits inside the editor's
+/// own keyed div, so a press gives the editor the keys.
 pub fn column(canvas: bool, theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyElement {
     let buttons: &[(&'static str, &'static str, &'static str, PaneDoes)] = &[
         ("pane-undo", "\u{E7A7}", "Undo (Ctrl+Z)", PaneDoes::Undo),
@@ -600,54 +606,70 @@ pub fn column(canvas: bool, theme: &Theme, cx: &mut gpui::Context<DocumentEditor
         ("pane-fit", "\u{E9A6}", "Fit", PaneDoes::Fit),
     ];
     let hover = theme.hover;
-    div()
-        .absolute()
-        .top(px(12.))
-        .right(px(10.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .shadow_sm()
-        .cursor_default()
+    let border = theme.border;
+    pill_frame(theme)
         .children(
             buttons
                 .iter()
                 .filter(|(_, _, _, does)| canvas || matches!(does, PaneDoes::Undo | PaneDoes::Redo))
                 .map(|&(id, glyph, tip, does)| {
-                    div()
-                        .id(id)
-                        .role(Role::Button)
-                        .aria_label(tip)
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(26.))
-                        .rounded(px(6.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(13.))
-                        .text_color(theme.muted)
-                        .hover(move |s| s.bg(hover))
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| Tip {
-                                text: tip,
-                                note: None,
+                    let line = (does == PaneDoes::ZoomIn).then(|| pill_line(border));
+                    div().flex().flex_col().items_center().children(line).child(
+                        div()
+                            .id(id)
+                            .role(Role::Button)
+                            .aria_label(tip)
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.))
+                            .rounded(px(7.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(13.))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| Tip {
+                                    text: tip,
+                                    note: None,
+                                })
+                                .into()
                             })
-                            .into()
-                        })
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            editor.press_pane(does, window, cx)
-                        }))
-                        .child(glyph)
-                        .child(probe(id, 0))
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                editor.press_pane(does, window, cx)
+                            }))
+                            .child(glyph)
+                            .child(probe(id, 0)),
+                    )
                 }),
         )
         .into_any_element()
+}
+
+/// The vertical pill's frame at a pane's right edge, which the editor and
+/// a PDF's pane both fill.
+pub fn pill_frame(theme: &Theme) -> gpui::Div {
+    div()
+        .absolute()
+        .top(PILL_TOP)
+        .right(PILL_RIGHT)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(1.))
+        .p(px(3.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.raised)
+        .shadow_sm()
+        .cursor_default()
+}
+
+/// The line between the pill's undo and its zoom.
+pub fn pill_line(color: Hsla) -> impl IntoElement {
+    div().w(px(16.)).h(px(1.)).my(px(3.)).bg(color)
 }
 
 /// `color` is the button's text colour, which a drawn icon can't inherit.

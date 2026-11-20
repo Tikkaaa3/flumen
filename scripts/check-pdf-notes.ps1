@@ -51,6 +51,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Invoke-Focus([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--window-size', '1280x900', '--replay', $replay, '--report-pdf')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -202,7 +209,7 @@ $steps = @(
     # The other app's square, picked with a click and deleted.
     Drag @(490, 172) @(490, 172); Pause 150; Click 'pdf-delete-picked'; Pause 800
     Wait 'pdf-ready'
-    @{ pdf = 'answer'; path = $copy }; Click 'pdf-save-copy'; Pause 1200
+    @{ pdf = 'answer'; path = $copy }; Click 'note-more'; Wait 'note-menu-save-copy'; Click 'note-menu-save-copy'; Pause 1200
 )
 $run = Invoke-Focus $dir (Save-Replay 'edit' $steps)
 Check (Ran $run $steps) 'the editing replay ran all its steps and quit'

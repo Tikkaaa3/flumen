@@ -1,6 +1,8 @@
 //! The notes bar beside the content, with its search, sort, filter, and
-//! `+`, and the open note's page: its name at the top with the link button,
-//! Study, and the Linked panel, over its editor.
+//! `+`, and the open note's pane: its editor, with what floats over it. A
+//! note page's name heads its first sheet beside the link button, the `...`
+//! menu sits in the pane's top-right corner beside Study and Linked, and the
+//! Linked panel opens under them.
 //!
 //! The code keeps the 1.0 names: a note is a Space, a note space is the
 //! Canvas layout, and a note page is the Pages layout.
@@ -48,13 +50,33 @@ mod tags;
 pub use row_menu::{NoteItem, NoteMenu};
 use tags::{Carried, Control, Controls, Dismiss, Popover};
 
+gpui::actions!(spaces, [RenameNote]);
+
 pub fn bind_keys(cx: &mut App) {
     tags::bind_keys(cx);
     review::bind_keys(cx);
+    // `F2`, a double-click on the tab, a click on a note page's name, and
+    // the `...` menu's Rename all turn the name into the rename field.
+    // Not on the Tasks page or a tag chip, whose F2 renames what they hold,
+    // nor in a text field, such as the search, a PDF's find, or a row's
+    // rename, where F2 does nothing.
+    cx.bind_keys([gpui::KeyBinding::new(
+        "f2",
+        RenameNote,
+        Some("!Tasks && !FilterChip && !TextField && !PdfFind"),
+    )]);
 }
 
+/// The pane's top-right corner: the `...`, and Study, Linked, and the
+/// session's timer to its left.
+const CORNER_TOP: f32 = 12.;
+const MORE_RIGHT: f32 = 10.;
+const CHIPS_RIGHT: f32 = 48.;
+/// The heading's text size on a note page's first sheet, at 100%.
+const HEADING_SIZE: f32 = 24.;
+
 /// The notes bar's width.
-pub const BAR_WIDTH: f32 = 252.;
+pub const BAR_WIDTH: f32 = 232.;
 const ROW_HEIGHT: f32 = 32.;
 /// The most tag chips a row of the bar shows before "+n".
 const ROW_CHIPS: usize = 2;
@@ -95,10 +117,12 @@ pub fn display_title(space: &Space) -> SharedString {
 /// The notes bar and the open note's page.
 pub struct SpacesPage {
     library: Entity<AppLibrary>,
-    /// The open note's name at the top of its page.
+    /// The open note's name, which shows while it is renamed.
     title: Entity<TextField>,
     /// The note whose name the field shows.
     title_shows: Option<SpaceId>,
+    /// Whether the rename field shows in place of the name.
+    renaming: bool,
     /// The PDF in the Trash whose **Delete for good** was pressed once, and
     /// waits for the second press.
     delete_armed: Option<SpaceId>,
@@ -201,9 +225,25 @@ impl SpacesPage {
     ) -> Self {
         let title = cx.new(|cx| TextField::new("Untitled", cx).named("Note name"));
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
+            page.renaming = false;
             if let Some(home) = page.keys_home(cx) {
                 window.focus(&home, cx);
             }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&title, window, |page, _, _: &Cancelled, window, cx| {
+            page.renaming = false;
+            if let Some(home) = page.keys_home(cx) {
+                window.focus(&home, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let title_keys = title.focus_handle(cx);
+        cx.on_blur(&title_keys, window, |page, _, cx| {
+            page.renaming = false;
+            cx.notify();
         })
         .detach();
         cx.subscribe(&title, |page, _, Edited(text), cx| {
@@ -220,6 +260,7 @@ impl SpacesPage {
             library,
             title,
             title_shows: None,
+            renaming: false,
             delete_armed: None,
             shown: false,
             list_focus: cx.focus_handle(),
@@ -246,6 +287,33 @@ impl SpacesPage {
         };
         page.sync(window, cx);
         page
+    }
+
+    /// `F2` and the other ways to rename: the open note's name turns into
+    /// the rename field, all of it selected so typing replaces it. Nothing
+    /// while no note shows.
+    pub fn start_note_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let ui = library.ui();
+        let Some(space) = ui
+            .open_space()
+            .filter(|_| ui.page() == Page::Spaces)
+            .and_then(|id| library.space(id))
+        else {
+            return;
+        };
+        let text = space
+            .title()
+            .map_or(String::new(), |title| title.as_str().to_owned());
+        self.popover = None;
+        self.renaming = true;
+        let all = text.encode_utf16().count();
+        self.title.update(cx, |field, cx| {
+            field.set_text(&text, cx);
+            gpui::EntityInputHandler::set_selected_text_range(field, 0..all, window, cx);
+        });
+        window.focus(&self.title.focus_handle(cx), cx);
+        cx.notify();
     }
 
     /// Where the keys go back to when the header lets them go: the review
@@ -300,6 +368,7 @@ impl SpacesPage {
             });
         }
         if changed || !shown {
+            self.renaming = false;
             if matches!(
                 self.popover,
                 Some(Popover::Link { .. } | Popover::NoteMenu(_))
@@ -536,7 +605,7 @@ impl SpacesPage {
             .w(px(BAR_WIDTH))
             .h_full()
             .pb(px(6.))
-            .bg(theme.chrome)
+            .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
             .child(probe("notes-bar", 0))
@@ -1234,6 +1303,12 @@ impl SpacesPage {
         );
         let workspace = self.workspace.read(cx);
         let pdf = workspace.pdf_view(id);
+        let head = match space.layout() {
+            Layout::Pages => workspace
+                .editor(id)
+                .and_then(|editor| editor.read(cx).sheet_head()),
+            Layout::Canvas | Layout::Pdf => None,
+        };
         let body = match (workspace.editor(id), workspace.load_failure(id)) {
             _ if pdf.is_some() => div()
                 .flex()
@@ -1261,75 +1336,97 @@ impl SpacesPage {
                 theme,
             ),
         };
-        // The linked panel's column sits 44 from the right edge, 8 in.
-        let past = if open {
-            44. + LINKED_WIDTH + 16. + 8.
-        } else {
-            0.
-        };
         let title = display_title(space).to_string();
-        let study = self.review_button(id, title, past, theme, window, cx);
+        let study = self.review_button(id, title, theme, window, cx);
         let (study_keys, study_face) = match study {
             Some(study) => (Some(study.keys), study.face),
             None => (None, None),
         };
         let overlay = self.review_overlay(theme, cx);
-        let link = self.link_button(id, theme, cx);
+        let pages = space.layout() == Layout::Pages;
+        // A note page's link button heads its sheet, else the `...` holds
+        // Link to a task, and its picker opens under the `...`.
+        let link = pages.then(|| self.link_button(id, theme, cx));
         let more = self.note_more(space, theme, cx);
-        let header = div()
-            .key_context(tags::CONTROLS)
-            .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
-            .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
-            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(6.))
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .children(study_face)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(px(520.))
-                    .child(self.title.clone())
-                    .child(probe("note-name", 0)),
-            )
-            .child(link)
-            .child(div().flex_1())
-            .children(study_keys)
-            .when(count > 0, |header| {
-                header.child(
-                    button("linked", "Linked", theme)
-                        .relative()
-                        .flex()
-                        .gap(px(6.))
-                        .when(open, |button| button.bg(theme.selected))
-                        .child(div().text_color(theme.muted).child(count.to_string()))
-                        .child(probe("space-linked", 0))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            if !page.linked_open.remove(&id) {
-                                page.linked_open.insert(id);
-                            }
-                            cx.notify();
-                        })),
+        let in_session = self.library.read(cx).timer().run().is_some();
+        let chips_right = CHIPS_RIGHT
+            + match in_session {
+                true => crate::session::TIMER_WIDTH + 6.,
+                false => 0.,
+            };
+        let linked_chip = (count > 0).then(|| {
+            button("linked", "Linked", theme)
+                .relative()
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .py(px(0.))
+                .gap(px(6.))
+                .rounded(px(8.))
+                .bg(theme.raised)
+                .when(open, |button| button.bg(theme.selected))
+                .child(div().text_color(theme.muted).child(count.to_string()))
+                .child(probe("space-linked", 0))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    if !page.linked_open.remove(&id) {
+                        page.linked_open.insert(id);
+                    }
+                    cx.notify();
+                }))
+        });
+        let controls = |element: gpui::Div, cx: &mut Context<Self>| {
+            element
+                .key_context(tags::CONTROLS)
+                .on_action(
+                    cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)),
                 )
-            })
-            .child(more);
+                .on_action(
+                    cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)),
+                )
+                .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
+        };
+        let corner = controls(
+            div()
+                .absolute()
+                .top(px(CORNER_TOP))
+                .right(px(chips_right))
+                .flex()
+                .items_center()
+                .gap(px(6.)),
+            cx,
+        )
+        .children(study_keys)
+        .children(study_face)
+        .children(linked_chip);
+        let more = controls(
+            div().absolute().top(px(CORNER_TOP)).right(px(MORE_RIGHT)),
+            cx,
+        )
+        .child(more);
+        // A review covers the sheet, and its name with it.
+        let heading = match self.reviewing {
+            Some(_) => None,
+            None => self.heading(space, head, link, theme, cx),
+        };
+        // Over the whole pane, whose top left is the body's, so the heading
+        // places itself from there, as the editor's own floating parts do.
+        let heading = heading.map(|heading| {
+            controls(div().absolute().top_0().left_0().size_full(), cx).child(heading)
+        });
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(header)
+            .overflow_hidden()
             .child(
+                // A tab group, so the Tab walk reaches what floats over the
+                // note (its link button, Study, Linked, and the `...`) before
+                // the note itself, as it reached the title band's controls.
+                // GPUI orders a stop outside a group before one inside it.
                 div()
+                    .tab_group()
                     .key_context(tags::BODY)
                     .on_action(
                         cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)),
@@ -1338,14 +1435,16 @@ impl SpacesPage {
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(body)
                     .when(open, |row| {
-                        // It floats over the document, so opening it never
-                        // refits a note page to a narrower view.
+                        // It floats over the document, under the corner's
+                        // chips, so opening it never refits a note page to a
+                        // narrower view.
                         row.child(
                             div()
                                 .absolute()
-                                .top_0()
+                                .top(px(CORNER_TOP + 32.))
                                 .bottom_0()
                                 .right(px(44.))
                                 .flex()
@@ -1356,17 +1455,101 @@ impl SpacesPage {
                     })
                     .children(overlay),
             )
+            // Where the note's name was: it tells a replay that the note
+            // shows, from the pane's top-left corner.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(8.))
+                    .child(probe("note-name", 0)),
+            )
+            .children(heading)
+            .child(corner)
+            .child(more)
             .into_any_element()
+    }
+
+    /// What floats at the top of the pane's note: on a note page, its name
+    /// once someone named it, then the link-to-task button, on the first
+    /// sheet where `head` says. While the note is renamed, the field takes
+    /// the name's place, or the pane's top left on a note space or a PDF.
+    fn heading(
+        &mut self,
+        space: &Space,
+        head: Option<(gpui::Point<gpui::Pixels>, gpui::Pixels, f32)>,
+        link: Option<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let named = !space.auto_title() && space.title().is_some();
+        let field = self.renaming.then(|| {
+            div()
+                .relative()
+                .flex_shrink(1.)
+                .min_w(px(160.))
+                .w(px(420.))
+                .child(self.title.clone())
+                .child(probe("note-rename", 0))
+                .into_any_element()
+        });
+        let Some((at, width, zoom)) = head else {
+            // A note space or a PDF, or a page still opening.
+            return field.map(|field| {
+                div()
+                    .absolute()
+                    .top(px(CORNER_TOP))
+                    .left(px(12.))
+                    .child(field)
+                    .into_any_element()
+            });
+        };
+        let name = (!self.renaming && named).then(|| {
+            let title = display_title(space);
+            keys::keep_keys_on_click(div().id("note-heading"))
+                .role(Role::Heading)
+                .aria_label(format!("{title}. Click to rename"))
+                .relative()
+                .flex_shrink(1.)
+                .min_w_0()
+                .truncate()
+                .text_size(px(HEADING_SIZE * zoom))
+                .line_height(px(32. * zoom))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .cursor_text()
+                .child(title)
+                .child(probe("note-heading", 0))
+                .on_click(cx.listener(|page, _, window, cx| page.start_note_rename(window, cx)))
+                .into_any_element()
+        });
+        Some(
+            div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(width)
+                .h(px(32. * zoom))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .children(field)
+                .children(name)
+                .children(link)
+                .into_any_element(),
+        )
     }
 
     /// The link icon beside the name: the task picker, with a new task
     /// named after the note at its top, links the note to the task picked.
     fn link_button(&mut self, space: SpaceId, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let handle = self.controls.handle(Control::Link, cx);
+        // While a review covers the sheet, the picker opens under the `...`.
         let picker = match &self.popover {
             Some(Popover::Link {
                 picker, space: at, ..
-            }) if *at == space => Some(picker.clone()),
+            }) if *at == space && self.reviewing.is_none() => Some(picker.clone()),
             _ => None,
         };
         let (hover, accent) = (theme.hover, theme.accent);
@@ -1381,13 +1564,13 @@ impl SpacesPage {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(28.))
+            .size(px(26.))
             .rounded(px(6.))
             .border_1()
             .border_color(gpui::transparent_black())
             .font_family(CAPTION_FONT)
             .text_size(px(14.))
-            .text_color(theme.muted)
+            .text_color(theme.link)
             .hover(move |s| s.bg(hover))
             .focus_visible(move |s| s.border_color(accent))
             .when(picker.is_some(), |b| b.bg(theme.selected))
@@ -1507,50 +1690,88 @@ impl SpacesPage {
         cx.notify();
     }
 
-    /// The `...` at the right of the note's header, with its menu under it
-    /// while it is open: Star, Tags, Export, Study, Open to the side, and
-    /// Move to Trash. Tags opens the picker at the note's row in the bar.
+    /// Whether the note's link-to-task button shows on its sheet, where its
+    /// picker opens: on a note page, unless a review covers it.
+    fn link_on_sheet(&self, space: &Space) -> bool {
+        space.layout() == Layout::Pages && self.reviewing.is_none()
+    }
+
+    /// The `...` in the pane's top-right corner, with its menu under it
+    /// while it is open: Star, Rename, Link to a task, Study cards, Tags,
+    /// Export, Open to the side, and Move to Trash. A PDF's adds Save to
+    /// file, Save a copy, Keep a copy in Focus, Open with, and Locate. Tags
+    /// opens the picker at the note's row in the bar.
     fn note_more(&mut self, space: &Space, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let id = space.id();
         let handle = self.controls.handle(Control::NoteMore, cx);
         let open = matches!(self.popover, Some(Popover::NoteMenu(at)) if at == id);
         let (hover, accent) = (theme.hover, theme.accent);
+        let pdf = space.layout() == Layout::Pdf;
+        // Link to a task from the menu opens its picker here, unless a note
+        // page's own link button shows it on the sheet.
+        let picker = match &self.popover {
+            Some(Popover::Link {
+                picker, space: at, ..
+            }) if *at == id && !self.link_on_sheet(space) => Some(picker.clone()),
+            _ => None,
+        };
         let menu = open.then(|| {
             let starred = space.is_favorite();
             let canvas = space.layout() == focus_model::Layout::Canvas;
-            let cards = self
-                .library
-                .read(cx)
+            let library = self.library.read(cx);
+            let cards = library
                 .document(id)
                 .is_some_and(|doc| focus_model::Review::cards(doc).next().is_some());
-            let items: Vec<AnyElement> = [
+            let linked_file = library.pdf(id).is_some_and(|file| !file.is_kept());
+            let behind = library.pdf_behind(id);
+            let file_items: &[(NoteItem, &'static str)] = &[
+                (NoteItem::Save, "note-menu-save"),
+                (NoteItem::SaveCopy, "note-menu-save-copy"),
+                (NoteItem::KeepCopy, "note-menu-keep-copy"),
+                (NoteItem::OpenWith, "note-menu-open-with"),
+                (NoteItem::Locate, "note-menu-locate"),
+            ];
+            let note_items: &[(NoteItem, &'static str)] = &[
                 (NoteItem::Star, "note-menu-star"),
+                (NoteItem::Rename, "note-menu-rename"),
+                (NoteItem::Link, "note-menu-link"),
+                (NoteItem::Study, "note-menu-study"),
                 (NoteItem::Tags, "note-menu-tags"),
                 (NoteItem::Export, "note-menu-export"),
                 (NoteItem::ExportCanvas, "note-menu-export-canvas"),
-                (NoteItem::Study, "note-menu-study"),
                 (NoteItem::Side, "note-menu-side"),
                 (NoteItem::Trash, "note-menu-trash"),
-            ]
-            .into_iter()
-            .filter(|(item, _)| *item != NoteItem::Study || cards)
-            .filter(|(item, _)| *item != NoteItem::ExportCanvas || canvas)
-            // A PDF has no Markdown to export.
-            .filter(|(item, _)| *item != NoteItem::Export || space.layout() != Layout::Pdf)
-            .enumerate()
-            .map(|(k, (item, probe_name))| {
-                let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
-                tags::menu_item(probe_name, item.label(starred), &handle, theme)
-                    .child(probe(probe_name, 0))
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        // The keys go back to the `...`, unless the item
-                        // sends them somewhere itself.
-                        page.close_popover(true, window, cx);
-                        page.pick_note_item(id, item, window, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+            ];
+            let shown = file_items.iter().filter(|_| pdf).chain(note_items);
+            let items: Vec<AnyElement> = shown
+                .copied()
+                .filter(|(item, _)| *item != NoteItem::Study || cards)
+                .filter(|(item, _)| *item != NoteItem::ExportCanvas || canvas)
+                // A PDF has no Markdown to export.
+                .filter(|(item, _)| *item != NoteItem::Export || !pdf)
+                // Keep a copy, Open with, and Locate act on the linked file,
+                // which a kept PDF no longer has.
+                .filter(|(item, _)| {
+                    !matches!(
+                        item,
+                        NoteItem::KeepCopy | NoteItem::OpenWith | NoteItem::Locate
+                    ) || linked_file
+                })
+                .filter(|(item, _)| *item != NoteItem::Save || behind)
+                .enumerate()
+                .map(|(k, (item, probe_name))| {
+                    let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
+                    tags::menu_item(probe_name, item.label(starred), &handle, theme)
+                        .child(probe(probe_name, 0))
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            // The keys go back to the `...`, unless the item
+                            // sends them somewhere itself.
+                            page.close_popover(true, window, cx);
+                            page.pick_note_item(id, item, window, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
             div().absolute().top_full().right_0().child(popup_frame(
                 div()
                     .id("note-menu")
@@ -1572,15 +1793,16 @@ impl SpacesPage {
             .id("note-more")
             .track_focus(&handle)
             .role(Role::Button)
-            .aria_label("More")
+            .aria_label("Note menu")
             .aria_expanded(open)
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(28.))
-            .rounded(px(6.))
+            .w(px(30.))
+            .h(px(28.))
+            .rounded(px(8.))
             .border_1()
             .border_color(gpui::transparent_black())
             .font_family(CAPTION_FONT)
@@ -1606,11 +1828,21 @@ impl SpacesPage {
                 page.controls.focus(Control::NoteMenuItem(0), window, cx);
                 cx.notify();
             }));
+        let popup = picker.map(|picker| {
+            div().absolute().top_full().right_0().child(popup_frame(
+                picker.into_any_element(),
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
         div()
             .relative()
             .flex_none()
             .child(button)
             .children(menu)
+            .children(popup)
             .into_any_element()
     }
 

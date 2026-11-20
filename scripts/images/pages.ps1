@@ -131,6 +131,13 @@ function Invoke-Run([string]$name, [string[]]$Extra = @()) {
     $replay = Join-Path $Data "$name.json"
     [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject $script:steps.ToArray() -Depth 6 -Compress), $utf8)
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -237,7 +244,7 @@ Ran $ink
 $drawn = @($ink.Ink | Where-Object { $_.Count -eq 1 })
 $on = $drawn[0][0]; $moved = $drawn | ForEach-Object { $_[0] } | Where-Object { $_.Block -eq 17 -and $_.Sheet -eq 2 } | Select-Object -First 1
 $scaled = $drawn[-1][0]
-Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and (Near $on.X 76) -and (Near $on.Y 110)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line))"
+Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and (Near $on.X 76) -and (Near $on.Y 136)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line))"
 Check ($null -ne $moved -and (Near $moved.X 76) -and (Near $moved.Y 76) -and (@(0..3 | Where-Object { -not (Near $moved.Rel[$_] $on.Rel[$_]) }).Count -eq 0)) "pushed to the next sheet, the image takes its stroke along at the same offset ($($moved.Line))"
 Check ($scaled.Block -eq 17 -and (Near $scaled.Centre[0] ($on.Centre[0] / 2) 0.1) -and (Near $scaled.Centre[1] ($on.Centre[1] / 2) 0.1)) "halving the image's width halves the stroke's offsets on it ($($on.Centre -join ',') to $($scaled.Centre -join ','), $($scaled.Line))"
 

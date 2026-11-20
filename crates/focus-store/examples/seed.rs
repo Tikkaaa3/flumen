@@ -1,7 +1,7 @@
 //! Fills a data folder for measurements.
 //!
 //! cargo run --release -p focus-store --example seed -- <data-dir> <count>
-//! cargo run --release -p focus-store --example seed -- <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]
+//! cargo run --release -p focus-store --example seed -- <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>] [--unnamed]
 //! cargo run --release -p focus-store --example seed -- <data-dir> --canvas <boxes> [--strokes <n>]
 //! cargo run --release -p focus-store --example seed -- <data-dir> --canvas-dense <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --tasks <n>
@@ -166,7 +166,7 @@ const DENSE_STEP: [f32; 2] = [18., 8.];
 
 fn usage() -> ! {
     eprintln!(
-        "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>\n       seed <data-dir> --inbox <n>
+        "usage: seed <data-dir> <count>\n       seed <data-dir> --document <pages> [--strokes <n>] [--dense-sheet <n>] [--unnamed]\n       seed <data-dir> --canvas <boxes> [--strokes <n>]\n       seed <data-dir> --canvas-dense <n>\n       seed <data-dir> --tasks <n>\n       seed <data-dir> --inbox <n>
        seed <data-dir> --damage-inbox
        seed <data-dir> --forget-times
        seed <data-dir> --library <spaces>
@@ -496,8 +496,14 @@ fn main() {
             .next()
             .and_then(|pages| pages.parse().ok())
             .unwrap_or_else(|| usage());
-        let (mut strokes, mut dense) = (0, 0);
+        let (mut strokes, mut dense, mut unnamed) = (0, 0, false);
         while let Some(flag) = args.next() {
+            // The note's name follows its first line, as a note no one has
+            // named, so its first sheet has no room for a heading.
+            if flag == "--unnamed" {
+                unnamed = true;
+                continue;
+            }
             let n: usize = args
                 .next()
                 .and_then(|n| n.parse().ok())
@@ -511,6 +517,9 @@ fn main() {
         let id = library.create_space(Layout::Pages, Timestamp::now());
         library.rename_space(id, &format!("{pages} pages"), Timestamp::now());
         sample::write_document(&mut library, id, pages);
+        if unnamed {
+            library.rename_space(id, "", Timestamp::now());
+        }
         draw_strokes(&mut library, id, strokes);
         draw_dense_sheet(&mut library, id, dense);
         writer

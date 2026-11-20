@@ -507,7 +507,13 @@ impl PdfView {
 
     /// The row in the bar for marking: the selected text's markups, the
     /// picked markup's colours, deleting what is picked, and saving.
-    pub(super) fn marking_row(&self, theme: &Theme, cx: &mut gpui::Context<Self>) -> AnyElement {
+    /// The floating bar's buttons for selected text, a picked markup, or a
+    /// save that asks first. `None` when none apply.
+    pub(super) fn marking_row(
+        &self,
+        theme: &Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<AnyElement> {
         let hover = theme.hover;
         let small = |id: &'static str, label: &'static str| {
             keys::tab_stop(div().id(id), Role::Button, label, theme)
@@ -524,9 +530,10 @@ impl PdfView {
                 .child(label)
                 .child(probe(id, 0))
         };
-        let behind = self.library.read(cx).pdf_behind(self.space);
         let mut row = div().flex().flex_none().items_center().gap(px(6.));
+        let mut any = false;
         if self.selection.is_some_and(|(a, b)| a != b) {
+            any = true;
             for (id, label, kind) in [
                 ("pdf-highlight", "Highlight", MarkupKind::Highlight),
                 ("pdf-underline", "Underline", MarkupKind::Underline),
@@ -538,6 +545,7 @@ impl PdfView {
                     ));
             }
         }
+        any |= self.picked.is_some();
         match &self.picked {
             Some(Picked::Markup(_)) => {
                 for (n, (name, color)) in MARKUP_COLORS.into_iter().enumerate() {
@@ -605,31 +613,9 @@ impl PdfView {
                         cx.notify();
                     },
                 )));
-            return row.into_any_element();
+            return Some(row.into_any_element());
         }
-        let save_label = match (self.saving, behind) {
-            (Saving::Busy, _) => "Saving…",
-            (_, true) => "Save",
-            (_, false) => "Saved",
-        };
-        row = row
-            .child(
-                div()
-                    .relative()
-                    .text_size(px(14.))
-                    .text_color(theme.accent)
-                    .child(if behind { "\u{2022}" } else { "" })
-                    .children(behind.then(|| probe("pdf-behind", 0))),
-            )
-            .child(
-                small("pdf-save", save_label)
-                    .on_click(cx.listener(|view, _, w, cx| view.save(false, w, cx))),
-            )
-            .child(
-                small("pdf-save-copy", "Save a copy…")
-                    .on_click(cx.listener(|view, _, w, cx| view.save_copy(w, cx))),
-            );
-        row.into_any_element()
+        any.then(|| row.into_any_element())
     }
 
     /// Every mark as the annotation it becomes in the file.

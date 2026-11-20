@@ -56,12 +56,18 @@ actions!(
     ]
 );
 
-/// A tab's widest and narrowest. Tabs that don't fit shrink to the
-/// narrowest, then the strip scrolls.
-const TAB_MAX: f32 = 200.;
-const TAB_MIN: f32 = 88.;
-/// How far a tab's curved sides reach past its box, into its neighbours.
-const FLARE: f32 = 10.;
+/// The widest and narrowest a tab's name and buttons get between its two
+/// slanted edges. Tabs fit their names up to the widest, shrink together
+/// to the narrowest, then the strip scrolls.
+const TAB_MAX: f32 = 176.;
+const TAB_MIN: f32 = 40.;
+/// How wide each slanted `/` edge is. Neighbours overlap by one edge, so
+/// they share it.
+const FLARE: f32 = 14.;
+/// The tab's height, which leaves 4 px of the title bar above it.
+const TAB_HEIGHT: f32 = 32.;
+/// The app mark's column, as wide as the rail under it.
+const MARK_WIDTH: f32 = 52.;
 /// The main pane keeps at least this much beside the side pane.
 const MAIN_MIN: f32 = 320.;
 /// How far an arrow key moves the divider.
@@ -217,6 +223,8 @@ pub struct Workspace {
     bar_open: bool,
     keyed: Pane,
     menu: Option<Menu>,
+    /// The tab under the pointer, which shows its `x`.
+    hovered_tab: Option<usize>,
     strip_scroll: ScrollHandle,
     new_tab_keys: FocusHandle,
     divider_keys: FocusHandle,
@@ -253,7 +261,7 @@ impl Workspace {
             .as_ref()
             .and_then(|value| value.get(NOTES_BAR))
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         // With no tabs to bring back and no note left open, the app opens on
         // a new scratch note with the caret in it, so typing at once lands
         // in a note.
@@ -301,6 +309,7 @@ impl Workspace {
             bar_open,
             keyed: Pane::Main,
             menu: None,
+            hovered_tab: None,
             strip_scroll: ScrollHandle::new(),
             new_tab_keys: cx.focus_handle(),
             divider_keys: cx.focus_handle().tab_stop(true),
@@ -617,6 +626,7 @@ impl Workspace {
     }
 
     pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.hovered_tab = None;
         let active = ix == self.tabs.active_index();
         let note = self.tabs.tabs().get(ix).and_then(|tab| tab.note());
         self.tabs.close(ix);
@@ -1015,24 +1025,63 @@ impl Workspace {
     }
 }
 
+/// How a tab draws, from where its note is on screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TabLook {
+    /// The tab you work in: filled, flowing into the page below, with the
+    /// accent `/` edge and a bold name.
+    Keyed,
+    /// On screen in the other pane: filled, without the accent edge.
+    Shown,
+    /// Every other tab: just its name between slanted lines.
+    Plain,
+}
+
 /// What the title bar and the content area draw from the workspace.
 impl Workspace {
-    /// The title bar: the tabs and `+`, empty bar that drags the window,
-    /// the split button, and the window's buttons.
+    /// How tab `ix` draws. While the Focus or Tasks page is in front no tab
+    /// is on screen, so none is filled.
+    fn look(&self, ix: usize, tab: Tab, cx: &App) -> TabLook {
+        if !self.tabs_shown(cx) {
+            return TabLook::Plain;
+        }
+        if ix == self.tabs.active_index() {
+            return TabLook::Keyed;
+        }
+        // The side pane holds a note that is not in the strip in M11a's
+        // layout, so this lights only once the two panes are tabs (M19b).
+        match (tab.note(), self.tabs.side()) {
+            (Some(note), Some(side)) if note == side => TabLook::Shown,
+            _ => TabLook::Plain,
+        }
+    }
+
+    /// The colour of the page under a filled tab, so the tab flows into
+    /// it: a note page's and a PDF's desk, a note space's sheet, or the new
+    /// tab page.
+    fn tab_fill(&self, tab: Tab, theme: &Theme, cx: &App) -> gpui::Hsla {
+        let Tab::Note(note) = tab else {
+            return theme.background;
+        };
+        match self.library.read(cx).space(note).map(Space::layout) {
+            Some(Layout::Canvas) => theme.surface,
+            Some(Layout::Pages | Layout::Pdf) | None => theme.desk,
+        }
+    }
+
+    /// The title bar: the app mark over the rail, the tabs and `+`, empty
+    /// bar that drags the window, the split button, and the window's
+    /// buttons.
     pub fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
-        let shown = self.tabs_shown(cx);
-        let active = self.tabs.active_index();
         self.observe(cx);
-        let tabs: Vec<AnyElement> = self
-            .tabs
-            .tabs()
-            .to_vec()
-            .into_iter()
+        let all = self.tabs.tabs().to_vec();
+        let tabs: Vec<AnyElement> = all
+            .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                let next_active = ix + 1 == active;
-                self.tab(ix, tab, ix == active, shown, next_active, &theme, cx)
+                let look = self.look(ix, *tab, cx);
+                self.tab(ix, *tab, look, &theme, cx)
             })
             .collect();
         let hover = theme.hover;
@@ -1047,9 +1096,10 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(26.))
-            .ml(px(FLARE))
-            .rounded(px(6.))
+            .size(px(28.))
+            .mb(px(3.))
+            .ml(px(2.))
+            .rounded(px(7.))
             .font_family(CAPTION_FONT)
             .text_size(px(11.))
             .text_color(theme.muted)
@@ -1058,6 +1108,11 @@ impl Workspace {
             .child(probe("tab-new", 0))
             .on_click(cx.listener(|workspace, _, window, cx| workspace.new_tab(window, cx)));
         let split_open = self.tabs.side().is_some();
+        let split_color = if split_open {
+            theme.accent
+        } else {
+            theme.muted
+        };
         let split = div()
             .id("tab-split")
             .role(Role::Button)
@@ -1065,26 +1120,32 @@ impl Workspace {
                 true => "Close the side pane (Ctrl+\\)",
                 false => "Open to the side (Ctrl+\\)",
             })
+            .aria_toggled(match split_open {
+                true => gpui::Toggled::True,
+                false => gpui::Toggled::False,
+            })
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(40.))
+            .w(px(44.))
             .h_full()
             .hover(move |s| s.bg(hover))
-            .when(split_open, |b| b.bg(theme.selected))
-            .child(split_icon(theme.text))
+            .when(split_open, |b| b.bg(theme.accent_soft))
+            .child(split_icon(split_color))
             .child(probe("tab-split", 0))
             .on_click(cx.listener(|workspace, _, window, cx| workspace.split(window, cx)));
         let menu = self.menu_element(&theme, cx);
         div()
             .flex()
             .flex_none()
-            .h(px(titlebar::HEIGHT))
+            .h(px(titlebar::MAIN_HEIGHT))
             .w_full()
+            .items_end()
             .bg(theme.chrome)
             .text_color(theme.text)
+            .child(app_mark(&theme))
             .child(
                 div()
                     .id("tab-strip")
@@ -1095,11 +1156,11 @@ impl Workspace {
                     .min_w_0()
                     .h_full()
                     .items_end()
-                    .pl(px(8. + FLARE))
+                    .pl(px(4.))
                     .overflow_x_scroll()
                     .track_scroll(&self.strip_scroll)
                     .children(tabs)
-                    .child(div().flex().h_full().items_center().child(plus)),
+                    .child(plus),
             )
             .child(
                 div()
@@ -1114,14 +1175,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn tab(
         &self,
         ix: usize,
         tab: Tab,
-        active: bool,
-        shown: bool,
-        next_active: bool,
+        look: TabLook,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1130,82 +1188,144 @@ impl Workspace {
             Tab::Note(note) => format!("tab-{note}").into(),
             Tab::New => "tab-new-page".into(),
         };
-        let (fill, edge) = (theme.background, theme.border);
-        let strong = active && shown;
+        let hovered = self.hovered_tab == Some(ix);
+        let keyed = look == TabLook::Keyed;
+        let filled = look != TabLook::Plain;
+        let fill = self.tab_fill(tab, theme, cx);
+        let (stroke, width) = match keyed {
+            true => (theme.accent, 2.),
+            false => (theme.tab_stroke, 1.2),
+        };
         let hover = theme.hover;
-        let close = div()
-            .id(SharedString::from(format!("{id}-close")))
-            .role(Role::Button)
-            .aria_label(format!("Close {name}"))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(18.))
-            .rounded(px(4.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(8.))
-            .text_color(theme.muted)
-            .hover(move |s| s.bg(hover))
-            .child(GLYPH_CLOSE)
-            .child(probe("tab-close", ix))
-            .on_click(cx.listener(move |workspace, _, window, cx| {
-                cx.stop_propagation();
-                workspace.close(ix, window, cx);
-            }));
+        let behind = self.behind_dot(tab, ix, theme, cx);
+        let has_dot = behind.is_some();
+        // The `x` shows on the tab you're in and on hover, so names get
+        // the room. A PDF behind its file shows its dot there instead, which
+        // turns into the `x` on hover.
+        let shows_close = hovered || (keyed && !has_dot);
+        let close = shows_close.then(|| {
+            div()
+                .id(SharedString::from(format!("{id}-close")))
+                .role(Role::Button)
+                .aria_label(format!("Close {name}"))
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(19.))
+                .rounded(px(5.))
+                .font_family(CAPTION_FONT)
+                .text_size(px(8.))
+                .text_color(theme.muted)
+                .hover(move |s| s.bg(hover))
+                .child(GLYPH_CLOSE)
+                .child(probe("tab-close", ix))
+                .on_click(cx.listener(move |workspace, _, window, cx| {
+                    cx.stop_propagation();
+                    workspace.close(ix, window, cx);
+                }))
+        });
+        let dot = behind.filter(|_| !hovered).map(|dot| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .mx(px(6.))
+                .child(dot)
+        });
+        let glyph = match tab {
+            Tab::Note(note) => self
+                .library
+                .read(cx)
+                .space(note)
+                .map_or(GLYPH_ADD, |space| {
+                    crate::spaces::layout_glyph(space.layout())
+                }),
+            Tab::New => GLYPH_ADD,
+        };
         let shape = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window, _| {
-                if strong || active {
-                    let color = match strong {
-                        true => fill,
-                        false => fill.opacity(0.55),
-                    };
-                    paint_tab(bounds, color, window);
-                } else if !next_active {
-                    paint_edge(bounds, edge, window);
-                }
+                paint_tab(bounds, filled.then_some(fill), stroke, width, window);
             },
         )
         .absolute()
         .top_0()
         .bottom_0()
-        .left(px(-FLARE))
-        .right(px(-FLARE));
+        .left_0()
+        .right_0();
         let ghost_name = name.clone();
         let weak = cx.weak_entity();
         div()
             .id(id)
             .role(Role::Tab)
             .aria_label(name.clone())
-            .aria_selected(active)
+            .aria_selected(keyed)
             .relative()
             .flex()
             .flex_shrink(1.)
-            .w(px(TAB_MAX))
-            .min_w(px(TAB_MIN))
-            .h(px(28.))
+            .min_w(px(TAB_MIN + FLARE * 2.))
+            .h(px(TAB_HEIGHT))
+            .when(ix > 0, |tab| tab.ml(px(-FLARE)))
+            .px(px(FLARE))
             .items_center()
-            .gap(px(4.))
-            .pl(px(12.))
-            .pr(px(6.))
-            .text_size(px(12.))
-            .text_color(if strong { theme.text } else { theme.muted })
+            .text_size(px(12.5))
+            .text_color(if filled { theme.text } else { theme.muted })
+            .when(keyed, |tab| tab.font_weight(gpui::FontWeight::SEMIBOLD))
             .child(shape)
             .child(
                 div()
                     .relative()
-                    .flex_1()
+                    .flex()
+                    .flex_shrink(1.)
                     .min_w_0()
-                    .truncate()
-                    .child(name.clone()),
+                    .max_w(px(TAB_MAX))
+                    .h_full()
+                    .px(px(2.))
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(if keyed { theme.accent } else { theme.faint })
+                            .child(glyph),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .truncate()
+                            .child(name.clone())
+                            .when(keyed, |name| name.child(probe("tab-name", 0))),
+                    )
+                    .children(dot)
+                    .children(close),
             )
-            .children(self.behind_dot(tab, ix, theme, cx))
-            .child(close)
             .child(probe("tab", ix))
+            .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
+                let was = workspace.hovered_tab;
+                match hovered {
+                    true => workspace.hovered_tab = Some(ix),
+                    false if workspace.hovered_tab == Some(ix) => workspace.hovered_tab = None,
+                    false => {}
+                }
+                if workspace.hovered_tab != was {
+                    cx.notify();
+                }
+            }))
             .on_click(
-                cx.listener(move |workspace, _, window, cx| workspace.activate(ix, window, cx)),
+                cx.listener(move |workspace, event: &gpui::ClickEvent, window, cx| {
+                    workspace.activate(ix, window, cx);
+                    // A double-click names the note, as `F2` does.
+                    if event.click_count() == 2 && tab.note().is_some() {
+                        window.dispatch_action(crate::spaces::RenameNote.boxed_clone(), cx);
+                    }
+                }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
@@ -1276,6 +1396,7 @@ impl Workspace {
             .note()
             .map(|note| {
                 let items: &[(NoteItem, &'static str)] = &[
+                    (NoteItem::Rename, "tab-menu-rename"),
                     (NoteItem::Star, "tab-menu-star"),
                     (NoteItem::Export, "tab-menu-export"),
                     (NoteItem::Study, "tab-menu-study"),
@@ -1326,7 +1447,7 @@ impl Workspace {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(theme.border)
-                            .bg(theme.surface)
+                            .bg(theme.raised)
                             .text_color(theme.text)
                             .shadow_md()
                             .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
@@ -1343,7 +1464,8 @@ impl Workspace {
     }
 
     /// The content area while a tab shows: the main pane with the toolbar
-    /// at its top, and the side pane when a note is open there.
+    /// floating over its top centre, and the side pane when a note is open
+    /// there.
     pub fn content(
         &mut self,
         main: AnyElement,
@@ -1357,13 +1479,14 @@ impl Workspace {
             .keyed_editor(cx)
             .map(|editor| editor_toolbar(editor, &theme, cx));
         let main = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(MAIN_MIN.min(240.)))
             .min_h_0()
-            .children(bar)
-            .child(div().flex().flex_1().min_h_0().child(main));
+            .child(div().flex().flex_1().min_h_0().child(main))
+            .children(bar);
         let side = self.side_pane(&theme, window, cx);
         div()
             .id("panes")
@@ -1588,37 +1711,95 @@ impl Workspace {
     }
 }
 
-/// A tab's shape: curved sides that slope out into its neighbours, as one
-/// piece with the content below it.
-fn paint_tab(bounds: Bounds<Pixels>, color: gpui::Hsla, window: &mut Window) {
+/// A tab's shape, as the sketch draws it: an S-curved `/` edge `FLARE`
+/// wide on each side, `M0 32 C6 32 8 0 14 0` in a 14 x 32 box, filled with
+/// the page's colour when `fill` is given. The right edge is stroked, the
+/// accent 2 px on the tab you work in, else a thin line between names.
+fn paint_tab(
+    bounds: Bounds<Pixels>,
+    fill: Option<gpui::Hsla>,
+    stroke: gpui::Hsla,
+    width: f32,
+    window: &mut Window,
+) {
     let (l, r) = (bounds.left(), bounds.right());
-    let (t, b) = (bounds.top() + px(1.), bounds.bottom());
-    let at = |x: Pixels, y: Pixels| point(x, y);
-    let mut path = gpui::PathBuilder::fill();
-    path.move_to(at(l, b));
-    path.curve_to(at(l + px(6.), b - px(5.)), at(l + px(6.), b));
-    path.line_to(at(l + px(11.), t + px(6.)));
-    path.curve_to(at(l + px(18.), t), at(l + px(13.), t));
-    path.line_to(at(r - px(18.), t));
-    path.curve_to(at(r - px(11.), t + px(6.)), at(r - px(13.), t));
-    path.line_to(at(r - px(6.), b - px(5.)));
-    path.curve_to(at(r, b), at(r - px(6.), b));
-    path.close();
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
+    let (t, b) = (bounds.top(), bounds.bottom());
+    let h = b - t;
+    let f = px(FLARE);
+    // The curve from the bottom left of an edge box at `x` to its top right.
+    let up = |x: Pixels, path: &mut gpui::PathBuilder| {
+        path.cubic_bezier_to(
+            point(x + f, t),
+            point(x + f * (6. / 14.), b),
+            point(x + f * (8. / 14.), t),
+        );
+    };
+    if let Some(color) = fill {
+        let mut path = gpui::PathBuilder::fill();
+        path.move_to(point(l, b));
+        up(l, &mut path);
+        path.line_to(point(r - f, t));
+        path.line_to(point(r, t));
+        // Back down the right edge: from its top right to its bottom left.
+        path.cubic_bezier_to(
+            point(r - f, b),
+            point(r - f * (6. / 14.), t),
+            point(r - f * (8. / 14.), b),
+        );
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+    let mut edge = gpui::PathBuilder::stroke(px(width));
+    let inset = h * (0.5 / 32.);
+    edge.move_to(point(r, t + inset));
+    edge.cubic_bezier_to(
+        point(r - f, b - inset),
+        point(r - f * (6. / 14.), t + inset),
+        point(r - f * (8. / 14.), b - inset),
+    );
+    if let Ok(path) = edge.build() {
+        window.paint_path(path, stroke);
     }
 }
 
-/// The curved line between two tabs that are not active.
-fn paint_edge(bounds: Bounds<Pixels>, color: gpui::Hsla, window: &mut Window) {
-    let r = bounds.right() - px(FLARE);
-    let (t, b) = (bounds.top() + px(7.), bounds.bottom() - px(5.));
-    let mut path = gpui::PathBuilder::stroke(px(1.));
-    path.move_to(point(r - px(3.), b));
-    path.curve_to(point(r + px(3.), t), point(r + px(1.), b - px(8.)));
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
+/// The app mark above the rail: a rounded square in the accent colour with
+/// an F cut from it.
+fn app_mark(theme: &Theme) -> AnyElement {
+    let (fill, ink) = (theme.accent, theme.on_accent);
+    div()
+        .flex()
+        .flex_none()
+        .w(px(MARK_WIDTH))
+        .h_full()
+        .items_center()
+        .justify_center()
+        .window_control_area(WindowControlArea::Drag)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds: Bounds<Pixels>, _, window, _| {
+                    // A 24 unit icon drawn at 20 px, as the demo's.
+                    let unit = bounds.size.width / 24.;
+                    let at =
+                        |x: f32, y: f32| point(bounds.left() + unit * x, bounds.top() + unit * y);
+                    let square = Bounds::new(at(3., 3.), gpui::size(unit * 18., unit * 18.));
+                    window.paint_quad(gpui::fill(square, fill).corner_radii(unit * 5.));
+                    let mut f = gpui::PathBuilder::stroke(unit * 2.2);
+                    f.move_to(at(9.5, 16.5));
+                    f.line_to(at(9.5, 7.5));
+                    f.line_to(at(15., 7.5));
+                    f.move_to(at(9.5, 12.));
+                    f.line_to(at(13.5, 12.));
+                    if let Ok(path) = f.build() {
+                        window.paint_path(path, ink);
+                    }
+                },
+            )
+            .size(px(20.)),
+        )
+        .into_any_element()
 }
 
 /// Two panes side by side.

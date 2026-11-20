@@ -27,6 +27,23 @@ pub struct Theme {
     pub accent: Hsla,
     /// Text and glyphs on an `accent` fill.
     pub on_accent: Hsla,
+    /// A faint `accent` fill behind what is marked as where you are, such as
+    /// the rail's page.
+    pub accent_soft: Hsla,
+    /// Links, and the link-to-task button. They stay blue beside the red
+    /// accent.
+    pub link: Hsla,
+    /// What floats over a note: menus, the toolbar, the pill, and chips.
+    pub raised: Hsla,
+    /// The frame around a note page's sheet, lighter than `border`.
+    pub sheet_border: Hsla,
+    /// The slanted line between two tabs that aren't filled.
+    pub tab_stroke: Hsla,
+    /// Quieter than `muted`: the zoom level, a tab's kind icon. Still 4.5:1
+    /// against `background`.
+    pub faint: Hsla,
+    /// The hairline where the content area meets the title bar and rail.
+    pub edge: Hsla,
     pub selection: Hsla,
     pub warning: Hsla,
     pub warning_text: Hsla,
@@ -58,19 +75,28 @@ impl Theme {
     pub fn for_appearance(appearance: WindowAppearance) -> Theme {
         match FORCED.get().copied().unwrap_or(appearance) {
             WindowAppearance::Light | WindowAppearance::VibrantLight => Theme {
-                background: rgb(0xfafaf9).into(),
-                desk: rgb(0xe7e5e2).into(),
-                chrome: rgb(0xf2f1ef).into(),
+                // The demo's neutral greys, agreed on 2026-11-20.
+                background: rgb(0xffffff).into(),
+                desk: rgb(0xf5f5f7).into(),
+                chrome: rgb(0xe9e9ec).into(),
                 surface: rgb(0xffffff).into(),
-                hover: rgba(0x1c19170d).into(),
-                selected: rgba(0x1c191714).into(),
-                border: rgb(0xe4e2df).into(),
-                card: rgb(0xfaf9f7).into(),
-                text: rgb(0x292524).into(),
-                muted: rgb(0x78716c).into(),
-                accent: rgb(0x3563c9).into(),
+                hover: rgba(0x0000000d).into(),
+                selected: rgba(0x00000011).into(),
+                border: rgb(0xd9d9df).into(),
+                card: rgb(0xfbfbfc).into(),
+                text: rgb(0x1b1b1f).into(),
+                muted: rgb(0x55555f).into(),
+                // The sketch's red.
+                accent: rgb(0xd42f2f).into(),
                 on_accent: rgb(0xffffff).into(),
-                selection: rgba(0x3563c933).into(),
+                accent_soft: rgba(0xd42f2f14).into(),
+                link: rgb(0x2456c8).into(),
+                raised: rgb(0xffffff).into(),
+                sheet_border: rgb(0xe2e2e7).into(),
+                tab_stroke: rgb(0xb4b4bd).into(),
+                faint: rgb(0x66666f).into(),
+                edge: rgb(0xdcdce1).into(),
+                selection: rgba(0xd42f2f2e).into(),
                 warning: rgb(0xfdf0d5).into(),
                 warning_text: rgb(0x6b3d0a).into(),
                 ink_red: rgb(0xc4302b).into(),
@@ -88,19 +114,26 @@ impl Theme {
                 dark: false,
             },
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme {
-                background: rgb(0x1c1b1a).into(),
-                desk: rgb(0x161514).into(),
-                chrome: rgb(0x242321).into(),
-                surface: rgb(0x2b2a28).into(),
-                hover: rgba(0xffffff0f).into(),
-                selected: rgba(0xffffff1a).into(),
-                border: rgb(0x3a3836).into(),
-                card: rgb(0x302f2d).into(),
-                text: rgb(0xe7e5e4).into(),
-                muted: rgb(0xa8a29e).into(),
-                accent: rgb(0x8aa9f0).into(),
-                on_accent: rgb(0x1c1b1a).into(),
-                selection: rgba(0x8aa9f044).into(),
+                background: rgb(0x232327).into(),
+                desk: rgb(0x1f1f23).into(),
+                chrome: rgb(0x18181b).into(),
+                surface: rgb(0x28282d).into(),
+                hover: rgba(0xffffff12).into(),
+                selected: rgba(0xffffff17).into(),
+                border: rgb(0x3a3a41).into(),
+                card: rgb(0x2e2e34).into(),
+                text: rgb(0xececf0).into(),
+                muted: rgb(0xa3a3ad).into(),
+                accent: rgb(0xff6b6b).into(),
+                on_accent: rgb(0x18181b).into(),
+                accent_soft: rgba(0xff6b6b24).into(),
+                link: rgb(0x7aa7ff).into(),
+                raised: rgb(0x2b2b30).into(),
+                sheet_border: rgb(0x313137).into(),
+                tab_stroke: rgb(0x4a4a53).into(),
+                faint: rgb(0x8f8f99).into(),
+                edge: rgb(0x26262b).into(),
+                selection: rgba(0xff6b6b40).into(),
                 warning: rgb(0x3d2a0c).into(),
                 warning_text: rgb(0xf6dca0).into(),
                 ink_red: rgb(0xf08080).into(),

@@ -7,8 +7,8 @@
 
 use focus_model::{Document, Face, Grade, Review, Side, SpaceId};
 use gpui::{
-    AnyElement, App, Context, KeyBinding, KeyDownEvent, Pixels, Role, SharedString, Window,
-    actions, deferred, div, prelude::*, px,
+    AnyElement, App, Context, KeyBinding, KeyDownEvent, Role, SharedString, Window, actions, div,
+    prelude::*, px,
 };
 
 use super::tags::Control;
@@ -23,14 +23,9 @@ actions!(review, [CloseReview]);
 
 const CONTEXT: &str = "Review";
 const CARD_WIDTH: f32 = 560.;
-/// How far the Study button sits from the note's top edge, and from its
-/// right edge, which clears the undo and zoom column.
-const STUDY_TOP: Pixels = px(8.);
-const STUDY_RIGHT: f32 = 56.;
-
-/// The Study button of a note that has cards. It shows over the note's top
-/// right corner, so it floats above the document, while the keys meet it
-/// where it has always been among the header's controls.
+/// The Study button of a note that has cards: a chip in the pane's
+/// top-right corner, beside the `...`, while the keys meet it among the
+/// corner's controls.
 pub(super) struct StudyButton {
     /// In the header's order: the keys and a screen reader use this one.
     pub(super) keys: AnyElement,
@@ -143,7 +138,6 @@ impl SpacesPage {
         &mut self,
         space: SpaceId,
         title: String,
-        past: f32,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -180,32 +174,26 @@ impl SpacesPage {
         let (hover, accent) = (theme.hover, theme.accent);
         let focused = handle.is_focused(window);
         let face = self.reviewing.is_none().then(|| {
-            let shown = keys::keep_keys_on_click(div().id("review-face"))
+            // A chip in the pane's top-right corner, beside the `...`.
+            keys::keep_keys_on_click(div().id("review-face"))
                 .relative()
+                .flex()
+                .items_center()
+                .h(px(28.))
                 .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(if focused { accent } else { theme.border })
-                .bg(theme.surface)
-                .shadow_sm()
-                .text_size(px(12.))
+                .bg(theme.raised)
+                .text_size(px(12.5))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .child(label)
                 .child(probe("space-review", 0))
                 .on_click(
                     cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)),
-                );
-            deferred(
-                div()
-                    .absolute()
-                    .top_full()
-                    .mt(STUDY_TOP)
-                    .right(px(STUDY_RIGHT.max(past)))
-                    .child(shown),
-            )
-            .into_any_element()
+                )
+                .into_any_element()
         });
         Some(StudyButton { keys, face })
     }

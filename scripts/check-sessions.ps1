@@ -78,6 +78,13 @@ function Save-Replay([string]$name, [object[]]$steps) {
 # Launches with a replay that ends in quit and returns the parsed report.
 function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -141,8 +148,9 @@ $steps = @(
     # 3. Start hides the other tabs and shows the session's note.
     Click 'focus-start'; Wait 'session-timer'; Pause 500
 
-    # 4. The notes bar offers Add to this session, which opens the note.
-    Click 'space-row' 1; Wait 'session-blocked'; Pause 300
+    # 4. The notes bar offers Add to this session, which opens the note. The
+    # Focus page folded the bar, so Notes on the rail opens it.
+    Click 'rail' 1; Wait 'space-row' 1; Click 'space-row' 1; Wait 'session-blocked'; Pause 300
     Click 'session-add'; Pause 500
 
     # 5. The search refuses another note too.

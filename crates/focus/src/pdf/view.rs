@@ -1273,7 +1273,52 @@ impl PdfView {
         });
     }
 
-    fn keep_copy(&mut self, cx: &mut Context<Self>) {
+    /// The `...` menu's **Locate**: the file in Explorer, or, when it is no
+    /// longer where Focus last saw it, a picker for where it went.
+    pub fn locate_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file(cx) else { return };
+        // A kept copy lives in Focus's own folder. Re-linking it to another
+        // file would leave its marks on the wrong PDF and orphan the copy.
+        if file.is_kept() {
+            return;
+        }
+        let path = std::path::PathBuf::from(file.path());
+        if path.is_file() {
+            cx.reveal_path(&path);
+        } else {
+            self.pick_locate(window, cx);
+        }
+    }
+
+    /// The `...` menu's **Open with**: Windows asks which app opens the
+    /// file. Only a file that is where Focus last saw it.
+    pub fn open_with(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.file(cx) else { return };
+        if file.is_kept() {
+            return;
+        }
+        let path = std::path::PathBuf::from(file.path());
+        if !path.is_file() {
+            self.notice = Some("The file isn't where Focus last saw it. Locate it first.".into());
+            cx.notify();
+            return;
+        }
+        // From System32 by full path, so a rundll32.exe beside Focus's own
+        // exe or in the working folder is never the one that runs.
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let rundll = std::path::Path::new(&system)
+            .join("System32")
+            .join("rundll32.exe");
+        let spawned = std::process::Command::new(rundll)
+            .arg("shell32.dll,OpenAs_RunDLL")
+            .arg(&path)
+            .spawn();
+        if spawned.is_err() {
+            cx.open_with_system(&path);
+        }
+    }
+
+    pub fn keep_copy(&mut self, cx: &mut Context<Self>) {
         let space = self.space;
         let library = self.library.clone();
         super::keep_copy(space, library, cx);
@@ -1454,8 +1499,8 @@ impl Render for PdfView {
                 cx.listener(|v, _: &crate::editor::ZoomOut, _, cx| v.zoom_by(1. / ZOOM_STEP, cx)),
             )
             .on_action(cx.listener(|v, _: &crate::editor::ZoomReset, _, cx| v.fit_width(cx)))
-            .children(bar)
-            .child(body);
+            .child(body)
+            .children(bar);
         PdfReport::frame_work(cx, started.elapsed());
         element
     }
@@ -1572,96 +1617,151 @@ impl PdfView {
                 div()
                     .absolute()
                     .bottom(px(8.))
-                    .right(px(12.))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(theme.surface)
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child(zoom_label),
+                    .right(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(self.save_chip(&theme, cx))
+                    .child(
+                        div()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .text_size(px(11.5))
+                            .text_color(theme.faint)
+                            .child(zoom_label),
+                    ),
             )
             .into_any_element()
     }
 
-    /// The column at the pane's right edge: zoom in, zoom out, and fit to
-    /// width, as a note space's.
+    /// The pill at the pane's right edge, as a note space's: undo and redo
+    /// of the marks once they can be drawn, then zoom in, zoom out, and fit
+    /// to width.
     fn column(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let buttons: [(&'static str, &'static str, &'static str, u8); 3] = [
+        let buttons: [(&'static str, &'static str, &'static str, u8); 5] = [
+            ("pane-undo", "\u{E7A7}", "Undo (Ctrl+Z)", 3),
+            ("pane-redo", "\u{E7A6}", "Redo (Ctrl+Y)", 4),
             ("pdf-zoom-in", "\u{E8A3}", "Zoom in (Ctrl+=)", 0),
             ("pdf-zoom-out", "\u{E71F}", "Zoom out (Ctrl+-)", 1),
             ("pdf-fit", "\u{E9A6}", "Fit to width (Ctrl+0)", 2),
         ];
         let hover = theme.hover;
-        // Under the marks' own column, which undoes and redoes.
-        let top = if self.editor.is_some() { 84. } else { 12. };
-        div()
-            .absolute()
-            .top(px(top))
-            .right(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .shadow_sm()
-            .cursor_default()
-            .children(buttons.map(|(id, glyph, tip, does)| {
-                keys::tab_stop(div().id(id), Role::Button, tip, theme)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(26.))
-                    .rounded(px(6.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .hover(move |s| s.bg(hover))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        match does {
-                            0 => view.zoom_by(ZOOM_STEP, cx),
-                            1 => view.zoom_by(1. / ZOOM_STEP, cx),
-                            _ => view.fit_width(cx),
-                        }
-                        window.focus(&view.focus, cx);
-                    }))
-                    .child(glyph)
-                    .child(probe(id, 0))
-            }))
+        let marks = self.editor.is_some();
+        let border = theme.border;
+        crate::editor::pill_frame(theme)
+            .children(
+                buttons
+                    .into_iter()
+                    .filter(|(_, _, _, does)| marks || *does < 3)
+                    .map(|(id, glyph, tip, does)| {
+                        let line = (marks && does == 0).then(|| crate::editor::pill_line(border));
+                        let button = keys::tab_stop(div().id(id), Role::Button, tip, theme)
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.))
+                            .rounded(px(7.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(13.))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                match does {
+                                    0 => view.zoom_by(ZOOM_STEP, cx),
+                                    1 => view.zoom_by(1. / ZOOM_STEP, cx),
+                                    2 => view.fit_width(cx),
+                                    _ => {
+                                        if let Some(editor) = view.editor.clone() {
+                                            let pressed = match does {
+                                                3 => crate::editor::PaneDoes::Undo,
+                                                _ => crate::editor::PaneDoes::Redo,
+                                            };
+                                            editor.update(cx, |editor, cx| {
+                                                editor.press_pane(pressed, window, cx)
+                                            });
+                                        }
+                                    }
+                                }
+                                window.focus(&view.focus, cx);
+                            }))
+                            .child(glyph)
+                            .child(probe(id, 0));
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .children(line)
+                            .child(button)
+                    }),
+            )
             .into_any_element()
     }
 
-    /// The strip over the pages: a notice, **Keep a copy in Focus** for a
-    /// linked PDF, and the find field while it shows.
+    /// **Save to file**, in the bottom-right corner only while the file is
+    /// behind what Focus holds. `Ctrl+S` and the `...` menu save too.
+    fn save_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let behind = self.library.read(cx).pdf_behind(self.space);
+        if !behind || self.saving == annotate::Saving::Changed {
+            return None;
+        }
+        let busy = self.saving == annotate::Saving::Busy;
+        let hover = theme.hover;
+        Some(
+            keys::tab_stop(
+                div().id("pdf-save"),
+                Role::Button,
+                "Save to file (Ctrl+S)",
+                theme,
+            )
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(24.))
+            .px(px(10.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.raised)
+            .text_size(px(12.))
+            .text_color(theme.text)
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|view, _, window, cx| view.save(false, window, cx)))
+            .child(
+                div()
+                    .relative()
+                    .size(px(7.))
+                    .rounded(px(4.))
+                    .bg(theme.accent)
+                    .child(probe("pdf-behind", 0)),
+            )
+            .child(if busy {
+                "Saving\u{2026}"
+            } else {
+                "Save to file"
+            })
+            .child(probe("pdf-save", 0))
+            .into_any_element(),
+        )
+    }
+
+    /// What floats over the pages' foot while it applies: the find field,
+    /// a notice, and the buttons for marking selected text, a picked
+    /// markup, or a save that asks first. Save, Save a copy, and Keep a copy
+    /// in Focus moved to the `...` menu and the Save chip.
     fn bar(
         &self,
         theme: &Theme,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let file = self.file(cx)?;
+        self.file(cx)?;
         let ready = matches!(self.state, State::Ready(_));
         let hover = theme.hover;
-        let small = |id: &'static str, label: &'static str| {
-            keys::tab_stop(div().id(id), Role::Button, label, theme)
-                .relative()
-                .flex_none()
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .text_size(px(12.))
-                .hover(move |s| s.bg(hover))
-                .child(label)
-                .child(probe(id, 0))
-        };
         let find = self.find.as_ref().map(|find| {
             let count = match (find.texts.is_some(), find.matches.len(), find.current) {
                 (false, _, _) => "Reading the text".to_owned(),
@@ -1709,16 +1809,6 @@ impl PdfView {
                     .child(probe("pdf-find-close", 0)),
                 )
         });
-        let keep = (ready && !file.is_kept()).then(|| {
-            small("pdf-keep-copy", "Keep a copy in Focus")
-                .on_click(cx.listener(|view, _, _, cx| view.keep_copy(cx)))
-        });
-        let kept = file.is_kept().then(|| {
-            div()
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .child("Kept in Focus")
-        });
         let notice = self.notice.clone().map(|text| {
             div()
                 .relative()
@@ -1747,32 +1837,40 @@ impl PdfView {
                         .child(GLYPH_CLOSE),
                 )
         });
-        let marking = ready.then(|| self.marking_row(theme, cx));
-        if find.is_none()
-            && keep.is_none()
-            && kept.is_none()
-            && notice.is_none()
-            && marking.is_none()
-        {
+        let marking = ready.then(|| self.marking_row(theme, cx)).flatten();
+        if find.is_none() && notice.is_none() && marking.is_none() {
             return None;
         }
         Some(
             div()
+                .absolute()
+                .bottom(px(40.))
+                .left_0()
+                .right_0()
                 .flex()
-                .flex_none()
-                .min_h(px(34.))
-                .py(px(3.))
-                .px(px(12.))
-                .gap(px(10.))
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .children(find)
-                .children(marking)
-                .child(div().flex_1().min_w_0().children(notice))
-                .children(kept)
-                .children(keep)
+                .justify_center()
+                .px(px(56.))
+                .child(
+                    div()
+                        .occlude()
+                        .flex()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .min_h(px(36.))
+                        .py(px(3.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .items_center()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.raised)
+                        .shadow_md()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(find)
+                        .children(marking)
+                        .children(notice.map(|notice| div().min_w_0().child(notice))),
+                )
                 .into_any_element(),
         )
     }

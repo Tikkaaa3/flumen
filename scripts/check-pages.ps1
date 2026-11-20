@@ -80,7 +80,7 @@ function Compare-Shots([string]$a, [string]$b) {
 # with a run of 3 accent pixels, walks up while the box's columns still
 # hold accent, and returns the middle of that box in client pixels.
 function Find-DoneCheckbox([string]$shot) {
-    $accents = @(0x8aa9f0, 0x3563c9)
+    $accents = @(0xff6b6b, 0xd42f2f)
     $bmp = [Drawing.Bitmap]::new($shot)
     $isAccent = { param($x, $y) $accents -contains ($bmp.GetPixel($x, $y).ToArgb() -band 0xffffff) }
     try {

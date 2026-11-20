@@ -14,6 +14,10 @@ use crate::spaces::display_title;
 use crate::theme::Theme;
 use crate::ticker::{Face, Ticker, timer_verb};
 
+/// The timer chip's width, which the note's own chips leave room for to
+/// its left of the `...`.
+pub const TIMER_WIDTH: f32 = 84.;
+
 /// The message of a session that refused to open a note.
 pub fn blocked_message(library: &AppLibrary) -> Option<String> {
     library.blocked()?;
@@ -48,9 +52,11 @@ impl SessionOverlay {
 
     fn message(&self, text: String, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = theme.hover;
+        // Under the floating toolbar and the corner's chips, so neither the
+        // timer chip nor the `...` covers its Dismiss.
         div()
             .absolute()
-            .top(px(8.))
+            .top(px(56.))
             .left_0()
             .right_0()
             .flex()
@@ -142,18 +148,29 @@ impl Render for SessionOverlay {
             )
             .occlude()
             .absolute()
-            .top(px(8.))
-            .right(px(12.))
+            .top(px(12.))
+            .right(px(48.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .min_w(px(TIMER_WIDTH))
+            .h(px(28.))
             .px(px(10.))
-            .py(px(3.))
             .rounded(px(8.))
             .border_1()
-            .border_color(theme.accent)
-            .bg(theme.surface)
-            .text_color(theme.accent)
-            .text_size(px(13.))
+            .border_color(theme.border)
+            .bg(theme.raised)
+            .text_color(theme.link)
+            .text_size(px(12.5))
             .hover(move |s| s.bg(hover))
             .child(probe("session-timer", 0))
+            .child(
+                div()
+                    .font_family(crate::platform::CAPTION_FONT)
+                    .text_size(px(12.))
+                    .child("\u{E916}"),
+            )
             .child(time)
             .on_click(|_, window, cx| {
                 window.dispatch_action(Navigate(Page::Focus).boxed_clone(), cx)

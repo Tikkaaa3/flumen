@@ -10,10 +10,18 @@
 # nature are left out: the replay's wall-clock lines, block ids, which each
 # seed draws at random, the ink-paint line, which counts frames, and the
 # clock-offset line, which builds before M5 don't print. The head build's
-# layout differs from the baseline's: the toolbar sits in a 48 px strip at
-# the top of the main pane, and the note fills the pane with no padding.
-# Its window opens at the size that gives its document area the baseline's
-# size, 806 px wide.
+# layout differs from the baseline's: since M19a its 36 px title bar holds
+# the tabs, the toolbar floats over the note, and no band sits over or under
+# the sheets. Its window opens at the size that gives its sheets the
+# baseline's area, 806 by 504 px, with the notes bar open, as a tabs file
+# says, so the sheets sit right of the 52 px rail and the 232 px bar, near
+# where they sat before M19a. Where the document sits in the window changes
+# how a stroke's points round from screen to page units: with the bar
+# folded one point of the loop is stored as 30 rather than 29.999985. A named note's first sheet leaves 26 px for its heading since M19a,
+# which 1.0 never did, so the head build seeds the note --unnamed: its name
+# follows its first line and its sheet has no such room. That changes the
+# dump's one `space` line, the note's name, which is mapped back to the
+# baseline's "20 pages" and compared like every other line.
 param(
     [string]$Baseline = 'm4-prep',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-compare-pages')
@@ -90,7 +98,7 @@ function Invoke-Focus([string]$exe, [string]$dir, [string[]]$Extra = @()) {
 
 function Get-Kept([string[]]$lines) {
     @($lines |
-            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'clock-offset=*' -and $_ -notlike 'probes-painted *' } |
+            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'clock-offset=*' -and $_ -notlike 'probes-painted *' -and $_ -notlike 'pages-layout *' } |
             ForEach-Object { $_ -replace ':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '' })
 }
 
@@ -98,20 +106,32 @@ $runs = [ordered]@{}
 foreach ($name in $builds.Keys) {
     $bin = $builds[$name]
     $dir = Join-Path $Data $name
-    $seeded = & (Join-Path $bin 'examples\seed.exe') $dir --document 20 --strokes 200
+    [string[]]$unnamed = if ($name -eq 'head') { @('--unnamed') } else { @() }
+    $seeded = & (Join-Path $bin 'examples\seed.exe') $dir --document 20 --strokes 200 @unnamed
     if ($LASTEXITCODE -ne 0) { throw "seeding with $name failed" }
     # The baseline build is from before --no-companion, --window-size, and
-    # the toolbar. 1040 by 680 is the baseline's window, whose document area
-    # 1110 by 667 gives the head build: 990 wide with the toolbar, then 120
-    # more for 2.0's notes bar beside an icon rail narrower than 1.0's.
+    # the toolbar. 1040 by 680 is the baseline's window, whose sheets take
+    # 806 by 504 px. 1090 by 540 gives the head build the same: 806 beside
+    # the rail and the open notes bar, and 504 under the 36 px title bar.
+    # The pages-layout lines are the head's own, which the baseline never
+    # printed.
     [string[]]$flags = @()
-    if ($name -eq 'head') { $flags = @('--no-companion', '--window-size', '1110x667') }
+    if ($name -eq 'head') {
+        $flags = @('--no-companion', '--window-size', '1090x540')
+        [IO.File]::WriteAllText((Join-Path $dir 'tabs.json'), '{"notes_bar":true}')
+    }
     $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir $flags
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }
     # The baseline is from before code languages, so it prints a plain code
     # block as `code`.
     if ($name -eq 'head') { $dump = @($dump | ForEach-Object { $_ -replace '^(\s*)code:plain ', '$1code ' }) }
+    # The head's note is unnamed, so its name is its first line.
+    if ($name -eq 'head') {
+        $named = @($dump | Where-Object { $_ -like 'space "*' })
+        if ($named.Count -ne 1) { throw "the head's dump names $($named.Count) notes, not one" }
+        $dump = @($dump | ForEach-Object { $_ -replace '^space ".*"$', 'space "20 pages"' })
+    }
     $runs[$name] = [pscustomobject]@{
         Seeded = $seeded; Steps = @($lines | Where-Object { $_ -like 'replay step=*' }).Count
         Report = Get-Kept $lines; Dump = @($dump)

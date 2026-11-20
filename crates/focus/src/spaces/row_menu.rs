@@ -37,6 +37,16 @@ pub enum NoteItem {
     Study,
     /// A linked PDF's **Keep a copy in Focus**.
     KeepCopy,
+    /// The task picker that links the note to a task.
+    Link,
+    /// A PDF's **Save to file**, which writes its marks into the file.
+    Save,
+    /// A PDF's **Save a copy**.
+    SaveCopy,
+    /// A PDF's file in Explorer, or a picker for where it went.
+    Locate,
+    /// Windows' **Open with** for a PDF's file.
+    OpenWith,
 }
 
 /// A tab's menu picked `item` for `space`. The shell hands it to the notes
@@ -73,6 +83,11 @@ impl NoteItem {
             NoteItem::Side => "Open to the side",
             NoteItem::Study => "Study cards",
             NoteItem::KeepCopy => "Keep a copy in Focus",
+            NoteItem::Link => "Link to a task\u{2026}",
+            NoteItem::Save => "Save to file",
+            NoteItem::SaveCopy => "Save a copy\u{2026}",
+            NoteItem::Locate => "Locate",
+            NoteItem::OpenWith => "Open with\u{2026}",
         }
     }
 
@@ -89,6 +104,11 @@ impl NoteItem {
             NoteItem::Side => "side",
             NoteItem::Study => "study",
             NoteItem::KeepCopy => "keep-copy",
+            NoteItem::Link => "link",
+            NoteItem::Save => "save",
+            NoteItem::SaveCopy => "save-copy",
+            NoteItem::Locate => "locate",
+            NoteItem::OpenWith => "open-with",
         }
     }
 
@@ -103,6 +123,11 @@ impl NoteItem {
             NoteItem::Side => "row-menu-side",
             NoteItem::Study => "row-menu-study",
             NoteItem::KeepCopy => "row-menu-keep-copy",
+            NoteItem::Link => "row-menu-link",
+            NoteItem::Save => "row-menu-save",
+            NoteItem::SaveCopy => "row-menu-save-copy",
+            NoteItem::Locate => "row-menu-locate",
+            NoteItem::OpenWith => "row-menu-open-with",
         }
     }
 }
@@ -317,6 +342,14 @@ impl SpacesPage {
                 crate::pdf::keep_copy(id, self.library.clone(), cx);
                 self.close_popover(by_key, window, cx);
             }
+            NoteItem::Link
+            | NoteItem::Save
+            | NoteItem::SaveCopy
+            | NoteItem::Locate
+            | NoteItem::OpenWith => {
+                self.popover = None;
+                self.pick_note_item(id, item, window, cx);
+            }
         }
     }
 
@@ -351,11 +384,37 @@ impl SpacesPage {
                 .workspace
                 .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx)),
             NoteItem::Study => self.study(id, window, cx),
-            NoteItem::KeepCopy => crate::pdf::keep_copy(id, self.library.clone(), cx),
-            NoteItem::Rename | NoteItem::Tags => {
+            NoteItem::KeepCopy => match self.workspace.read(cx).pdf_view(id) {
+                Some(view) => view.update(cx, |view, cx| view.keep_copy(cx)),
+                None => crate::pdf::keep_copy(id, self.library.clone(), cx),
+            },
+            // The note shows, and its name turns into the rename field.
+            NoteItem::Rename => {
+                if self.library.read(cx).ui().open_space() == Some(id) {
+                    self.start_note_rename(window, cx);
+                } else {
+                    self.edit(cx, |library, now| library.open_space(id, now));
+                    cx.defer_in(window, |page, window, cx| {
+                        page.start_note_rename(window, cx)
+                    });
+                }
+            }
+            NoteItem::Tags => {
                 self.workspace
                     .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
                 self.pick_row_item(id, item, false, window, cx);
+            }
+            NoteItem::Link => self.open_link_picker(id, false, window, cx),
+            NoteItem::Save | NoteItem::SaveCopy | NoteItem::Locate | NoteItem::OpenWith => {
+                let Some(view) = self.workspace.read(cx).pdf_view(id) else {
+                    return;
+                };
+                view.update(cx, |view, cx| match item {
+                    NoteItem::Save => view.save(false, window, cx),
+                    NoteItem::SaveCopy => view.save_copy(window, cx),
+                    NoteItem::Locate => view.locate_file(window, cx),
+                    _ => view.open_with(cx),
+                });
             }
         }
     }

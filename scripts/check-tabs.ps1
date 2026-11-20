@@ -8,6 +8,11 @@
 # active tab, and the same note to the side. Last, one quick measured run
 # switches between two open 20-page note pages by Ctrl+Tab and prints how
 # long each switch took to draw; build mode prints it and checks no time.
+# M19a adds a run in a 1280 x 800 window on fresh data: the notes bar
+# starts folded, F2, a click on the heading, and the `...` menu's Rename
+# each turn the name into the field, the floating toolbar and the pill
+# show, a note page's first line starts about 150 px down in a pane of
+# about 1228 x 764, and Notes, Scratch, and Focus open and fold the bar.
 #   pwsh -File scripts/check-tabs.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
@@ -40,11 +45,11 @@ function Read-Report([string[]]$lines) {
     $switches = @()
     $draws = @()
     foreach ($line in $lines) {
-        if ($line -match "^tabs snapshot=\d+ view=(\S+) tabs=\[(.*)\] active=(\d+) side=(-|$q) keys=(\w+) bar=\w+ unix-ms=\d+$") {
+        if ($line -match "^tabs snapshot=\d+ view=(\S+) tabs=\[(.*)\] active=(\d+) side=(-|$q) keys=(\w+) bar=(\w+) unix-ms=\d+$") {
             $names = @([regex]::Matches($Matches[2], $q) | ForEach-Object { $_.Groups[1].Value })
             $tabs.Add([pscustomobject]@{
                     View = $Matches[1]; Tabs = $names; Active = [int]$Matches[3]
-                    Side = if ($Matches[4] -eq '-') { $null } else { $Matches[5] }; Keys = $Matches[6]
+                    Side = if ($Matches[4] -eq '-') { $null } else { $Matches[5] }; Keys = $Matches[6]; Bar = $Matches[7]
                 })
         } elseif ($line -like 'tabs *') {
             throw "a report line the check can't read: $line"
@@ -54,7 +59,7 @@ function Read-Report([string[]]$lines) {
             $draws = @($Matches[1] -split ',' | ForEach-Object { $a, $b = $_ -split '/'; [pscustomobject]@{ Render = [double]$a; Painted = [double]$b } })
         }
     }
-    [pscustomobject]@{ Tabs = $tabs.ToArray(); Switches = $switches; Draws = $draws; Steps = @($lines | Where-Object { $_ -like 'replay step=*' }) }
+    [pscustomobject]@{ Tabs = $tabs.ToArray(); Switches = $switches; Draws = $draws; Steps = @($lines | Where-Object { $_ -like 'replay step=*' }); Lines = $lines }
 }
 function Show($t) { "$($t.View) [$($t.Tabs -join ', ')] active=$($t.Active) side=$(if ($t.Side) { $t.Side } else { '-' }) keys=$($t.Keys)" }
 
@@ -70,8 +75,15 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Fresh) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    if (-not $Fresh) { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -90,6 +102,8 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
 }
 
 function Click([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth } }
+function Hover([string]$probe, [int]$nth = 0) { @{ hover = $probe; nth = $nth } }
+function Text([string]$text) { @{ text = $text } }
 function RightClick([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth; button = 'right' } }
 function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
 function Key([string]$key) { @{ key = $key } }
@@ -114,7 +128,7 @@ $steps = @(
     # 2. The active tab, the fifth, one place left.
     Key 'ctrl-shift-pageup'; Pause 200
     # 3. The first tab closed by its x, the active one by Ctrl+W, and both back.
-    Click 'tab-close' 0; Pause 200; Key 'ctrl-w'; Pause 200
+    Hover 'tab' 0; Wait 'tab-close' 0; Click 'tab-close' 0; Pause 200; Key 'ctrl-w'; Pause 200
     Key 'ctrl-shift-t'; Pause 200; Key 'ctrl-shift-t'; Pause 300
     # 4. The active note to the side.
     Key 'ctrl-\'; Wait 'side-name'; Pause 300
@@ -122,8 +136,9 @@ $steps = @(
     Click 'side-swap'; Pause 300
     # 6. The Tasks page hides the side pane, and a click on a tab brings it back.
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200; Click 'tab' 0; Wait 'side-name'; Pause 300
-    # 7. Another note to the side from its row's menu.
-    Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-side'; Click 'row-menu-side'; Wait 'side-name'; Pause 300
+    # 7. Another note to the side from its row's menu. Tasks folded the
+    # notes bar away, so Notes on the rail opens it again.
+    Click 'rail' 1; Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-side'; Click 'row-menu-side'; Wait 'side-name'; Pause 300
     # 8. The new tab page, then back to a note.
     Key 'ctrl-t'; Wait 'new-tab-open'; Pause 200; Click 'tab' 0; Wait 'note-name'; Pause 400
 )
@@ -157,7 +172,48 @@ Check (Ran $restart $again) "the restart's replay ran all its steps and quit ($(
 $first = $restart.Tabs[0]
 Check ($first -and ($first.Tabs -join '|') -ceq ($last.Tabs -join '|') -and $first.Active -eq $last.Active -and $first.Side -ceq $last.Side -and $first.View -eq 'note') "a restart brings back the same tabs, the same active tab, and the same note to the side ($(if ($first) { Show $first }) after $(Show $last))"
 
-# 10. One quick measured run: Ctrl+Tab between two open 20-page note pages.
+# 10. M19a, room to work: a fresh 1280 x 800 window on a note page.
+$room = Join-Path $Data 'room'
+& "$examples\seed.exe" $room --document 3 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$roomSteps = @(
+    Wait 'note-name'; Wait 'tab-name'; Wait 'bar-select'; Wait 'pane-undo'; Pause 600
+    # F2 turns the name into the field; once named, the sheet shows it.
+    Key 'f2'; Wait 'note-rename'; Text 'Lisbon plan'; Key 'enter'; Wait 'note-heading'; Pause 200
+    # A click on the heading renames in place, and Esc leaves it.
+    Click 'note-heading'; Wait 'note-rename'; Key 'escape'; Wait 'note-heading'; Pause 200
+    # The `...` menu's Rename.
+    Click 'note-more'; Wait 'note-menu-rename'; Click 'note-menu-rename'; Wait 'note-rename'
+    Text 'Trip to Lisbon'; Key 'enter'; Wait 'note-heading'; Pause 200
+    # Notes opens the bar, Scratch folds it, and Focus folds it too.
+    Key 'ctrl-2'; Wait 'notes-bar'; Pause 200; Click 'rail' 0; Pause 300
+    Key 'ctrl-2'; Wait 'notes-bar'; Pause 200; Key 'ctrl-3'; Pause 300
+)
+$roomRun = Invoke-Focus $room (Save-Replay 'room' $roomSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
+Check (Ran $roomRun $roomSteps) "the room replay ran all its steps and quit ($($roomRun.Steps.Count) step lines)"
+$rt = $roomRun.Tabs
+Check ($rt.Count -gt 0 -and $rt[0].Bar -eq 'closed') "the notes bar starts folded ($(if ($rt) { $rt[0].Bar }))"
+Check ((Has $roomRun { $_.Tabs -ccontains 'Lisbon plan' }) -and (Has $roomRun { $_.Tabs -ccontains 'Trip to Lisbon' })) 'F2 and the menu rename the note, and the tab carries the name'
+$painted = @($roomRun.Lines | Where-Object { $_ -like 'probes-painted *' } | Select-Object -Last 1)
+$paintedNames = if ($painted) { ($painted[0] -replace '^probes-painted names=', '') -split ',' } else { @() }
+$missing = @(@('note-heading', 'note-rename', 'note-more', 'bar-select', 'pane-undo', 'tab-name', 'tab-split') | Where-Object { $paintedNames -notcontains $_ })
+Check ($missing.Count -eq 0) "the heading, the rename field, the menu, the floating toolbar, the pill, and the title bar's tab and split all showed (missing: $($missing -join ', '))"
+# Once the note is named its heading takes room on the first sheet, and
+# before Ctrl+2 opens the bar the pane is the whole content area.
+$layout = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=1[45]\d pane=1228x' } | Select-Object -First 1)
+$unnamed = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Select-Object -First 1)
+$withBar = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Where-Object { $_ -match 'pane=996x' })
+$ok = $false
+if ($layout -and $layout[0] -match '^pages-layout first-line=(\d+) pane=(\d+)x(\d+) zoom=([\d.]+)$') {
+    $ok = [math]::Abs([int]$Matches[1] - 150) -le 6 -and [math]::Abs([int]$Matches[2] - 1228) -le 4 -and [math]::Abs([int]$Matches[3] - 764) -le 4
+}
+Check $ok "a named note page's first line starts about 150 px down in a pane of about 1228 x 764 ($layout; first frame: $unnamed)"
+Check ($withBar.Count -ge 1) "the notes bar, open, is 232 px wide and leaves the note 996 px ($($withBar | Select-Object -First 1))"
+$opened = [array]::IndexOf(@($rt | ForEach-Object Bar), 'open')
+$folds = if ($opened -ge 0) { @($rt[$opened..($rt.Count - 1)] | Where-Object Bar -eq 'closed').Count } else { 0 }
+Check ($opened -gt 0 -and $folds -gt 0 -and $rt[-1].Bar -eq 'closed' -and $rt[-1].View -eq 'focus') "Ctrl+2 opens the bar, and Scratch and Focus fold it away ($(@($rt | ForEach-Object { "$($_.View):$($_.Bar)" }) -join ' '))"
+
+# 11. One quick measured run: Ctrl+Tab between two open 20-page note pages.
 $speed = Join-Path $Data 'speed'
 foreach ($k in 1..2) {
     & "$examples\seed.exe" $speed --document 20 | Out-Null

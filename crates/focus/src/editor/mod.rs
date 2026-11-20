@@ -75,6 +75,7 @@ use surface::{
 };
 
 pub use toolbar::bar as editor_toolbar;
+pub use toolbar::{PaneDoes, pill_frame, pill_line};
 
 const CONTEXT: &str = "Editor";
 /// The editor's context on a canvas with no caret, where `Tab` and
@@ -512,6 +513,21 @@ impl DocumentEditor {
         }
     }
 
+    /// Where a note page's name floats on its first sheet, from the
+    /// editor's top left, with the row's width and the zoom, as the next
+    /// frame will draw it. The scroll is read now, so the name moves with a
+    /// wheel in the same frame as the text. `None` on a canvas, and before
+    /// the first frame.
+    pub fn sheet_head(&self) -> Option<(Point<Pixels>, Pixels, f32)> {
+        let frame = self.frame.as_ref()?;
+        let (at, width) = frame.head()?;
+        let view = self.view.at(frame.resolve(self.scroll)?);
+        let origin = view.viewport().origin;
+        let at = view.to_window(at);
+        let zoom = view.zoom();
+        Some((point(at.x - origin.x, at.y - origin.y), width * zoom, zoom))
+    }
+
     // ---- On a PDF page --------------------------------------------------
 
     /// Whether this edits a PDF note's marks.
@@ -714,6 +730,14 @@ impl DocumentEditor {
         if self.canvas.is_some() {
             return self.prepare_canvas(viewport, mode, window, cx);
         }
+        // A named note's heading takes room on the first sheet, so naming a
+        // note, or giving its name back to its first line, places it again.
+        let named = self
+            .library
+            .read(cx)
+            .space(self.space)
+            .is_some_and(|space| !space.auto_title() && space.title().is_some());
+        self.surface = Surface::a4_named(named);
         let fit = self.surface.view(viewport);
         let library = self.library.clone();
         let document = library
@@ -873,6 +897,18 @@ impl DocumentEditor {
             let _ = FIRST_FRAME_SHAPING.set((shaped, started.elapsed()));
             self.track_measuring(shaped, started.elapsed(), pending, &frame, cx);
             self.observe_pages(&frame, cx);
+            if cx.has_global::<PageReport>()
+                && let Some(at) = frame.first_line()
+            {
+                let view = self.view;
+                let pane = view.viewport().size;
+                PageReport::observe_layout(
+                    cx,
+                    f32::from(view.to_window(at).y),
+                    (f32::from(pane.width), f32::from(pane.height)),
+                    view.zoom(),
+                );
+            }
             self.observe_pick(&frame, cx);
             self.observe_faces(&frame, cx);
             self.observe_ink(&frame, cx);
@@ -1514,7 +1550,12 @@ impl DocumentEditor {
     }
 
     /// A press on the pane's own column.
-    fn press_pane(&mut self, does: toolbar::PaneDoes, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn press_pane(
+        &mut self,
+        does: toolbar::PaneDoes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match does {
             toolbar::PaneDoes::Undo => self.history(false, window, cx),
             toolbar::PaneDoes::Redo => self.history(true, window, cx),
@@ -2656,8 +2697,9 @@ impl DocumentEditor {
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        // On a PDF page the pane's own column zooms, so this one only undoes.
-        let column = toolbar::column(self.canvas.is_some() && !self.pdf, &theme, cx);
+        // On a PDF page the pane draws the one pill, with this editor's undo
+        // and redo in it.
+        let column = (!self.pdf).then(|| toolbar::column(self.canvas.is_some(), &theme, cx));
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
@@ -2884,7 +2926,7 @@ impl Render for DocumentEditor {
                         editor: cx.entity(),
                     }),
             )
-            .child(column);
+            .children(column);
         // The popups place themselves from the document area's corner. The
         // foot's link sits there too, so `Enter` on it is not a new line.
         div().relative().size_full().child(keyed).child(

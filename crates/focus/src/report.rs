@@ -351,6 +351,10 @@ pub struct PageReport {
     /// the first pick on.
     pub picks: Vec<Option<ImagePickLine>>,
     pub copies: Vec<ImageCopiedLine>,
+    /// Where frames put a note page's first line in the window, and how big
+    /// its pane is, as `pages-layout first-line=<y> pane=<w>x<h>`, each
+    /// that differs from the one before it.
+    pub layout: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -490,6 +494,22 @@ impl PageReport {
         }
     }
 
+    /// Where a note page's first line is in the window and how big its
+    /// pane is, in logical pixels.
+    pub fn observe_layout(cx: &mut App, first_line: f32, pane: (f32, f32), zoom: f32) {
+        if !cx.has_global::<PageReport>() {
+            return;
+        }
+        let line = format!(
+            "pages-layout first-line={first_line:.0} pane={:.0}x{:.0} zoom={zoom:.3}",
+            pane.0, pane.1
+        );
+        let layout = &mut cx.global_mut::<PageReport>().layout;
+        if layout.last() != Some(&line) {
+            layout.push(line);
+        }
+    }
+
     pub fn copied_image(cx: &mut App, copied: ImageCopiedLine) {
         if cx.has_global::<PageReport>() {
             cx.global_mut::<PageReport>().copies.push(copied);
@@ -524,6 +544,7 @@ impl PageReport {
         if let Some((first, last)) = self.shapes {
             lines.push(format!("shapes-after-settle={}", last - first));
         }
+        lines.extend(self.layout.iter().cloned());
         let edge = |own: bool| if own { "edge" } else { "cut" };
         let named = |parts: [(bool, &str); 2]| {
             let shown: Vec<&str> = parts

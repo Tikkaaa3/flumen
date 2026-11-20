@@ -1,8 +1,8 @@
 //! The one element that shows a document. It fills the editor's viewport,
 //! so it paints every frame and always registers the input handler, even
-//! with the caret scrolled away. The sheets or the canvas take all of it
-//! but a status strip along the bottom, which shows the page number, or a
-//! canvas's zoom.
+//! with the caret scrolled away. The sheets or the canvas take all of it,
+//! with the page number, or a canvas's zoom, small in the bottom-right
+//! corner.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,8 +28,10 @@ use crate::theme::Theme;
 
 /// How far above a pick its turn handle sits, on screen.
 const TURN_GAP: Pixels = px(22.);
+/// The row along the bottom that the corner's label and the capture
+/// status line sit in, over the document.
 pub(super) const STRIP_HEIGHT: Pixels = px(28.);
-const STRIP_FONT: Pixels = px(12.);
+const STRIP_FONT: Pixels = px(11.5);
 const STRIP_PADDING: Pixels = px(16.);
 
 pub struct DocumentElement {
@@ -589,14 +591,15 @@ fn sheets_of(bounds: Bounds<Pixels>, pdf: bool) -> Bounds<Pixels> {
     if pdf { bounds } else { sheets(bounds) }
 }
 
+/// The sheets or the canvas take the whole element; nothing is banded off
+/// under them any more.
 fn sheets(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    let height = (bounds.size.height - STRIP_HEIGHT).max(px(0.));
-    Bounds::new(bounds.origin, size(bounds.size.width, height))
+    bounds
 }
 
-/// The strip under the sheets, on the desk, with the page number at its
-/// right end in screen-size text. It never uses the accent colour, which
-/// `check-pages.ps1` looks for to find a done checkbox.
+/// The page number, or a canvas's zoom, small in the bottom-right corner
+/// over the document, in screen-size text. It never uses the accent colour,
+/// which `check-pages.ps1` looks for to find a done checkbox.
 fn paint_strip(
     bounds: Bounds<Pixels>,
     label: String,
@@ -604,16 +607,15 @@ fn paint_strip(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let top = sheets(bounds).bottom();
+    let top = bounds.bottom() - STRIP_HEIGHT;
     let strip = Bounds::new(
         point(bounds.left(), top),
         size(bounds.size.width, bounds.bottom() - top),
     );
-    window.paint_quad(fill(strip, theme.desk));
     let run = TextRun {
         len: label.len(),
         font: font(UI_FONT),
-        color: theme.muted,
+        color: theme.faint,
         background_color: None,
         underline: None,
         strikethrough: None,

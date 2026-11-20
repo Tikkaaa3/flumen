@@ -257,7 +257,7 @@
                     Keys = 'tab', 'tab', 'tab', 'enter', 'wait:note-name'
                     Expect = '^space-tags snapshot=\d+ space="Seeded Space 1" .* focus=editor ' }
                 @{ Page = 'Space'; Action = 'Tag the open note from its menu'; Pointer = 'note-more', 'note-menu-tags', 'tag-picker-field', 'tag-picker-item'
-                    Keys = 'shift-tab', 'enter', 'wait:note-menu-tags', 'tab', 'enter', 'wait:tag-picker-field', 'type:Work', 'wait:tag-picker-typed#4', 'enter', 'escape'
+                    Keys = 'shift-tab', 'enter', 'wait:note-menu-tags', 'tab', 'tab', 'tab', 'enter', 'wait:tag-picker-field', 'type:Work', 'wait:tag-picker-typed#4', 'enter', 'escape'
                     Expect = '^spaces-row ix=0 title="Seeded Space 1" .* tags=\["Work"\]' }
                 @{ Page = 'Space'; Action = 'Star the open note from its menu'; Pointer = 'note-menu-star', 'row-star'
                     Keys = 'escape', 'shift-tab', 'enter', 'wait:note-menu-star', 'enter'
@@ -350,13 +350,13 @@
                     Keys = 'wait:note-name', 'ctrl-2', 'ctrl-k', 'wait:search-field', 'type:Linked Space 3', 'wait:search-answer#14', 'enter', 'wait:space-linked', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^linked snapshot=\d+ space="Linked Space 3" count=\d+ open=true ' }
                 @{ Page = 'Space'; Action = 'Check a linked task'; Pointer = 'linked-check'
-                    Keys = 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'space'
+                    Keys = 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'space'
                     Expect = '^linked-task ix=0 title="[^"]+" done=true$' }
                 @{ Page = 'Space'; Action = 'Go to a linked task'; Pointer = 'linked-task'
                     Keys = 'tab', 'enter'
                     Expect = '^tasks snapshot=\d+ .* highlight=\d' }
                 @{ Page = 'Space'; Action = 'Close the Linked panel'; Pointer = 'linked-close'
-                    Keys = 'ctrl-2', 'wait:space-linked', 'ctrl-2', 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'ctrl-2', 'wait:space-linked', 'ctrl-2', 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^linked snapshot=\d+ space="Linked Space 3" count=\d+ open=false ' }
             )
         }
@@ -394,10 +394,11 @@
             Args = '--report-canvas'
             Actions = @(
                 # A box made by Enter starts at the view's centre: the view's
-                # corner plus half its 736 by 517 size, less half a row.
+                # corner plus half its 756 by 644 size, less half a row. Since
+                # M19a the note takes the window but the rail and the bar.
                 @{ Page = 'Canvas'; Action = 'Make a text box at the view''s centre'; Pointer = @()
                     Keys = 'wait:note-name', 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:new-canvas', 'enter', 'wait:note-name', 'enter', 'type:One', 'escape'
-                    Expect = '^canvas-box seq=0 .* origin=328\.00,205\.50 width=320\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One"$' }
+                    Expect = '^canvas-box seq=0 .* origin=338\.00,269\.00 width=320\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One"$' }
                 @{ Page = 'Canvas'; Action = 'Pan the view'; Pointer = @()
                     Keys = 'shift-right', 'down'
                     Expect = '^canvas snapshot=\d+ view=160\.00,0\.00 zoom=1\.000000 '; After = '^canvas snapshot=\d+ view=-40\.00,-40\.00 .* pointer=idle boxes=1 ' }
@@ -406,13 +407,13 @@
                     Expect = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 '; After = '^canvas snapshot=\d+ .* pointer=editing boxes=2 ' }
                 @{ Page = 'Canvas'; Action = 'Move a box'; Pointer = @()
                     Keys = 'right', 'shift-down'
-                    Expect = '^canvas-box seq=1 .* origin=538\.00,295\.50 width=320\.00 '; After = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 ' }
+                    Expect = '^canvas-box seq=1 .* origin=548\.00,359\.00 width=320\.00 '; After = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 ' }
                 @{ Page = 'Canvas'; Action = 'Resize a box'; Pointer = @()
                     Keys = 'alt-shift-left', 'alt-right'
-                    Expect = '^canvas-box seq=1 .* origin=538\.00,295\.50 width=280\.00 '; After = '^canvas-box seq=1 .* origin=538\.00,295\.50 width=320\.00 ' }
+                    Expect = '^canvas-box seq=1 .* origin=548\.00,359\.00 width=280\.00 '; After = '^canvas-box seq=1 .* origin=548\.00,359\.00 width=320\.00 ' }
                 @{ Page = 'Canvas'; Action = 'Undo and redo a move or a resize by keys'; Pointer = @()
                     Keys = 'ctrl-z', 'ctrl-z', 'ctrl-z', 'ctrl-y'
-                    Expect = '^canvas-box seq=1 .* origin=538\.00,245\.50 width=320\.00 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^box 1 538,295\.5 320$' }
+                    Expect = '^canvas-box seq=1 .* origin=548\.00,309\.00 width=320\.00 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^box 1 548,359 320$' }
                 @{ Page = 'Canvas'; Action = 'Zoom the view'; Pointer = @()
                     Keys = 'ctrl--', 'ctrl--', 'ctrl-0', 'ctrl-='
                     Expect = '^canvas snapshot=\d+ .* zoom=0\.840896 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^view \S+ 1\.0905077$' }
@@ -446,16 +447,16 @@
         @{ Page = 'Window'; Action = 'Tabs, the side pane, the toolbar''s tools, and each pane''s column'
             Pointer = 'tab', 'tab-close', 'tab-new', 'tab-split', 'tab-menu-side', 'tab-menu-close', 'side-swap', 'side-close', 'side-divider',
             'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-side', 'bar-select', 'bar-text-tool', 'bar-hand',
-            'pane-undo', 'pane-redo', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit'
-            Reason = 'Their keys are Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, Tab to the side pane''s buttons and divider, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
+            'pane-undo', 'pane-redo', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit', 'note-heading'
+            Reason = 'Their keys are F2, which renames the note as a click on its heading does, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, Tab to the side pane''s buttons and divider, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Canvas'; Action = 'The floating bar over a picked box or connection'
             Pointer = 'box-border', 'box-border-none', 'box-delete', 'line-tint', 'line-heads', 'line-label', 'line-delete'
             Reason = 'Their keys are B on a picked box, and C, A, Enter, and Delete on a picked connection, which check-connections.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Notes bar'; Action = 'The rail''s Scratch and Notes, the new note page, the note''s link and menu items, the tag colours, and the tab menu''s note items'
-            Pointer = 'rail', 'new-pages', 'note-link', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study',
+            Pointer = 'rail', 'new-pages', 'note-link', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study', 'note-menu-rename', 'note-menu-link',
             'note-menu-side', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
             'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash', 'notes-new'
-            Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s header, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
+            Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s floating controls and menu, and F2, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
         @{ Page = 'PDF'; Action = 'Open a PDF, its pane''s buttons, Storage''s Remove, and Delete for good'
             Pointer = 'new-tab-pdf', 'new-pdf', 'storage-remove', 'row-menu-keep-copy', 'row-delete', 'pdf-zoom-in', 'pdf-zoom-out', 'pdf-fit',
             'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close'
@@ -466,7 +467,7 @@
     )
     # Probes that mark a place or a state, which no pointer acts on.
     Shown = @(
-        'settings-closed', 'settings-busy', 'history-row', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked',
+        'settings-closed', 'settings-busy', 'history-row', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked', 'tab-name',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
         'settings-backup-done', 'picker-more', 'settings-keys', 'side-name', 'focus-task-chip', 'session-blocked',

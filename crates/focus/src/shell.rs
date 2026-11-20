@@ -531,6 +531,7 @@ impl Shell {
         };
         let closed_by_this_press = pressed.is_some() && pressed == self.settings_closed_at.take();
         if self.settings.take().is_none() && !closed_by_this_press {
+            self.fold_notes(cx);
             self.open_settings(window, cx);
         }
         cx.notify();
@@ -549,6 +550,7 @@ impl Shell {
             }
             None => {
                 let from = window.focused(cx);
+                self.fold_notes(cx);
                 self.open_settings(window, cx);
                 self.settings_keys_from = from;
                 if let Some(panel) = &self.settings {
@@ -590,6 +592,12 @@ impl Shell {
             .update(cx, |jobs, _| jobs.answer_picker(picked));
     }
 
+    /// Scratch, Focus, Tasks, and the gear fold the notes bar away.
+    fn fold_notes(&mut self, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_bar_open(false, cx));
+    }
+
     /// The gear at the rail's foot, and the settings popover above it.
     fn rail_foot(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = theme.hover;
@@ -629,11 +637,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(34.))
-                    .rounded(px(6.))
+                    .size(px(36.))
+                    .rounded(px(9.))
                     .font_family(CAPTION_FONT)
-                    .text_size(px(14.))
-                    .when(open, |gear| gear.bg(theme.selected))
+                    .text_size(px(15.))
+                    .when(open, |gear| {
+                        gear.bg(theme.accent_soft).text_color(theme.accent)
+                    })
                     .when(!open, |gear| {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
@@ -646,6 +656,7 @@ impl Shell {
     /// `Ctrl+1` and `Ctrl+N`: a new note page tagged scratch, in a new tab,
     /// with the caret in it, every time.
     fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fold_notes(cx);
         let now = Clock::now(cx);
         self.library.update(cx, |library, cx| {
             library.create_scratch(now);
@@ -688,6 +699,8 @@ impl Shell {
         }
     }
 
+    /// The rail, under the app mark. Where you are is in the accent colour:
+    /// Notes while a note or the new tab page shows, else the page's entry.
     fn rail(
         &self,
         current: Option<Page>,
@@ -707,18 +720,17 @@ impl Shell {
             .items_center()
             .w(px(52.))
             .h_full()
-            .gap(px(4.))
-            .py(px(10.))
+            .gap(px(6.))
+            .pt(px(6.))
+            .pb(px(10.))
             .bg(theme.chrome)
-            .border_r_1()
-            .border_color(theme.border)
             .children(
                 RAIL.into_iter()
                     .enumerate()
                     .map(|(ix, (entry, id, label, hint, glyph))| {
                         let selected = match entry {
                             Rail::Scratch => false,
-                            Rail::Notes => bar_open,
+                            Rail::Notes => current.is_none(),
                             Rail::Page(page) => Some(page) == current,
                         };
                         div()
@@ -733,17 +745,29 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .size(px(36.))
-                            .rounded(px(8.))
+                            .rounded(px(9.))
                             .font_family(CAPTION_FONT)
                             .text_size(px(16.))
                             .when(selected, |item| {
-                                item.bg(theme.selected).text_color(theme.text)
+                                item.bg(theme.accent_soft).text_color(theme.accent)
                             })
                             .when(!selected, |item| {
                                 item.text_color(theme.muted).hover(move |s| s.bg(hover))
                             })
+                            // A running session shows on Focus in the link
+                            // blue, with a dot, so it never reads as where
+                            // you are.
                             .when(entry == Rail::Page(Page::Focus) && in_session, |item| {
-                                item.text_color(theme.accent)
+                                item.when(!selected, |item| item.text_color(theme.link))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(6.))
+                                            .right(px(6.))
+                                            .size(px(6.))
+                                            .rounded(px(3.))
+                                            .bg(theme.link),
+                                    )
                             })
                             .on_click(move |_, window, cx| {
                                 let action = match entry {
@@ -839,11 +863,19 @@ impl Render for Shell {
             // A page chosen from the rail or its keys takes the content
             // area from the tabs, then the app-level handler goes there.
             .on_action(cx.listener(|shell, _: &Navigate, _, cx| {
-                shell
-                    .workspace
-                    .update(cx, |workspace, cx| workspace.page_chosen(cx));
+                shell.workspace.update(cx, |workspace, cx| {
+                    workspace.page_chosen(cx);
+                    workspace.set_bar_open(false, cx);
+                });
                 cx.propagate();
             }))
+            .on_action(
+                cx.listener(|shell, _: &crate::spaces::RenameNote, window, cx| {
+                    shell
+                        .spaces
+                        .update(cx, |page, cx| page.start_note_rename(window, cx));
+                }),
+            )
             .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| {
                 shell.with_tabs(cx, |w, cx| w.close_keyed(window, cx))
             }))
@@ -875,7 +907,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(theme.chrome)
             .text_color(theme.text)
             .font_family(UI_FONT)
             .on_drop(cx.listener(|shell, paths: &gpui::ExternalPaths, _, cx| {
@@ -893,16 +925,28 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(self.rail(current, &theme, cx))
-                    .children(bar)
+                    // The content area, one piece with the tab you work in,
+                    // rounded where it meets the rail.
                     .child(
                         div()
-                            .relative()
                             .flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(content)
-                            .child(self.session.clone()),
+                            .rounded_tl(px(10.))
+                            .overflow_hidden()
+                            .bg(theme.background)
+                            .children(bar)
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(content)
+                                    .child(self.session.clone()),
+                            ),
                     ),
             )
             .children(self.search.clone())

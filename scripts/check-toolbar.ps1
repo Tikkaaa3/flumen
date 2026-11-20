@@ -108,6 +108,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -184,7 +191,7 @@ $dir = Join-Path $Data 'toolbar'
 $kinds = [ordered]@{ heading = 'h1'; list = 'bullet'; checklist = 'check'; code = 'code:plain'; card = 'card' }
 $pages = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-    Click 'note-name'; Text 'Bar'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Bar'; Pause 300; Key 'enter'; Pause 300
     foreach ($k in $kinds.Keys) { Text "$k text"; Key 'enter'; Key 'enter' }
     Text 'lit line'; Key 'enter'; Text 'one'; Key 'enter'; Text 'two'; Key 'enter'; Text 'three'; Key 'enter'; Text 'undo me'; Key 'enter'
     Text 'cycle h'; Key 'enter'; Text 'cycle l'; Key 'enter'
@@ -261,7 +268,7 @@ Copy-Item -Recurse $dir (Join-Path $Data 'bar')
 
 $canvas = @(
     Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
-    Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     Hover 'bar-hand'; Pause 700; Hover 'bar-draw'; Pause 700
     Click 'bar-text-tool'; Pause 200; Hover 'bar-heading'; Pause 700
     Click 'bar-heading'; Click 'bar-bold'; Text 'x'; Pause 200
@@ -286,7 +293,7 @@ Check ($boxed.Count -eq 2 -and $boxed[0] -like 'box *' -and $boxed[1] -ceq 'h1 [
 
 $code = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-    Click 'note-name'; Text 'Marks'; Pause 300; Key 'enter'; Pause 300; Key 'enter'; Key 'enter'
+    Key 'f2'; Text 'Marks'; Pause 300; Key 'enter'; Pause 300; Key 'enter'; Key 'enter'
     Click 'bar-text-tool'; Pause 200
     Key 'ctrl-home'; Key 'shift-down'; Key 'shift-down'; Pause 200
     Key 'ctrl-end'; Click 'bar-code'; Text 'let'; Hover 'bar-bold'; Pause 700
@@ -314,7 +321,7 @@ $allRows = @(
 )
 $narrow = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-    Click 'note-name'; Text 'Narrow'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Narrow'; Pause 300; Key 'enter'; Pause 300
     $allRows | ForEach-Object { $_.Clone() }
     Text '[] milk'; Key 'ctrl-shift-enter'; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task'; Pause 200
     $allRows | ForEach-Object { $_.Clone() }
@@ -329,7 +336,7 @@ Check (($smallSwitches -join ',') -ceq 'main,text,main,draw,main,text,main,draw,
 
 $ime = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-    Click 'note-name'; Text 'Ime'; Pause 300; Key 'enter'; Pause 300; Click 'bar-text-tool'; Pause 200; Text 'ab'
+    Key 'f2'; Text 'Ime'; Pause 300; Key 'enter'; Pause 300; Click 'bar-text-tool'; Pause 200; Text 'ab'
     @{ compose = "$([char]0x304B)$([char]0x306A)"; selected = @(2, 2) }
     Click 'bar-heading'; Click 'bar-bold'
     @{ commit = "$([char]0x304B)$([char]0x306A)" }

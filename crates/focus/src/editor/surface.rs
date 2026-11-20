@@ -40,6 +40,10 @@ pub(super) const CARD_LETTER_SIZE: Pixels = px(12.);
 pub(super) const CARD_LETTER_X: Pixels = px(12.);
 /// The least desk that shows left and right of the sheet, in screen pixels.
 const DESK_SIDE: Pixels = px(16.);
+/// The row the note's name takes on the first sheet, and the room under it
+/// above the text, in page units.
+pub const HEAD_ROW: Pixels = px(32.);
+const HEAD_GAP: Pixels = px(14.);
 /// The zoom moves in steps of 1/40, so a resize drag rasterizes glyphs at a
 /// bounded set of sizes.
 const ZOOM_STEPS: f32 = 40.;
@@ -98,6 +102,9 @@ struct Paper {
     gap: Pixels,
     /// Desk above the first sheet and below the last.
     desk: Pixels,
+    /// Room at the top of the first sheet's text for a named note's name,
+    /// which floats there with its link-to-task button.
+    head: Pixels,
 }
 
 /// 210 x 297 mm with 20 mm margins, rounded to whole units.
@@ -108,8 +115,15 @@ const A4: Paper = Paper {
     },
     margin: px(76.),
     gap: px(24.),
-    desk: px(24.),
+    // 12 above the first sheet. A named note adds `HEAD_ROOM`.
+    desk: px(12.),
+    head: px(0.),
 };
+
+/// The room a named note's heading takes above its first line, so the
+/// first line starts about 150 down a 1280 x 800 window. A note still named
+/// after its first line shows only its link button, in the top margin.
+const HEAD_ROOM: Pixels = px(26.);
 
 impl Paper {
     fn top(&self, page: usize) -> Pixels {
@@ -117,7 +131,8 @@ impl Paper {
     }
 
     fn content_top(&self, page: usize) -> Pixels {
-        self.top(page) + self.margin
+        let head = if page == 0 { self.head } else { px(0.) };
+        self.top(page) + self.margin + head
     }
 
     fn content_bottom(&self, page: usize) -> Pixels {
@@ -152,6 +167,15 @@ pub struct Surface {
 impl Surface {
     pub fn a4() -> Surface {
         Surface { paper: A4 }
+    }
+
+    /// A4, with room on the first sheet for the heading when the note is
+    /// named.
+    pub fn a4_named(named: bool) -> Surface {
+        let head = if named { HEAD_ROOM } else { px(0.) };
+        Surface {
+            paper: Paper { head, ..A4 },
+        }
     }
 
     /// What every block is laid out in: the text's width, and the height
@@ -1046,6 +1070,22 @@ impl Frame {
     /// and the page count are final.
     pub fn measured(&self) -> bool {
         self.blocks.iter().all(|placed| placed.layout().is_some())
+    }
+
+    /// Where the note's name floats on the first sheet: the top left of a
+    /// row `HEAD_ROW` tall above the text, `HEAD_GAP` over its first line,
+    /// and the text's width. `None` on a canvas.
+    /// The top left of the first sheet's first row, for the report. `None`
+    /// on a canvas and in an empty frame.
+    pub fn first_line(&self) -> Option<PagePoint> {
+        self.sheets()?;
+        self.pieces.first().map(|piece| PagePoint(piece.origin))
+    }
+
+    pub fn head(&self) -> Option<(PagePoint, Pixels)> {
+        let paper = self.sheets()?.paper;
+        let y = paper.content_top(0) - HEAD_GAP - HEAD_ROW;
+        Some((PagePoint(point(paper.margin, y)), paper.text_width()))
     }
 
     /// The page under the view's centre line. A centre in a gap counts as
@@ -2138,6 +2178,7 @@ impl Frame {
         let mut images_took: Option<Duration> = None;
         for page in self.pages_in(view) {
             let sheet = view.rect(paper.sheet(page));
+            window.paint_quad(fill(sheet.dilate(px(1.)), theme.sheet_border));
             window.paint_quad(fill(sheet, theme.surface));
             let from = self.pieces.partition_point(|piece| piece.page < page);
             let to = self.pieces.partition_point(|piece| piece.page <= page);
@@ -3370,6 +3411,7 @@ mod tests {
                 margin: px(20.),
                 gap: px(10.),
                 desk: px(10.),
+                head: px(0.),
             },
         }
     }
@@ -4167,6 +4209,35 @@ mod tests {
         );
     }
 
+    /// M19a: the first sheet sits 12 below the pane's top, and its text
+    /// leaves room above it for the note's name, so at 100% the first line
+    /// is 114 below the pane, 150 down a window under the 36 px title bar.
+    /// The name's row ends `HEAD_GAP` above the text. Later sheets keep
+    /// their usual margin.
+    #[test]
+    fn the_first_sheet_leaves_room_for_the_name() {
+        let frame = Surface::a4_named(true).place(placed(vec![paragraph(1), paragraph(60)]));
+        let first = frame.first_line().expect("a first line");
+        assert_eq!(first.0.y, px(12. + 76. + 26.));
+        let (head, width) = frame.head().expect("a head on sheets");
+        assert_eq!(head.0.y + HEAD_ROW + HEAD_GAP, first.0.y);
+        assert_eq!(head.0.x, px(76.));
+        assert_eq!(width, px(794. - 76. * 2.));
+        let second = frame
+            .pieces
+            .iter()
+            .find(|piece| piece.page == 1)
+            .expect("a second sheet");
+        assert_eq!(second.origin.y, px(12. + 1123. + 24. + 76.));
+        // A note named after its first line has no heading, so no room:
+        // its link button sits in the top margin.
+        let unnamed = a4(vec![paragraph(1), paragraph(60)]);
+        let first = unnamed.first_line().expect("a first line");
+        assert_eq!(first.0.y, px(12. + 76.));
+        let (head, _) = unnamed.head().expect("a head on sheets");
+        assert!(head.0.y > px(12.), "the button stays on the sheet");
+    }
+
     fn a4(blocks: Vec<(Metrics, Marker)>) -> Frame {
         Surface::a4().place(
             blocks
@@ -4201,11 +4272,7 @@ mod tests {
         ]);
         assert_eq!(
             pieces(&frame),
-            vec![
-                (0, 0, 0..30, 100.),
-                (1, 1, 0..1, 1247.),
-                (2, 2, 0..1, 2394.)
-            ],
+            vec![(0, 0, 0..30, 88.), (1, 1, 0..1, 1235.), (2, 2, 0..1, 2382.)],
             "the image starts the second sheet with no space before and fills its text area"
         );
         assert!(frame.measured(), "an image is never a guess");
@@ -4224,7 +4291,7 @@ mod tests {
     fn ink_over_an_image_follows_it_from_its_top_left() {
         let room = Surface::a4().room();
         let frame = a4(vec![paragraph(1), picture(640, 480, Some(320), room)]);
-        assert_eq!(pieces(&frame), vec![(0, 0, 0..1, 100.), (1, 0, 0..1, 134.)]);
+        assert_eq!(pieces(&frame), vec![(0, 0, 0..1, 88.), (1, 0, 0..1, 122.)]);
         assert_eq!(
             frame.anchor_ink(0, rect(180., 230., 220., 270.)),
             Some(InkSpot::Text(spot(1, 0))),
@@ -4242,13 +4309,13 @@ mod tests {
         );
         assert_eq!(
             origin(&frame, InkSpot::Text(spot(1, 0))),
-            Some((0, 76., 134.)),
+            Some((0, 76., 122.)),
             "the image's top-left"
         );
         let moved = a4(vec![paragraph(33), picture(640, 480, Some(320), room)]);
         assert_eq!(
             origin(&moved, InkSpot::Text(spot(1, 0))),
-            Some((1, 76., 1247.)),
+            Some((1, 76., 1235.)),
             "it follows the image to the next sheet"
         );
     }
@@ -4262,7 +4329,7 @@ mod tests {
             frame
                 .picked_image(image)
                 .map(|r| (r.origin().coords(), r.width(), r.height())),
-            Some(([76., 134.], px(320.), px(240.)))
+            Some(([76., 122.], px(320.), px(240.)))
         );
         assert_eq!(frame.picked_image(spot(0, 0)), None, "a caret in text");
         let view = |zoom| ViewMap {
@@ -4272,7 +4339,7 @@ mod tests {
             across: Across::Left(px(0.)),
             top: px(0.),
         };
-        let corner = (396., 374.);
+        let corner = (396., 362.);
         let on = |x: f32, y: f32, zoom| frame.image_handle_at(at(x, y), image, &view(zoom));
         assert!(on(corner.0, corner.1, 1.), "the corner");
         assert!(on(corner.0 + 8., corner.1 - 8., 1.), "8 px out at zoom 1");
@@ -4298,7 +4365,7 @@ mod tests {
         let image = frame.pieces_of(1).next().unwrap().clone();
         let tint = |start, end| frame.selection_rects(&image, start, end);
         let whole = vec![Bounds::new(
-            point(px(76.), px(134.)),
+            point(px(76.), px(122.)),
             size(px(320.), px(240.)),
         )];
         assert_eq!(tint(spot(0, 0), spot(2, 0)), whole, "over it");

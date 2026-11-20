@@ -15,7 +15,7 @@
         @{ Name = 'Start'; Keys = @()
             Has = 'Tab "Pages"', 'TabItem "Scratch (Ctrl+1)" unselected', 'TabItem "Notes (Ctrl+2)" selected',
             'TabItem "Focus (Ctrl+3)" unselected', 'TabItem "Tasks (Ctrl+4)" unselected', 'Button "Settings" collapsed',
-            'ListItem "Seeded Space 1, Note page"', 'Edit "Note name" value=Seeded Space 2',
+            'ListItem "Seeded Space 1, Note page"', 'TabItem "Seeded Space 2" selected',
             'Button "Link this note to a task" collapsed'
             Focus = 'Edit "Page"' }
         @{ Name = 'Tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter', 'escape')
@@ -51,11 +51,14 @@
             Has = 'Button "Shortcut, Ctrl+Alt+N" disabled'
             Focus = 'Button "Floating companion" off' }
         @{ Name = 'A note'; Keys = @('escape', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
-            Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected', 'Edit "Note name" value=Seeded Space 2',
-            'Button "Link this note to a task" collapsed', 'Button "More" collapsed', 'Button "Select" on',
+            Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
+            'Button "Link this note to a task" collapsed', 'Button "Note menu" collapsed', 'Button "Select" on',
             'Button "Text"', 'Button "Draw (Ctrl+D)"', 'Button "Undo (Ctrl+Z)"'
             Focus = 'Edit "Page"' }
-        @{ Name = 'A note, typed'; Keys = @('type:Hello there')
+        # Since M19a the name lives in the tab and, while renamed, in this field.
+        @{ Name = 'A note, renamed'; Keys = @('f2', 'wait:note-rename')
+            Focus = 'Edit "Note name" value=Seeded Space 2' }
+        @{ Name = 'A note, typed'; Keys = @('escape', 'type:Hello there')
             Focus = 'Edit "Page" value=Hello there' }
         @{ Name = 'A note, a card'; Keys = @('enter', 'type:?? Two plus two?', 'enter', 'type:Four', 'wait:space-review')
             Has = 'Button "Study 1 card"' }

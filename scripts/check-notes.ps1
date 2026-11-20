@@ -82,6 +82,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Invoke-Focus([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -133,12 +140,13 @@ $steps = @(
     # 4. Scratch on the rail: a new note page in a new tab, named by its first line.
     Click 'rail' 0; Wait 'note-name'; Pause 300; Text 'Buy milk'; Pause 400
     # 5. A rename fixes the name, and more typing leaves it alone.
-    Click 'note-name'; Key 'ctrl-a'; Text 'Errands'; Key 'enter'; Pause 300; Text ' and eggs'; Pause 400
+    Key 'f2'; Key 'ctrl-a'; Text 'Errands'; Key 'enter'; Pause 300; Text ' and eggs'; Pause 400
     # 6. A scratch note left empty goes when its tab closes.
     Key 'ctrl-1'; Wait 'note-name'; Pause 300; Key 'ctrl-w'; Pause 400
     # 7. Another tag takes the scratch tag off a scratch note.
-    # Sorted by name, row 1 is the scratch note "Call the dentist".
-    Wait 'space-row' 1; RightClick 'space-row' 1; Wait 'row-menu-tags'; Click 'row-menu-tags'
+    # Sorted by name, row 1 is the scratch note "Call the dentist". Scratch
+    # folded the bar away, so Notes on the rail opens it again.
+    Click 'rail' 1; Wait 'space-row' 1; RightClick 'space-row' 1; Wait 'row-menu-tags'; Click 'row-menu-tags'
     Wait 'tag-picker-field'; Text 'work'; Key 'enter'; Key 'escape'; Pause 300
     # 8. The link button links the open note to a new task named after it.
     Click 'note-link'; Wait 'link-picker-item' 0; Click 'link-picker-item' 0; Wait 'space-linked'; Pause 400

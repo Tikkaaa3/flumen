@@ -44,6 +44,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 140) {
 function Invoke-Focus([string]$folder, [string]$name, [object[]]$steps) {
     $replay = Save-Replay $name $steps
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $folder 'tabs.json'
+    & { New-Item -ItemType Directory -Force $folder | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $folder, '--no-activate', '--replay', $replay, '--report-canvas')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true

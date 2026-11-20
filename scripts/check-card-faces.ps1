@@ -76,6 +76,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Invoke-Focus([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-focus')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -118,7 +125,7 @@ $dir = Join-Path $Data 'faces'
 # 1. Write two cards and leave them.
 $write = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-    Click 'note-name'; Text 'Deck'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Deck'; Pause 300; Key 'enter'; Pause 300
     Text '?? What is WAL?'; Key 'enter'; Text 'Write-ahead log'; Key 'enter'; Key 'enter'
     Text '?? No answer yet here'; Key 'enter'; Key 'enter'; Text 'After the cards'; Pause 600
 )
@@ -138,9 +145,9 @@ Check (@($first.Pieces | Where-Object { $_ -like 'block=0 *divider=true*' }).Cou
 # 2. Click to flip, click again to flip back, and the card with no answer.
 $flip = @(
     Pause 800
-    Tap 300 130; Pause 400
-    Tap 300 130; Pause 400
-    Tap 300 250; Pause 400
+    Tap 300 156; Pause 400
+    Tap 300 156; Pause 400
+    Tap 300 276; Pause 400
 )
 $run = Invoke-Focus $dir (Save-Replay 'flip' $flip)
 Check (Ran $run $flip) "the flip replay ran all its steps ($($run.Steps.Count) step lines)"
@@ -154,13 +161,13 @@ Check ((@(Get-Blocks $dir 'Deck') -join "`n") -ceq ($expected -join "`n")) 'flip
 # in it, and Esc goes back to its face. A double-click also writes in it.
 $keys = @(
     Pause 800
-    Tap 300 130; Pause 300; Tap 300 130; Pause 300
+    Tap 300 156; Pause 300; Tap 300 156; Pause 300
     Key 'space'; Pause 300
     Text 'typed on a face'; Key 'backspace'; Pause 300
     Key 'space'; Pause 300
     Key 'enter'; Pause 300; Text ' Really?'; Pause 300
     Key 'escape'; Pause 300
-    Tap 300 250 2; Pause 300; Text 'Sure'; Pause 300; Key 'escape'; Pause 300
+    Tap 300 276 2; Pause 300; Text 'Sure'; Pause 300; Key 'escape'; Pause 300
 )
 $run = Invoke-Focus $dir (Save-Replay 'keys' $keys)
 Check (Ran $run $keys) "the keys replay ran all its steps ($($run.Steps.Count) step lines)"
@@ -178,8 +185,8 @@ Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question') 'Esc show
 # 4. A flip adds no undo step: write, flip, then undo takes back the writing.
 $undo = @(
     Pause 800
-    Tap 300 250 2; Pause 300; Text 'X'; Pause 300; Key 'escape'; Pause 300
-    Tap 300 250; Pause 300; Key 'ctrl-z'; Pause 500
+    Tap 300 276 2; Pause 300; Text 'X'; Pause 300; Key 'escape'; Pause 300
+    Tap 300 276; Pause 300; Key 'ctrl-z'; Pause 500
 )
 $run = Invoke-Focus $dir (Save-Replay 'undo' $undo)
 Check (Ran $run $undo) "the undo replay ran all its steps ($($run.Steps.Count) step lines)"
@@ -199,7 +206,7 @@ Check (@($run.Reviews | Where-Object { $_ -match 'space="Deck" cards=2 state=que
 # 6. A card alone in a box on a note space shows its face and flips.
 $canvas = @(
     Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
-    Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
+    Key 'f2'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     @{ down = @{ x = 200; y = 160 }; clicks = 1 }; @{ up = @{ x = 200; y = 160 } }
     Text '?? Canvas question'; Key 'enter'; Text 'Canvas answer'; Pause 300
     Key 'escape'; Pause 200; Key 'escape'; Pause 500

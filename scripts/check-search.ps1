@@ -143,6 +143,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Companion) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     $launch = @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra
     if (-not $Companion) { $launch = @('--no-companion') + $launch }
     foreach ($a in $launch) { $psi.ArgumentList.Add($a) }
@@ -200,7 +207,7 @@ function Add-Tags([string[]]$names) { (Click 'note-more'); (Wait 'note-menu-tags
 function ToList { (Wait 'notes-bar') }
 # Makes a note from the bar's + and names it in the field at its top, then
 # Enter gives the editor the keys.
-function New-Note([string]$kind, [string]$name) { (Click 'notes-new'); (Wait $kind); (Click $kind); (Wait 'note-name'); (Click 'note-name'); (Text $name); (Key 'enter'); (Pause 300) }
+function New-Note([string]$kind, [string]$name) { (Click 'notes-new'); (Wait $kind); (Click $kind); (Wait 'note-name'); (Key 'f2'); (Text $name); (Key 'enter'); (Pause 300) }
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null

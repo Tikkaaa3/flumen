@@ -54,6 +54,13 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Invoke-Focus([string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    # The notes bar starts folded since M19a. These replays click its rows, so
+    # each launch starts as someone who left it open, keeping the saved tabs.
+    $barFile = Join-Path $dir 'tabs.json'
+    & { New-Item -ItemType Directory -Force $dir | Out-Null
+        $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
+        $saved['notes_bar'] = $true
+        [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--window-size', '1280x800', '--replay', $replay) + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -118,7 +125,7 @@ if ($intake) {
 
     $pages = @(
         Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
-        Click 'note-name'; Text 'Shots'; Pause 300; Key 'enter'; Pause 300
+        Key 'f2'; Text 'Shots'; Pause 300; Key 'enter'; Pause 300
         Text 'hello world'; foreach ($i in 1..6) { Key 'left' }
         @{ paste = @{ image = $png } }
         @{ paste = @{ bitmap = $bmp } }
@@ -180,7 +187,7 @@ if ($intake) {
 
     $board = @(
         Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
-        Click 'note-name'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
+        Key 'f2'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
         @{ paste = @{ image = $png } }
         @{ drop = @($gif); over = @{ x = 900; y = 120 } }
         @{ down = @{ x = 40; y = 60 } }; @{ up = @{ x = 40; y = 60 } }

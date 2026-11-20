@@ -8,6 +8,8 @@ use crate::platform::{
 use crate::theme::Theme;
 
 pub const HEIGHT: f32 = 32.;
+/// The main window's title bar, which holds the tabs.
+pub const MAIN_HEIGHT: f32 = 36.;
 const BUTTON_WIDTH: f32 = 46.;
 
 /// The drawn title bar. Each area is tagged with a `WindowControlArea`, and
@@ -74,6 +76,7 @@ fn caption_button(area: WindowControlArea, glyph: &'static str, theme: &Theme) -
         .justify_center()
         .font_family(CAPTION_FONT)
         .text_size(px(10.))
+        .text_color(theme.muted)
         .window_control_area(area)
         .hover(move |style| {
             if area == WindowControlArea::Close {
