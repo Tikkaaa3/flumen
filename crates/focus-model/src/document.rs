@@ -626,7 +626,7 @@ impl Document {
                 let block = Block::new(space, None, OrderKey::first(), BlockKind::Paragraph, None);
                 (Some(block.id), vec![Slot { block, rev: Rev(0) }])
             }
-            Layout::Canvas => (None, vec![]),
+            Layout::Canvas | Layout::Pdf => (None, vec![]),
         };
         Document {
             space,
@@ -851,6 +851,8 @@ impl Document {
                 (Layout::Pages, None) => {}
                 (Layout::Pages, Some(_)) => return Err(DocumentError::BlockInBoxOnPages(block.id)),
                 (Layout::Canvas, None) => return Err(DocumentError::BlockOutsideBox(block.id)),
+                (Layout::Pdf, _) => return Err(DocumentError::BlockOutsideBox(block.id)),
+
                 (Layout::Canvas, Some(id)) => {
                     if !self.boxes.contains_key(&id) {
                         return Err(DocumentError::BlockInMissingBox(block.id));

@@ -18,7 +18,7 @@ pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenE
         snapshot
             .spaces
             .iter()
-            .find(|s| s.id() == id && s.is_active())
+            .find(|s| s.id() == id && s.is_active() && s.layout() != Layout::Pdf)
             .map(|s| (id, s.layout()))
     });
     // A capture never waits for a load, so the Inbox's document is read on

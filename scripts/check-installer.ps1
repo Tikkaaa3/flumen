@@ -1,5 +1,6 @@
 # Proves the setup exe from installer\focus.iss: a silent per-user install
-# into a temp folder, a launch of the installed exe on empty data that
+# into a temp folder, with pdfium.dll and its notices beside the exe and
+# Focus in Explorer's Open with list for .pdf (never the default), a launch of the installed exe on empty data that
 # opens on Home and hides to the tray with its icon off, then the same
 # setup again over that running Focus, which must quit it and replace the
 # exe without a reboot. Then a silent uninstall while a Focus runs hidden
@@ -48,6 +49,11 @@ function Get-ImportedDlls([string]$path) {
 
 $id = "FocusInstallerCheck$PID"
 $name = "Focus installer check $PID"
+$progId = "FocusInstallerCheck$PID.PDF"
+$openWith = 'HKCU:\Software\Classes\.pdf\OpenWithProgids'
+$progKey = "HKCU:\Software\Classes\$progId"
+$pdfDefault = (Get-ItemProperty 'HKCU:\Software\Classes\.pdf' -ErrorAction SilentlyContinue).'(default)'
+$hadOpenWith = Test-Path $openWith
 $version = (Select-String -Path 'crates\focus\Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $uninstallKeys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $entryKey = Join-Path $uninstallKeys "${id}_is1"
@@ -60,7 +66,7 @@ $dataDir = Join-Path $Data 'data'
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dataDir | Out-Null
 
-$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name" | Select-Object -Last 1
+$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name", "PdfProgId=$progId" | Select-Object -Last 1
 "setup $setup $('{0:N1}' -f ((Get-Item $setup).Length / 1MB)) MB"
 
 function Get-Entries {
@@ -114,7 +120,15 @@ try {
     $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\install.log`""
     Check ($p.ExitCode -eq 0) "setup exits 0 ($($p.ExitCode))"
     $files = @(Get-ChildItem $app -Name | Sort-Object)
-    Check (($files -join ',') -eq 'focus.exe,unins000.dat,unins000.exe') "the install folder holds the exe and the uninstaller ($($files -join ','))"
+    Check (($files -join ',') -eq 'focus.exe,notices,pdfium.dll,unins000.dat,unins000.exe') "the install folder holds the exe, PDFium, its notices, and the uninstaller ($($files -join ','))"
+    Check ((Get-FileHash "$app\pdfium.dll").Hash -eq (Get-FileHash 'target\pdfium\bin\pdfium.dll').Hash) 'the installed pdfium.dll is the pinned one'
+    Check (Test-Path "$app\notices\pdfium\pdfium.txt") "PDFium's licence notice is installed"
+    $listed = (Test-Path $openWith) -and ((Get-Item $openWith).GetValueNames() -contains $progId)
+    Check $listed "Focus is in the Open with list for .pdf ($progId)"
+    $command = (Get-ItemProperty "$progKey\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+    Check ($command -eq "`"$app\focus.exe`" `"%1`"") "Open with runs the installed exe on the file ($command)"
+    $nowDefault = (Get-ItemProperty 'HKCU:\Software\Classes\.pdf' -ErrorAction SilentlyContinue).'(default)'
+    Check ($nowDefault -eq $pdfDefault) "Focus is not made the default PDF app ($nowDefault)"
     $added = @(Get-Entries | Where-Object { $_ -notin $before })
     Check (($added -join ',') -eq "$name.lnk,${id}_is1") "the setup adds only a Start menu shortcut and an uninstall entry, no desktop shortcut ($($added -join ','))"
     $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
@@ -155,12 +169,18 @@ try {
     $left = @(Get-Entries | Where-Object { $_ -notin $before })
     Check ($left.Count -eq 0) "the uninstall leaves nothing in the Start menu, on the desktop, or among uninstall entries ($($left -join ','))"
     Check (Test-Path (Join-Path $dataDir 'focus.db')) 'the data folder is kept'
+    $stillListed = (Test-Path $openWith) -and ((Get-Item $openWith).GetValueNames() -contains $progId)
+    Check (-not $stillListed -and -not (Test-Path $progKey)) 'the uninstall takes Focus out of the Open with list and removes its ProgID'
+    Check ((Test-Path $openWith) -eq $hadOpenWith) "the uninstall leaves the .pdf Open with key as it found it (there before: $hadOpenWith)"
 } finally {
     if ($focus -and -not $focus.Process.HasExited) { Stop-Process -Id $focus.Process.Id -Force }
     Remove-Item -Force $shortcut -ErrorAction SilentlyContinue
     Remove-Item -Force (Join-Path $desktop "$name.lnk") -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $entryKey -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $progKey -ErrorAction SilentlyContinue
+    if (Test-Path $openWith) { Remove-ItemProperty -Path $openWith -Name $progId -ErrorAction SilentlyContinue }
 }
+
 
 if ($script:failures) {
     "check-installer: $script:failures failed, $script:passes passed. Logs in $Data"

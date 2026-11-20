@@ -14,6 +14,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --images <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --image-files <out-dir>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --notes
+//! cargo run --release -p focus-store --example seed -- <data-dir> --pdfs
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -104,6 +105,8 @@
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
 
+#[path = "../../focus/src/pdf/make.rs"]
+mod make_pdf;
 #[path = "../tests/support/sample.rs"]
 mod sample;
 #[path = "../tests/support/sample_images.rs"]
@@ -172,6 +175,7 @@ fn usage() -> ! {
        seed <data-dir> --images <n>
        seed <data-dir> --image-files <out-dir>
        seed <data-dir> --notes
+       seed <data-dir> --pdfs
        seed <data-dir> --shapes-dense <n>
        seed <data-dir> --drawing"
     );
@@ -232,6 +236,16 @@ fn main() {
             library.active().count(),
             library.tags().count()
         );
+        return;
+    }
+
+    if what == "--pdfs" {
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let seeded = seed_pdfs(&mut library, &dir);
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("save the PDFs");
+        println!("seeded {seeded} PDF notes");
         return;
     }
 
@@ -840,6 +854,57 @@ fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize)
         .len();
     library.open_space(id, Timestamp::now());
     (canvas, shapes)
+}
+
+/// `--pdfs`: three PDF notes. "Seeded paper" links a 10-page file in
+/// `<data-dir>/seed-files` with "transformer" on page 4, tagged `papers`
+/// and starred. "Seeded handbook" keeps a copy of a 5-page file, stored by
+/// its hash under `<data-dir>/pdfs`. "Seeded moved" links a file the seed
+/// then deletes, so it shows File not found. Each one's text is indexed.
+fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
+    let files = dir.join("seed-files");
+    std::fs::create_dir_all(&files).expect("make the seed files folder");
+    let now = Timestamp::now();
+    let add = |library: &mut Library<P>,
+               name: &str,
+               pages: usize,
+               word: Option<(&str, usize)>,
+               kept: bool| {
+        let lines: Vec<make_pdf::PageLines> = (1..=pages)
+            .map(|n| make_pdf::sample_page(n, word.filter(|(_, at)| *at == n).map(|(w, _)| w)))
+            .collect();
+        let bytes = make_pdf::pdf(&lines);
+        let path = files.join(format!("{name}.pdf"));
+        std::fs::write(&path, &bytes).expect("write a seed PDF");
+        let hash = focus_store::hash_bytes(&bytes);
+        if kept {
+            focus_store::PdfStore::new(dir.join("pdfs"))
+                .put(hash, &bytes)
+                .expect("keep a copy");
+        }
+        let seen = focus_model::PdfSeen {
+            path: path.to_string_lossy().into_owned(),
+            hash,
+            size: bytes.len() as u64,
+            modified: None,
+            pages: pages as u32,
+        };
+        let id = library.add_pdf(seen, kept, now).id();
+        library.index_pdf_text(id, lines.iter().map(|page| page.join("\n")).collect());
+        (id, path)
+    };
+    let (paper, _) = add(library, "Seeded paper", 10, Some(("transformer", 4)), false);
+    library
+        .tag_space(paper, &TagName::parse("papers").unwrap(), now)
+        .expect("a PDF takes a tag");
+    library
+        .set_favorite(paper, true)
+        .expect("a PDF takes a star");
+    add(library, "Seeded handbook", 5, None, true);
+    let (_, moved) = add(library, "Seeded moved", 3, None, false);
+    std::fs::remove_file(moved).expect("move the file away");
+    library.close_space();
+    3
 }
 
 fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
@@ -1734,7 +1799,9 @@ fn seed_library<P: Persist>(library: &mut Library<P>, n: usize) -> SeededLibrary
         let blocks = match layout {
             Layout::Pages => fill_pages(library, space, &vocabulary, &mut rng, now),
             Layout::Canvas => fill_canvas(library, space, &vocabulary, &mut rng, now),
+            Layout::Pdf => unreachable!("only note pages and note spaces are filled"),
         };
+
         lines.extend(
             blocks
                 .iter()

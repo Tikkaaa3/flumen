@@ -20,6 +20,8 @@ const RESTORE_PENDING: &str = "restore-pending";
 const MANIFEST_NAME: &str = "manifest.json";
 const DB_NAME: &str = "focus.db";
 const IMAGES_PREFIX: &str = "images/";
+/// Kept PDF copies, under `pdfs/<hash>` as in the data folder.
+const PDFS_PREFIX: &str = "pdfs/";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BackupSummary {
@@ -78,6 +80,8 @@ pub(crate) struct DbCopy {
     pub(crate) schema: u32,
     pub(crate) spaces: usize,
     pub(crate) images: Vec<String>,
+    /// The hashes of the PDF copies notes keep.
+    pub(crate) pdfs: Vec<String>,
 }
 
 /// The one backup or restore preparation running in this process. Two can
@@ -161,11 +165,29 @@ pub(crate) fn copy_database(conn: &Connection, dest: &Path) -> Result<DbCopy, Ba
         )
         .map_err(sql_backup_error)?;
     let images = used_images_vec(conn).map_err(sql_backup_error)?;
+    let pdfs = kept_pdfs_vec(conn).map_err(sql_backup_error)?;
     Ok(DbCopy {
         schema,
         spaces: spaces.max(0) as usize,
         images,
+        pdfs,
     })
+}
+
+/// The hashes of the PDF copies notes keep, in the Trash too. Empty before
+/// the file has a `pdf` table.
+pub(crate) fn kept_pdfs_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let has_table: bool = conn.query_row(
+        "SELECT count(*) = 1 FROM sqlite_schema WHERE type = 'table' AND name = 'pdf'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT DISTINCT hash FROM pdf WHERE kept = 1 ORDER BY hash")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    rows.collect()
 }
 
 pub(crate) fn used_images_set(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
@@ -266,6 +288,29 @@ pub(crate) fn write_backup_zip(
             .map_err(io_backup_error)?;
         }
 
+        // A kept copy deleted from the folder by hand is left out rather than
+        // failing every backup: its note shows the file as missing either way.
+        let pdfs_dir = data_dir.join("pdfs");
+        for hash in &copy.pdfs {
+            let pdf_path = pdfs_dir.join(hash);
+            let Ok(mut pdf_file) = File::open(&pdf_path) else {
+                continue;
+            };
+            let pdf_len = pdf_file
+                .metadata()
+                .map_err(|e| BackupError::Io {
+                    reason: format!("{}: {e}", pdf_path.display()),
+                })?
+                .len();
+            zip.write_entry_from_reader(
+                &format!("{PDFS_PREFIX}{hash}"),
+                &mut pdf_file,
+                ZipMethod::Stored,
+                Some(pdf_len),
+            )
+            .map_err(io_backup_error)?;
+        }
+
         let file = zip.finish().map_err(io_backup_error)?;
         file.sync_all().map_err(io_backup_error)?;
         let len = file.metadata().map_err(io_backup_error)?.len();
@@ -321,7 +366,7 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
         let mut extracted_images = BTreeSet::new();
         let names: Vec<String> = archive.entries.keys().cloned().collect();
         for name in &names {
-            if name == MANIFEST_NAME || name == IMAGES_PREFIX {
+            if name == MANIFEST_NAME || name == IMAGES_PREFIX || name == PDFS_PREFIX {
                 continue;
             }
             if name == DB_NAME {
@@ -357,6 +402,26 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
                     });
                 }
                 extracted_images.insert(hash_str.to_owned());
+            }
+            if let Some(hash_str) = name.strip_prefix(PDFS_PREFIX) {
+                let expected =
+                    ImageHash::parse(hash_str).ok_or_else(|| RestoreError::BadImageHash {
+                        entry: name.clone(),
+                    })?;
+                let pdfs_dir = staging_dir.join("pdfs");
+                fs::create_dir_all(&pdfs_dir).map_err(io_restore_error)?;
+                let file = File::create(pdfs_dir.join(hash_str)).map_err(io_restore_error)?;
+                let mut writer = HashingWriter::new(file);
+                archive
+                    .read_entry_to(name, &mut writer)
+                    .map_err(stream_restore_error)?;
+                let (file, digest) = writer.finish();
+                file.sync_all().map_err(io_restore_error)?;
+                if ImageHash::from_bytes(digest) != expected {
+                    return Err(RestoreError::BadImageHash {
+                        entry: name.clone(),
+                    });
+                }
             }
         }
 
@@ -632,9 +697,12 @@ fn validate_entry_names(archive: &ZipReader<File>) -> Result<(), RestoreError> {
             has_manifest = true;
         } else if name == DB_NAME {
             has_db = true;
-        } else if name == IMAGES_PREFIX {
+        } else if name == IMAGES_PREFIX || name == PDFS_PREFIX {
             continue;
-        } else if let Some(hash_str) = name.strip_prefix(IMAGES_PREFIX) {
+        } else if let Some(hash_str) = name
+            .strip_prefix(IMAGES_PREFIX)
+            .or_else(|| name.strip_prefix(PDFS_PREFIX))
+        {
             if hash_str.contains('/') || hash_str.is_empty() {
                 return Err(RestoreError::InvalidArchive {
                     reason: format!("unexpected entry in archive: {name}"),

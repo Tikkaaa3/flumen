@@ -1143,6 +1143,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("connection", Vec::new());
     // Migration 16 adds shapes, and no older file holds one.
     tables.insert("shape", Vec::new());
+    // Migration 17 adds PDF notes and their text, and no older file holds one.
+    tables.insert("pdf", Vec::new());
+    tables.insert("pdf_page", Vec::new());
 
     let mut views = Vec::new();
     if v >= 4 {
@@ -1581,6 +1584,7 @@ fn an_old_schema_backup_restores_and_upgrades() {
                 schema: v as u32,
                 spaces: 2,
                 images: Vec::new(),
+                pdfs: Vec::new(),
             },
             &data_dir,
             &zip_path,

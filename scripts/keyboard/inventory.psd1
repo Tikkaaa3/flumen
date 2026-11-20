@@ -263,13 +263,13 @@
                     Keys = 'escape', 'shift-tab', 'enter', 'wait:note-menu-star', 'enter'
                     Expect = '^spaces-row ix=0 title="Seeded Space 1" kind=page star=true ' }
                 @{ Page = 'Notes bar'; Action = 'Pick a filter tag'; Pointer = 'notes-filter', 'filter-tag'
-                    Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'enter', 'wait:filter-toggle#4', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'enter', 'wait:filter-toggle#5', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^spaces-tag ix=0 name="Work" picked=true ' }
                 @{ Page = 'Notes bar'; Action = 'Show the Favorites'; Pointer = 'filter-toggle'
-                    Keys = 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ view=spaces .* favorites=true ' }
                 @{ Page = 'Notes bar'; Action = 'Rename a tag from the tag list'; Pointer = 'filter-manage', 'manage-rename', 'tag-rename-field'
-                    Keys = 'enter', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'
+                    Keys = 'enter', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'
                     Expect = '^spaces-tag ix=0 name="Job" ' }
                 @{ Page = 'Notes bar'; Action = 'Ask to delete a tag'; Pointer = 'manage-delete'
                     Keys = 'tab', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-keep'
@@ -281,7 +281,7 @@
                     Keys = 'tab', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-confirm', 'tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ .* notice="Deleted the tag' }
                 @{ Page = 'Notes bar'; Action = 'Open a row''s menu'; Pointer = 'row-more'
-                    Keys = 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:row-menu-star'
+                    Keys = 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:row-menu-star'
                     Expect = '^spaces-list snapshot=\d+ .* popover=row-menu:' }
                 @{ Page = 'Notes bar'; Action = 'Star or unstar from a row''s menu'; Pointer = 'row-menu-star'
                     Keys = 'tab', 'enter', 'wait:row-more-keys#0'
@@ -299,7 +299,7 @@
                     Keys = 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ .* notice="" .*focus=list ' }
                 @{ Page = 'Notes bar'; Action = 'Move to the Trash from a row''s menu'; Pointer = 'row-menu-trash'
-                    Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:row-menu-trash', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:row-menu-trash', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ view=spaces rows=\d+ trashed=1 ' }
                 @{ Page = 'Notes bar'; Action = 'Make a note space'; Pointer = 'notes-new', 'new-canvas'
                     Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:new-canvas', 'enter', 'wait:note-name'
@@ -456,6 +456,10 @@
             'note-menu-side', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
             'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash', 'notes-new'
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s header, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
+        @{ Page = 'PDF'; Action = 'Open a PDF, its pane''s buttons, Storage''s Remove, and Delete for good'
+            Pointer = 'new-tab-pdf', 'new-pdf', 'storage-remove', 'row-menu-keep-copy', 'row-delete', 'pdf-zoom-in', 'pdf-zoom-out', 'pdf-fit',
+            'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close'
+            Reason = 'They are tab stops, and the PDF pane''s keys are Ctrl+F, Ctrl+C, Ctrl+A, Ctrl+= and Ctrl+-, and Ctrl+0. check-pdfs.ps1 drives them; this inventory catches up with them in M19.' }
         @{ Page = 'Focus'; Action = 'A session''s small timer, its message, and the buttons that change a countdown'
             Pointer = 'session-timer', 'session-add', 'session-dismiss', 'focus-time-less', 'focus-time-more'
             Reason = 'They are tab stops, and Ctrl+3 opens the Focus page. check-sessions.ps1 drives them; this inventory catches up with them in M19.' }
@@ -465,6 +469,9 @@
         'settings-closed', 'settings-busy', 'history-row', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
-        'settings-backup-done', 'picker-more', 'settings-keys', 'side-name', 'focus-task-chip', 'session-blocked'
+        'settings-backup-done', 'picker-more', 'settings-keys', 'side-name', 'focus-task-chip', 'session-blocked',
+        'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
+        'pdf-find-count', 'pdf-app-notice'
+
     )
 }

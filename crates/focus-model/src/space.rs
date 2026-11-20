@@ -7,6 +7,8 @@ use crate::time::Timestamp;
 pub enum Layout {
     Pages,
     Canvas,
+    /// A PDF note, which shows its file. Its file record is a `PdfFile`.
+    Pdf,
 }
 
 /// Whether a Space is live or in the Trash. A trashed Space keeps every

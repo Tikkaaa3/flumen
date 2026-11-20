@@ -413,9 +413,14 @@ impl Float {
                     cx.notify();
                 });
             }
-            FloatEvent::TrayMenu(TrayItem::Open)
-            | FloatEvent::SecondLaunch
-            | FloatEvent::OpenMain => self.show_main(&mut out, cx),
+            FloatEvent::SecondLaunch => {
+                crate::pdf::open_requested(self.library.clone(), cx);
+                self.show_main(&mut out, cx)
+            }
+            FloatEvent::TrayMenu(TrayItem::Open) | FloatEvent::OpenMain => {
+                self.show_main(&mut out, cx)
+            }
+
             FloatEvent::TrayMenu(TrayItem::Quit) => cx.quit(),
             FloatEvent::MainCloseAsked => out.push(Effect::Hide(self.main)),
             FloatEvent::DragEnded(hwnd) => self.icon_dropped(hwnd, &mut out, cx),

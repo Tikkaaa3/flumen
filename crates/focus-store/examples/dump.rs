@@ -317,6 +317,21 @@ fn main() {
         .collect();
     spaces.sort_by_key(|s| (s.layout() == Layout::Canvas, s.created_at(), s.id()));
     for space in spaces {
+        if space.layout() == Layout::Pdf {
+            match snapshot.pdfs.iter().find(|pdf| pdf.space() == space.id()) {
+                Some(pdf) => println!(
+                    "space {:?} pdf pages={} kept={} size={} hash={} path={:?}",
+                    title(space),
+                    pdf.pages(),
+                    pdf.is_kept(),
+                    pdf.size(),
+                    pdf.hash().to_hex(),
+                    pdf.path()
+                ),
+                None => println!("space {:?} pdf with no file record", title(space)),
+            }
+            continue;
+        }
         let began = Instant::now();
         let document =
             block_on(writer.load_document(space.id(), space.layout())).expect("load the document");
@@ -329,7 +344,9 @@ fn main() {
         match space.layout() {
             Layout::Pages => println!("space {:?}", title(space)),
             Layout::Canvas => println!("space {:?} canvas", title(space)),
+            Layout::Pdf => unreachable!("printed above"),
         }
+
         if let Some(view) = document.view() {
             let [x, y] = view.corner();
             println!("view {x},{y} {}", view.zoom());

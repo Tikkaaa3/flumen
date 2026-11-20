@@ -58,7 +58,8 @@ pub fn drawings(
 pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem) -> Frame {
     let markers = document.markers();
     match document.layout() {
-        Layout::Pages => {
+        // A PDF note has no document to place.
+        Layout::Pages | Layout::Pdf => {
             let surface = Surface::a4();
             let room = surface.room();
             let placed = document
@@ -108,7 +109,8 @@ pub(crate) fn drawings_in_frame(
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Vec<Drawing> {
     match document.layout() {
-        Layout::Pages => pages_drawings(document, frame),
+        Layout::Pages | Layout::Pdf => pages_drawings(document, frame),
+
         Layout::Canvas => canvas_drawing(document, frame, image_bytes)
             .into_iter()
             .collect(),

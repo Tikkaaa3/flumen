@@ -72,6 +72,7 @@ pub fn layout_label(layout: Layout) -> &'static str {
     match layout {
         Layout::Pages => "Note page",
         Layout::Canvas => "Note space",
+        Layout::Pdf => "PDF",
     }
 }
 
@@ -79,6 +80,7 @@ pub fn layout_glyph(layout: Layout) -> &'static str {
     match layout {
         Layout::Pages => GLYPH_PAGE,
         Layout::Canvas => GLYPH_CANVAS,
+        Layout::Pdf => crate::pdf::GLYPH_PDF,
     }
 }
 
@@ -97,6 +99,9 @@ pub struct SpacesPage {
     title: Entity<TextField>,
     /// The note whose name the field shows.
     title_shows: Option<SpaceId>,
+    /// The PDF in the Trash whose **Delete for good** was pressed once, and
+    /// waits for the second press.
+    delete_armed: Option<SpaceId>,
     /// Whether a note showed when the library last changed, so coming back
     /// from another page gives the editor the keys.
     shown: bool,
@@ -168,17 +173,21 @@ pub enum Landing {
     /// The first word of `block` that a word of `query` begins, as a search
     /// hit asks, or the block's start when none does.
     Match { block: BlockId, query: String },
+    /// A PDF's page, from 0, as a search hit in its text asks.
+    Page(u32),
     /// Where the editor already has it.
     Open,
 }
 
 /// The filter panel's toggles, with their labels and report keys.
-pub(crate) const TOGGLES: [(&str, &str); 5] = [
+pub(crate) const TOGGLES: [(&str, &str); 6] = [
     ("Note pages", "pages"),
     ("Note spaces", "spaces"),
     ("Favorites", "favorites"),
     ("Scratch", "scratch"),
     ("Trash", "trash"),
+    // Last, so the toggles before it keep their places.
+    ("PDFs", "pdfs"),
 ];
 
 impl SpacesPage {
@@ -211,6 +220,7 @@ impl SpacesPage {
             library,
             title,
             title_shows: None,
+            delete_armed: None,
             shown: false,
             list_focus: cx.focus_handle(),
             store,
@@ -330,6 +340,13 @@ impl SpacesPage {
             self.landing = None;
             return;
         }
+        if let Some(view) = self.workspace.read(cx).pdf_view(*space) {
+            if let Some((_, Landing::Page(page))) = self.landing.take() {
+                view.update(cx, |view, cx| view.go_to_page(page, cx));
+            }
+            window.focus(&view.focus_handle(cx), cx);
+            return;
+        }
         let Some(editor) = self.open_editor(cx) else {
             return;
         };
@@ -350,8 +367,9 @@ impl SpacesPage {
                     .unwrap_or(0);
                 editor.update(cx, |editor, cx| editor.jump_to(block, offset, window, cx))
             }
-            Landing::Open => {}
+            Landing::Open | Landing::Page(_) => {}
         }
+
         window.focus(&editor.focus_handle(cx), cx);
     }
 
@@ -365,10 +383,19 @@ impl SpacesPage {
             return;
         };
         let title_focused = self.title.focus_handle(cx).is_focused(window);
-        let had = self.workspace.read(cx).editor(id).is_some();
+        let had = self.workspace.read(cx).editor(id).is_some()
+            || self.workspace.read(cx).pdf_view(id).is_some();
         let editor = self
             .workspace
             .update(cx, |workspace, cx| workspace.ensure(id, window, cx));
+        if let Some(view) = self.workspace.read(cx).pdf_view(id)
+            && (opened || !had)
+            && !title_focused
+        {
+            window.focus(&view.focus_handle(cx), cx);
+            return;
+        }
+
         if let Some(editor) = editor
             && (opened || !had)
             && !title_focused
@@ -728,6 +755,19 @@ impl SpacesPage {
             };
         let space = item(self, 0, "new-canvas", "New note space", Layout::Canvas, cx);
         let page = item(self, 1, "new-pages", "New note page", Layout::Pages, cx);
+        let pdf = {
+            let handle = self.controls.handle(Control::MenuItem(2), cx);
+            tags::menu_item("new-pdf", "Open a PDF\u{2026}", &handle, theme)
+                .child(probe("new-pdf", 0))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.popover = None;
+                    page.filter.trash = false;
+                    crate::pdf::pick_and_open(page.library.clone(), window, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+
         div()
             .id("notes-new-menu")
             .role(Role::Menu)
@@ -738,6 +778,7 @@ impl SpacesPage {
             .gap(px(2.))
             .child(space)
             .child(page)
+            .child(pdf)
             .into_any_element()
     }
 
@@ -1073,7 +1114,39 @@ impl SpacesPage {
         };
         let line = line.child(row_star);
         let line = if trash {
-            line.child(
+            // A PDF in the Trash can go for good, after a second press.
+            let armed = self.delete_armed == Some(id);
+            let forever = self.library.read(cx).pdf(id).is_some().then(|| {
+                button(
+                    "delete-for-good",
+                    if armed {
+                        "Delete for good?"
+                    } else {
+                        "Delete for good"
+                    },
+                    theme,
+                )
+                .relative()
+                .child(probe("row-delete", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    if page.delete_armed != Some(id) {
+                        page.delete_armed = Some(id);
+                        cx.notify();
+                        return;
+                    }
+                    page.delete_armed = None;
+                    let freed = page.library.update(cx, |library, cx| {
+                        let freed = library.delete_pdf_for_good(id);
+                        cx.notify();
+                        freed
+                    });
+                    if let Ok(Some(hash)) = freed {
+                        crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
+                    }
+                }))
+            });
+            line.children(forever).child(
                 button("restore", "Restore", theme)
                     .relative()
                     .child(probe("row-restore", ix))
@@ -1148,7 +1221,15 @@ impl SpacesPage {
             },
         );
         let workspace = self.workspace.read(cx);
+        let pdf = workspace.pdf_view(id);
         let body = match (workspace.editor(id), workspace.load_failure(id)) {
+            _ if pdf.is_some() => div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .children(pdf)
+                .into_any_element(),
             (Some(editor), _) => div()
                 .flex()
                 .flex_1()
@@ -1442,6 +1523,8 @@ impl SpacesPage {
             .into_iter()
             .filter(|(item, _)| *item != NoteItem::Study || cards)
             .filter(|(item, _)| *item != NoteItem::ExportCanvas || canvas)
+            // A PDF has no Markdown to export.
+            .filter(|(item, _)| *item != NoteItem::Export || space.layout() != Layout::Pdf)
             .enumerate()
             .map(|(k, (item, probe_name))| {
                 let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
@@ -2027,6 +2110,7 @@ impl SpacesPage {
                     None => "-",
                     Some(Layout::Pages) => "pages",
                     Some(Layout::Canvas) => "spaces",
+                    Some(Layout::Pdf) => "pdfs",
                 },
                 filter.favorites,
                 filter.scratch,
@@ -2052,6 +2136,7 @@ impl SpacesPage {
                         kind: match row.layout {
                             Layout::Pages => "page",
                             Layout::Canvas => "space",
+                            Layout::Pdf => "pdf",
                         },
                         star: row.star,
                         tags: row.tags.iter().map(|(name, _)| name.to_string()).collect(),

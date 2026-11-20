@@ -1,5 +1,5 @@
 #[path = "../tests/support/block_on.rs"]
-mod block_on;
+pub(crate) mod block_on;
 
 use std::path::Path;
 use std::time::Duration;
@@ -34,6 +34,7 @@ fn search(writer: &Writer, query: &str) -> Vec<Hit> {
 enum Seen {
     Title(SpaceId),
     Block(SpaceId, BlockId),
+    Page(SpaceId, u32),
     Task(TaskId),
 }
 
@@ -51,6 +52,11 @@ fn seen(writer: &Writer, query: &str) -> Vec<Seen> {
                 at: HitAt::Block(block),
                 ..
             } => Seen::Block(space, block),
+            Hit::Space {
+                space,
+                at: HitAt::Page(page),
+                ..
+            } => Seen::Page(space, page),
             Hit::Task { task, .. } => Seen::Task(task),
         })
         .collect()

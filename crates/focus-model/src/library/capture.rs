@@ -236,6 +236,8 @@ impl<P: Persist> Library<P> {
         let target = target.ok_or(MoveError::NeedsDocument(to))?;
         let origin = match target.document.layout() {
             Layout::Pages => None,
+            Layout::Pdf => return Err(MoveError::Refused),
+
             Layout::Canvas => Some(
                 Some(target.document.beside_everything())
                     .filter(|origin| origin.iter().all(|v| v.is_finite()))

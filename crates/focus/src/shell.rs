@@ -466,6 +466,8 @@ impl Shell {
             SearchEvent::Open(Target::Space { space, at }, query) => {
                 let landing = match at {
                     HitAt::Title => Landing::Open,
+                    HitAt::Page(page) => Landing::Page(*page),
+
                     HitAt::Block(block) => Landing::Match {
                         block: *block,
                         query: query.clone(),
@@ -491,6 +493,15 @@ impl Shell {
     /// The editor of the pane that holds the keys, while a note shows.
     pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
         self.workspace.read(cx).keyed_editor(cx)
+    }
+
+    /// The PDF pane that holds the keys, while a PDF note shows.
+    pub fn keyed_pdf(&self, cx: &App) -> Option<Entity<crate::pdf::PdfView>> {
+        self.workspace.read(cx).keyed_pdf(cx)
+    }
+
+    pub fn library(&self) -> Entity<AppLibrary> {
+        self.library.clone()
     }
 
     /// A tab key's handler, which acts on the tabs.
@@ -867,9 +878,15 @@ impl Render for Shell {
             .bg(theme.background)
             .text_color(theme.text)
             .font_family(UI_FONT)
+            .on_drop(cx.listener(|shell, paths: &gpui::ExternalPaths, _, cx| {
+                for path in paths.paths().iter().filter(|p| crate::pdf::is_pdf(p)) {
+                    crate::pdf::open_path(path.clone(), false, shell.library.clone(), cx);
+                }
+            }))
             .child(replay::frame_start())
             .child(title_bar)
             .children(self.banner(&theme))
+            .children(crate::pdf::notice_bar(&theme, cx))
             .child(
                 div()
                     .flex()

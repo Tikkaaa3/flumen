@@ -33,6 +33,9 @@ if ($running) {
     throw "Focus is running from target\release (pid $($running.Id -join ', ')). Close it, then build again."
 }
 
+# The installer ships the pinned PDFium beside the exe.
+& "$PSScriptRoot/fetch-pdfium.ps1"
+
 # The installer's build opens %APPDATA%\Focus. Every other build opens
 # %APPDATA%\Focus-dev, so work in progress never touches real notes.
 $env:FOCUS_INSTALLER_BUILD = '1'

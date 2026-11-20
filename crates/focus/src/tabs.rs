@@ -29,6 +29,8 @@ use crate::clock::Clock;
 use crate::editor::{DocumentEditor, MoveCapture, editor_toolbar};
 use crate::keys;
 use crate::loads::{self, LoadQueue};
+use crate::pdf::PdfView;
+
 use crate::platform::{CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE};
 use crate::replay::probe;
 use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
@@ -205,6 +207,8 @@ pub struct Workspace {
     written: String,
     save: Option<Task<()>>,
     editors: HashMap<SpaceId, Entity<DocumentEditor>>,
+    /// The panes of the PDF notes open in a tab or to the side.
+    pdfs: HashMap<SpaceId, Entity<PdfView>>,
     loading: HashSet<SpaceId>,
     failed: HashMap<SpaceId, String>,
     /// What an editor's capture menu hands on; no editor shows one in 2.0.
@@ -290,6 +294,7 @@ impl Workspace {
             written: read.unwrap_or_default(),
             save: None,
             editors: HashMap::new(),
+            pdfs: HashMap::new(),
             loading: HashSet::new(),
             failed: HashMap::new(),
             moves,
@@ -348,6 +353,24 @@ impl Workspace {
         self.editors.get(&note).cloned()
     }
 
+    /// The pane of a PDF note, once it is open.
+    pub fn pdf_view(&self, note: SpaceId) -> Option<Entity<PdfView>> {
+        self.pdfs.get(&note).cloned()
+    }
+
+    /// The PDF pane that holds the keys, or last did, while the tabs show.
+    pub fn keyed_pdf(&self, cx: &App) -> Option<Entity<PdfView>> {
+        let main = match self.view(cx) {
+            View::Note(id) => self.pdf_view(id),
+            View::NewTab | View::Page(_) => None,
+        };
+        let side = self.tabs.side().and_then(|id| self.pdf_view(id));
+        match self.keyed {
+            Pane::Side => side.or(main),
+            Pane::Main => main.or(side),
+        }
+    }
+
     pub fn load_failure(&self, note: SpaceId) -> Option<&str> {
         self.failed.get(&note).map(String::as_str)
     }
@@ -384,6 +407,15 @@ impl Workspace {
         }
         let library = self.library.read(cx);
         if library.space(note).is_none_or(|space| !space.is_active()) {
+            return None;
+        }
+        // A PDF note has a pane of its own and no document.
+        if library.pdf(note).is_some() {
+            if !self.pdfs.contains_key(&note) {
+                let library = self.library.clone();
+                let view = cx.new(|cx| PdfView::new(library, note, window, cx));
+                self.pdfs.insert(note, view);
+            }
             return None;
         }
         if library.document(note).is_some() {
@@ -753,6 +785,13 @@ impl Workspace {
     /// note never has two editors.
     fn drop_closed(&mut self, cx: &mut Context<Self>) {
         let open: HashSet<SpaceId> = self.tabs.notes().collect();
+        self.pdfs.retain(|id, view| {
+            if open.contains(id) {
+                return true;
+            }
+            view.update(cx, |view, cx| view.release(cx));
+            false
+        });
         self.editors.retain(|id, editor| {
             if open.contains(id) || editor.read(cx).intake_pending() {
                 return true;
@@ -811,6 +850,15 @@ impl Workspace {
                 editor.save_view(cx);
             });
         }
+        let views: Vec<String> = self
+            .pdfs
+            .values()
+            .map(|view| view.read(cx).snapshot(cx))
+            .collect();
+        if cx.has_global::<crate::pdf::PdfReport>() {
+            cx.global_mut::<crate::pdf::PdfReport>().views = views;
+        }
+
         self.write();
     }
 
@@ -1140,6 +1188,7 @@ impl Workspace {
             .note()
             .and_then(|note| library.document(note))
             .is_some_and(|doc| Review::cards(doc).next().is_some());
+        let pdf = tab.note().is_some_and(|note| library.pdf(note).is_some());
         let item = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -1172,6 +1221,7 @@ impl Workspace {
                 items
                     .iter()
                     .filter(|(each, _)| *each != NoteItem::Study || cards)
+                    .filter(|(each, _)| *each != NoteItem::Export || !pdf)
                     .map(|&(each, id)| {
                         item(id, each.label(starred))
                             .on_click(cx.listener(move |workspace, _, window, cx| {
@@ -1279,6 +1329,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let note = self.tabs.side()?;
         let editor = self.ensure(note, window, cx);
+        let pdf = self.pdf_view(note);
         let name = self.name(Tab::Note(note), cx);
         let hover = theme.hover;
         let header_button = |id: &'static str, label: &'static str, glyph: &'static str| {
@@ -1327,14 +1378,20 @@ impl Workspace {
                         cx.listener(|workspace, _, window, cx| workspace.close_side(window, cx)),
                     ),
             );
-        let body = match editor {
-            Some(editor) => div()
+        let body = match (editor, pdf) {
+            (_, Some(pdf)) => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(pdf)
+                .into_any_element(),
+            (Some(editor), None) => div()
                 .flex()
                 .flex_1()
                 .min_h_0()
                 .child(editor)
                 .into_any_element(),
-            None => div()
+            (None, None) => div()
                 .flex()
                 .flex_1()
                 .items_center()
@@ -1459,6 +1516,11 @@ impl Workspace {
                 button("new-tab-page", "New note page")
                     .on_click(cx.listener(create(Layout::Pages))),
             )
+            .child(button("new-tab-pdf", "Open a PDF…").on_click(cx.listener(
+                |workspace, _, window, cx| {
+                    crate::pdf::pick_and_open(workspace.library.clone(), window, cx)
+                },
+            )))
             .into_any_element()
     }
 }

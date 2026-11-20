@@ -420,7 +420,9 @@ impl SearchOverlay {
                                 Marked::found(title, snippet),
                                 Marked::plain(layout_label(space.layout()).into()),
                             ),
-                            HitAt::Block(_) => (Marked::plain(title), Marked::snippet(snippet)),
+                            HitAt::Block(_) | HitAt::Page(_) => {
+                                (Marked::plain(title), Marked::snippet(snippet))
+                            }
                         };
                         Some(Row {
                             kind,
@@ -506,6 +508,13 @@ impl SearchOverlay {
                             },
                             _,
                         ) => format!("block:{block}"),
+                        (
+                            Target::Space {
+                                at: HitAt::Page(page),
+                                ..
+                            },
+                            _,
+                        ) => format!("page:{page}"),
                         _ => "title".into(),
                     },
                     snippet: row.snippet.as_ref().map(marked_text),
@@ -574,6 +583,7 @@ fn tag_marked(name: &TagName, typed: &str) -> Marked {
 enum Kind {
     Pages,
     Canvas,
+    Pdf,
     Task { done: bool },
 }
 
@@ -582,6 +592,7 @@ impl Kind {
         match layout {
             Layout::Pages => Kind::Pages,
             Layout::Canvas => Kind::Canvas,
+            Layout::Pdf => Kind::Pdf,
         }
     }
 
@@ -589,6 +600,7 @@ impl Kind {
         match self {
             Kind::Pages => "pages",
             Kind::Canvas => "canvas",
+            Kind::Pdf => "pdf",
             Kind::Task { .. } => "task",
         }
     }
@@ -597,7 +609,9 @@ impl Kind {
         match self {
             Kind::Pages => GLYPH_PAGES,
             Kind::Canvas => GLYPH_CANVAS,
+            Kind::Pdf => crate::pdf::GLYPH_PDF,
             Kind::Task { done: false } => GLYPH_TASK,
+
             Kind::Task { done: true } => GLYPH_TASK_DONE,
         }
     }

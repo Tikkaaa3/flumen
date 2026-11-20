@@ -108,6 +108,8 @@ enum Key {
     IconPlace(MonitorKey),
     Tag(TagId),
     Completion(CompletionId),
+    Pdf(SpaceId),
+    PdfText(SpaceId),
 }
 
 fn key(change: &Change) -> Key {
@@ -140,6 +142,8 @@ fn key(change: &Change) -> Key {
         Change::SpaceRemoved { id } => Key::Space(*id),
         Change::Completion(completion) => Key::Completion(completion.id()),
         Change::CompletionRemoved { id } => Key::Completion(*id),
+        Change::Pdf(pdf) => Key::Pdf(pdf.space()),
+        Change::PdfText { space, .. } => Key::PdfText(*space),
     }
 }
 
@@ -172,6 +176,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::Shape(shape) => shape.space() == space,
         Change::ShapeRemoved { space: of, .. } => *of == space,
         Change::View { space: of, .. } => *of == space,
+        Change::Pdf(pdf) => pdf.space() == space,
+        Change::PdfText { space: of, .. } => *of == space,
         Change::Space(_)
         | Change::Ui(_)
         | Change::Task(_)
@@ -450,7 +456,9 @@ impl Storage {
                                 | Key::Companion
                                 | Key::IconPlace(_)
                                 | Key::Tag(_)
-                                | Key::Completion(_) => None,
+                                | Key::Completion(_)
+                                | Key::Pdf(_)
+                                | Key::PdfText(_) => None,
                             })
                             .collect(),
                     });

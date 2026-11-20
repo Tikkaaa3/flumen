@@ -459,6 +459,7 @@ fn json_string(text: &str) -> String {
 fn ordered_blocks(doc: &Document) -> Vec<&Block> {
     match doc.layout() {
         Layout::Pages => doc.iter().map(|(block, _)| block).collect(),
+        Layout::Pdf => vec![],
         Layout::Canvas => {
             let mut boxes: Vec<&TextBox> = doc.boxes().collect();
             boxes.sort_by(|a, b| {

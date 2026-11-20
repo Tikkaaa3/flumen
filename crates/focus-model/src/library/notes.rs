@@ -97,6 +97,7 @@ impl NoteFilter {
 /// holds text. `None` when it holds no text.
 pub fn first_line(document: &Document) -> Option<Title> {
     let text = match document.layout() {
+        Layout::Pdf => None,
         Layout::Pages => document
             .iter()
             .map(|(block, _)| block)

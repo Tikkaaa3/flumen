@@ -1543,6 +1543,7 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
             .filter(|n| match layout {
                 Layout::Pages => fate(*n) == Fate::ToPages,
                 Layout::Canvas => fate(*n) == Fate::ToCanvas,
+                Layout::Pdf => false,
             })
             .count();
         let loaded = document.captures();

@@ -3,6 +3,7 @@ name = "focus"
 version = "1.0.0"
 edition.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [dependencies]
 async-channel = "=2.5.0"
@@ -49,3 +50,4 @@ windows-registry = "=0.6.1"
 roughr = "=0.14.0"
 euclid = "=0.22.14"
 palette = { version = "=0.7.7", default-features = false, features = ["std"] }
+pdfium-render = { version = "=0.9.5", default-features = false, features = ["pdfium_8125", "thread_safe"] }

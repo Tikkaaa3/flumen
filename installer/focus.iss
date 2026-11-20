@@ -10,6 +10,11 @@
 #ifndef AppName
   #define AppName "Focus"
 #endif
+; The ProgID behind Explorer's Open with entry for .pdf. scripts\check-installer.ps1
+; passes one of its own, so its test install never touches a real one.
+#ifndef PdfProgId
+  #define PdfProgId "Focus.PDF"
+#endif
 
 [Setup]
 AppId={#AppId}
@@ -24,12 +29,30 @@ UninstallDisplayIcon={app}\focus.exe
 OutputBaseFilename=Focus-{#AppVersion}-setup
 SolidCompression=yes
 WizardStyle=modern
+; Explorer reads the Open with list again once setup or uninstall ends.
+ChangesAssociations=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "{#SourcePath}..\target\release\focus.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The pinned PDFium that scripts\fetch-pdfium.ps1 fetched, and its licence notices.
+Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
+
+[Registry]
+; Focus in Explorer's Open with list for .pdf, for the current user. It is never made
+; the default PDF app: only OpenWithProgids names it, and the .pdf key's own default is
+; left alone. Uninstall removes the value and the ProgID.
+Root: HKA; Subkey: "Software\Classes\.pdf"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "{#PdfProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}"; ValueType: string; ValueName: ""; ValueData: "PDF document in {#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "PDF document"
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\focus.exe,0"
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\focus.exe"" ""%1"""
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\focus.exe"

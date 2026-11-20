@@ -431,7 +431,8 @@ impl DocumentEditor {
             .document(space)
             .expect("the editor opens a loaded document");
         let (selection, canvas) = match document.layout() {
-            Layout::Pages => {
+            // A PDF note opens in its own pane, never in an editor.
+            Layout::Pages | Layout::Pdf => {
                 let start = document
                     .start()
                     .expect("a Pages document always holds a block");
@@ -2803,8 +2804,19 @@ impl Render for DocumentEditor {
                     })
                     // A bare element can't read what a drop carries.
                     .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
-                        let at = window.mouse_position();
-                        editor.drop_files(paths.paths().to_vec(), at, window, cx)
+                        // A PDF dropped on a note opens as a PDF note of its own.
+                        let (pdfs, files): (Vec<_>, Vec<_>) = paths
+                            .paths()
+                            .iter()
+                            .cloned()
+                            .partition(|p| crate::pdf::is_pdf(p));
+                        for path in pdfs {
+                            crate::pdf::open_path(path, false, editor.library.clone(), cx);
+                        }
+                        if !files.is_empty() {
+                            let at = window.mouse_position();
+                            editor.drop_files(files, at, window, cx)
+                        }
                     }))
                     .child(DocumentElement {
                         editor: cx.entity(),

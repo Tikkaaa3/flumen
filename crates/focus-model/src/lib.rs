@@ -16,6 +16,7 @@ mod library;
 mod link;
 mod marks;
 mod order;
+mod pdf;
 mod prefs;
 mod repeat;
 mod review;
@@ -63,13 +64,14 @@ pub use ink::{
     parse_hex,
 };
 pub use library::{
-    Blocked, CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError,
+    Added, Blocked, CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError,
     NeedsDocument, NoteFilter, NoteSort, Persist, RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG,
-    Snapshot, SpaceFilter, SpacesView, ToTask, first_line,
+    Snapshot, SpaceFilter, SpacesView, ToTask, file_title, first_line,
 };
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;
+pub use pdf::{KeptCopy, Located, PdfFile, PdfSeen, UNUSED_COPY_DAYS, same_path};
 pub use prefs::Prefs;
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
 pub use review::{Face, Grade, Review, Side};

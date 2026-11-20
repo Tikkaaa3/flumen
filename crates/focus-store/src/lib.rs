@@ -12,6 +12,9 @@ mod migrate_walk_tests;
 #[cfg(test)]
 mod notes_tests;
 mod open;
+mod pdfs;
+#[cfg(test)]
+mod pdfs_tests;
 mod rows;
 mod search;
 #[cfg(test)]
@@ -42,6 +45,7 @@ pub use images::{
     ImageStore, MAX_DECODED_BYTES, MAX_PIXELS, MAX_SIDE, PutError, png_from_bmp, read_image_file,
     too_large,
 };
+pub use pdfs::{PdfStore, folder_size, hash_bytes};
 pub use search::{
     Hit, HitAt, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
 };

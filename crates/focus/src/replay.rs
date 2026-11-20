@@ -248,6 +248,8 @@ enum Event {
     Gone(Target),
     /// The event, and whether the step expects the app to ignore it.
     Os(OsEvent, bool),
+    /// A PDF step (see `pdf/replay.rs`).
+    Pdf(crate::pdf::replay::PdfStep),
     Quit,
 }
 
@@ -300,6 +302,7 @@ impl Event {
             Event::Close => "close",
             Event::Gone(_) => "gone",
             Event::Os(..) => "os",
+            Event::Pdf(_) => "pdf",
             Event::Quit => "quit",
         }
     }
@@ -329,6 +332,7 @@ impl Event {
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
             Event::Os(OsEvent::DragIcon { .. }, _) => &["expect", "by"],
             Event::Os(..) => &["expect"],
+            Event::Pdf(_) => crate::pdf::replay::FIELDS,
             Event::Advance(_) | Event::Stray(_) | Event::Close | Event::Gone(_) | Event::Quit => {
                 &[]
             }
@@ -387,6 +391,8 @@ fn parse_step(step: &Value) -> Result<Step, String> {
     };
     let event = if let Some(editor) = editor::parse_replay_step(step) {
         Event::Editor(editor?)
+    } else if let Some(pdf) = crate::pdf::replay::parse(step) {
+        Event::Pdf(pdf?)
     } else if let Some(key) = step.get("key") {
         Event::Key(keystroke(key)?)
     } else if let Some(key) = step.get("hold") {
@@ -1050,6 +1056,7 @@ async fn one_step(
             Ok(())
         }),
         Event::Gone(target) => gone(target, cx).await,
+        Event::Pdf(step) => pdf_step(step, shell, cx).await,
         Event::Os(event, expect_ignored) => cx.update(|cx| {
             let handler = cx.try_global::<OsSteps>().cloned();
             let Some(OsSteps(handler)) = handler else {
@@ -1417,6 +1424,99 @@ fn pointer(
             cx,
         );
     }
+    INJECTING.with(|injecting| injecting.set(false));
+}
+
+/// Runs a PDF step: `open` and `answer` through the app's own ways in, and
+/// `drag` as the mouse's press, move, and release over the keyed PDF pane.
+async fn pdf_step(
+    step: crate::pdf::replay::PdfStep,
+    shell: &WeakEntity<Shell>,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    use crate::pdf::replay::PdfStep;
+    match step {
+        PdfStep::Open { path, keep } => {
+            let library = shell
+                .read_with(cx, |shell, _| shell.library())
+                .map_err(|_| "the main window is not open".to_owned())?;
+            cx.update(|cx| crate::pdf::open_path(path, keep, library, cx));
+            Ok(())
+        }
+        PdfStep::Answer(path) => {
+            cx.update(|cx| cx.global_mut::<crate::pdf::PdfAnswer>().0 = Some(path));
+            Ok(())
+        }
+        PdfStep::Drag { page, from, to } => {
+            let view = shell
+                .read_with(cx, |shell, cx| shell.keyed_pdf(cx))
+                .map_err(|_| "the main window is not open".to_owned())?
+                .ok_or("no PDF pane is open")?;
+            let points = cx.update(|cx| {
+                let view = view.read(cx);
+                view.window_point(page, from)
+                    .zip(view.window_point(page, to))
+            });
+            let (from, to) = points.ok_or("the PDF pane hasn't painted that page")?;
+            on(Target::Main, cx, |window, cx| {
+                drag(from, to, window, cx);
+                Ok(())
+            })
+        }
+    }
+}
+
+/// Presses the left button at `from`, moves to `to` in steps with it held,
+/// and lets go there.
+fn drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    INJECTING.with(|injecting| injecting.set(true));
+    let this = window.window_handle().window_id();
+    let modifiers = Modifiers::default();
+    let send = |event, window: &mut Window, cx: &mut App| window.dispatch_event(event, cx);
+    send(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: from,
+            pressed_button: None,
+            modifiers,
+        }),
+        window,
+        cx,
+    );
+    send(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        window,
+        cx,
+    );
+    for k in 1..=8 {
+        let t = k as f32 / 8.;
+        let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        send(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                pressed_button: Some(MouseButton::Left),
+                modifiers,
+            }),
+            window,
+            cx,
+        );
+    }
+    send(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+        window,
+        cx,
+    );
+    cx.global_mut::<Probes>().pointers.insert(this, to);
     INJECTING.with(|injecting| injecting.set(false));
 }
 

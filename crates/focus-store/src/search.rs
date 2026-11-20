@@ -28,6 +28,8 @@ pub enum Hit {
 pub enum HitAt {
     Title,
     Block(BlockId),
+    /// A PDF's page, from 0.
+    Page(u32),
 }
 
 /// A short excerpt of the matched text on one line, as runs that alternate
@@ -316,7 +318,7 @@ pub(crate) fn is_corrupt(error: &rusqlite::Error) -> bool {
 /// Builds the three indexes again from their tables, in one transaction.
 pub(crate) fn rebuild(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    for index in ["block_fts", "task_fts", "space_fts"] {
+    for index in ["block_fts", "task_fts", "space_fts", "pdf_fts"] {
         tx.execute(
             &format!("INSERT INTO {index} ({index}) VALUES ('rebuild')"),
             [],
@@ -339,6 +341,8 @@ enum Source {
     SpaceTitle(SpaceId),
     Task(TaskId),
     Block(SpaceId),
+    /// A page of a PDF note's text.
+    PdfPage(SpaceId),
 }
 
 impl Source {
@@ -347,6 +351,7 @@ impl Source {
             Source::SpaceTitle(_) => "space_fts",
             Source::Task(_) => "task_fts",
             Source::Block(_) => "block_fts",
+            Source::PdfPage(_) => "pdf_fts",
         }
     }
 }
@@ -367,7 +372,8 @@ impl Candidate {
     /// relevance.
     fn before(&self, other: &Candidate, of: usize) -> Ordering {
         let rank = |c: &Candidate| {
-            let whole_title = c.words == of && !matches!(c.source, Source::Block(_));
+            let whole_title =
+                c.words == of && !matches!(c.source, Source::Block(_) | Source::PdfPage(_));
             (!whole_title, of - c.words)
         };
         rank(self)
@@ -470,6 +476,7 @@ fn matching(
     let of = query.words.len();
     let tags = carrying.map(|carrying| carrying.0.as_str());
     let mut candidates = spaces(conn, query, tags, limit)?;
+    pdf_pages(conn, query, tags, &mut candidates)?;
     if tags.is_none() {
         let mut tasks = conn.prepare_cached(
             "SELECT task.id, task_fts.rowid, bm25(task_fts) AS score, line.rowid
@@ -506,6 +513,7 @@ fn matching(
     }
     candidates.sort_by(|a, b| a.before(b, of));
     let mut block_id = conn.prepare_cached("SELECT id FROM block WHERE rowid = ?1")?;
+    let mut page_of = conn.prepare_cached("SELECT page FROM pdf_page WHERE rowid = ?1")?;
     candidates
         .into_iter()
         .take(limit)
@@ -522,10 +530,65 @@ fn matching(
                     at: HitAt::Block(block_id.query_row([c.rowid], |row| id(row, 0))?),
                     snippet,
                 },
+                Source::PdfPage(space) => Hit::Space {
+                    space,
+                    at: HitAt::Page(page_of.query_row([c.rowid], |row| row.get(0))?),
+                    snippet,
+                },
                 Source::Task(task) => Hit::Task { task, snippet },
             })
         })
         .collect()
+}
+
+/// The page of each active PDF note that holds every word and best, for
+/// each PDF that `found` doesn't already hold at its title or a block.
+fn pdf_pages(
+    conn: &Connection,
+    query: &Words,
+    tags: Option<&str>,
+    found: &mut Vec<Candidate>,
+) -> rusqlite::Result<()> {
+    let of = query.words.len();
+    let shown: HashSet<SpaceId> = found
+        .iter()
+        .filter_map(|c| match c.source {
+            Source::SpaceTitle(space) | Source::Block(space) | Source::PdfPage(space) => {
+                Some(space)
+            }
+            Source::Task(_) => None,
+        })
+        .collect();
+    let mut best: HashMap<SpaceId, Candidate> = HashMap::new();
+    let mut pages = conn.prepare_cached(&format!(
+        "SELECT pdf_page.space, pdf_fts.rowid, bm25(pdf_fts)
+         FROM pdf_fts
+         JOIN pdf_page ON pdf_page.rowid = pdf_fts.rowid
+         JOIN space ON space.id = pdf_page.space
+         WHERE pdf_fts MATCH ?1 AND space.trashed_at IS NULL AND {}",
+        carries("space.id", "?2")
+    ))?;
+    let mut rows = pages.query(params![query.every(), tags])?;
+    while let Some(row) = rows.next()? {
+        let space = id(row, 0)?;
+        if shown.contains(&space) {
+            continue;
+        }
+        let candidate = Candidate {
+            source: Source::PdfPage(space),
+            rowid: row.get(1)?,
+            words: of,
+            score: row.get(2)?,
+        };
+        match best.get(&space) {
+            Some(kept) if candidate.before(kept, of).is_ge() => {}
+            _ => {
+                best.insert(space, candidate);
+            }
+        }
+    }
+    found.extend(best.into_values());
+    Ok(())
 }
 
 /// A Space title that holds at least one word.
@@ -831,7 +894,8 @@ fn snippet(conn: &Connection, query: &Words, candidate: &Candidate) -> rusqlite:
             "SELECT snippet({index}, 0, ?3, ?4, '…', ?5), {index}.{column}
              FROM {index} WHERE {index} MATCH ?1 AND rowid = ?2",
             column = match candidate.source {
-                Source::Block { .. } => "text",
+                Source::Block { .. } | Source::PdfPage(_) => "text",
+
                 Source::SpaceTitle(_) | Source::Task(_) => "title",
             },
         ))?

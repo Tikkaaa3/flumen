@@ -1,0 +1,1724 @@
+//! A PDF note's pane: its pages stacked top to bottom, as printed, white in
+//! both themes. Only the pages in view, and a screen beyond, are rendered,
+//! at the pane's zoom, on the PDFium thread, and a page not rendered yet is
+//! a blank sheet of its own size.
+//!
+//! Every place on a page is kept in PDF points from the page's top-left
+//! corner, so M17b's marks can sit on a page the way its text does.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use focus_model::{Located, PdfFile, PdfSeen, SpaceId};
+use gpui::{
+    App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, actions, canvas, div,
+    fill, point, px, rgba, size,
+};
+
+use super::engine::{DocKey, Engine, OpenFailed, PageSize, Rendered, TextChar, Want, Wanted};
+use super::{PdfFiles, PdfReport, read_file};
+use crate::clock::Clock;
+use crate::keys;
+use crate::platform::{CAPTION_FONT, GLYPH_CLOSE};
+use crate::replay::probe;
+use crate::shell::AppLibrary;
+use crate::text_field::{Cancelled, Edited, Submitted, TextField};
+use crate::theme::Theme;
+
+actions!(
+    pdf,
+    [
+        PdfZoomIn,
+        PdfZoomOut,
+        PdfFitWidth,
+        PdfFind,
+        PdfCopy,
+        PdfSelectAll,
+        PdfPageDown,
+        PdfPageUp,
+        PdfLineDown,
+        PdfLineUp,
+        PdfTop,
+        PdfBottom,
+        PdfEscape,
+        PdfNextMatch,
+        PdfPrevMatch,
+    ]
+);
+
+const CONTEXT: &str = "PdfView";
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(CONTEXT);
+    // Keys a find field also takes stay with the field while it has them.
+    let pane = Some("PdfView && !TextField");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-=", PdfZoomIn, context),
+        KeyBinding::new("ctrl-+", PdfZoomIn, context),
+        KeyBinding::new("ctrl--", PdfZoomOut, context),
+        KeyBinding::new("ctrl-0", PdfFitWidth, context),
+        KeyBinding::new("ctrl-f", PdfFind, context),
+        KeyBinding::new("ctrl-c", PdfCopy, pane),
+        KeyBinding::new("ctrl-a", PdfSelectAll, pane),
+        KeyBinding::new("pagedown", PdfPageDown, pane),
+        KeyBinding::new("space", PdfPageDown, pane),
+        KeyBinding::new("pageup", PdfPageUp, pane),
+        KeyBinding::new("shift-space", PdfPageUp, pane),
+        KeyBinding::new("down", PdfLineDown, pane),
+        KeyBinding::new("up", PdfLineUp, pane),
+        KeyBinding::new("ctrl-home", PdfTop, pane),
+        KeyBinding::new("home", PdfTop, pane),
+        KeyBinding::new("ctrl-end", PdfBottom, pane),
+        KeyBinding::new("end", PdfBottom, pane),
+        KeyBinding::new("escape", PdfEscape, pane),
+        KeyBinding::new("f3", PdfNextMatch, Some("PdfView || PdfFind")),
+        KeyBinding::new("shift-f3", PdfPrevMatch, Some("PdfView || PdfFind")),
+        KeyBinding::new("shift-enter", PdfPrevMatch, Some("PdfFind")),
+    ]);
+}
+
+/// Logical pixels per PDF point at 100%: a point is a 72nd of an inch and a
+/// logical pixel a 96th.
+pub const PX_PER_PT: f32 = 96. / 72.;
+/// Between two pages and around them, in logical pixels.
+const GAP: f32 = 12.;
+const MARGIN: f32 = 24.;
+const ZOOM_MIN: f32 = 0.25;
+const ZOOM_MAX: f32 = 5.;
+const ZOOM_STEP: f32 = 1.25;
+const WHEEL_LINE: f32 = 26.;
+/// What rendered pages may hold in memory. Past it the pages used longest
+/// ago go, never one in view.
+pub(super) const CACHE_BYTES: usize = 192 * 1024 * 1024;
+const SELECTION: u32 = 0x0078d759;
+const MATCH: u32 = 0xffc80070;
+const CURRENT_MATCH: u32 = 0xff8c00a0;
+
+/// What the pane shows.
+enum State {
+    /// Reading the file and opening it.
+    Reading,
+    /// A linked file moved or went: **File not found**, with **Locate** and
+    /// **Remove**.
+    Missing {
+        path: String,
+    },
+    /// **Locate** picked a file with other bytes than Focus last saw, and
+    /// asks before taking it.
+    Confirm {
+        seen: PdfSeen,
+        bytes: Vec<u8>,
+    },
+    /// It can't open, and why: a password, a damaged file, a missing copy,
+    /// or no PDFium.
+    Failed(String),
+    Ready(Doc),
+}
+
+impl State {
+    fn name(&self) -> &'static str {
+        match self {
+            State::Reading => "reading",
+            State::Missing { .. } => "missing",
+            State::Confirm { .. } => "confirm",
+            State::Failed(_) => "failed",
+            State::Ready(_) => "ready",
+        }
+    }
+}
+
+struct Doc {
+    key: DocKey,
+    pages: Vec<PageSize>,
+}
+
+/// A place in the text: a page and a character index on it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct At {
+    page: u32,
+    index: usize,
+}
+
+struct Find {
+    field: Entity<TextField>,
+    query: String,
+    /// Each page's text, once the PDFium thread has read it.
+    texts: Option<Arc<Vec<String>>>,
+    /// Each match as its page and its number on that page.
+    matches: Vec<(u32, usize)>,
+    current: Option<usize>,
+}
+
+struct Rendering {
+    image: Arc<RenderImage>,
+    bytes: usize,
+}
+
+pub struct PdfView {
+    library: Entity<AppLibrary>,
+    space: SpaceId,
+    focus: FocusHandle,
+    state: State,
+    /// The pane's zoom, 1 at 100%.
+    zoom: f32,
+    /// Whether the zoom follows the pane's width.
+    fit: bool,
+    /// The top-left of the view in the stacked pages, in logical pixels.
+    scroll: Point<f32>,
+    /// The pane's bounds when it last painted.
+    bounds: Option<Bounds<Pixels>>,
+    cache: HashMap<Want, Rendering>,
+    /// Least recently used first.
+    order: VecDeque<Want>,
+    held: usize,
+    requested: HashSet<Want>,
+    wanted: Wanted,
+    /// Drawn on the GPU and no longer cached, which only a window frees.
+    drops: Vec<Arc<RenderImage>>,
+    texts: HashMap<u32, Arc<Vec<TextChar>>>,
+    texts_asked: HashSet<u32>,
+    selection: Option<(At, At)>,
+    selecting: bool,
+    find: Option<Find>,
+    /// A quiet line over the pages, such as a file that changed.
+    notice: Option<SharedString>,
+    opened: Instant,
+    first_page: Option<Duration>,
+    /// A page to show once the PDF has opened, as a search hit asks.
+    pending_page: Option<u32>,
+}
+
+impl PdfView {
+    pub fn new(
+        library: Entity<AppLibrary>,
+        space: SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PdfView {
+        let mut view = PdfView {
+            library,
+            space,
+            focus: cx.focus_handle(),
+            state: State::Reading,
+            zoom: 1.,
+            fit: true,
+            scroll: point(0., 0.),
+            bounds: None,
+            cache: HashMap::new(),
+            order: VecDeque::new(),
+            held: 0,
+            requested: HashSet::new(),
+            wanted: Arc::new(Mutex::new(HashSet::new())),
+            drops: vec![],
+            texts: HashMap::new(),
+            texts_asked: HashSet::new(),
+            selection: None,
+            selecting: false,
+            find: None,
+            notice: None,
+            opened: Instant::now(),
+            first_page: None,
+            pending_page: None,
+        };
+        view.load(window, cx);
+        view
+    }
+
+    fn file(&self, cx: &App) -> Option<PdfFile> {
+        self.library.read(cx).pdf(self.space).cloned()
+    }
+
+    /// Reads the file, linked or kept, and opens it on the PDFium thread.
+    fn load(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file(cx) else {
+            self.state = State::Failed("This PDF note has no file.".into());
+            return;
+        };
+        self.close_doc(cx);
+        self.state = State::Reading;
+        self.opened = Instant::now();
+        self.first_page = None;
+        let path = match file.is_kept() {
+            true => cx.global::<PdfFiles>().0.path(file.hash()),
+            false => std::path::PathBuf::from(file.path()),
+        };
+        let reading = cx
+            .background_executor()
+            .spawn(async move { read_file(&path) });
+        cx.spawn(async move |view, cx| {
+            let read = reading.await;
+            let _ = view.update(cx, |view, cx| view.read_done(file, read, cx));
+        })
+        .detach();
+    }
+
+    fn read_done(
+        &mut self,
+        file: PdfFile,
+        read: std::io::Result<(PdfSeen, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut seen, bytes) = match read {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                self.state = State::Failed(format!("This PDF can't open: {error}."));
+                cx.notify();
+                return;
+            }
+            Err(_) if file.is_kept() => {
+                self.state = State::Failed(
+                    "Focus's copy of this PDF is missing from its data folder.".into(),
+                );
+                cx.notify();
+                return;
+            }
+            Err(_) => {
+                self.state = State::Missing {
+                    path: file.path().to_owned(),
+                };
+                cx.notify();
+                return;
+            }
+        };
+        if file.is_kept() {
+            // The copy's own path is the store's; the note keeps where it
+            // came from. A copy is stored under its hash and never changes,
+            // so other bytes there mean it is damaged: the note keeps its
+            // hash, and only the page count is taken from what opens.
+            seen.path = file.path().to_owned();
+            if seen.hash != file.hash() {
+                self.notice = Some(
+                    "Focus's copy of this PDF is damaged: its bytes are not the ones Focus kept. \
+                     It shows what is left of it."
+                        .into(),
+                );
+            }
+        }
+        let changed = !file.is_kept() && seen.hash != file.hash();
+        if changed {
+            self.notice = Some("This file changed since Focus last saw it.".into());
+        }
+        self.open_bytes(seen, bytes, changed, cx);
+    }
+
+    /// Opens the bytes, and once they open takes what was read as the
+    /// note's file, reindexing its text when it changed.
+    fn open_bytes(&mut self, seen: PdfSeen, bytes: Vec<u8>, reindex: bool, cx: &mut Context<Self>) {
+        let engine = cx.global::<Engine>().clone();
+        let (key, answer) = engine.open(bytes);
+        cx.spawn(async move |view, cx| {
+            let opened = answer
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(OpenFailed::Broken("PDFium stopped.".into())));
+            let _ = view.update(cx, |view, cx| {
+                match opened {
+                    Ok(pages) => {
+                        let mut seen = seen;
+                        seen.pages = pages.len() as u32;
+                        let library = view.library.clone();
+                        let space = view.space;
+                        let changed = library.update(cx, |library, cx| {
+                            let changed = library.pdf_seen(space, seen);
+                            cx.notify();
+                            changed
+                        });
+                        view.state = State::Ready(Doc { key, pages });
+                        view.scroll = point(0., 0.);
+                        if view.bounds.is_some() && view.fit {
+                            view.zoom = view.fit_zoom();
+                        }
+                        if let Some(page) = view.pending_page.take() {
+                            view.show_page(page as usize, 0., cx);
+                        }
+
+                        if reindex || changed {
+                            view.index_text(key, cx);
+                        }
+                    }
+                    Err(failed) => {
+                        cx.global::<Engine>().close(key);
+                        view.state = State::Failed(failed.message());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Sends every page's text to the store, for search.
+    fn index_text(&mut self, key: DocKey, cx: &mut Context<Self>) {
+        let answer = cx.global::<Engine>().all_text(key);
+        cx.spawn(async move |view, cx| {
+            let Ok(Ok(pages)) = answer.recv().await else {
+                return;
+            };
+            let _ = view.update(cx, |view, cx| {
+                let pages = Arc::new(pages);
+                let space = view.space;
+                let to_store = pages.as_ref().clone();
+                view.library.update(cx, |library, _| {
+                    library.index_pdf_text(space, to_store);
+                });
+                if let Some(find) = &mut view.find {
+                    find.texts = Some(pages);
+                    view.refind(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_doc(&mut self, cx: &mut Context<Self>) {
+        if let State::Ready(doc) = &self.state {
+            cx.global::<Engine>().close(doc.key);
+        }
+        for (_, rendering) in self.cache.drain() {
+            self.drops.push(rendering.image);
+        }
+        self.order.clear();
+        self.held = 0;
+        self.requested.clear();
+        self.texts.clear();
+        self.texts_asked.clear();
+        self.selection = None;
+        if let Ok(mut wanted) = self.wanted.lock() {
+            wanted.clear();
+        }
+    }
+
+    /// Lets the GPU copies go, as a closed tab does.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.close_doc(cx);
+    }
+
+    // ---- Layout -------------------------------------------------------
+
+    /// Logical pixels per point.
+    fn scale(&self) -> f32 {
+        self.zoom * PX_PER_PT
+    }
+
+    fn doc(&self) -> Option<&Doc> {
+        match &self.state {
+            State::Ready(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    fn widest(&self) -> f32 {
+        self.doc()
+            .map(|doc| doc.pages.iter().map(|p| p.width).fold(1., f32::max))
+            .unwrap_or(612.)
+    }
+
+    fn view_size(&self) -> (f32, f32) {
+        self.bounds.map_or((800., 600.), |b| {
+            (f32::from(b.size.width), f32::from(b.size.height))
+        })
+    }
+
+    /// The zoom that fits the widest page in the pane.
+    fn fit_zoom(&self) -> f32 {
+        let (width, _) = self.view_size();
+        ((width - 2. * MARGIN - 44.) / (self.widest() * PX_PER_PT)).clamp(ZOOM_MIN, ZOOM_MAX)
+    }
+
+    /// Each page's top in the stacked pages, and the whole height.
+    fn tops(&self) -> (Vec<f32>, f32) {
+        let scale = self.scale();
+        let mut tops = vec![];
+        let mut y = MARGIN;
+        for page in self.doc().map(|d| d.pages.as_slice()).unwrap_or(&[]) {
+            tops.push(y);
+            y += page.height * scale + GAP;
+        }
+        (tops, y - GAP + MARGIN)
+    }
+
+    fn content_width(&self) -> f32 {
+        self.widest() * self.scale() + 2. * MARGIN
+    }
+
+    /// Where page `ix` is in the stacked pages.
+    fn page_rect(&self, ix: usize, tops: &[f32]) -> Option<Bounds<f32>> {
+        let page = self.doc()?.pages.get(ix)?;
+        let scale = self.scale();
+        let (view_w, _) = self.view_size();
+        let width = page.width * scale;
+        let left = (self.content_width().max(view_w) - width) / 2.;
+        Some(Bounds {
+            origin: point(left, tops[ix]),
+            size: size(width, page.height * scale),
+        })
+    }
+
+    fn clamp_scroll(&mut self) {
+        let (view_w, view_h) = self.view_size();
+        let (_, height) = self.tops();
+        let max_y = (height - view_h).max(0.);
+        let max_x = (self.content_width() - view_w).max(0.);
+        self.scroll.y = self.scroll.y.clamp(0., max_y);
+        self.scroll.x = self.scroll.x.clamp(0., max_x);
+    }
+
+    /// The pages any part of which is within `margin` of the view.
+    fn pages_near(&self, tops: &[f32], margin: f32) -> std::ops::Range<usize> {
+        let Some(doc) = self.doc() else { return 0..0 };
+        let (_, view_h) = self.view_size();
+        let scale = self.scale();
+        let from = self.scroll.y - margin;
+        let to = self.scroll.y + view_h + margin;
+        let first = tops.partition_point(|&top| top < from).saturating_sub(1);
+        let mut last = first;
+        while last < doc.pages.len() && tops[last] < to {
+            last += 1;
+        }
+        let first = (first..last)
+            .find(|&ix| tops[ix] + doc.pages[ix].height * scale >= from)
+            .unwrap_or(last);
+        first..last
+    }
+
+    /// The page the view's middle shows, and how far down it, from 0 to 1.
+    fn anchor(&self) -> Option<(usize, f32)> {
+        let (tops, _) = self.tops();
+        let doc = self.doc()?;
+        let (_, view_h) = self.view_size();
+        let y = self.scroll.y + view_h / 2.;
+        let ix = tops.partition_point(|&top| top <= y).saturating_sub(1);
+        let height = doc.pages.get(ix)?.height * self.scale();
+        Some((ix, ((y - tops[ix]) / height).clamp(0., 1.)))
+    }
+
+    fn set_zoom(&mut self, zoom: f32, fit: bool, cx: &mut Context<Self>) {
+        let anchor = self.anchor();
+        self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        self.fit = fit;
+        if let Some((ix, along)) = anchor {
+            let (tops, _) = self.tops();
+            let (_, view_h) = self.view_size();
+            if let Some(page) = self.doc().and_then(|d| d.pages.get(ix)) {
+                self.scroll.y = tops[ix] + along * page.height * self.scale() - view_h / 2.;
+            }
+        }
+        self.clamp_scroll();
+        PdfReport::zoomed(cx, self.zoom, self.fit);
+        cx.notify();
+    }
+
+    fn zoom_by(&mut self, step: f32, cx: &mut Context<Self>) {
+        let zoom = self.zoom * step;
+        self.set_zoom(zoom, false, cx);
+    }
+
+    pub fn fit_width(&mut self, cx: &mut Context<Self>) {
+        let zoom = self.fit_zoom();
+        self.set_zoom(zoom, true, cx);
+    }
+
+    fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.scroll.y += dy;
+        self.clamp_scroll();
+        PdfReport::scrolled(cx);
+        cx.notify();
+    }
+
+    /// Shows page `page` from its top, now or once the PDF has opened.
+    pub fn go_to_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        match self.doc() {
+            Some(_) => self.show_page(page as usize, 0., cx),
+            None => self.pending_page = Some(page),
+        }
+    }
+
+    /// Scrolls so the top of page `ix`, plus `y` points, shows near the top.
+    pub fn show_page(&mut self, ix: usize, y: f32, cx: &mut Context<Self>) {
+        let (tops, _) = self.tops();
+        if let Some(top) = tops.get(ix) {
+            self.scroll.y = top + y * self.scale() - MARGIN;
+            self.clamp_scroll();
+            cx.notify();
+        }
+    }
+
+    fn set_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.bounds == Some(bounds) {
+            return;
+        }
+        let first = self.bounds.is_none();
+        self.bounds = Some(bounds);
+        if self.fit {
+            self.zoom = self.fit_zoom();
+        }
+        if first {
+            self.scroll = point(0., 0.);
+        }
+        self.clamp_scroll();
+        cx.notify();
+    }
+
+    // ---- Rendering ----------------------------------------------------
+
+    /// Asks for the renders and texts the view needs, and frees what it
+    /// doesn't.
+    fn request(&mut self, scale_factor: f32, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc() else { return };
+        let key = doc.key;
+        let (tops, _) = self.tops();
+        let (_, view_h) = self.view_size();
+        let near = self.pages_near(&tops, view_h);
+        let in_view = self.pages_near(&tops, 0.);
+        let scale = self.scale() * scale_factor;
+        let wants = plan_wants(&doc.pages, near, in_view.clone(), scale, CACHE_BYTES);
+        if let Ok(mut wanted) = self.wanted.lock() {
+            *wanted = wants.iter().copied().collect();
+        }
+        let engine = cx.global::<Engine>().clone();
+        for want in wants {
+            if self.cache.contains_key(&want) {
+                self.touch(want);
+                continue;
+            }
+            if !self.requested.insert(want) {
+                continue;
+            }
+            let answer = engine.render(key, want, self.wanted.clone());
+            cx.spawn(async move |view, cx| {
+                let rendered = answer.recv().await;
+                let _ = view.update(cx, |view, cx| {
+                    view.requested.remove(&want);
+                    if let Ok(Ok(rendered)) = rendered
+                        && view.doc().is_some_and(|doc| doc.key == key)
+                    {
+                        view.keep(want, rendered, cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        for ix in in_view {
+            let page = ix as u32;
+            if !self.texts_asked.insert(page) {
+                continue;
+            }
+            let answer = engine.text(key, page);
+            cx.spawn(async move |view, cx| {
+                let chars = answer.recv().await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Ok(Ok(chars)) = chars
+                        && view.doc().is_some_and(|doc| doc.key == key)
+                    {
+                        view.texts.insert(page, Arc::new(chars));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn touch(&mut self, want: Want) {
+        if let Some(at) = self.order.iter().position(|w| *w == want) {
+            self.order.remove(at);
+        }
+        self.order.push_back(want);
+    }
+
+    fn keep(&mut self, want: Want, rendered: Rendered, cx: &mut Context<Self>) {
+        let bytes = rendered.bgra.len();
+        let Some(pixels) =
+            ::image::RgbaImage::from_raw(rendered.width, rendered.height, rendered.bgra)
+        else {
+            return;
+        };
+        let image = Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]));
+        PdfReport::rendered(cx, rendered.took);
+        // Another width of the same page is stale once this one is here.
+        let stale: Vec<Want> = self
+            .cache
+            .keys()
+            .filter(|w| w.0 == want.0 && w.1 != want.1)
+            .copied()
+            .collect();
+        for old in stale {
+            self.evict(old);
+        }
+        self.cache.insert(want, Rendering { image, bytes });
+        self.held += bytes;
+        self.touch(want);
+        let wanted = self.wanted.lock().map(|w| w.clone()).unwrap_or_default();
+        while self.held > CACHE_BYTES {
+            let Some(oldest) = self.order.iter().find(|w| !wanted.contains(w)).copied() else {
+                break;
+            };
+            self.evict(oldest);
+        }
+        if self.first_page.is_none() {
+            self.first_page = Some(self.opened.elapsed());
+            PdfReport::first_page(cx, self.opened.elapsed());
+        }
+    }
+
+    fn evict(&mut self, want: Want) {
+        if let Some(rendering) = self.cache.remove(&want) {
+            self.held -= rendering.bytes;
+            self.drops.push(rendering.image);
+        }
+        if let Some(at) = self.order.iter().position(|w| *w == want) {
+            self.order.remove(at);
+        }
+    }
+
+    /// The best render of page `ix`: the one at `width`, else another width
+    /// of it, scaled, until the new one comes.
+    fn image_of(&self, ix: u32, width: u32) -> Option<Arc<RenderImage>> {
+        self.cache.get(&(ix, width)).map_or_else(
+            || {
+                self.cache
+                    .iter()
+                    .find(|(w, _)| w.0 == ix)
+                    .map(|(_, r)| r.image.clone())
+            },
+            |r| Some(r.image.clone()),
+        )
+    }
+
+    // ---- Text ---------------------------------------------------------
+
+    /// The page and the point on it, in points, under `at` in the window.
+    fn page_point(&self, at: Point<Pixels>) -> Option<(u32, [f32; 2])> {
+        let bounds = self.bounds?;
+        let x = f32::from(at.x - bounds.origin.x) + self.scroll.x;
+        let y = f32::from(at.y - bounds.origin.y) + self.scroll.y;
+        let (tops, _) = self.tops();
+        let ix = tops.partition_point(|&top| top <= y).saturating_sub(1);
+        let rect = self.page_rect(ix, &tops)?;
+        let scale = self.scale();
+        Some((
+            ix as u32,
+            [(x - rect.origin.x) / scale, (y - rect.origin.y) / scale],
+        ))
+    }
+
+    /// The window position of a point on a page, for the replay's drags.
+    pub fn window_point(&self, page: u32, at: [f32; 2]) -> Option<Point<Pixels>> {
+        let bounds = self.bounds?;
+        let (tops, _) = self.tops();
+        let rect = self.page_rect(page as usize, &tops)?;
+        let scale = self.scale();
+        Some(point(
+            bounds.origin.x + px(rect.origin.x + at[0] * scale - self.scroll.x),
+            bounds.origin.y + px(rect.origin.y + at[1] * scale - self.scroll.y),
+        ))
+    }
+
+    /// The character place nearest a point on a page: before a character
+    /// when the point is on its left half, after it on its right half.
+    fn char_at(&self, page: u32, at: [f32; 2]) -> Option<At> {
+        let chars = self.texts.get(&page)?;
+        let [x, y] = at;
+        let best = chars
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.has_box())
+            .min_by(|(_, a), (_, b)| distance(a, x, y).total_cmp(&distance(b, x, y)))?;
+        let (index, c) = best;
+        let after = x > (c.rect[0] + c.rect[2]) / 2.;
+        Some(At {
+            page,
+            index: index + usize::from(after),
+        })
+    }
+
+    fn selected_text(&self) -> String {
+        let Some((a, b)) = self.selection else {
+            return String::new();
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        let mut text = String::new();
+        for page in from.page..=to.page {
+            let Some(chars) = self.texts.get(&page) else {
+                continue;
+            };
+            let start = if page == from.page { from.index } else { 0 };
+            let end = if page == to.page {
+                to.index
+            } else {
+                chars.len()
+            };
+            if page != from.page {
+                text.push('\n');
+            }
+            text.extend(
+                chars[start.min(chars.len())..end.min(chars.len())]
+                    .iter()
+                    .map(|c| c.c),
+            );
+        }
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let text = self.selected_text();
+        if text.is_empty() {
+            return;
+        }
+        PdfReport::copied(cx, &text);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc() else { return };
+        let last = doc.pages.len().saturating_sub(1) as u32;
+        let end = self.texts.get(&last).map_or(0, |c| c.len());
+        self.selection = Some((
+            At { page: 0, index: 0 },
+            At {
+                page: last,
+                index: end,
+            },
+        ));
+        cx.notify();
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.selection = None;
+        if let Some((page, at)) = self.page_point(event.position)
+            && let Some(at) = self.char_at(page, at)
+        {
+            self.selection = Some((at, at));
+            self.selecting = true;
+        }
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some((page, at)) = self.page_point(event.position)
+            && let Some(head) = self.char_at(page, at)
+            && let Some((anchor, _)) = self.selection
+        {
+            self.selection = Some((anchor, head));
+            cx.notify();
+        }
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            self.selecting = false;
+            if self.selection.is_some_and(|(a, b)| a == b) {
+                self.selection = None;
+            }
+            PdfReport::selected(cx, &self.selected_text());
+            cx.notify();
+        }
+    }
+
+    // ---- Find ---------------------------------------------------------
+
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let field = cx.new(|cx| {
+                TextField::new("Find in the PDF", cx)
+                    .named("Find")
+                    .compact()
+            });
+            cx.subscribe(&field, |view, _, Edited(text), cx| {
+                if let Some(find) = &mut view.find {
+                    find.query = text.to_string();
+                }
+                view.refind(cx);
+            })
+            .detach();
+            cx.subscribe_in(&field, window, |view, field, _: &Submitted, window, cx| {
+                view.step_match(true, cx);
+                window.focus(&field.focus_handle(cx), cx);
+            })
+            .detach();
+            cx.subscribe_in(&field, window, |view, _, _: &Cancelled, window, cx| {
+                view.find = None;
+                window.focus(&view.focus, cx);
+                cx.notify();
+            })
+            .detach();
+            self.find = Some(Find {
+                field,
+                query: String::new(),
+                texts: None,
+                matches: vec![],
+                current: None,
+            });
+            if let Some(doc) = self.doc() {
+                let key = doc.key;
+                let answer = cx.global::<Engine>().all_text(key);
+                cx.spawn(async move |view, cx| {
+                    let Ok(Ok(pages)) = answer.recv().await else {
+                        return;
+                    };
+                    let _ = view.update(cx, |view, cx| {
+                        if let Some(find) = &mut view.find {
+                            find.texts = Some(Arc::new(pages));
+                        }
+                        view.refind(cx);
+                    });
+                })
+                .detach();
+            }
+        }
+        if let Some(find) = &self.find {
+            window.focus(&find.field.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn refind(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        find.matches.clear();
+        find.current = None;
+        let query = find.query.trim().to_lowercase();
+        if let (Some(texts), false) = (&find.texts, query.is_empty()) {
+            for (page, text) in texts.iter().enumerate() {
+                let text = text.to_lowercase();
+                let count = text.matches(&query).count();
+                find.matches.extend((0..count).map(|n| (page as u32, n)));
+            }
+        }
+        let count = find.matches.len();
+        let query = find.query.clone();
+        PdfReport::found(cx, &query, count);
+        if count > 0 {
+            self.go_to_match(0, cx);
+        }
+        cx.notify();
+    }
+
+    fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else { return };
+        let count = find.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match (find.current, forward) {
+            (None, _) => 0,
+            (Some(at), true) => (at + 1) % count,
+            (Some(at), false) => (at + count - 1) % count,
+        };
+        self.go_to_match(next, cx);
+    }
+
+    fn go_to_match(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        find.current = Some(ix);
+        let (page, _) = find.matches[ix];
+        let query = find.query.clone();
+        PdfReport::match_shown(cx, &query, page);
+        let (tops, _) = self.tops();
+        let (_, view_h) = self.view_size();
+        let shown = self.pages_near(&tops, 0.);
+        let rects = self.match_rects();
+        let at = rects
+            .iter()
+            .find(|(_, current)| *current)
+            .map(|(rect, _)| rect.origin.y);
+        match at {
+            Some(y) if y >= self.scroll.y && y < self.scroll.y + view_h - 40. => {}
+            Some(y) => {
+                self.scroll.y = y - view_h / 3.;
+                self.clamp_scroll();
+            }
+            None if !shown.contains(&(page as usize)) => {
+                self.show_page(page as usize, 0., cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Each match's box on the pages whose text is here, in the stacked
+    /// pages, and whether it is the current match.
+    fn match_rects(&self) -> Vec<(Bounds<f32>, bool)> {
+        let Some(find) = &self.find else {
+            return vec![];
+        };
+        let query: Vec<char> = find.query.trim().to_lowercase().chars().collect();
+        if query.is_empty() {
+            return vec![];
+        }
+        let (tops, _) = self.tops();
+        let mut rects = vec![];
+        let current = find.current.map(|ix| find.matches[ix]);
+        for (&page, chars) in &self.texts {
+            let Some(rect) = self.page_rect(page as usize, &tops) else {
+                continue;
+            };
+            let lower: Vec<char> = chars
+                .iter()
+                .map(|c| c.c.to_lowercase().next().unwrap_or(c.c))
+                .collect();
+            let mut nth = 0;
+            let mut at = 0;
+            while at + query.len() <= lower.len() {
+                if lower[at..at + query.len()] == query[..] {
+                    let is_current = current == Some((page, nth));
+                    for c in &chars[at..at + query.len()] {
+                        if c.has_box() {
+                            rects.push((self.char_rect(c, rect), is_current));
+                        }
+                    }
+                    nth += 1;
+                    at += query.len();
+                } else {
+                    at += 1;
+                }
+            }
+        }
+        rects
+    }
+
+    fn char_rect(&self, c: &TextChar, page: Bounds<f32>) -> Bounds<f32> {
+        let scale = self.scale();
+        Bounds {
+            origin: point(
+                page.origin.x + c.rect[0] * scale,
+                page.origin.y + c.rect[1] * scale,
+            ),
+            size: size(
+                (c.rect[2] - c.rect[0]) * scale,
+                (c.rect[3] - c.rect[1]) * scale,
+            ),
+        }
+    }
+
+    fn selection_rects(&self) -> Vec<Bounds<f32>> {
+        let Some((a, b)) = self.selection else {
+            return vec![];
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        let (tops, _) = self.tops();
+        let mut rects = vec![];
+        for (&page, chars) in &self.texts {
+            if page < from.page || page > to.page {
+                continue;
+            }
+            let Some(rect) = self.page_rect(page as usize, &tops) else {
+                continue;
+            };
+            let start = if page == from.page { from.index } else { 0 };
+            let end = if page == to.page {
+                to.index
+            } else {
+                chars.len()
+            };
+            for c in chars[start.min(chars.len())..end.min(chars.len())].iter() {
+                if c.has_box() {
+                    rects.push(self.char_rect(c, rect));
+                }
+            }
+        }
+        rects
+    }
+
+    // ---- Files --------------------------------------------------------
+
+    /// **Locate**: the picked file is taken at once when it holds the bytes
+    /// Focus last saw, and asked about when it doesn't.
+    pub fn locate(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let reading = cx
+            .background_executor()
+            .spawn(async move { read_file(&path) });
+        cx.spawn(async move |view, cx| {
+            let read = reading.await;
+            let _ = view.update(cx, |view, cx| {
+                let (seen, bytes) = match read {
+                    Ok(read) => read,
+                    Err(error) => {
+                        view.notice = Some(match error.kind() {
+                            std::io::ErrorKind::FileTooLarge => {
+                                format!("That file can't open: {error}.").into()
+                            }
+                            _ => "That file can't be read.".into(),
+                        });
+                        cx.notify();
+                        return;
+                    }
+                };
+                let space = view.space;
+                let located = view.library.update(cx, |library, _| {
+                    library.locate_pdf(space, seen.clone(), false)
+                });
+                PdfReport::located(cx, located.ok());
+                match located {
+                    Ok(Located::Taken) => {
+                        view.notice = None;
+                        view.open_bytes(seen, bytes, false, cx);
+                    }
+                    Ok(Located::Changed) => view.state = State::Confirm { seen, bytes },
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_locate(&mut self, take: bool, cx: &mut Context<Self>) {
+        let State::Confirm { seen, bytes } = std::mem::replace(&mut self.state, State::Reading)
+        else {
+            return;
+        };
+        if !take {
+            let path = self
+                .file(cx)
+                .map(|f| f.path().to_owned())
+                .unwrap_or_default();
+            self.state = State::Missing { path };
+            cx.notify();
+            return;
+        }
+        let space = self.space;
+        let taken = self.library.update(cx, |library, _| {
+            library.locate_pdf(space, seen.clone(), true)
+        });
+        PdfReport::located(cx, taken.ok());
+        self.notice = Some("Focus now opens the file you picked.".into());
+        self.open_bytes(seen, bytes, true, cx);
+    }
+
+    fn pick_locate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = super::pick_pdf(window, cx);
+        cx.spawn(async move |view, cx| {
+            if let Some(Ok(path)) = picked.await {
+                let _ = view.update(cx, |view, cx| view.locate(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        let space = self.space;
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            library.trash_space(space, now);
+            cx.notify();
+        });
+    }
+
+    fn keep_copy(&mut self, cx: &mut Context<Self>) {
+        let space = self.space;
+        let library = self.library.clone();
+        super::keep_copy(space, library, cx);
+        self.notice = Some("Focus keeps a copy of this PDF now.".into());
+        cx.notify();
+    }
+
+    pub fn snapshot(&self, cx: &App) -> String {
+        let (tops, _) = self.tops();
+        let shown = self.pages_near(&tops, 0.);
+        let find = self.find.as_ref().map_or(String::new(), |find| {
+            format!(
+                " find={:?} matches={} current={}",
+                find.query,
+                find.matches.len(),
+                find.current.map_or("-".into(), |c| c.to_string())
+            )
+        });
+        let name = self
+            .library
+            .read(cx)
+            .space(self.space)
+            .and_then(|s| s.title().map(|t| t.as_str().to_owned()))
+            .unwrap_or_default();
+        format!(
+            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} scroll={:.0} shown={}..{} rendered={} held-mb={:.1} selection={:?} notice={:?}{find}",
+            name,
+            self.state.name(),
+            self.doc().map_or(0, |d| d.pages.len()),
+            self.zoom,
+            self.fit,
+            self.scroll.y,
+            shown.start,
+            shown.end,
+            self.cache.len(),
+            self.held as f64 / 1_048_576.,
+            self.selected_text(),
+            self.notice.as_deref().unwrap_or(""),
+        )
+    }
+}
+
+/// The renders to ask for: each page in `near` at `scale` device pixels
+/// per point, those in view first and then the nearest, for as long as
+/// their pixels fit in `budget` bytes. What doesn't fit stays a blank sheet
+/// until a scroll brings it nearer, so even thousands of thin pages in
+/// view at once can't hold more than the cache, which never lets a wanted
+/// render go. The first page always comes.
+pub(super) fn plan_wants(
+    pages: &[PageSize],
+    near: std::ops::Range<usize>,
+    in_view: std::ops::Range<usize>,
+    scale: f32,
+    budget: usize,
+) -> Vec<Want> {
+    let away = |ix: usize| {
+        if in_view.contains(&ix) {
+            0
+        } else if ix < in_view.start {
+            in_view.start - ix
+        } else {
+            ix + 1 - in_view.end
+        }
+    };
+    let mut order: Vec<usize> = near.filter(|ix| *ix < pages.len()).collect();
+    order.sort_by_key(|ix| away(*ix));
+    let mut wants = vec![];
+    let mut total: u64 = 0;
+    for ix in order {
+        let page = pages[ix];
+        let width = (page.width * scale).round().max(1.) as u32;
+        let (w, h) = super::engine::render_size(width, page.height / page.width.max(1.));
+        let bytes = u64::from(w) * u64::from(h) * 4;
+        if !wants.is_empty() && total + bytes > budget as u64 {
+            break;
+        }
+        total += bytes;
+        wants.push((ix as u32, width));
+    }
+    wants
+}
+
+fn distance(c: &TextChar, x: f32, y: f32) -> f32 {
+    let dx = if x < c.rect[0] {
+        c.rect[0] - x
+    } else if x > c.rect[2] {
+        x - c.rect[2]
+    } else {
+        0.
+    };
+    let dy = if y < c.rect[1] {
+        c.rect[1] - y
+    } else if y > c.rect[3] {
+        y - c.rect[3]
+    } else {
+        0.
+    };
+    // A point beside a line stays on that line before another.
+    dx + dy * 4.
+}
+
+impl Focusable for PdfView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// What one frame paints, in the stacked pages' coordinates.
+struct Frame {
+    pages: Vec<(Bounds<f32>, Option<Arc<RenderImage>>)>,
+    highlights: Vec<(Bounds<f32>, Hsla)>,
+    scroll: Point<f32>,
+    drops: Vec<Arc<RenderImage>>,
+}
+
+impl Render for PdfView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let started = Instant::now();
+        let theme = *cx.global::<Theme>();
+        let body = match &self.state {
+            State::Ready(_) => self.pages(window, cx),
+            State::Reading => message("Opening the PDF.", None, &theme),
+            State::Failed(reason) => message(
+                "This PDF can't be opened",
+                Some(reason.clone().into()),
+                &theme,
+            ),
+            State::Missing { path } => self.missing(path.clone(), &theme, cx),
+            State::Confirm { seen, .. } => self.confirm(seen.path.clone(), &theme, cx),
+        };
+        let bar = self.bar(&theme, window, cx);
+        let element = div()
+            .id("pdf-view")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .role(Role::Document)
+            .aria_label("PDF")
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(theme.desk)
+            .on_action(cx.listener(|v, _: &PdfZoomIn, _, cx| v.zoom_by(ZOOM_STEP, cx)))
+            .on_action(cx.listener(|v, _: &PdfZoomOut, _, cx| v.zoom_by(1. / ZOOM_STEP, cx)))
+            .on_action(cx.listener(|v, _: &PdfFitWidth, _, cx| v.fit_width(cx)))
+            .on_action(cx.listener(|v, _: &PdfFind, w, cx| v.open_find(w, cx)))
+            .on_action(cx.listener(|v, _: &PdfCopy, _, cx| v.copy(cx)))
+            .on_action(cx.listener(|v, _: &PdfSelectAll, _, cx| v.select_all(cx)))
+            .on_action(cx.listener(|v, _: &PdfPageDown, _, cx| {
+                let (_, h) = v.view_size();
+                v.scroll_by(h * 0.9, cx)
+            }))
+            .on_action(cx.listener(|v, _: &PdfPageUp, _, cx| {
+                let (_, h) = v.view_size();
+                v.scroll_by(-h * 0.9, cx)
+            }))
+            .on_action(cx.listener(|v, _: &PdfLineDown, _, cx| v.scroll_by(WHEEL_LINE * 2., cx)))
+            .on_action(cx.listener(|v, _: &PdfLineUp, _, cx| v.scroll_by(-WHEEL_LINE * 2., cx)))
+            .on_action(cx.listener(|v, _: &PdfTop, _, cx| v.scroll_by(-f32::MAX / 4., cx)))
+            .on_action(cx.listener(|v, _: &PdfBottom, _, cx| v.scroll_by(f32::MAX / 4., cx)))
+            .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
+            .on_action(cx.listener(|v, _: &PdfPrevMatch, _, cx| v.step_match(false, cx)))
+            .on_action(cx.listener(|v, _: &PdfEscape, _, cx| {
+                if v.find.take().is_none() {
+                    v.selection = None;
+                }
+                cx.notify();
+            }))
+            .children(bar)
+            .child(body);
+        PdfReport::frame_work(cx, started.elapsed());
+        element
+    }
+}
+
+impl PdfView {
+    fn pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = *cx.global::<Theme>();
+        self.request(window.scale_factor(), cx);
+        let (tops, _) = self.tops();
+        let (_, view_h) = self.view_size();
+        let near = self.pages_near(&tops, view_h / 2.);
+        let scale = self.scale() * window.scale_factor();
+        let pages: Vec<(Bounds<f32>, Option<Arc<RenderImage>>)> = near
+            .clone()
+            .filter_map(|ix| {
+                let rect = self.page_rect(ix, &tops)?;
+                let page = self.doc()?.pages[ix];
+                let width = (page.width * scale).round().max(1.) as u32;
+                Some((rect, self.image_of(ix as u32, width)))
+            })
+            .collect();
+        let ready = pages.first().is_some_and(|(_, image)| image.is_some());
+        let mut highlights: Vec<(Bounds<f32>, Hsla)> = self
+            .selection_rects()
+            .into_iter()
+            .map(|r| (r, rgba(SELECTION).into()))
+            .collect();
+        highlights.extend(
+            self.match_rects()
+                .into_iter()
+                .map(|(r, current)| (r, rgba(if current { CURRENT_MATCH } else { MATCH }).into())),
+        );
+        let frame = Frame {
+            pages,
+            highlights,
+            scroll: self.scroll,
+            drops: std::mem::take(&mut self.drops),
+        };
+        let view = cx.entity();
+        let surface = canvas(
+            move |bounds, _, cx| {
+                view.update(cx, |view, cx| view.set_bounds(bounds, cx));
+            },
+            move |bounds, (), window, cx| {
+                let started = Instant::now();
+                for image in frame.drops {
+                    let _ = window.drop_image(image);
+                }
+                let origin = bounds.origin;
+                let at = |r: Bounds<f32>| Bounds {
+                    origin: point(
+                        origin.x + px(r.origin.x - frame.scroll.x),
+                        origin.y + px(r.origin.y - frame.scroll.y),
+                    ),
+                    size: size(px(r.size.width), px(r.size.height)),
+                };
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    for (rect, image) in frame.pages {
+                        let rect = at(rect);
+                        window.paint_quad(fill(
+                            rect.dilate(px(1.)),
+                            gpui::Hsla::black().opacity(0.18),
+                        ));
+                        window.paint_quad(fill(rect, gpui::white()));
+                        if let Some(image) = image {
+                            let _ =
+                                window.paint_image(rect, rect, Corners::default(), image, 0, false);
+                        }
+                    }
+                    for (rect, color) in frame.highlights {
+                        window.paint_quad(fill(at(rect), color));
+                    }
+                });
+                PdfReport::painted(cx, started.elapsed());
+            },
+        )
+        .size_full();
+        let zoom_label = format!("{:.0}%", self.zoom * 100.);
+        div()
+            .id("pdf-pages")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .cursor_text()
+            .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(WHEEL_LINE));
+                if event.modifiers.control {
+                    let notches = match event.delta {
+                        ScrollDelta::Lines(lines) => lines.y,
+                        ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_LINE,
+                    };
+                    if notches != 0. {
+                        view.zoom_by(ZOOM_STEP.powf(notches.signum()), cx);
+                    }
+                    return;
+                }
+                view.scroll.x -= f32::from(delta.x);
+                view.scroll_by(-f32::from(delta.y), cx);
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .child(surface)
+            .child(probe("pdf-view", 0))
+            .children(ready.then(|| probe("pdf-ready", 0)))
+            .child(self.column(&theme, cx))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(8.))
+                    .right(px(12.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(theme.surface)
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(zoom_label),
+            )
+            .into_any_element()
+    }
+
+    /// The column at the pane's right edge: zoom in, zoom out, and fit to
+    /// width, as a note space's.
+    fn column(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let buttons: [(&'static str, &'static str, &'static str, u8); 3] = [
+            ("pdf-zoom-in", "\u{E8A3}", "Zoom in (Ctrl+=)", 0),
+            ("pdf-zoom-out", "\u{E71F}", "Zoom out (Ctrl+-)", 1),
+            ("pdf-fit", "\u{E9A6}", "Fit to width (Ctrl+0)", 2),
+        ];
+        let hover = theme.hover;
+        div()
+            .absolute()
+            .top(px(12.))
+            .right(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .shadow_sm()
+            .cursor_default()
+            .children(buttons.map(|(id, glyph, tip, does)| {
+                keys::tab_stop(div().id(id), Role::Button, tip, theme)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.))
+                    .rounded(px(6.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(13.))
+                    .text_color(theme.muted)
+                    .hover(move |s| s.bg(hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        match does {
+                            0 => view.zoom_by(ZOOM_STEP, cx),
+                            1 => view.zoom_by(1. / ZOOM_STEP, cx),
+                            _ => view.fit_width(cx),
+                        }
+                        window.focus(&view.focus, cx);
+                    }))
+                    .child(glyph)
+                    .child(probe(id, 0))
+            }))
+            .into_any_element()
+    }
+
+    /// The strip over the pages: a notice, **Keep a copy in Focus** for a
+    /// linked PDF, and the find field while it shows.
+    fn bar(
+        &self,
+        theme: &Theme,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let file = self.file(cx)?;
+        let ready = matches!(self.state, State::Ready(_));
+        let hover = theme.hover;
+        let small = |id: &'static str, label: &'static str| {
+            keys::tab_stop(div().id(id), Role::Button, label, theme)
+                .relative()
+                .flex_none()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_size(px(12.))
+                .hover(move |s| s.bg(hover))
+                .child(label)
+                .child(probe(id, 0))
+        };
+        let find = self.find.as_ref().map(|find| {
+            let count = match (find.texts.is_some(), find.matches.len(), find.current) {
+                (false, _, _) => "Reading the text".to_owned(),
+                (true, 0, _) if find.query.trim().is_empty() => String::new(),
+                (true, 0, _) => "No matches".to_owned(),
+                (true, n, Some(at)) => format!("{} of {n}", at + 1),
+                (true, n, None) => format!("{n} matches"),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .key_context("PdfFind")
+                .child(div().w(px(200.)).child(find.field.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child(count)
+                        .child(probe("pdf-find-count", 0)),
+                )
+                .child(
+                    keys::tab_stop(
+                        div().id("pdf-find-close"),
+                        Role::Button,
+                        "Close find",
+                        theme,
+                    )
+                    .relative()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(9.))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.find = None;
+                        window.focus(&view.focus, cx);
+                        cx.notify();
+                    }))
+                    .child(GLYPH_CLOSE)
+                    .child(probe("pdf-find-close", 0)),
+                )
+        });
+        let keep = (ready && !file.is_kept()).then(|| {
+            small("pdf-keep-copy", "Keep a copy in Focus")
+                .on_click(cx.listener(|view, _, _, cx| view.keep_copy(cx)))
+        });
+        let kept = file.is_kept().then(|| {
+            div()
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child("Kept in Focus")
+        });
+        let notice = self.notice.clone().map(|text| {
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(text)
+                .child(probe("pdf-notice", 0))
+                .child(
+                    keys::tab_stop(div().id("pdf-notice-close"), Role::Button, "Dismiss", theme)
+                        .relative()
+                        .size(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(8.))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.notice = None;
+                            cx.notify();
+                        }))
+                        .child(GLYPH_CLOSE),
+                )
+        });
+        if find.is_none() && keep.is_none() && kept.is_none() && notice.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .min_h(px(34.))
+                .py(px(3.))
+                .px(px(12.))
+                .gap(px(10.))
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .children(find)
+                .child(div().flex_1().min_w_0().children(notice))
+                .children(kept)
+                .children(keep)
+                .into_any_element(),
+        )
+    }
+
+    fn missing(&self, path: String, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hover = theme.hover;
+        let button = |id: &'static str, label: &'static str| {
+            keys::tab_stop(div().id(id), Role::Button, label, theme)
+                .relative()
+                .px(px(14.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_size(px(13.))
+                .hover(move |s| s.bg(hover))
+                .child(label)
+                .child(probe(id, 0))
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(probe("pdf-missing", 0))
+            .child(div().text_size(px(18.)).child("File not found"))
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_size(px(13.))
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "Focus links to {path}, and nothing is there now. Locate finds it again; \
+                         its tags and links stay."
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button("pdf-locate", "Locate…")
+                            .on_click(cx.listener(|view, _, w, cx| view.pick_locate(w, cx))),
+                    )
+                    .child(
+                        button("pdf-remove", "Remove")
+                            .on_click(cx.listener(|view, _, _, cx| view.remove(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn confirm(&self, path: String, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hover = theme.hover;
+        let button = |id: &'static str, label: &'static str| {
+            keys::tab_stop(div().id(id), Role::Button, label, theme)
+                .relative()
+                .px(px(14.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_size(px(13.))
+                .hover(move |s| s.bg(hover))
+                .child(label)
+                .child(probe(id, 0))
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(probe("pdf-confirm", 0))
+            .child(div().text_size(px(18.)).child("This isn't the same file"))
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_size(px(13.))
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "{path} holds other pages than the PDF Focus last saw. Use it for this \
+                         note anyway?"
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button("pdf-confirm-use", "Use this file")
+                            .on_click(cx.listener(|view, _, _, cx| view.confirm_locate(true, cx))),
+                    )
+                    .child(
+                        button("pdf-confirm-cancel", "Cancel")
+                            .on_click(cx.listener(|view, _, _, cx| view.confirm_locate(false, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn message(title: &'static str, note: Option<SharedString>, theme: &Theme) -> gpui::AnyElement {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .child(probe("pdf-message", 0))
+        .child(div().text_size(px(18.)).child(title))
+        .children(note.map(|note| {
+            div()
+                .max_w(px(480.))
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child(note)
+        }))
+        .into_any_element()
+}

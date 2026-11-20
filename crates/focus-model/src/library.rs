@@ -12,6 +12,7 @@ use crate::id::{
 };
 use crate::ink::Stroke;
 use crate::link::Link;
+use crate::pdf::PdfFile;
 use crate::prefs::Prefs;
 use crate::repeat::Completion;
 use crate::session::FocusSession;
@@ -108,6 +109,13 @@ pub enum Change {
     CompletionRemoved {
         id: CompletionId,
     },
+    /// A PDF note's file record. Keyed by its Space.
+    Pdf(PdfFile),
+    /// A PDF's text, one entry per page, for search. Keyed by its Space.
+    PdfText {
+        space: SpaceId,
+        pages: Vec<String>,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -182,6 +190,8 @@ pub struct Snapshot {
     pub tags: Vec<Tag>,
     /// Every check of a repeating task, oldest first.
     pub completions: Vec<Completion>,
+    /// Every PDF note's file record.
+    pub pdfs: Vec<PdfFile>,
 }
 
 /// The single owner of the state the UI renders.
@@ -216,6 +226,8 @@ pub struct Library<P: Persist> {
     capture_draft: String,
     companion: Companion,
     icon_places: BTreeMap<MonitorKey, IconPlace>,
+    /// Each PDF note's file, by its Space.
+    pdfs: BTreeMap<SpaceId, PdfFile>,
     sink: P,
 }
 
@@ -273,6 +285,11 @@ impl<P: Persist> Library<P> {
                 .icon_places
                 .into_iter()
                 .map(|place| (place.monitor().clone(), place))
+                .collect(),
+            pdfs: snapshot
+                .pdfs
+                .into_iter()
+                .map(|pdf| (pdf.space(), pdf))
                 .collect(),
             sink,
         };
@@ -465,9 +482,12 @@ impl<P: Persist> Library<P> {
         self.documents.get(&space).map(|loaded| &loaded.document)
     }
 
-    /// True for an active Space whose document isn't in memory yet.
+    /// True for an active Space whose document isn't in memory yet. A PDF
+    /// note has no document: its file is what it shows.
     pub fn needs_document(&self, space: SpaceId) -> bool {
-        self.is_active(space) && !self.documents.contains_key(&space)
+        self.is_active(space)
+            && !self.documents.contains_key(&space)
+            && !self.pdfs.contains_key(&space)
     }
 
     /// Adds a document the store loaded. Ignored when the document is
@@ -721,6 +741,7 @@ mod companion;
 mod focus;
 mod links;
 mod notes;
+mod pdfs;
 mod repeats;
 mod tags;
 mod tasks;
@@ -729,6 +750,7 @@ pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::{Blocked, Chime};
 use links::Links;
 pub use notes::{FIRST_LINE_MAX, NoteFilter, NoteSort, SCRATCH_TAG, first_line};
+pub use pdfs::{Added, file_title};
 use repeats::Completions;
 use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
@@ -758,6 +780,8 @@ mod image_tests;
 mod ink_tests;
 #[cfg(test)]
 mod notes_tests;
+#[cfg(test)]
+mod pdfs_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

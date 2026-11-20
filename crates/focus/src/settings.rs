@@ -379,6 +379,7 @@ pub struct SettingsPanel {
     /// Around the panel, so `Ctrl+,` can give it the keys and `Tab` and the
     /// arrows go on to its first control.
     focus: FocusHandle,
+    storage: Storage,
 }
 
 impl EventEmitter<Dismissed> for SettingsPanel {}
@@ -410,6 +411,7 @@ impl SettingsPanel {
             recorder: Recorder::Idle,
             _keys: Self::watch_keys(window.window_handle(), cx),
             focus: cx.focus_handle(),
+            storage: Storage::measure(cx),
         }
     }
     /// Ahead of every key binding, so `Ctrl+1` while recording is a
@@ -674,6 +676,7 @@ impl SettingsPanel {
                     .child(text)
             }))
             .children(notice)
+            .child(self.storage_section(theme, cx))
             .into_any_element()
     }
 
@@ -781,6 +784,219 @@ fn restore_reason(error: &RestoreError) -> String {
         RestoreError::BadImageHash { entry } => {
             format!("the image {entry} in the backup is damaged")
         }
+    }
+}
+
+// ---- Storage (M17a) -------------------------------------------------------
+
+/// What Settings' Storage section shows: what the data folder's images and
+/// kept PDFs take, measured off the main thread as the popover opens.
+struct Storage {
+    images: Option<u64>,
+    pdfs: Option<u64>,
+    /// The copy whose **Remove** was pressed once and waits for a second
+    /// press. Nothing is removed without asking.
+    armed: Option<focus_model::ImageHash>,
+}
+
+impl Storage {
+    fn measure(cx: &mut Context<SettingsPanel>) -> Storage {
+        let images = cx.global::<crate::pdf::PdfDataDir>().0.join("images");
+        let pdfs = cx.global::<crate::pdf::PdfFiles>().0.dir().to_owned();
+        let sizes = cx.background_executor().spawn(async move {
+            (
+                focus_store::folder_size(&images),
+                focus_store::folder_size(&pdfs),
+            )
+        });
+        cx.spawn(async move |panel, cx| {
+            let (images, pdfs) = sizes.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.storage.images = Some(images);
+                panel.storage.pdfs = Some(pdfs);
+                cx.notify();
+            });
+        })
+        .detach();
+        Storage {
+            images: None,
+            pdfs: None,
+            armed: None,
+        }
+    }
+}
+
+impl SettingsPanel {
+    /// Storage: what imported images and kept PDFs take, each kept copy with
+    /// its size, when it was last opened, and a button that removes it after
+    /// a second press. A copy no note has used in 90 days says so.
+    fn storage_section(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let library = self.library.read(cx);
+        let now = Clock::now(cx);
+        let copies = library.kept_copies();
+        let offered: std::collections::BTreeSet<_> = library
+            .copies_to_offer(now)
+            .into_iter()
+            .map(|copy| copy.hash)
+            .collect();
+        let size = |bytes: Option<u64>| bytes.map_or("…".to_owned(), bytes_text);
+        let summary = format!(
+            "Images {}. Kept PDFs {} in {} {}.",
+            size(self.storage.images),
+            size(self.storage.pdfs),
+            copies.len(),
+            if copies.len() == 1 { "copy" } else { "copies" }
+        );
+        let today = Clock::today(cx);
+        let mut rows: Vec<AnyElement> = vec![];
+        for (ix, copy) in copies.iter().enumerate() {
+            let name = copy
+                .notes
+                .iter()
+                .filter_map(|id| library.space(*id))
+                .find_map(|space| space.title().map(|t| t.as_str().to_owned()))
+                .unwrap_or_else(|| "Untitled".into());
+            let opened = copy.opened_at.map_or("never opened".to_owned(), |at| {
+                let day = platform::local_day(focus_model::Timestamp::from_millis(at));
+                format!("opened {}", dates::chip(day, today))
+            });
+            let unused = offered.contains(&copy.hash);
+            let armed = self.storage.armed == Some(copy.hash);
+            let hash = copy.hash;
+            let hover = theme.hover;
+            let detail = format!(
+                "{}, {opened}{}",
+                bytes_text(copy.size),
+                if unused { ", unused for 90 days" } else { "" }
+            );
+            let remove = keys::tab_stop(
+                div().id(("storage-remove", ix)),
+                Role::Button,
+                if armed {
+                    "Remove this copy now"
+                } else {
+                    "Remove copy"
+                },
+                theme,
+            )
+            .relative()
+            .flex_none()
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if armed { theme.accent } else { theme.border })
+            .hover(move |s| s.bg(hover))
+            .child(if armed { "Remove?" } else { "Remove" })
+            .child(probe("storage-remove", ix))
+            .on_click(cx.listener(move |panel, _, _, cx| panel.remove_copy(hash, cx)));
+            rows.push(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .text_size(px(12.))
+                    .child(probe("storage-copy", ix))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(name))
+                            .child(div().text_color(theme.muted).child(detail)),
+                    )
+                    .child(remove)
+                    .into_any_element(),
+            );
+        }
+        let offer = (!offered.is_empty()).then(|| {
+            div()
+                .px(px(8.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(format!(
+                    "{} {} no note has used in 90 days. Remove them below if you like.",
+                    offered.len(),
+                    if offered.len() == 1 { "copy" } else { "copies" }
+                ))
+        });
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(theme.border))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(2.))
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child("Storage"),
+            )
+            .child(
+                div()
+                    .relative()
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .child(probe("storage-summary", 0))
+                    .child(summary),
+            )
+            .children(offer)
+            .child(
+                div()
+                    .id("storage-copies")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// The first press arms **Remove**, and the second removes the copy:
+    /// each note that kept it links to the file it came from again, and the
+    /// file goes once that has committed.
+    fn remove_copy(&mut self, hash: focus_model::ImageHash, cx: &mut Context<Self>) {
+        if self.storage.armed != Some(hash) {
+            self.storage.armed = Some(hash);
+            cx.notify();
+            return;
+        }
+        self.storage.armed = None;
+        let notes: Vec<_> = self
+            .library
+            .read(cx)
+            .pdfs()
+            .filter(|pdf| pdf.is_kept() && pdf.hash() == hash)
+            .map(|pdf| pdf.space())
+            .collect();
+        let mut freed = None;
+        self.library.update(cx, |library, cx| {
+            for note in notes {
+                if let Ok(Some(gone)) = library.remove_pdf_copy(note) {
+                    freed = Some(gone);
+                }
+            }
+            cx.notify();
+        });
+        if let Some(hash) = freed {
+            let size = cx
+                .global::<crate::pdf::PdfFiles>()
+                .0
+                .size(hash)
+                .unwrap_or(0);
+            if let Some(pdfs) = &mut self.storage.pdfs {
+                *pdfs = pdfs.saturating_sub(size);
+            }
+            crate::pdf::remove_copy_file(hash, self.library.clone(), cx);
+        }
+        cx.notify();
     }
 }
 

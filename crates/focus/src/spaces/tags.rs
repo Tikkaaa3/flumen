@@ -682,6 +682,7 @@ impl SpacesPage {
             filter.favorites,
             filter.scratch,
             filter.trash,
+            filter.kind == Some(Layout::Pdf),
         ];
         let toggles: Vec<AnyElement> = TOGGLES
             .into_iter()
@@ -719,7 +720,11 @@ impl SpacesPage {
                             }
                             2 => filter.favorites = !filter.favorites,
                             3 => filter.scratch = !filter.scratch,
-                            _ => filter.trash = !filter.trash,
+                            4 => filter.trash = !filter.trash,
+                            _ => {
+                                let kind = Layout::Pdf;
+                                filter.kind = (filter.kind != Some(kind)).then_some(kind);
+                            }
                         }
                         page.notice = None;
                         page.popover = None;

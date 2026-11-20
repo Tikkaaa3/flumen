@@ -35,6 +35,8 @@ pub enum NoteItem {
     Side,
     /// Reviews the note's cards.
     Study,
+    /// A linked PDF's **Keep a copy in Focus**.
+    KeepCopy,
 }
 
 /// A tab's menu picked `item` for `space`. The shell hands it to the notes
@@ -48,12 +50,13 @@ pub struct NoteMenu {
 
 impl NoteItem {
     /// The row menu's items, in its order.
-    pub(super) const ROW: [NoteItem; 7] = [
+    pub(super) const ROW: [NoteItem; 8] = [
         NoteItem::Rename,
         NoteItem::Star,
         NoteItem::Tags,
         NoteItem::Export,
         NoteItem::ExportCanvas,
+        NoteItem::KeepCopy,
         NoteItem::Trash,
         NoteItem::Side,
     ];
@@ -69,6 +72,7 @@ impl NoteItem {
             NoteItem::Trash => "Move to Trash",
             NoteItem::Side => "Open to the side",
             NoteItem::Study => "Study cards",
+            NoteItem::KeepCopy => "Keep a copy in Focus",
         }
     }
 
@@ -84,6 +88,7 @@ impl NoteItem {
             NoteItem::Trash => "trash",
             NoteItem::Side => "side",
             NoteItem::Study => "study",
+            NoteItem::KeepCopy => "keep-copy",
         }
     }
 
@@ -97,6 +102,7 @@ impl NoteItem {
             NoteItem::Trash => "row-menu-trash",
             NoteItem::Side => "row-menu-side",
             NoteItem::Study => "row-menu-study",
+            NoteItem::KeepCopy => "row-menu-keep-copy",
         }
     }
 }
@@ -238,10 +244,15 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let canvas = self.library.read(cx).space(id).map(Space::layout) == Some(Layout::Canvas);
+        let library = self.library.read(cx);
+        let canvas = library.space(id).map(Space::layout) == Some(Layout::Canvas);
+        // A PDF has no Markdown, and only a linked one can keep a copy.
+        let pdf = library.pdf(id).map(|pdf| pdf.is_kept());
         let items: Vec<AnyElement> = NoteItem::ROW
             .into_iter()
             .filter(|item| *item != NoteItem::ExportCanvas || canvas)
+            .filter(|item| *item != NoteItem::Export || pdf.is_none())
+            .filter(|item| *item != NoteItem::KeepCopy || pdf == Some(false))
             .map(|item| {
                 let handle = self.controls.handle(Control::RowItem(item), cx);
                 menu_item(item.probe(), item.label(starred), &handle, theme)
@@ -302,6 +313,10 @@ impl SpacesPage {
                     .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx));
             }
             NoteItem::Study => self.study(id, window, cx),
+            NoteItem::KeepCopy => {
+                crate::pdf::keep_copy(id, self.library.clone(), cx);
+                self.close_popover(by_key, window, cx);
+            }
         }
     }
 
@@ -336,6 +351,7 @@ impl SpacesPage {
                 .workspace
                 .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx)),
             NoteItem::Study => self.study(id, window, cx),
+            NoteItem::KeepCopy => crate::pdf::keep_copy(id, self.library.clone(), cx),
             NoteItem::Rename | NoteItem::Tags => {
                 self.workspace
                     .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));

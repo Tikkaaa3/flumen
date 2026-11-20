@@ -11,6 +11,7 @@ mod highlight;
 mod images;
 mod keys;
 mod loads;
+mod pdf;
 mod picker;
 mod platform;
 mod replay;
@@ -62,6 +63,11 @@ struct Args {
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
     clock_offset_ms: i64,
+    /// `--report-pdf` prints what the PDF panes did when the app quits.
+    report_pdf: bool,
+    /// Files named on the command line, as Explorer's **Open with** passes
+    /// one: each opens as a PDF note.
+    open: Vec<PathBuf>,
 }
 
 impl Args {
@@ -117,6 +123,8 @@ impl Args {
         let mut replay = None;
         let mut appearance = None;
         let mut clock_offset_ms = 0;
+        let mut report_pdf = false;
+        let mut open = Vec::new();
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -180,6 +188,8 @@ impl Args {
                         _ => return Err("--theme needs light or dark".into()),
                     };
                 }
+                Some("--report-pdf") => report_pdf = true,
+                _ if !arg.to_string_lossy().starts_with("--") => open.push(PathBuf::from(arg)),
                 _ => return Err(format!("unknown argument {}", arg.display())),
             }
         }
@@ -205,6 +215,8 @@ impl Args {
             replay,
             appearance,
             clock_offset_ms,
+            report_pdf,
+            open,
         })
     }
 }
@@ -317,6 +329,8 @@ fn main() {
                 std::process::exit(2);
             }
             platform::Instance::Second(running) => {
+                // Open with: the running Focus opens the file once woken.
+                pdf::post_open_requests(&args.data_dir, &args.open);
                 println!("focus: second-launch woke={}", running.wake());
                 return;
             }
@@ -392,6 +406,9 @@ fn main() {
         if args.report_toolbar {
             cx.set_global(ToolbarReport::default());
         }
+        if args.report_pdf {
+            cx.set_global(pdf::PdfReport::default());
+        }
         if let Some(slow) = args.slow_loads {
             cx.set_global(loads::SlowLoads(slow));
         }
@@ -415,6 +432,7 @@ fn main() {
             println!("orphan-images removed={unused_images} bytes={unused_bytes}");
         }
         let storage_ready = started.elapsed();
+        pdf::init(&args.data_dir, writer.clone(), cx);
 
         // GPUI runs this callback synchronously inside `App::shutdown` and
         // limits only the returned future to 200 ms (gpui `app.rs:1233`), so
@@ -470,6 +488,11 @@ fn main() {
                     println!("{line}");
                 }
             }
+            if let Some(report) = cx.try_global::<pdf::PdfReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
             if let Some(line) = replay::painted_line(cx) {
                 println!("{line}");
             }
@@ -487,9 +510,11 @@ fn main() {
         focus_page::bind_keys(cx);
         editor::bind_keys(cx);
         tabs::bind_keys(cx);
+        pdf::bind_keys(cx);
         let now = Clock::now(cx);
         let library = cx.new(|_| Library::open(snapshot, writer.clone(), now));
         shell::bind_navigation(library.clone(), cx);
+        let opens = library.clone();
         shell::open_main_window(
             library,
             writer,
@@ -505,7 +530,9 @@ fn main() {
             launch,
             cx,
         );
+        pdf::open_on_launch(std::mem::take(&mut args.open), opens, cx);
     });
+
     if replay::failed() {
         std::process::exit(3);
     }

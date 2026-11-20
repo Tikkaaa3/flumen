@@ -8,10 +8,10 @@ use focus_model::{
     Day, Document, End, EndAt, Ending, Fill, FocusSession, GroupId, Head, HeadingLevel, IconOffset,
     IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval,
     Layout, Lifecycle, Line, LineStyle, Link, LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode,
-    MonitorKey, OrderKey, Page, PenKind, Phase, Picks, PixelSize, Prefs, Rough, Run, SessionId,
-    Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId, StrokeLook, Tag,
-    TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
-    UiState, Viewport,
+    MonitorKey, OrderKey, Page, PdfFile, PenKind, Phase, Picks, PixelSize, Prefs, Rough, Run,
+    SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId,
+    StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
+    Tint, Title, UiState, Viewport,
 };
 use focus_model::{Completion, CompletionId, Estimate, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -19,17 +19,23 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::OpenError;
 use crate::open::sql_error;
 
+/// What `space.layout` holds. A PDF note's row says `pages`, and its `pdf`
+/// row makes it a PDF (see migration 17).
 fn layout_key(layout: Layout) -> &'static str {
     match layout {
-        Layout::Pages => "pages",
+        Layout::Pages | Layout::Pdf => "pages",
         Layout::Canvas => "canvas",
     }
 }
 
-fn layout_from_key(key: &str) -> Option<Layout> {
-    [Layout::Pages, Layout::Canvas]
-        .into_iter()
-        .find(|layout| layout_key(*layout) == key)
+/// The layout a space row and whether it has a `pdf` row give.
+fn layout_from_key(key: &str, pdf: bool) -> Option<Layout> {
+    match (key, pdf) {
+        ("pages", true) => Some(Layout::Pdf),
+        ("pages", false) => Some(Layout::Pages),
+        ("canvas", false) => Some(Layout::Canvas),
+        _ => None,
+    }
 }
 
 /// The stored `kind`, `lang`, and `done` columns.
@@ -575,6 +581,17 @@ commit_statements! {
     TAG_UPSERT = "INSERT INTO tag (id, name, created_at, color) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color";
     TAG_DELETE = "DELETE FROM tag WHERE id = ?1";
+    PDF_UPSERT = "INSERT INTO pdf (space, path, hash, size, modified, pages, kept)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (space) DO UPDATE SET
+                     path = excluded.path,
+                     hash = excluded.hash,
+                     size = excluded.size,
+                     modified = excluded.modified,
+                     pages = excluded.pages,
+                     kept = excluded.kept";
+    PDF_PAGES_CLEAR = "DELETE FROM pdf_page WHERE space = ?1";
+    PDF_PAGE_INSERT = "INSERT INTO pdf_page (space, page, text) VALUES (?1, ?2, ?3)";
 }
 
 /// Writes one full record, and with a Space its tag rows. A Space's `layout`
@@ -902,10 +919,29 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 .execute(params![id.to_bytes()])?;
         }
         Change::SpaceRemoved { id } => {
-            // Its blocks, strokes, boxes, tags, and search rows go by
-            // cascade and trigger.
+            // Its blocks, strokes, boxes, tags, PDF rows, and search rows go
+            // by cascade and trigger.
             conn.prepare_cached(SPACE_DELETE)?
                 .execute(params![id.to_bytes()])?;
+        }
+        Change::Pdf(pdf) => {
+            conn.prepare_cached(PDF_UPSERT)?.execute(params![
+                pdf.space().to_bytes(),
+                pdf.path(),
+                pdf.hash().to_hex(),
+                i64::try_from(pdf.size()).unwrap_or(i64::MAX),
+                pdf.modified(),
+                i64::from(pdf.pages()),
+                pdf.is_kept(),
+            ])?;
+        }
+        Change::PdfText { space, pages } => {
+            conn.prepare_cached(PDF_PAGES_CLEAR)?
+                .execute(params![space.to_bytes()])?;
+            let mut insert = conn.prepare_cached(PDF_PAGE_INSERT)?;
+            for (page, text) in pages.iter().enumerate() {
+                insert.execute(params![space.to_bytes(), page as i64, text])?;
+            }
         }
     }
     Ok(())
@@ -919,7 +955,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
     let mut stmt = conn
         .prepare(
             "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite,
-                    auto_title
+                    auto_title, EXISTS (SELECT 1 FROM pdf WHERE pdf.space = space.id)
              FROM space",
         )
         .map_err(sql_error)?;
@@ -995,7 +1031,33 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             place_from_row,
         )?,
         tags: tags.into_values().collect(),
+        pdfs: rows_of(
+            conn,
+            "SELECT space, path, hash, size, modified, pages, kept FROM pdf ORDER BY space",
+            pdf_from_row,
+        )?,
     })
+}
+
+fn pdf_from_row(row: &Row) -> Result<PdfFile, OpenError> {
+    let raw: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("pdf: {e}")))?;
+    let space: SpaceId = id_from(&raw, || "pdf: space".into())?;
+    let bad = |what: String| corrupt(format!("pdf {space}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let hash: String = row.get(2).map_err(column)?;
+    let hash = ImageHash::parse(&hash).ok_or_else(|| bad(format!("hash {hash:?}")))?;
+    let size: i64 = row.get(3).map_err(column)?;
+    let pages: i64 = row.get(5).map_err(column)?;
+    PdfFile::from_stored(
+        space,
+        row.get(1).map_err(column)?,
+        hash,
+        u64::try_from(size).map_err(|_| bad(format!("size {size}")))?,
+        row.get(4).map_err(column)?,
+        u32::try_from(pages).map_err(|_| bad(format!("pages {pages}")))?,
+        row.get(6).map_err(column)?,
+    )
+    .ok_or_else(|| bad("a blank path".into()))
 }
 
 /// Every tag by id. Two whose names differ only in case are `Corrupt`, as
@@ -1439,8 +1501,9 @@ fn space_from_row(
     let column = |e: rusqlite::Error| bad(e.to_string());
 
     let layout: String = row.get(1).map_err(column)?;
-    let layout =
-        layout_from_key(&layout).ok_or_else(|| bad(format!("unknown layout {layout:?}")))?;
+    let pdf: bool = row.get(9).map_err(column)?;
+    let layout = layout_from_key(&layout, pdf)
+        .ok_or_else(|| bad(format!("unknown layout {layout:?} (a PDF: {pdf})")))?;
     let title = match row.get::<_, Option<String>>(2).map_err(column)? {
         None => None,
         Some(text) => match Title::from_stored(&text) {
@@ -1521,6 +1584,9 @@ pub(crate) fn load_document(
     }
     let document = match layout {
         Layout::Pages => Document::pages(space, blocks, strokes),
+        // A PDF note has no document: its file is what shows.
+        Layout::Pdf => return Err(format!("document {space}: a PDF note has no document")),
+
         Layout::Canvas => Document::canvas(
             space,
             load_view(conn, space)?,

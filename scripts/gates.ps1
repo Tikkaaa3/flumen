@@ -49,6 +49,7 @@ $spaces = @('crates/focus/src/spaces.rs', 'crates/focus/src/spaces/**')
 $tasks = @('crates/focus/src/tasks.rs', 'crates/focus/src/tasks/**', 'crates/focus/src/picker.rs')
 $timer = @('crates/focus/src/focus_page.rs', 'crates/focus/src/session.rs', 'crates/focus/src/ticker.rs', 'crates/focus/src/chime.rs')
 $float = @('crates/focus/src/float/**', 'crates/focus/src/platform/tray.rs', 'crates/focus/src/settings.rs')
+$pdf = @('crates/focus/src/pdf/**', 'crates/focus/build.rs', 'crates/focus/examples/**', 'scripts/fetch-pdfium.ps1')
 
 # The one list of standing gates. Run is one of:
 #   first   runs before everything, alone, and a failure stops the run
@@ -120,7 +121,9 @@ $gates = @(
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
     @{ Name = 'check-installer'; Run = 'beside'; Args = @()
-        Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1') }
+        Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1', 'scripts/fetch-pdfium.ps1') }
+    @{ Name = 'check-pdfs'; Run = 'beside'; Args = @()
+        Paths = @($pdf, $spaces, 'crates/focus/src/settings.rs', 'crates/focus/src/search.rs', 'scripts/check-pdfs.ps1') }
     @{ Name = 'check-keyboard'; Run = 'beside'; Args = @()
         Paths = @('crates/focus/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
     @{ Name = 'check-a11y'; Run = 'beside'; Args = @()
@@ -141,6 +144,8 @@ $gates = @(
         Paths = @('crates/focus/src/editor/canvas.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-canvas.ps1') }
     @{ Name = 'measure-images'; Run = 'session'; Args = @()
         Paths = @('crates/focus/src/editor/image.rs', 'crates/focus/src/editor/surface.rs', 'crates/focus/src/editor/layout.rs', 'scripts/measure-images.ps1') }
+    @{ Name = 'measure-pdfs'; Run = 'session'; Args = @()
+        Paths = @('crates/focus/src/pdf/view.rs', 'crates/focus/src/pdf/engine.rs', 'scripts/measure-pdfs.ps1') }
     @{ Name = 'measure-startup'; Run = 'session'; Args = @()
         Paths = @('crates/focus/src/main.rs', 'scripts/measure-startup.ps1') }
 ) | ForEach-Object {

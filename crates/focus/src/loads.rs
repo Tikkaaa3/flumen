@@ -208,6 +208,7 @@ mod tests {
         match layout {
             Layout::Pages => Document::pages(space, vec![block], vec![]).unwrap(),
             Layout::Canvas => Document::canvas(space, None, vec![], vec![], vec![]).unwrap(),
+            Layout::Pdf => unreachable!("a PDF note has no document"),
         }
     }
 
