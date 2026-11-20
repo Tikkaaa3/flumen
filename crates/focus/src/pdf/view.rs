@@ -237,6 +237,15 @@ pub struct PdfView {
     keep_file_marks: bool,
     /// Where the view was before the file opened again, to go back to.
     restore: Option<(Point<f32>, f32, bool)>,
+    /// While split, the pane the PDF shows in and whether it holds the
+    /// keys, whose icon stands before the zoom.
+    pub pane_mark: Option<(crate::tabs::Pane, bool)>,
+}
+
+impl Drop for PdfView {
+    fn drop(&mut self) {
+        crate::report::LIVE_PDF_VIEWS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl PdfView {
@@ -281,8 +290,10 @@ impl PdfView {
             file_marks: None,
             keep_file_marks: false,
             restore: None,
+            pane_mark: None,
         };
         view.load(window, cx);
+        crate::report::LIVE_PDF_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         view
     }
 
@@ -638,6 +649,19 @@ impl PdfView {
         self.set_zoom(zoom, false, cx);
     }
 
+    /// The PDF's zoom once it has opened, which the tabs file keeps for it.
+    pub fn note_zoom(&self) -> Option<f32> {
+        self.doc().map(|_| self.zoom)
+    }
+
+    /// Opens the PDF at the zoom it had, in place of the one that fits.
+    pub fn keep_zoom(&mut self, zoom: f32) {
+        if zoom.is_finite() && zoom > 0. {
+            self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+            self.fit = false;
+        }
+    }
+
     pub fn fit_width(&mut self, cx: &mut Context<Self>) {
         let zoom = self.fit_zoom();
         self.set_zoom(zoom, true, cx);
@@ -674,7 +698,10 @@ impl PdfView {
         }
         let first = self.bounds.is_none();
         self.bounds = Some(bounds);
-        if self.fit {
+        // The zoom belongs to the note: it fits the pane the PDF opens in,
+        // and a pane that narrows later, as a split does, shows less of the
+        // page, never a smaller copy.
+        if self.fit && first {
             self.zoom = self.fit_zoom();
         }
         if first {
@@ -710,8 +737,10 @@ impl PdfView {
                 continue;
             }
             let answer = engine.render(key, want, self.wanted.clone());
+            crate::report::PDF_RENDERS_ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             cx.spawn(async move |view, cx| {
                 let rendered = answer.recv().await;
+                crate::report::PDF_RENDERS_ASKED.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = view.update(cx, |view, cx| {
                     view.requested.remove(&want);
                     if let Ok(Ok(rendered)) = rendered
@@ -1433,6 +1462,8 @@ struct Frame {
     highlights: Vec<(Bounds<f32>, Hsla)>,
     scroll: Point<f32>,
     drops: Vec<Arc<RenderImage>>,
+    /// The pane's bounds the pages were placed for.
+    laid_out: Option<Bounds<Pixels>>,
 }
 
 impl Render for PdfView {
@@ -1507,25 +1538,33 @@ impl Render for PdfView {
 }
 
 impl PdfView {
-    fn pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = *cx.global::<Theme>();
-        self.sync_editor(cx);
-        self.request(window.scale_factor(), cx);
-        self.request_foreign(cx);
+    /// The pages near the view, where they sit in the stacked pages, and
+    /// the best render of each.
+    fn placed_pages(&self, scale_factor: f32) -> Vec<(Bounds<f32>, Option<Arc<RenderImage>>)> {
         let (tops, _) = self.tops();
         let (_, view_h) = self.view_size();
         let near = self.pages_near(&tops, view_h / 2.);
-        let scale = self.scale() * window.scale_factor();
-        let pages: Vec<(Bounds<f32>, Option<Arc<RenderImage>>)> = near
-            .clone()
-            .filter_map(|ix| {
-                let rect = self.page_rect(ix, &tops)?;
-                let page = self.doc()?.pages[ix];
-                let width = (page.width * scale).round().max(1.) as u32;
-                Some((rect, self.image_of(ix as u32, width)))
-            })
-            .collect();
-        let ready = pages.first().is_some_and(|(_, image)| image.is_some());
+        let scale = self.scale() * scale_factor;
+        near.filter_map(|ix| {
+            let rect = self.page_rect(ix, &tops)?;
+            let page = self.doc()?.pages[ix];
+            let width = (page.width * scale).round().max(1.) as u32;
+            Some((rect, self.image_of(ix as u32, width)))
+        })
+        .collect()
+    }
+
+    /// What the pages' paint draws, placed for the pane's bounds in this
+    /// frame, which `set_bounds` has just taken. A pane that narrows or
+    /// widens, as a split does, places its pages, highlights, and marks
+    /// for its new width in the same frame, while older renders stand in
+    /// scaled until the sharp ones come.
+    fn frame(&mut self, scale_factor: f32, cx: &mut Context<Self>) -> Frame {
+        let theme = *cx.global::<Theme>();
+        self.sync_editor(cx);
+        self.request(scale_factor, cx);
+        self.request_foreign(cx);
+        let pages = self.placed_pages(scale_factor);
         let mut highlights: Vec<(Bounds<f32>, Hsla)> = self
             .selection_rects()
             .into_iter()
@@ -1538,18 +1577,30 @@ impl PdfView {
                 .map(|(r, current)| (r, rgba(if current { CURRENT_MATCH } else { MATCH }).into())),
         );
         highlights.extend(self.picked_rects(&theme, cx));
-        let frame = Frame {
+        Frame {
             pages,
             highlights,
             scroll: self.scroll,
             drops: std::mem::take(&mut self.drops),
-        };
+            laid_out: self.bounds,
+        }
+    }
+
+    fn pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = *cx.global::<Theme>();
+        let ready = self
+            .placed_pages(window.scale_factor())
+            .first()
+            .is_some_and(|(_, image)| image.is_some());
         let view = cx.entity();
         let surface = canvas(
-            move |bounds, _, cx| {
-                view.update(cx, |view, cx| view.set_bounds(bounds, cx));
+            move |bounds, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.set_bounds(bounds, cx);
+                    view.frame(window.scale_factor(), cx)
+                })
             },
-            move |bounds, (), window, cx| {
+            move |bounds, frame, window, cx| {
                 let started = Instant::now();
                 for image in frame.drops {
                     let _ = window.drop_image(image);
@@ -1580,6 +1631,7 @@ impl PdfView {
                     }
                 });
                 PdfReport::painted(cx, started.elapsed());
+                crate::report::SplitReport::pdf_painted(cx, frame.laid_out != Some(bounds));
             },
         )
         .size_full();
@@ -1622,6 +1674,10 @@ impl PdfView {
                     .items_center()
                     .gap(px(8.))
                     .children(self.save_chip(&theme, cx))
+                    .children(self.pane_mark.map(|(pane, keyed)| {
+                        let color = if keyed { theme.accent } else { theme.muted };
+                        crate::tabs::pane_icon(pane, color, crate::tabs::CORNER_ICON)
+                    }))
                     .child(
                         div()
                             .px(px(6.))

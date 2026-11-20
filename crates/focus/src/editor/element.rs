@@ -110,6 +110,7 @@ impl Element for DocumentElement {
                 editor.end_space_pan(cx);
             }
             let frame = editor.prepare(sheets, PrepareMode::Paint, window, cx);
+            editor.report_head(cx);
             let prepared = started.elapsed();
             editor.follow_composition(window);
             editor.time_drawn_inputs(window, cx);
@@ -229,7 +230,7 @@ impl Element for DocumentElement {
             );
         }
         let label = match frame.page_number(view) {
-            Some(page) => page.to_string(),
+            Some(page) => format!("{page} \u{b7} {:.0}%", view.zoom() * 100.),
             None => format!("{:.0}%", view.zoom() * 100.),
         };
         window.with_content_mask(
@@ -243,7 +244,8 @@ impl Element for DocumentElement {
             },
         );
         if !pdf {
-            paint_strip(bounds, label, &theme, window, cx);
+            let mark = self.editor.read(cx).pane_mark;
+            paint_strip(bounds, label, mark, &theme, window, cx);
         }
         let editor = self.editor.read(cx);
         if let Some(cursor) = editor
@@ -603,6 +605,7 @@ fn sheets(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
 fn paint_strip(
     bounds: Bounds<Pixels>,
     label: String,
+    mark: Option<(crate::tabs::Pane, bool)>,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
@@ -625,4 +628,14 @@ fn paint_strip(
         .shape_line(label.into(), STRIP_FONT, &[run], None);
     let origin = point(strip.right() - STRIP_PADDING - line.width, strip.top());
     let _ = line.paint(origin, strip.size.height, TextAlign::Left, None, window, cx);
+    // While split, the pane's icon before the zoom, as its tab shows it.
+    if let Some((pane, keyed)) = mark {
+        let width = crate::tabs::CORNER_ICON;
+        let at = Bounds::new(
+            point(origin.x - px(6. + width), strip.top()),
+            size(px(width), strip.size.height),
+        );
+        let color = if keyed { theme.accent } else { theme.muted };
+        crate::tabs::paint_pane_icon(at, pane, color, width, window);
+    }
 }

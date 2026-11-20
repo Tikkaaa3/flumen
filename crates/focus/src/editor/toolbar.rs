@@ -584,10 +584,10 @@ pub enum PaneDoes {
 pub const PILL_TOP: Pixels = px(52.);
 pub const PILL_RIGHT: Pixels = px(10.);
 
-/// The pill at a pane's right edge: undo and redo, and on a note space
-/// zoom in, zoom out, and fit under a line. It sits inside the editor's
-/// own keyed div, so a press gives the editor the keys.
-pub fn column(canvas: bool, theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyElement {
+/// The pill at a pane's right edge: undo and redo, then zoom in, zoom out,
+/// and fit under a line, on a note space and a note page alike. It sits
+/// inside the editor's own keyed div, so a press gives the editor the keys.
+pub fn column(theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyElement {
     let buttons: &[(&'static str, &'static str, &'static str, PaneDoes)] = &[
         ("pane-undo", "\u{E7A7}", "Undo (Ctrl+Z)", PaneDoes::Undo),
         ("pane-redo", "\u{E7A6}", "Redo (Ctrl+Y)", PaneDoes::Redo),
@@ -608,42 +608,39 @@ pub fn column(canvas: bool, theme: &Theme, cx: &mut gpui::Context<DocumentEditor
     let hover = theme.hover;
     let border = theme.border;
     pill_frame(theme)
-        .children(
-            buttons
-                .iter()
-                .filter(|(_, _, _, does)| canvas || matches!(does, PaneDoes::Undo | PaneDoes::Redo))
-                .map(|&(id, glyph, tip, does)| {
-                    let line = (does == PaneDoes::ZoomIn).then(|| pill_line(border));
-                    div().flex().flex_col().items_center().children(line).child(
-                        div()
-                            .id(id)
-                            .role(Role::Button)
-                            .aria_label(tip)
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.))
-                            .rounded(px(7.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(13.))
-                            .text_color(theme.muted)
-                            .hover(move |s| s.bg(hover))
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| Tip {
-                                    text: tip,
-                                    note: None,
-                                })
-                                .into()
-                            })
-                            .on_click(cx.listener(move |editor, _, window, cx| {
-                                editor.press_pane(does, window, cx)
-                            }))
-                            .child(glyph)
-                            .child(probe(id, 0)),
+        .children(buttons.iter().map(|&(id, glyph, tip, does)| {
+            let line = (does == PaneDoes::ZoomIn).then(|| pill_line(border));
+            div().flex().flex_col().items_center().children(line).child(
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(tip)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .rounded(px(7.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(13.))
+                    .text_color(theme.muted)
+                    .hover(move |s| s.bg(hover))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| Tip {
+                            text: tip,
+                            note: None,
+                        })
+                        .into()
+                    })
+                    .on_click(
+                        cx.listener(move |editor, _, window, cx| {
+                            editor.press_pane(does, window, cx)
+                        }),
                     )
-                }),
-        )
+                    .child(glyph)
+                    .child(probe(id, 0)),
+            )
+        }))
         .into_any_element()
 }
 

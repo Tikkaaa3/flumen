@@ -39,7 +39,7 @@ use gpui_platform::application;
 
 use crate::clock::Clock;
 use crate::report::{
-    CanvasReport, CodeReport, FloatReport, FocusReport, InkReport, PageReport, Report,
+    CanvasReport, CodeReport, FloatReport, FocusReport, InkReport, PageReport, Report, SplitReport,
     ToolbarReport,
 };
 use crate::shell::{Shell, Startup};
@@ -414,6 +414,7 @@ fn main() {
         }
         if args.report_pages {
             cx.set_global(PageReport::default());
+            cx.set_global(SplitReport::default());
         }
         if args.report_ink {
             cx.set_global(InkReport::default());
@@ -481,6 +482,11 @@ fn main() {
                 }
             }
             if let Some(report) = cx.try_global::<PageReport>() {
+                for line in report.lines() {
+                    println!("{line}");
+                }
+            }
+            if let Some(report) = cx.try_global::<SplitReport>() {
                 for line in report.lines() {
                     println!("{line}");
                 }

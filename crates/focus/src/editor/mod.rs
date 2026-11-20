@@ -388,6 +388,12 @@ pub struct DocumentEditor {
     view: ViewMap,
     /// Where Pages is scrolled.
     scroll: ScrollAnchor,
+    /// A note page's own zoom, which goes with the note into any pane, so
+    /// a narrower pane shows less of the sheet, never a smaller copy.
+    page_zoom: f32,
+    /// The page x at a note page's left edge while its sheet is wider than
+    /// the pane, which scrolls sideways.
+    page_left: Pixels,
     /// Set by edits and caret moves: the next frame scrolls the caret into
     /// view.
     reveal: bool,
@@ -417,6 +423,15 @@ pub struct DocumentEditor {
     /// Set for a PDF note's marks, which its PDF pane shows over its pages:
     /// the pane sets the view, routes the pointer, and paints the paper.
     pdf: bool,
+    /// While split, the pane the note shows in and whether it holds the
+    /// keys, whose icon the strip paints before the zoom.
+    pub pane_mark: Option<(crate::tabs::Pane, bool)>,
+}
+
+impl Drop for DocumentEditor {
+    fn drop(&mut self) {
+        crate::report::LIVE_EDITORS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl DocumentEditor {
@@ -446,6 +461,7 @@ impl DocumentEditor {
             Layout::Canvas | Layout::Pdf => (None, Some(Canvas::open(document.view()))),
         };
         let pdf = document.layout() == Layout::Pdf;
+        crate::report::LIVE_EDITORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _activation = cx.observe_window_activation(window, |editor, window, cx| {
             if !window.is_window_active() {
                 editor.end_space_pan(cx);
@@ -494,6 +510,8 @@ impl DocumentEditor {
             frame: None,
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
+            page_zoom: 1.,
+            page_left: px(0.),
             reveal: false,
             centre: false,
             measuring: Some(Measuring {
@@ -510,6 +528,7 @@ impl DocumentEditor {
             _keys: Self::watch_keys(cx),
             _activation,
             pdf,
+            pane_mark: None,
         }
     }
 
@@ -526,6 +545,44 @@ impl DocumentEditor {
         let at = view.to_window(at);
         let zoom = view.zoom();
         Some((point(at.x - origin.x, at.y - origin.y), width * zoom, zoom))
+    }
+
+    /// Where the name floats in the window this frame, once the editor's
+    /// prepaint has placed it, for `--report-pages`.
+    pub(super) fn report_head(&self, cx: &mut App) {
+        let Some(frame) = self.frame.as_ref() else {
+            return;
+        };
+        let Some((at, _)) = frame.head() else { return };
+        let Some(resolved) = frame.resolve(self.scroll) else {
+            return;
+        };
+        let at = self.view.at(resolved).to_window(at);
+        crate::report::SplitReport::head(cx, self.space, f32::from(at.x), f32::from(at.y));
+    }
+
+    /// A note page's own zoom, which the tabs file keeps for it. `None` on
+    /// a note space, whose view the library keeps, and on a PDF's marks.
+    pub fn page_zoom(&self) -> Option<f32> {
+        self.canvas.is_none().then_some(self.page_zoom)
+    }
+
+    /// Sets a note page's zoom, keeping the caret in view.
+    pub fn set_page_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let zoom = surface::clamp_page_zoom(zoom);
+        if self.canvas.is_some() || zoom == self.page_zoom {
+            return;
+        }
+        self.page_zoom = zoom;
+        self.reveal = true;
+        self.wheeled = Some(Wheeled::Zoom);
+        cx.notify();
+    }
+
+    /// Where a note page opens: at its kept zoom, else at the zoom that
+    /// fits its sheet in `width`, the content area's, up to 100%.
+    pub fn open_page_zoom(&mut self, kept: Option<f32>, width: Pixels) {
+        self.page_zoom = surface::clamp_page_zoom(kept.unwrap_or_else(|| surface::fit_zoom(width)));
     }
 
     // ---- On a PDF page --------------------------------------------------
@@ -738,7 +795,9 @@ impl DocumentEditor {
             .space(self.space)
             .is_some_and(|space| !space.auto_title() && space.title().is_some());
         self.surface = Surface::a4_named(named);
-        let fit = self.surface.view(viewport);
+        let fit = self
+            .surface
+            .view_at(viewport, self.page_zoom, self.page_left);
         let library = self.library.clone();
         let document = library
             .read(cx)
@@ -886,6 +945,17 @@ impl DocumentEditor {
 
         let (desired, top) = view_of(&frame);
         self.scroll = frame.capture(desired);
+        // A sheet wider than the pane keeps the caret in view sideways too.
+        let caret_rect = head.and_then(|(at, affinity)| frame.caret_rect(at, affinity));
+        let left = match caret_rect.filter(|_| reveal) {
+            Some(caret) => fit.reveal_left(caret),
+            None => fit.left_edge(),
+        };
+        let fit = match left {
+            Some(left) => self.surface.view_at(viewport, self.page_zoom, left),
+            None => fit,
+        };
+        self.page_left = fit.left_edge().unwrap_or(self.page_left);
         self.view = fit.at(top);
         if self.layouts.len() > frame.len() {
             let live: HashSet<BlockId> = (0..frame.len()).map(|ix| frame.id(ix)).collect();
@@ -2687,7 +2757,17 @@ impl DocumentEditor {
             return;
         };
         let top = frame.resolve(self.scroll).unwrap_or_default();
-        let delta = self.view.page_length(event.delta.pixel_delta(WHEEL_LINE).y);
+        let wheel = event.delta.pixel_delta(WHEEL_LINE);
+        // `Shift`+wheel, or a touchpad's sideways part, scrolls a sheet
+        // wider than its pane sideways.
+        let (dx, dy) = match event.modifiers.shift {
+            true => (wheel.y, px(0.)),
+            false => (wheel.x, wheel.y),
+        };
+        if self.view.left_edge().is_some() {
+            self.page_left -= self.view.page_length(dx);
+        }
+        let delta = self.view.page_length(dy);
         self.scroll = frame.capture(top - delta);
         self.wheeled = Some(Wheeled::Scroll);
         cx.notify();
@@ -2699,7 +2779,7 @@ impl Render for DocumentEditor {
         let theme = *cx.global::<Theme>();
         // On a PDF page the pane draws the one pill, with this editor's undo
         // and redo in it.
-        let column = (!self.pdf).then(|| toolbar::column(self.canvas.is_some(), &theme, cx));
+        let column = (!self.pdf).then(|| toolbar::column(&theme, cx));
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);

@@ -16,7 +16,7 @@ pub use desk::{
     claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close, watch_drag_end,
     window_rect,
 };
-pub use desk::{Foreground, foreground, monitor_holding, pointer_monitor};
+pub use desk::{Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor};
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 
 /// `%APPDATA%\Focus` in the installer's build, and `%APPDATA%\Focus-dev` in

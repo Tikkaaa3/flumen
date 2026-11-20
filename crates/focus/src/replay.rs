@@ -13,6 +13,7 @@
 //!   {"at": 20, "click": "task-title", "nth": 1, "clicks": 2},
 //!   {"at": 30, "hover": "task-row", "nth": 2},
 //!   {"at": 35, "scroll": "linked-task", "nth": 0, "notches": 4},
+//!   {"at": 38, "drag": "tab", "nth": 1, "to": "drop-beside", "to_nth": 0},
 //!   {"at": 40, "key": "ctrl-d"},
 //!   {"at": 200, "text": "Hello"},
 //!   {"at": 250, "action": "editor::SelectEraser"},
@@ -42,7 +43,9 @@
 //! does, of the left button or of the one `button` names, `left` or
 //! `right`. `hover` sends only the move. `scroll` sends the move, then a
 //! wheel turn of `notches` notches of three lines there, down when
-//! positive, to whatever scrolls under it. `wait` waits until the probe has
+//! positive, to whatever scrolls under it. `drag` presses at a probe, moves
+//! past the drag threshold, waits for probe `to` (number `to_nth`) to paint,
+//! moves there `dx` pixels right of its centre, and lets go a frame later. `wait` waits until the probe has
 //! painted, up to 2 seconds. `nth` defaults to 0. A step naming a probe
 //! that hasn't painted fails the replay. So does a `click` or `hover` on a
 //! probe that something blocking the mouse, such as a popup, covers at its
@@ -241,6 +244,8 @@ enum Event {
     Click(ProbeAt, usize, MouseButton),
     Hover(ProbeAt),
     Scroll(ProbeAt, f32),
+    /// Drags from one probe to another, `dx` pixels right of its centre.
+    Drag(ProbeAt, ProbeAt, f32),
     Wait(ProbeAt),
     Advance(i64),
     Stray(Stray),
@@ -296,6 +301,7 @@ impl Event {
             Event::Click(..) => "click",
             Event::Hover(_) => "hover",
             Event::Scroll(..) => "scroll",
+            Event::Drag(..) => "drag",
             Event::Wait(_) => "wait",
             Event::Advance(_) => "advance",
             Event::Stray(_) => "stray",
@@ -329,6 +335,7 @@ impl Event {
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
             Event::Scroll(..) => &["nth", "notches", "window"],
+            Event::Drag(..) => &["nth", "to", "to_nth", "dx"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
             Event::Os(OsEvent::DragIcon { .. }, _) => &["expect", "by"],
             Event::Os(..) => &["expect"],
@@ -435,6 +442,22 @@ fn parse_step(step: &Value) -> Result<Step, String> {
     } else if step.get("scroll").is_some() {
         let notches = step["notches"].as_f64().ok_or("notches must be a number")?;
         Event::Scroll(probe("scroll")?, notches as f32)
+    } else if step.get("drag").is_some() {
+        let to = ProbeAt {
+            name: step["to"]
+                .as_str()
+                .ok_or("to must name a probe")?
+                .to_owned(),
+            nth: step
+                .get("to_nth")
+                .map_or(Some(0), Value::as_u64)
+                .ok_or("to_nth must be a whole number")? as usize,
+        };
+        let dx = step
+            .get("dx")
+            .map_or(Some(0.), Value::as_f64)
+            .ok_or("dx must be a number")?;
+        Event::Drag(probe("drag")?, to, dx as f32)
     } else if step.get("wait").is_some() {
         Event::Wait(probe("wait")?)
     } else if let Some(by) = step.get("advance") {
@@ -1020,6 +1043,7 @@ async fn one_step(
             Ok(())
         }),
         Event::Wait(probe) => wait_for(target, &probe, cx).await,
+        Event::Drag(from, to, dx) => drag_step(&from, &to, dx, cx).await,
         Event::Advance(by) => {
             cx.update(|cx| {
                 Clock::advance(by, cx);
@@ -1464,6 +1488,95 @@ async fn pdf_step(
             })
         }
     }
+}
+
+/// A `drag` step: presses the left button at probe `from`'s centre and
+/// moves past GPUI's drag threshold, so a drag starts, then waits for probe
+/// `to` to paint, as drop targets do once a drag has started, moves there in
+/// steps with the button held, `dx` pixels right of its centre, and lets go
+/// a frame later, once the place under the pointer has drawn lit.
+async fn drag_step(from: &ProbeAt, to: &ProbeAt, dx: f32, cx: &mut AsyncApp) -> Result<(), String> {
+    let modifiers = Modifiers::default();
+    let nudge = point(px(8.), px(6.));
+    let start = on(Target::Main, cx, |window, cx| {
+        let at = probe_centre(from, window, cx)?;
+        INJECTING.with(|injecting| injecting.set(true));
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at + nudge,
+                pressed_button: Some(MouseButton::Left),
+                modifiers,
+            }),
+            cx,
+        );
+        INJECTING.with(|injecting| injecting.set(false));
+        let this = window.window_handle().window_id();
+        cx.global_mut::<Probes>().pointers.insert(this, at + nudge);
+        Ok(at + nudge)
+    })?;
+    wait_for(Target::Main, to, cx).await?;
+    let end = on(Target::Main, cx, |window, cx| {
+        let probes = cx.global::<Probes>();
+        let this = window.window_handle().window_id();
+        let painted = probes
+            .find(this, to)
+            .ok_or_else(|| format!("{to} has not painted"))?;
+        let end = painted.visible.center() + point(px(dx), px(0.));
+        INJECTING.with(|injecting| injecting.set(true));
+        for k in 1..=8 {
+            let t = k as f32 / 8.;
+            let at = point(
+                start.x + (end.x - start.x) * t,
+                start.y + (end.y - start.y) * t,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers,
+                }),
+                cx,
+            );
+        }
+        INJECTING.with(|injecting| injecting.set(false));
+        cx.global_mut::<Probes>().pointers.insert(this, end);
+        Ok(end)
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+    on(Target::Main, cx, |window, cx| {
+        INJECTING.with(|injecting| injecting.set(true));
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
+        INJECTING.with(|injecting| injecting.set(false));
+        Ok(())
+    })
 }
 
 /// Presses the left button at `from`, moves to `to` in steps with it held,

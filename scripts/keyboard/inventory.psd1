@@ -444,17 +444,20 @@
             Reason = 'Moving the icon is a drag on the desktop; the global hotkey opens its popup from the keys.' }
         @{ Page = 'Window'; Action = 'Move or resize the window by its frame'; Pointer = @()
             Reason = 'Windows gives these to the keys itself, with Alt+Space and Win+arrows.' }
-        @{ Page = 'Window'; Action = 'Tabs, the side pane, the toolbar''s tools, and each pane''s column'
-            Pointer = 'tab', 'tab-close', 'tab-new', 'tab-split', 'tab-menu-side', 'tab-menu-close', 'side-swap', 'side-close', 'side-divider',
-            'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-side', 'bar-select', 'bar-text-tool', 'bar-hand',
+        @{ Page = 'Window'; Action = 'Minimize, maximize, or close the window by its caption buttons'; Pointer = 'caption-min', 'caption-max', 'caption-close'
+            Reason = 'Windows answers these buttons itself, and gives them to the keys with Alt+Space, Win+Down, Win+Up, and Alt+F4.' }
+        @{ Page = 'Window'; Action = 'Tabs, the two panes and their divider, dragging tabs and rows, the toolbar''s tools, and each pane''s column'
+            Pointer = 'tab', 'tab-close', 'tab-new', 'tab-split', 'tab-menu-beside', 'tab-menu-other', 'tab-menu-close', 'pane', 'pane-divider', 'recent-note', 'recent-new',
+            'drop-here', 'drop-beside', 'drop-left', 'drop-right',
+            'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-beside', 'bar-select', 'bar-text-tool', 'bar-hand',
             'pane-undo', 'pane-redo', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit', 'note-heading'
-            Reason = 'Their keys are F2, which renames the note as a click on its heading does, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, Tab to the side pane''s buttons and divider, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
+            Reason = 'Their keys are F2, which renames the note as a click on its heading does, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, a tab''s menu''s Open beside and Move to the other pane, a row''s Open beside, Tab to the divider and its arrow keys, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Canvas'; Action = 'The floating bar over a picked box or connection'
             Pointer = 'box-border', 'box-border-none', 'box-delete', 'line-tint', 'line-heads', 'line-label', 'line-delete'
             Reason = 'Their keys are B on a picked box, and C, A, Enter, and Delete on a picked connection, which check-connections.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Notes bar'; Action = 'The rail''s Scratch and Notes, the new note page, the note''s link and menu items, the tag colours, and the tab menu''s note items'
             Pointer = 'rail', 'new-pages', 'note-link', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study', 'note-menu-rename', 'note-menu-link',
-            'note-menu-side', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
+            'note-menu-beside', 'note-menu-close-pane', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
             'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash', 'notes-new'
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s floating controls and menu, and F2, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
         @{ Page = 'PDF'; Action = 'Open a PDF, its pane''s buttons, Storage''s Remove, and Delete for good'
@@ -470,7 +473,7 @@
         'settings-closed', 'settings-busy', 'history-row', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked', 'tab-name',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
-        'settings-backup-done', 'picker-more', 'settings-keys', 'side-name', 'focus-task-chip', 'session-blocked',
+        'settings-backup-done', 'picker-more', 'settings-keys', 'pane-keyed', 'tab-shown', 'tab-drop-line', 'drop-lit', 'recent-notes', 'focus-task-chip', 'session-blocked', 'pane-mark',
         # M18's calendars. check-keyboard catches up with them in M19.
         'calendar-event', 'focus-next-event', 'calendar-row', 'calendar-refresh', 'calendar-remove', 'calendar-problem',
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',

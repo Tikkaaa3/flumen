@@ -1,18 +1,32 @@
-# The smoke check of tabs and the side pane, in the running app, about ten
-# steps on the main path: five notes opened from the list into tabs, a tab
-# moved by Ctrl+Shift+Page Up, closed by its x and by Ctrl+W and both
-# brought back by Ctrl+Shift+T, the active note opened to the side by
-# Ctrl+\, swapped by the side pane's button, the Tasks page and back by a
-# click on a tab, another note opened to the side from its row's menu, and
-# the new tab page by Ctrl+T. A restart then finds the same tabs, the same
-# active tab, and the same note to the side. Last, one quick measured run
-# switches between two open 20-page note pages by Ctrl+Tab and prints how
-# long each switch took to draw; build mode prints it and checks no time.
+# The smoke check of tabs and the two panes, in the running app, on the
+# main path: five notes opened from the list into tabs, a tab moved by
+# Ctrl+Shift+Page Up, closed by its x and by Ctrl+W and both brought back
+# by Ctrl+Shift+T, and the new tab page by Ctrl+T. M19b's Split then goes
+# on, off, and on by Ctrl+\, a click and F6 move the keys between the
+# panes, and every drag of the demo's Dragging tabs board runs through the
+# replay's drag step: a tab onto the right pane, the left pane's tab onto
+# the right one to swap, a tab along the strip, a tab onto the page's right
+# part and onto the rest, and a notes-bar row onto a pane. A tab's Open
+# beside and Move to the other pane and a row's Open beside are their
+# keyboard ways. The Tasks page keeps the split, a note zooms, and the
+# divider drags. A restart then finds the same tabs, both panes, the keys
+# in the pane you were in, and each note at its zoom. Last, one quick
+# measured run switches between two open 20-page note pages by Ctrl+Tab
+# and prints how long each switch took to draw; build mode prints it and
+# checks no time.
 # M19a adds a run in a 1280 x 800 window on fresh data: the notes bar
 # starts folded, F2, a click on the heading, and the `...` menu's Rename
 # each turn the name into the field, the floating toolbar and the pill
 # show, a note page's first line starts about 150 px down in a pane of
 # about 1228 x 764, and Notes, Scratch, and Focus open and fold the bar.
+# M19b adds to it: the note page zooms by Ctrl+=, the pill, and Ctrl+-,
+# Split three times keeps its zoom and scroll, and with one tab the right
+# pane lists recent notes, where New note page opens one.
+# Then Split goes on and off 21 times over a 20-page note page and a PDF:
+# nothing piles up, the note's name and the PDF's pages are placed for
+# the pane's new width in the first frame after each press, and each
+# shown tab's name says its pane. Last, the pointer crosses the caption
+# buttons, each of which lights in turn.
 #   pwsh -File scripts/check-tabs.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
@@ -119,58 +133,113 @@ $dir = Join-Path $Data 'tabs'
 & "$examples\seed.exe" $dir 5 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 
-# The list shows the newest first: Seeded Space 5 to 1.
+# The list shows the newest first: Seeded Space 5 to 1. Space 3 is a note
+# space, and the others are note pages.
 $names = 5..1 | ForEach-Object { "Seeded Space $_" }
+$Space = @{}; foreach ($k in 1..5) { $Space[$k] = "Seeded Space $k" }
+function Drag([string]$probe, [int]$nth, [string]$to, [int]$toNth = 0, [double]$dx = 0) { @{ drag = $probe; nth = $nth; to = $to; to_nth = $toNth; dx = $dx } }
 $steps = @(
     # 1. Five notes from the notes bar, each into its own tab.
     foreach ($ix in 0..4) { Wait 'space-row' $ix; Click 'space-row' $ix; Wait 'note-name'; Pause 150 }
     Wait 'space-row'; Click 'tab' 4; Wait 'note-name'; Pause 200
     # 2. The active tab, the fifth, one place left.
     Key 'ctrl-shift-pageup'; Pause 200
-    # 3. The first tab closed by its x, the active one by Ctrl+W, and both back.
+    # 3. The first tab closed by its x, the active one by Ctrl+W, and both back,
+    # then the new tab page by Ctrl+T, closed again by Ctrl+W.
     Hover 'tab' 0; Wait 'tab-close' 0; Click 'tab-close' 0; Pause 200; Key 'ctrl-w'; Pause 200
     Key 'ctrl-shift-t'; Pause 200; Key 'ctrl-shift-t'; Pause 300
-    # 4. The active note to the side.
-    Key 'ctrl-\'; Wait 'side-name'; Pause 300
-    # 5. Swapped with the main pane's note.
-    Click 'side-swap'; Pause 300
-    # 6. The Tasks page hides the side pane, and a click on a tab brings it back.
-    Key 'ctrl-4'; Wait 'tasks-add'; Pause 200; Click 'tab' 0; Wait 'side-name'; Pause 300
-    # 7. Another note to the side from its row's menu. Tasks folded the
-    # notes bar away, so Notes on the rail opens it again.
-    Click 'rail' 1; Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-side'; Click 'row-menu-side'; Wait 'side-name'; Pause 300
-    # 8. The new tab page, then back to a note.
-    Key 'ctrl-t'; Wait 'new-tab-open'; Pause 200; Click 'tab' 0; Wait 'note-name'; Pause 400
+    Key 'ctrl-t'; Wait 'new-tab-open'; Pause 200; Key 'ctrl-w'; Wait 'note-name'; Pause 300
+    # 4. Split three times: on, off, on.
+    Key 'ctrl-\'; Wait 'pane' 1; Pause 300; Key 'ctrl-\'; Pause 300; Key 'ctrl-\'; Wait 'pane' 1; Pause 300
+    # 5. A click in the right pane gives it the keys, and F6 gives them back.
+    Click 'pane' 1; Wait 'pane-keyed' 1; Pause 300; Key 'f6'; Wait 'pane-keyed' 0; Pause 300
+    # 6. A tab dragged onto the right pane shows there; the note it replaces
+    # stays a tab.
+    Drag 'tab' 1 'drop-right'; Wait 'pane-keyed' 1; Pause 300
+    # 7. The left pane's tab dragged onto the right pane swaps the two.
+    Drag 'tab' 4 'drop-right'; Pause 300
+    # 8. The first tab dragged along the strip, past the third's middle.
+    Drag 'tab' 0 'tab' 2 20; Pause 300
+    # 9. Split off, then a tab dropped on the page's right part splits with it
+    # on the right.
+    Key 'ctrl-\'; Pause 300; Drag 'tab' 1 'drop-beside'; Wait 'pane' 1; Pause 300
+    # 10. Split off, then a tab dropped on the rest of the page opens in place.
+    Key 'ctrl-\'; Pause 300; Drag 'tab' 0 'drop-here'; Pause 300
+    # 11. A tab's menu: Open beside, then Move to the other pane.
+    RightClick 'tab' 3; Wait 'tab-menu-beside'; Click 'tab-menu-beside'; Wait 'pane' 1; Pause 300
+    RightClick 'tab' 0; Wait 'tab-menu-other'; Click 'tab-menu-other'; Pause 300
+    # 12. A notes-bar row dragged onto the left pane, and a row's Open beside.
+    Drag 'space-row' 0 'drop-left'; Wait 'pane-keyed' 0; Pause 300
+    RightClick 'space-row' 1; Wait 'row-menu-beside'; Click 'row-menu-beside'; Wait 'pane-keyed' 1; Pause 300
+    # 13. The Tasks page, and back by a click on the tab you were in.
+    Key 'ctrl-4'; Wait 'tasks-add'; Pause 200; Click 'tab' 2; Wait 'pane' 1; Pause 300
+    # 14. The right note zoomed in, and the divider dragged to the right
+    # pane's middle.
+    Key 'ctrl-='; Pause 300; Drag 'pane-divider' 0 'pane' 1; Pause 600
 )
-$run = Invoke-Focus $dir (Save-Replay 'tabs' $steps)
-Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
+$run = Invoke-Focus $dir (Save-Replay 'tabs' $steps) @('--report-pages')
+Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines$(if ($run.Lines) { '; ' + (@($run.Lines | Where-Object { $_ -like 'replay step=*failed*' }) -join ' ') }))"
 $t = $run.Tabs
+function Pane-Names($s) { $active = $s.Tabs[$s.Active]; if ($s.Keys -eq 'right') { @($s.Side, $active) } else { @($active, $s.Side) } }
+# The state a snapshot shows: the tabs, the left and right panes' notes,
+# and the pane with the keys.
+function State($s) { $l, $r = Pane-Names $s; "$($s.Tabs -join '|') L=$l R=$r K=$($s.Keys)" }
+function Seen([string]$tabs, $left, $right, [string]$keys) { Has $run { (State $_) -ceq "$tabs L=$left R=$right K=$keys" } }
 Check (Has $run { $_.View -eq 'note' -and ($_.Tabs -join '|') -ceq ($names -join '|') -and $_.Active -eq 4 }) "five notes opened from the notes bar each get a tab, in the order they opened"
 $moved = @($names[0..2]) + $names[4] + $names[3]
 Check (Has $run { ($_.Tabs -join '|') -ceq ($moved -join '|') -and $_.Active -eq 3 }) "Ctrl+Shift+Page Up moves the active tab one place left ($($moved -join ', '))"
 $closed = @($names[1..2]) + $names[3]
 Check (Has $run { ($_.Tabs -join '|') -ceq ($closed -join '|') }) "the first tab's x and Ctrl+W close two tabs ($($closed -join ', '))"
-$back = @($t | Where-Object { $_.Tabs.Count -eq 5 -and $_.Side -eq $null } | Select-Object -Last 1)
-Check ($back.Count -eq 1 -and @($back[0].Tabs | Sort-Object -Unique).Count -eq 5) "Ctrl+Shift+T twice brings both back ($(if ($back) { Show $back[0] }))"
-$sided = @($t | Where-Object { $_.Side } | Select-Object -First 1)
-Check ($sided.Count -eq 1 -and $sided[0].Tabs.Count -eq 4 -and $sided[0].Tabs -notcontains $sided[0].Side -and $sided[0].View -eq 'note') "Ctrl+\ opens the active note to the side and takes it out of the strip ($(if ($sided) { Show $sided[0] }))"
-$swapped = @($t | Where-Object { $_.Side -and $sided -and $_.Side -cne $sided[0].Side } | Select-Object -First 1)
-Check ($swapped.Count -eq 1 -and $swapped[0].Tabs -contains $sided[0].Side) "the swap button trades the side note for the active tab's ($(if ($swapped) { Show $swapped[0] }))"
-Check (Has $run { $_.View -eq 'tasks' -and $_.Side }) 'the Tasks page shows with the tabs and the side note still in place'
-$afterTasks = @($t | Where-Object { $_.View -eq 'tasks' } | Select-Object -Last 1)
-Check (Has $run { $_.View -eq 'note' -and $_.Active -eq 0 -and $_.Side }) 'a click on a tab goes back to its note, with the side pane'
-$fromRow = @($t | Where-Object { $_.Side -ceq $names[0] } | Select-Object -First 1)
-Check ($fromRow.Count -eq 1 -and $fromRow[0].Tabs -notcontains $names[0] -and $fromRow[0].Keys -eq 'side') "Open to the side in a row's menu puts that note to the side and gives it the keys ($(if ($fromRow) { Show $fromRow[0] }))"
+$five = "$($Space[4])|$($Space[3])|$($Space[2])|$($Space[1])|$($Space[5])"
+Check (Has $run { ($_.Tabs -join '|') -ceq $five -and -not $_.Side -and $_.Tabs[$_.Active] -ceq $Space[5] }) "Ctrl+Shift+T twice brings both back ($five)"
 Check (Has $run { $_.View -eq 'new' -and $_.Tabs[$_.Active] -ceq 'New tab' }) 'Ctrl+T shows the new tab page in a tab of its own'
+# Split three times: the states from just before the first press on.
+$states = [Collections.Generic.List[string]]::new()
+foreach ($s in $t) { if ($s.View -eq 'note') { $st = State $s; if ($states.Count -eq 0 -or $states[-1] -cne $st) { $states.Add($st) } } }
+$before = "$five L=$($Space[5]) R= K=left"
+$on = "$five L=$($Space[5]) R=$($Space[1]) K=left"
+$at = $states.IndexOf($before)
+$pressed = if ($at -ge 0 -and $at + 3 -lt $states.Count) { @($states[($at + 1)..($at + 3)]) } else { @() }
+Check ($pressed.Count -eq 3 -and $pressed[0] -ceq $on -and $pressed[1] -ceq $before -and $pressed[2] -ceq $on) "Split three times keeps the tab order and you in $($Space[5]) with the keys, opening the last other tab you used on the right ($(@($pressed) -join ' / '))"
+Check (Seen $five $Space[5] $Space[1] 'right') 'a click in the right pane gives it the keys'
+Check ((Seen $five $Space[5] $Space[3] 'right') -and $states.Contains($on)) "a tab dragged onto the right pane shows there, and the note it replaced stays a tab ($($Space[3]) on the right, $($Space[1]) still in the strip)"
+Check (Seen $five $Space[3] $Space[5] 'right') 'the left pane''s tab dragged onto the right pane swaps the two'
+$order = "$($Space[3])|$($Space[2])|$($Space[4])|$($Space[1])|$($Space[5])"
+Check (Seen $order $Space[3] $Space[5] 'right') "a tab dragged along the strip lands where the accent line was, and the panes keep their notes ($order)"
+Check (Seen $order $Space[5] $Space[2] 'right') 'split off, a tab dropped on the page''s right part splits with it on the right'
+Check (Seen $order $Space[3] '' 'left') 'split off, a tab dropped on the rest of the page opens in place'
+Check (Seen $order $Space[3] $Space[1] 'right') 'a tab''s Open beside opens it on the right'
+Check (Seen $order $Space[1] $Space[3] 'right') 'a tab''s Move to the other pane swaps it across'
+Check (Seen $order $Space[5] $Space[3] 'left') 'a notes-bar row dragged onto the left pane shows there'
+Check (Seen $order $Space[5] $Space[4] 'right') 'a row''s Open beside opens it in the pane you don''t work in'
+Check (Has $run { $_.View -eq 'tasks' -and $_.Side }) 'the Tasks page shows with the tabs and the split kept'
 $last = $t[-1]
-Check ($last.View -eq 'note' -and $last.Active -eq 0 -and $last.Side -ceq $names[0]) "the run ends on a note with a note to the side ($(Show $last))"
+Check ($last.View -eq 'note' -and (State $last) -ceq "$order L=$($Space[5]) R=$($Space[4]) K=right") "a click on the tab you were in goes back to both panes ($(Show $last))"
+$painted = @($run.Lines | Where-Object { $_ -like 'probes-painted *' } | Select-Object -Last 1)
+$paintedNames = if ($painted) { ($painted[0] -replace '^probes-painted names=', '') -split ',' } else { @() }
+$missing = @(@('tab-drop-line', 'drop-here', 'drop-beside', 'drop-left', 'drop-right', 'drop-lit', 'tab-shown', 'pane-keyed', 'pane-divider') | Where-Object { $paintedNames -notcontains $_ })
+Check ($missing.Count -eq 0) "the drop line, the drop zones lit under the pointer, the filled tab of the other pane, the accent line, and the divider showed (missing: $($missing -join ', '))"
+# Each pane's last note page layout before the quit: the wider left pane
+# at the zoom the note opened at, the right one zoomed in.
+function Layouts($lines) { @($lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=(\d+)x\d+ zoom=([\d.]+)$' } | ForEach-Object { $null = $_ -match 'pane=(\d+)x\d+ zoom=([\d.]+)$'; [pscustomobject]@{ Width = [int]$Matches[1]; Zoom = $Matches[2] } }) }
+$wide = @(Layouts $run.Lines | Select-Object -Last 2)
+$tabsFile = Get-Content -Raw (Join-Path $dir 'tabs.json') | ConvertFrom-Json
+Check ($tabsFile.share -gt 0.6 -and $tabsFile.share -lt 0.9) "dragging the divider sets the panes' widths, which the tabs file keeps (share $($tabsFile.share))"
+Check (@($tabsFile.zooms.PSObject.Properties).Count -ge 4) "the tabs file keeps each open note's zoom ($(@($tabsFile.zooms.PSObject.Properties | ForEach-Object { $_.Value }) -join ', '))"
 
-# 9. A restart finds the same tabs, active tab, and note to the side.
-$again = @(Wait 'tab' 0; Wait 'side-name'; Pause 600)
-$restart = Invoke-Focus $dir (Save-Replay 'restart' $again)
+# 15. A restart finds the same tabs, both panes, the keys in the right pane,
+# the divider where it was, and each note at its zoom.
+$again = @(Wait 'tab' 0; Wait 'pane-keyed' 1; Pause 800)
+$restart = Invoke-Focus $dir (Save-Replay 'restart' $again) @('--report-pages')
 Check (Ran $restart $again) "the restart's replay ran all its steps and quit ($($restart.Steps.Count) step lines)"
 $first = $restart.Tabs[0]
-Check ($first -and ($first.Tabs -join '|') -ceq ($last.Tabs -join '|') -and $first.Active -eq $last.Active -and $first.Side -ceq $last.Side -and $first.View -eq 'note') "a restart brings back the same tabs, the same active tab, and the same note to the side ($(if ($first) { Show $first }) after $(Show $last))"
+Check ($first -and (State $first) -ceq (State $last) -and $first.View -eq 'note') "a restart brings back the same tabs and both panes, with the keys in the pane you were in ($(if ($first) { Show $first }) after $(Show $last))"
+$back = @(Layouts $restart.Lines | Select-Object -Last 2)
+# The restart opens with the notes bar, as every launch here does, so the
+# panes are narrower; the narrower is still the right one.
+$zoomsBefore = @($wide | Sort-Object Width | ForEach-Object Zoom)
+$zoomsAfter = @($back | Sort-Object Width | ForEach-Object Zoom)
+Check ($zoomsBefore.Count -eq 2 -and ($zoomsAfter -join " ") -ceq ($zoomsBefore -join " ") -and $zoomsBefore[0] -eq "1.000" -and $zoomsBefore[1] -eq "0.900") "each pane's note comes back at its own zoom (before: $($zoomsBefore -join ' '); after: $($zoomsAfter -join ' '))"
 
 # 10. M19a, room to work: a fresh 1280 x 800 window on a note page.
 $room = Join-Path $Data 'room'
@@ -185,6 +254,14 @@ $roomSteps = @(
     # The `...` menu's Rename.
     Click 'note-more'; Wait 'note-menu-rename'; Click 'note-menu-rename'; Wait 'note-rename'
     Text 'Trip to Lisbon'; Key 'enter'; Wait 'note-heading'; Pause 200
+    # M19b: the note page zooms by its keys and the pill, scrolls, and then
+    # Split three times leaves it at that zoom and scroll, only narrower.
+    Key 'ctrl-='; Pause 200; Click 'pane-zoom-in'; Pause 200; Key 'ctrl--'; Pause 200
+    @{ wheel = 5 }; Pause 400
+    Key 'ctrl-\'; Pause 300; Key 'ctrl-\'; Pause 300; Key 'ctrl-\'; Wait 'recent-notes'; Pause 300
+    # With one tab, the right pane lists recent notes, and New note page
+    # opens one there.
+    Click 'recent-new'; Wait 'pane-keyed' 1; Pause 300; Key 'ctrl-\'; Pause 300
     # Notes opens the bar, Scratch folds it, and Focus folds it too.
     Key 'ctrl-2'; Wait 'notes-bar'; Pause 200; Click 'rail' 0; Pause 300
     Key 'ctrl-2'; Wait 'notes-bar'; Pause 200; Key 'ctrl-3'; Pause 300
@@ -212,6 +289,23 @@ Check ($withBar.Count -ge 1) "the notes bar, open, is 232 px wide and leaves the
 $opened = [array]::IndexOf(@($rt | ForEach-Object Bar), 'open')
 $folds = if ($opened -ge 0) { @($rt[$opened..($rt.Count - 1)] | Where-Object Bar -eq 'closed').Count } else { 0 }
 Check ($opened -gt 0 -and $folds -gt 0 -and $rt[-1].Bar -eq 'closed' -and $rt[-1].View -eq 'focus') "Ctrl+2 opens the bar, and Scratch and Focus fold it away ($(@($rt | ForEach-Object { "$($_.View):$($_.Bar)" }) -join ' '))"
+# M19b: a note page's own zoom, and Split three times on it.
+$roomLayouts = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=\d+x\d+ zoom=[\d.]+$' })
+$at125 = @($roomLayouts | Where-Object { $_ -match 'pane=1228x\d+ zoom=1\.250$' })
+$full = @($roomLayouts | Where-Object { $_ -match 'pane=1228x\d+ zoom=1\.100$' } | Select-Object -Last 1)
+$half = @($roomLayouts | Where-Object { $_ -match 'pane=61\dx' } | Select-Object -First 1)
+Check ($at125.Count -ge 1 -and $full.Count -eq 1) "a note page zooms by Ctrl+=, the pill's zoom in, and Ctrl+- ($($at125 | Select-Object -First 1); $full)"
+$line = { param($l) if ($l -match 'first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+)$') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = $Matches[3] } } }
+$f, $h = (& $line $full[0]), (& $line $half[0])
+Check ($f -and $h -and $f.Y -lt 0 -and $h.Y -eq $f.Y -and $h.Zoom -eq $f.Zoom) "split, the note keeps its zoom and scroll, only narrower: first line at $($f.Y) and $($f.Zoom) in $($f.W) px, then at $($h.Y) and $($h.Zoom) in $($h.W) px"
+$roomStates = [Collections.Generic.List[string]]::new()
+foreach ($s in $rt) { if ($s.View -ne 'focus') { $st = "$($s.Tabs -join '|') A=$($s.Tabs[$s.Active]) S=$($s.Side) K=$($s.Keys)"; if ($roomStates.Count -eq 0 -or $roomStates[-1] -cne $st) { $roomStates.Add($st) } } }
+$alone = "Trip to Lisbon A=Trip to Lisbon S= K=left"
+$beside = "Trip to Lisbon A=Trip to Lisbon S=Recent notes K=left"
+$from = $roomStates.LastIndexOf($alone, [math]::Max(0, $roomStates.IndexOf($beside)))
+$three = if ($from -ge 0 -and $from + 3 -lt $roomStates.Count) { @($roomStates[($from + 1)..($from + 3)]) } else { @() }
+Check ($three.Count -eq 3 -and $three[0] -ceq $beside -and $three[1] -ceq $alone -and $three[2] -ceq $beside) "with one tab, Split three times shows the recent notes on the right and leaves the tab and the keys where they were ($($three -join ' / '))"
+Check (Has $roomRun { $_.Tabs.Count -eq 2 -and $_.Keys -eq 'right' -and $_.Side -ceq 'Trip to Lisbon' }) "New note page in the recent notes opens a note on the right with the keys"
 
 # 11. One quick measured run: Ctrl+Tab between two open 20-page note pages.
 $speed = Join-Path $Data 'speed'
@@ -243,6 +337,59 @@ if ($draws.Count) {
     "INFO the switching frame, key to render / key to painted, ms: $(@($draws | ForEach-Object { "$($_.Render)/$($_.Painted)" }) -join ', ')"
     "INFO the switching frame's own work, ms: $($work -join ', '); median $($sortedWork[[int][math]::Floor($sortedWork.Count / 2)]); worst $($sortedWork[-1])"
 }
+
+# 12. Split pressed 20 times over a named 20-page note page and a PDF,
+# ten with the note in the left pane and ten with the PDF there, then the
+# pointer over the window's three caption buttons and back to a tab.
+$splits = Join-Path $Data 'splits'
+& "$examples\seed.exe" $splits --document 20 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$paper = Join-Path $Data 'paper.pdf'
+& "$examples\make_pdf.exe" $paper 12 'zebra=3' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
+$splitSteps = @(
+    Wait 'note-name'; Pause 600
+    Key 'f2'; Wait 'note-rename'; Text 'Long read'; Key 'enter'; Wait 'note-heading'; Pause 200
+    @{ pdf = 'open'; path = $paper }; Wait 'pdf-ready'; Pause 400
+    Click 'tab' 0; Wait 'note-heading'; Pause 300
+    foreach ($k in 1..10) { Key 'ctrl-\'; Pause 250 }
+    Click 'tab' 1; Wait 'pdf-ready'; Pause 300
+    foreach ($k in 1..10) { Key 'ctrl-\'; Pause 250 }
+    Key 'ctrl-\'; Wait 'pane' 1; Pause 300
+    foreach ($b in 'caption-min', 'caption-max', 'caption-close') { Hover $b; Pause 300 }
+    Hover 'tab' 0; Pause 300
+)
+$splitRun = Invoke-Focus $splits (Save-Replay 'splits' $splitSteps) @('--window-size', '1400x900', '--report-pages') -Fresh
+Check (Ran $splitRun $splitSteps) "the split replay ran all its steps and quit ($($splitRun.Steps.Count) step lines)"
+function Line($run, [string]$pattern) { [string]($run.Lines | Where-Object { $_ -match $pattern } | Select-Object -Last 1) }
+$live = Line $splitRun '^split-live presses=\d+ values='
+$counts = if ($live -match 'presses=(\d+) values=(.*)$') { [pscustomobject]@{ Presses = [int]$Matches[1]; Values = @($Matches[2] -split ',') } }
+Check ($counts -and $counts.Presses -eq 21 -and $counts.Values.Count -eq 21 -and @($counts.Values | Select-Object -Unique).Count -eq 1) "21 presses of Split leave the same editors, PDF panes, and renders in flight as the first did (editors/PDFs/renders after each: $(if ($counts) { $counts.Values -join ' ' }))"
+$head = Line $splitRun '^split-heading '
+Check ($head -match 'frames=([1-9]\d*) stale=0 ') "a note page's name is on its sheet's head in every frame, the first after each press too ($head)"
+$pdfLine = Line $splitRun '^split-pdf '
+Check ($pdfLine -match 'frames=([1-9]\d*) stale=0 ') "a PDF's pages are placed for the pane's width in every frame, the first after each press too ($pdfLine)"
+$frames = Line $splitRun '^split-frame-ms values='
+if ($frames) {
+    $ms = @(($frames -replace '^split-frame-ms values=', '') -split ',' | ForEach-Object { [double]$_ })
+    $sortedMs = @($ms | Sort-Object)
+    "INFO each press's first frame, render to paint, ms: $($ms -join ', '); median $($sortedMs[[int][math]::Floor($sortedMs.Count / 2)]); first five $(@($ms | Select-Object -First 5) -join ', '); last five $(@($ms | Select-Object -Last 5) -join ', ')"
+}
+# Each shown tab's accessible name says its pane while split, and no tab's
+# does when it isn't.
+$labels = @($splitRun.Lines | Where-Object { $_ -match '^tab-labels ' } | ForEach-Object { , @([regex]::Matches($_, $q) | ForEach-Object { $_.Groups[1].Value }) })
+$says = { param($l) ($l -join '|') }
+Check (@($labels | Where-Object { (& $says $_) -ceq 'Long read, left pane|paper, right pane' }).Count -ge 1) 'split with the note on the left, the note''s tab says left pane and the PDF''s right pane'
+Check (@($labels | Where-Object { (& $says $_) -ceq 'Long read, right pane|paper, left pane' }).Count -ge 1) 'split with the PDF on the left, the PDF''s tab says left pane and the note''s right pane'
+Check (@($labels | Where-Object { (& $says $_) -ceq 'Long read|paper' }).Count -ge 1 -and @($labels | Where-Object { (& $says $_) -match 'pane' -and (& $says $_) -notmatch ', (left|right) pane' }).Count -eq 0) 'with Split off, the tabs say no pane'
+$painted = @($splitRun.Lines | Where-Object { $_ -like 'probes-painted *' } | Select-Object -Last 1)
+Check ($painted -and $painted[0] -match '(^|[=,])pane-mark(,|$)') 'while split, a shown tab shows the pane icon in place of its kind icon'
+# The caption buttons: each lights in the frame after the pointer reaches
+# it, one at a time, and none once it is back on a tab.
+$lit = @($splitRun.Lines | Where-Object { $_ -match '^caption-lit ' } | ForEach-Object { if ($_ -match 'buttons=(\S+) after-move-ms=(-?[\d.]+)') { [pscustomobject]@{ Lit = $Matches[1]; Ms = [double]$Matches[2] } } })
+$order = @($lit | ForEach-Object Lit) -join ' '
+Check ($order -match '(^| )min max close -$') "the pointer over minimize, maximize, and close lights each in turn and only it, and none once it leaves for a tab ($order)"
+"INFO caption button lit after the pointer's move, ms: $(@($lit | Select-Object -Last 4 | ForEach-Object { "$($_.Lit) $($_.Ms)" }) -join ', ')"
 
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"

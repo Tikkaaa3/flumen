@@ -353,7 +353,13 @@ Check ($dense.Snapshots.Count -eq 1 -and $dense.Snapshots[0].Count -eq 0 -and (R
 # --report-latency's canvas-fill counts the views that settled and those
 # that filled in. The seed's strokes are 12-point rings about 26 units
 # across, so their 66-vertex full paths pass the 60,000-vertex budget at
-# about 900 in view, which 5,000 strokes reach out at 25%.
+# about 900 in view, which 5,000 strokes reach out at 25%. Since M19a the
+# canvas has more of the window, so this launch opens at 788 x 553: the
+# 696 x 477 view the check was written for, about 2,000 strokes in view at
+# 25%. In the default window's 948 x 604 view 3,450 are, the step of dot
+# size that brings the paths under the budget takes every ring, and every
+# stroke paints as a dot, as the painter means to, which leaves this check
+# no paths to tell from the dots.
 & "$examples\seed.exe" (Join-Path $Data 'far') --canvas 200 --strokes 5000 | Out-Null
 $farSteps = [Collections.Generic.List[object]]::new()
 $farAt = 0
@@ -367,7 +373,7 @@ foreach ($leg in @(@(16, 1), @(4, 1), @(6, 1), @(-26, 1))) {
 $farSteps.Add(@{ at = $farAt; quit = $true })
 $farReplay = Join-Path $Data 'far.json'
 [IO.File]::WriteAllText($farReplay, (ConvertTo-Json -InputObject $farSteps.ToArray() -Depth 4 -Compress), $utf8)
-$p = Start-Focus (Join-Path $Data 'far') $farReplay -Extra @('--report-ink', '--report-latency')
+$p = Start-Focus (Join-Path $Data 'far') $farReplay -Extra @('--report-ink', '--report-latency', '--window-size', '788x553')
 $farOut = $p.StandardOutput.ReadToEndAsync(); $farErr = $p.StandardError.ReadToEndAsync()
 if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'focus did not quit after the far zoom' }
 if ($farErr.Result.Trim()) { throw "focus complained: $($farErr.Result)" }

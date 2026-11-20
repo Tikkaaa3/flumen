@@ -16,7 +16,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
-    MonitorFromWindow,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject,
@@ -49,6 +49,15 @@ impl Hwnd {
         match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => Hwnd(handle.hwnd.get()),
             other => unreachable!("GPUI's Windows backend gave {other:?}, not an HWND"),
+        }
+    }
+
+    /// The window's handle, or `None` where [`Hwnd::of`] would panic, such
+    /// as while GPUI tears the window down. For paths that run every frame.
+    pub fn try_of(window: &Window) -> Option<Hwnd> {
+        match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => Some(Hwnd(handle.hwnd.get())),
+            _ => None,
         }
     }
 
@@ -277,6 +286,19 @@ pub fn monitor_holding(hwnd: Hwnd) -> Option<Monitor> {
     }
     // SAFETY: only reads the window's rectangle.
     monitor(unsafe { MonitorFromWindow(hwnd.raw(), MONITOR_DEFAULTTONEAREST) })
+}
+
+/// Where the real mouse pointer is in `hwnd`'s client area, in physical
+/// pixels. It reads only, and sends the window no message, so it is safe
+/// while GPUI is borrowed.
+pub fn pointer_in_client(hwnd: Hwnd) -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    // SAFETY: both calls only read, and `at` outlives them.
+    unsafe {
+        GetCursorPos(&mut at).ok()?;
+        ScreenToClient(hwnd.raw(), &mut at).ok().ok()?;
+    }
+    Some((at.x, at.y))
 }
 
 /// The monitor under the mouse pointer.

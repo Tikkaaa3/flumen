@@ -187,16 +187,31 @@ impl Surface {
         }
     }
 
-    /// The mapping for a viewport: the largest zoom up to 1 that fits the
-    /// sheet with `DESK_SIDE` on both sides, in 1/40 steps, at the top.
+    /// The mapping for a viewport at the zoom that fits it, at the top.
+    #[cfg(test)]
     pub fn view(&self, viewport: Bounds<Pixels>) -> ViewMap {
-        let fit = (viewport.size.width - DESK_SIDE * 2.) / self.paper.size.width;
-        let zoom = ((fit.min(1.) * ZOOM_STEPS).floor() / ZOOM_STEPS).max(1. / ZOOM_STEPS);
+        self.view_at(viewport, fit_zoom(viewport.size.width), px(0.))
+    }
+
+    /// The mapping for a viewport at a note page's own zoom, at the top.
+    /// The sheet sits centred while it fits with `DESK_SIDE` on both sides.
+    /// A narrower viewport shows part of the sheet from page x `left`, held
+    /// to the desk either side, so it scrolls sideways and never shrinks.
+    pub fn view_at(&self, viewport: Bounds<Pixels>, zoom: f32, left: Pixels) -> ViewMap {
+        let zoom = clamp_page_zoom(zoom);
+        let width = self.paper.size.width;
+        let span = viewport.size.width / zoom;
+        let side = DESK_SIDE / zoom;
+        let across = if span >= width + side * 2. {
+            Across::Centred(width)
+        } else {
+            Across::Left(left.clamp(-side, width + side - span))
+        };
         ViewMap {
             viewport,
             zoom,
             text_zoom: zoom,
-            across: Across::Centred(self.paper.size.width),
+            across,
             top: px(0.),
         }
     }
@@ -3135,6 +3150,31 @@ impl ViewMap {
         caret.0.center().y - self.height() / 2.
     }
 
+    /// The page x at the viewport's left edge while a note page's sheet is
+    /// wider than its pane, and `None` while the sheet sits centred.
+    pub fn left_edge(&self) -> Option<Pixels> {
+        match self.across {
+            Across::Left(left) => Some(left),
+            Across::Centred(_) => None,
+        }
+    }
+
+    /// The left edge that shows `caret` with `REVEAL_MARGIN` to spare,
+    /// moving as little as possible, while the sheet is wider than the pane.
+    pub fn reveal_left(&self, caret: PageRect) -> Option<Pixels> {
+        let left = self.left_edge()?;
+        let margin = self.page_length(REVEAL_MARGIN);
+        let span = self.page_length(self.viewport.size.width);
+        let caret = caret.0;
+        Some(if caret.left() - margin < left {
+            caret.left() - margin
+        } else if caret.right() + margin > left + span {
+            caret.right() + margin - span
+        } else {
+            left
+        })
+    }
+
     /// The window x of page x 0 for a centred sheet.
     fn left(&self) -> Pixels {
         let width = match self.across {
@@ -3213,6 +3253,45 @@ impl ViewMap {
 }
 
 /// The zoom of canvas step `k`.
+/// A note page's zoom levels, which `Ctrl+=` and `Ctrl+-` step through.
+const PAGE_ZOOMS: [f32; 12] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5];
+
+/// The largest zoom up to 1 that fits a sheet with `DESK_SIDE` on both
+/// sides in `width`, in 1/40 steps: where a note page opens.
+pub fn fit_zoom(width: Pixels) -> f32 {
+    let fit = (width - DESK_SIDE * 2.) / A4.size.width;
+    ((fit.min(1.) * ZOOM_STEPS).floor() / ZOOM_STEPS).max(1. / ZOOM_STEPS)
+}
+
+/// A note page's zoom held to its range, with anything unreadable at 1.
+pub fn clamp_page_zoom(zoom: f32) -> f32 {
+    match zoom.is_finite() && zoom > 0. {
+        true => zoom.clamp(1. / ZOOM_STEPS, PAGE_ZOOMS[PAGE_ZOOMS.len() - 1]),
+        false => 1.,
+    }
+}
+
+/// The next note page zoom level in from `zoom`, or out when `steps` is
+/// negative.
+pub fn step_page_zoom(zoom: f32, steps: i32) -> f32 {
+    let zoom = clamp_page_zoom(zoom);
+    let near = 0.005;
+    match steps.signum() {
+        1 => PAGE_ZOOMS
+            .iter()
+            .copied()
+            .find(|level| *level > zoom + near)
+            .unwrap_or(PAGE_ZOOMS[PAGE_ZOOMS.len() - 1]),
+        -1 => PAGE_ZOOMS
+            .iter()
+            .rev()
+            .copied()
+            .find(|level| *level < zoom - near)
+            .unwrap_or_else(|| zoom.min(PAGE_ZOOMS[0])),
+        _ => zoom,
+    }
+}
+
 fn step_zoom(k: i32) -> f32 {
     2f32.powf(k as f32 / 8.)
 }
@@ -4636,6 +4715,58 @@ mod tests {
             ))),
             px(2026.) + px(24. / 0.55) - px(540. / 0.55),
             "a caret below the view comes in with 24 screen px to spare"
+        );
+    }
+
+    #[test]
+    fn a_narrow_pane_keeps_the_sheets_zoom_and_scrolls_sideways() {
+        let surface = Surface::a4();
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(600.)));
+        let narrow = Bounds::new(point(px(600.), px(0.)), size(px(500.), px(600.)));
+        let full = surface.view_at(wide, 1., px(300.));
+        assert_eq!(full.zoom(), 1.);
+        assert_eq!(full.left_edge(), None, "a sheet that fits sits centred");
+        let half = surface.view_at(narrow, 1., px(0.));
+        assert_eq!(half.zoom(), 1., "the zoom stays, never a smaller copy");
+        assert_eq!(half.left_edge(), Some(px(0.)));
+        assert_eq!(
+            half.to_window(PagePoint(point(px(76.), px(0.)))).x,
+            px(676.)
+        );
+        let far = surface.view_at(narrow, 1., px(5000.));
+        assert_eq!(
+            far.left_edge(),
+            Some(px(794. + 16. - 500.)),
+            "held to the desk"
+        );
+        let near = surface.view_at(narrow, 1., px(-500.));
+        assert_eq!(near.left_edge(), Some(px(-16.)));
+        let caret = PageRect(Bounds::new(
+            point(px(700.), px(100.)),
+            size(px(1.5), px(20.)),
+        ));
+        assert_eq!(
+            half.reveal_left(caret),
+            Some(px(701.5 + 24. - 500.)),
+            "a caret off the right comes in with 24 px to spare"
+        );
+        assert_eq!(full.reveal_left(caret), None);
+    }
+
+    #[test]
+    fn a_note_page_zoom_steps_and_opens_at_the_fit() {
+        assert_eq!(step_page_zoom(1., 1), 1.1);
+        assert_eq!(step_page_zoom(1., -1), 0.9);
+        assert_eq!(step_page_zoom(0.95, 1), 1.);
+        assert_eq!(step_page_zoom(0.95, -1), 0.9);
+        assert_eq!(step_page_zoom(2.5, 1), 2.5);
+        assert_eq!(step_page_zoom(0.5, -1), 0.5);
+        assert_eq!(clamp_page_zoom(f32::NAN), 1.);
+        assert_eq!(fit_zoom(px(1228.)), 1.);
+        assert_eq!(
+            fit_zoom(px(806.)),
+            0.95,
+            "774 / 794 is 0.975, down to 38/40"
         );
     }
 

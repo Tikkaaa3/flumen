@@ -1,13 +1,21 @@
-//! The tabs in the title bar, the side pane, and the new tab page.
+//! The tabs in the title bar, the one or two panes under them, and the new
+//! tab page.
 //!
-//! `Workspace` owns `Tabs`, the editor of every open note, whether the notes
-//! bar is open, and the file that brings them back on the next start. The
-//! library's open Space is the main pane's note: a tab's click opens its
-//! note there, and a note opened anywhere else (the notes bar, the search, a
-//! link) gets a tab, or shows the one it has. Each open note keeps its
-//! editor while its tab is open, so going back to a tab lays nothing out
-//! again. A scratch note left empty is removed as its tab closes and as the
-//! app quits.
+//! `Workspace` owns `Tabs`, the editor of every open note, each open note's
+//! zoom, whether the notes bar is open, and the file that brings them back
+//! on the next start. Every note on screen has a tab in the strip. The
+//! library's open Space is the note in the pane that holds the keys: a tab's
+//! click opens its note there, and a note opened anywhere else (the notes
+//! bar, the search, a link) shows where it already is, or opens in that
+//! pane. A click in the other pane gives it the keys, and its note becomes
+//! the open Space. Each open note keeps its editor, and with it its zoom and
+//! scroll, while its tab is open, so moving it between a tab and either pane
+//! lays nothing out again. A scratch note left empty is removed as its tab
+//! closes and as the app quits.
+//!
+//! Tabs and notes-bar rows drag: along the strip to reorder, onto the page
+//! to open here or beside, and while split onto either pane to show there,
+//! swapping when the tab came from the other pane.
 
 mod state;
 
@@ -15,15 +23,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use focus_model::{Layout, Page, Review, Space, SpaceId};
+use focus_model::{Layout, NoteFilter, NoteSort, Page, Review, Space, SpaceId};
 use focus_store::Writer;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString, Task,
-    Window, WindowControlArea, actions, anchored, canvas, deferred, div, point, prelude::*, px,
+    WeakEntity, Window, WindowControlArea, actions, anchored, canvas, deferred, div, point,
+    prelude::*, px, relative,
 };
 
-pub use state::{Place, Tab, Tabs};
+pub use state::{Pane, Shows, Tab, Tabs};
 
 use crate::clock::Clock;
 use crate::editor::{DocumentEditor, MoveCapture, editor_toolbar};
@@ -37,7 +46,7 @@ use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
 use crate::search::ToggleSearch;
 use crate::session::blocked_message;
 use crate::shell::AppLibrary;
-use crate::spaces::{NoteItem, NoteMenu, display_title};
+use crate::spaces::{BAR_WIDTH, NoteItem, NoteMenu, display_title};
 use crate::theme::Theme;
 use crate::titlebar;
 
@@ -68,16 +77,25 @@ const FLARE: f32 = 14.;
 const TAB_HEIGHT: f32 = 32.;
 /// The app mark's column, as wide as the rail under it.
 const MARK_WIDTH: f32 = 52.;
-/// The main pane keeps at least this much beside the side pane.
-const MAIN_MIN: f32 = 320.;
-/// How far an arrow key moves the divider.
-const DIVIDER_STEP: f32 = 24.;
+/// Each pane keeps at least this much of the width while split.
+const PANE_MIN: f32 = 280.;
+/// The line between the panes.
+const DIVIDER: f32 = 5.;
+/// How far an arrow key moves the divider, as a share of the width.
+const DIVIDER_STEP: f32 = 0.02;
+/// How much of the page the right part takes, where a dropped tab opens
+/// beside the note.
+const BESIDE_SHARE: f32 = 0.4;
+/// How many recent notes the right pane lists while it has no tab.
+const RECENT_COUNT: usize = 8;
 /// How long the tabs wait to be written after a change, so a divider drag
 /// writes once.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const FILE: &str = "tabs.json";
 /// The key in the tabs file that says whether the notes bar was open.
 const NOTES_BAR: &str = "notes_bar";
+/// The key in the tabs file that holds each open note's zoom.
+const ZOOMS: &str = "zooms";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -110,35 +128,44 @@ pub fn stop_tab_keys<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &OtherPane, _, _| {})
 }
 
-/// Which pane holds the keys, or last did.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Pane {
-    Main,
-    Side,
-}
-
 /// What the content area shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
-    /// A page of the rail, with the tabs still in place and the side pane
+    /// A page of the rail, with the tabs still in place and the panes
     /// hidden.
     Page(Page),
-    /// The active tab's note.
+    /// The note in the pane that holds the keys.
     Note(SpaceId),
-    /// The active tab's new tab page.
+    /// The new tab page, or the recent notes, in the pane that holds the
+    /// keys.
     NewTab,
 }
 
-/// A tab on its way to another place in the strip.
-struct TabDrag {
-    from: usize,
-    name: SharedString,
+/// A tab, or a notes-bar row, on its way to another place.
+#[derive(Clone)]
+pub struct NoteDrag {
+    pub tab: Tab,
+    pub name: SharedString,
+    /// A row's note may have no tab yet, and opens as a session allows.
+    pub from_row: bool,
+}
+
+/// Where a drag would land if it were let go now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Drop {
+    /// Into the strip, before tab `n`, or after the last.
+    Gap(usize),
+    /// Onto the page without a split: in place, or beside it.
+    Here,
+    Beside,
+    /// Onto a pane while split.
+    Pane(Pane),
 }
 
 /// The divider between the panes, while it is dragged.
 struct DividerDrag;
 
-struct Ghost(Option<SharedString>);
+pub struct Ghost(Option<SharedString>);
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -149,14 +176,31 @@ impl Render for Ghost {
                 .py(px(4.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.accent)
                 .bg(theme.surface)
                 .text_color(theme.text)
                 .text_size(px(12.))
+                .shadow_md()
                 .child(name.clone()),
             None => div(),
         }
     }
+}
+
+/// Starts a tab's or a row's drag: the drop targets show, and the ghost
+/// follows the pointer.
+pub fn start_drag(
+    workspace: &WeakEntity<Workspace>,
+    drag: &NoteDrag,
+    cx: &mut App,
+) -> Entity<Ghost> {
+    let _ = workspace.update(cx, |workspace, cx| {
+        workspace.dragging = true;
+        workspace.dropping = None;
+        workspace.menu = None;
+        cx.notify();
+    });
+    cx.new(|_| Ghost(Some(drag.name.clone())))
 }
 
 /// What keeping the tabs in step with a focus session did to them.
@@ -213,25 +257,39 @@ pub struct Workspace {
     written: String,
     save: Option<Task<()>>,
     editors: HashMap<SpaceId, Entity<DocumentEditor>>,
-    /// The panes of the PDF notes open in a tab or to the side.
+    /// The panes of the PDF notes open in a tab.
     pdfs: HashMap<SpaceId, Entity<PdfView>>,
     loading: HashSet<SpaceId>,
     failed: HashMap<SpaceId, String>,
     /// What an editor's capture menu hands on; no editor shows one in 2.0.
     moves: Entity<LoadQueue<MoveCapture>>,
+    /// Each open note's zoom, which goes with the note into any pane and is
+    /// kept in the tabs file. A note space's view the library keeps too.
+    zooms: HashMap<SpaceId, f32>,
     /// Whether the notes bar shows beside the content.
     bar_open: bool,
-    keyed: Pane,
     menu: Option<Menu>,
     /// The tab under the pointer, which shows its `x`.
     hovered_tab: Option<usize>,
+    /// While a tab or a row is dragged, and where it would land.
+    dragging: bool,
+    dropping: Option<Drop>,
     strip_scroll: ScrollHandle,
     new_tab_keys: FocusHandle,
+    recent_keys: FocusHandle,
     divider_keys: FocusHandle,
-    side_keys: FocusHandle,
+    /// Each pane's keys, which hold its note's while it has them.
+    pane_keys: [FocusHandle; 2],
     /// When a tab switch asked for the frame that draws the other note,
     /// for `--report-latency`.
     switched_at: Option<Instant>,
+}
+
+fn pane_ix(pane: Pane) -> usize {
+    match pane {
+        Pane::Left => 0,
+        Pane::Right => 1,
+    }
 }
 
 impl Workspace {
@@ -255,6 +313,7 @@ impl Workspace {
                 None => Tabs::default(),
             }
         };
+        let zooms = state::zooms_from_json(saved.as_ref().and_then(|value| value.get(ZOOMS)));
         let session_tabs = sync_session_tabs(&mut tabs, library.read(cx));
         let restricted = tabs.is_hiding();
         let bar_open = saved
@@ -282,14 +341,14 @@ impl Workspace {
         let mut reopen = None;
         if ui.page() == Page::Spaces {
             match ui.open_space().filter(|id| live(*id) && !brought_back) {
+                // The pane that shows it takes the keys, else the keyed pane
+                // shows it.
                 Some(id) => {
-                    if tabs.place(id) == Some(Place::Side) {
-                        tabs.close_side();
-                    }
                     tabs.open(id);
                 }
-                // The active tab's note shows, or the new tab page.
-                None => reopen = tabs.active().note(),
+                // The keyed pane's note shows, or its new tab page or recent
+                // notes.
+                None => reopen = tabs.shows(tabs.keyed()).note(),
             }
         }
         cx.observe_in(&library, window, Self::follow).detach();
@@ -306,14 +365,17 @@ impl Workspace {
             loading: HashSet::new(),
             failed: HashMap::new(),
             moves,
+            zooms,
             bar_open,
-            keyed: Pane::Main,
             menu: None,
             hovered_tab: None,
+            dragging: false,
+            dropping: None,
             strip_scroll: ScrollHandle::new(),
             new_tab_keys: cx.focus_handle(),
+            recent_keys: cx.focus_handle(),
             divider_keys: cx.focus_handle().tab_stop(true),
-            side_keys: cx.focus_handle(),
+            pane_keys: [cx.focus_handle(), cx.focus_handle()],
             switched_at: None,
         };
         if let Some(id) = reopen {
@@ -326,7 +388,7 @@ impl Workspace {
                 .library
                 .update(cx, |library, _| library.close_space());
         }
-        workspace.ensure_side(window, cx);
+        workspace.ensure_shown(window, cx);
         workspace.save(cx);
         if session_tabs != SessionTabs::Unchanged {
             workspace.write();
@@ -335,7 +397,7 @@ impl Workspace {
     }
 
     /// What the content area shows. The tabs with no note open are the new
-    /// tab page.
+    /// tab page, or the recent notes.
     pub fn view(&self, cx: &App) -> View {
         let ui = self.library.read(cx).ui();
         match (ui.page(), ui.open_space()) {
@@ -343,6 +405,20 @@ impl Workspace {
             (Page::Spaces, None) => View::NewTab,
             (page, _) => View::Page(page),
         }
+    }
+
+    pub fn tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    /// The panes the content area draws while a tab shows, and what each
+    /// shows: one, or two while split.
+    pub fn panes(&self) -> Vec<(Pane, Shows)> {
+        let mut panes = vec![(Pane::Left, self.tabs.shows(Pane::Left))];
+        if self.tabs.is_split() {
+            panes.push((Pane::Right, self.tabs.shows(Pane::Right)));
+        }
+        panes
     }
 
     pub fn bar_open(&self) -> bool {
@@ -367,40 +443,44 @@ impl Workspace {
         self.pdfs.get(&note).cloned()
     }
 
-    /// The PDF pane that holds the keys, or last did, while the tabs show.
-    pub fn keyed_pdf(&self, cx: &App) -> Option<Entity<PdfView>> {
-        let main = match self.view(cx) {
-            View::Note(id) => self.pdf_view(id),
-            View::NewTab | View::Page(_) => None,
-        };
-        let side = self.tabs.side().and_then(|id| self.pdf_view(id));
-        match self.keyed {
-            Pane::Side => side.or(main),
-            Pane::Main => main.or(side),
+    /// The note in the pane that holds the keys, while the tabs show.
+    fn keyed_note(&self, cx: &App) -> Option<SpaceId> {
+        if !self.tabs_shown(cx) {
+            return None;
         }
+        self.tabs.shows(self.tabs.keyed()).note()
+    }
+
+    /// The PDF pane that holds the keys, while the tabs show.
+    pub fn keyed_pdf(&self, cx: &App) -> Option<Entity<PdfView>> {
+        self.keyed_note(cx).and_then(|id| self.pdf_view(id))
     }
 
     pub fn load_failure(&self, note: SpaceId) -> Option<&str> {
         self.failed.get(&note).map(String::as_str)
     }
 
-    pub fn new_tab_keys(&self) -> FocusHandle {
-        self.new_tab_keys.clone()
+    /// The keys of the pane that holds them while it shows no note: the new
+    /// tab page's, or the recent notes'.
+    pub fn blank_keys(&self) -> FocusHandle {
+        match self.tabs.shows(self.tabs.keyed()) {
+            Shows::Recent => self.recent_keys.clone(),
+            Shows::Tab(_) => self.new_tab_keys.clone(),
+        }
     }
 
-    /// The editor of the pane that holds the keys, or last did, while the
-    /// tabs show: what the toolbar and a replay's editor steps act on.
+    /// The editor of the pane that holds the keys, while the tabs show:
+    /// what the toolbar and a replay's editor steps act on.
     pub fn keyed_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
-        let main = match self.view(cx) {
-            View::Note(id) => self.editor(id),
-            View::NewTab => None,
-            View::Page(_) => return None,
-        };
-        let side = self.tabs.side().and_then(|id| self.editor(id));
-        match self.keyed {
-            Pane::Side => side.or(main),
-            Pane::Main => main.or(side),
-        }
+        self.keyed_note(cx).and_then(|id| self.editor(id))
+    }
+
+    /// The width a note page opens to fit: the content area's, the whole
+    /// window but the rail and the notes bar, so a note opened beside
+    /// another looks as it would in a tab of its own.
+    fn content_width(&self, window: &Window) -> Pixels {
+        let bar = if self.bar_open { BAR_WIDTH } else { 0. };
+        window.viewport_size().width - px(MARK_WIDTH + bar)
     }
 
     /// The editor of `note`, made now when its document is in memory, else
@@ -427,25 +507,34 @@ impl Workspace {
         if library.document(note).is_some() {
             let (library, moves) = (self.library.clone(), self.moves.clone());
             let editor = cx.new(|cx| DocumentEditor::new(library, moves, note, window, cx));
+            let (kept, width) = (self.zooms.get(&note).copied(), self.content_width(window));
+            editor.update(cx, |editor, _| editor.open_page_zoom(kept, width));
             self.failed.remove(&note);
             self.editors.insert(note, editor.clone());
             return Some(editor);
         }
-        if library.needs_document(note) && self.loading.insert(note) {
-            let load = loads::load(&self.store, &self.library, note, cx);
-            cx.spawn(async move |workspace, cx| {
-                let loaded = load.await;
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.loading.remove(&note);
-                    if let Err(reason) = loaded {
-                        workspace.failed.insert(note, reason);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        self.load(note, cx);
         None
+    }
+
+    /// Loads `note`'s document once, keeping why it failed.
+    fn load(&mut self, note: SpaceId, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        if !library.needs_document(note) || !self.loading.insert(note) {
+            return;
+        }
+        let load = loads::load(&self.store, &self.library, note, cx);
+        cx.spawn(async move |workspace, cx| {
+            let loaded = load.await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.loading.remove(&note);
+                if let Err(reason) = loaded {
+                    workspace.failed.insert(note, reason);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A PDF note's pane, and the editor of its marks once its document is
@@ -456,12 +545,14 @@ impl Workspace {
             return;
         }
         let loaded = library.document(note).is_some();
-        let needs = library.needs_document(note);
         let view = match self.pdfs.get(&note) {
             Some(view) => view.clone(),
             None => {
                 let library = self.library.clone();
                 let view = cx.new(|cx| PdfView::new(library, note, window, cx));
+                if let Some(zoom) = self.zooms.get(&note).copied() {
+                    view.update(cx, |view, _| view.keep_zoom(zoom));
+                }
                 self.pdfs.insert(note, view.clone());
                 view
             }
@@ -482,30 +573,29 @@ impl Workspace {
             }
             return;
         }
-        if needs && self.loading.insert(note) {
-            let load = loads::load(&self.store, &self.library, note, cx);
-            cx.spawn(async move |workspace, cx| {
-                let loaded = load.await;
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.loading.remove(&note);
-                    if let Err(reason) = loaded {
-                        workspace.failed.insert(note, reason);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+        self.load(note, cx);
+    }
+
+    /// Makes the editors of the notes on screen in either pane, but the
+    /// library's open note's, which the notes bar's page makes as it opens,
+    /// so it can give a new editor the keys.
+    pub fn ensure_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ui = self.library.read(cx).ui();
+        let open = ui.open_space().filter(|_| ui.page() == Page::Spaces);
+        let shown: Vec<SpaceId> = self
+            .panes()
+            .into_iter()
+            .filter_map(|(_, shows)| shows.note())
+            .filter(|note| Some(*note) != open)
+            .collect();
+        for note in shown {
+            self.ensure(note, window, cx);
         }
     }
 
-    fn ensure_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(side) = self.tabs.side() {
-            self.ensure(side, window, cx);
-        }
-    }
-
-    /// Follows the library: a note opened anywhere gets its tab, a note to
-    /// the side stays there, and a note gone to the Trash leaves.
+    /// Follows the library: a note opened anywhere shows where it is on
+    /// screen, which takes the keys, or opens in the keyed pane, and a note
+    /// gone to the Trash leaves.
     fn follow(&mut self, library: Entity<AppLibrary>, window: &mut Window, cx: &mut Context<Self>) {
         let lib = library.read(cx);
         let ui = *lib.ui();
@@ -517,28 +607,24 @@ impl Workspace {
             self.session_tabs_changed(window, cx);
             return;
         }
+        let keyed = self.tabs.shows(self.tabs.keyed());
         match (ui.page(), ui.open_space()) {
-            (Page::Spaces, Some(id)) => {
-                if self.tabs.place(id) == Some(Place::Side) {
-                    // Opened again where it already is: the main pane keeps
-                    // its note, and the side pane takes the keys.
-                    self.keyed = Pane::Side;
-                    cx.defer_in(window, |workspace, window, cx| {
-                        workspace.show_active(window, cx);
-                        workspace.focus_side(window, cx);
-                    });
-                } else if self.tabs.active() != Tab::Note(id) {
-                    self.tabs.open(id);
-                    self.keyed = Pane::Main;
-                    self.switched_at = Some(Instant::now());
-                    changed = true;
-                }
+            (Page::Spaces, Some(id)) if keyed.note() != Some(id) => {
+                self.tabs.open(id);
+                self.switched_at = Some(Instant::now());
+                changed = true;
             }
             // The open note left, as one moved to the Trash does: the tab
             // that took its place shows, or the new tab page.
-            (Page::Spaces, None) if self.tabs.active().note().is_some() => {
+            (Page::Spaces, None) if keyed.note().is_some() => {
                 cx.defer_in(window, |workspace, window, cx| {
-                    if workspace.view(cx) == View::NewTab {
+                    if workspace.view(cx) == View::NewTab
+                        && workspace
+                            .tabs
+                            .shows(workspace.tabs.keyed())
+                            .note()
+                            .is_some()
+                    {
                         workspace.show_active(window, cx);
                     }
                 });
@@ -548,12 +634,14 @@ impl Workspace {
         self.drop_closed(cx);
         let open: HashSet<SpaceId> = self.tabs.notes().collect();
         self.failed.retain(|id, _| open.contains(id));
-        self.ensure_side(window, cx);
-        // The side pane had the keys while its note loaded.
-        if self.side_keys.is_focused(window)
-            && let Some(editor) = self.tabs.side().and_then(|id| self.editor(id))
-        {
-            window.focus(&editor.read(cx).focus_handle(cx), cx);
+        self.ensure_shown(window, cx);
+        // A pane had the keys while its note loaded.
+        for pane in [Pane::Left, Pane::Right] {
+            if self.pane_keys[pane_ix(pane)].is_focused(window)
+                && let Some(editor) = self.tabs.shows(pane).note().and_then(|id| self.editor(id))
+            {
+                window.focus(&editor.read(cx).focus_handle(cx), cx);
+            }
         }
         if changed {
             self.changed(cx);
@@ -563,14 +651,13 @@ impl Workspace {
 
     /// A session hid the tabs or brought them back. They are written at
     /// once, so a crash a moment later still finds the earlier tabs. The
-    /// active tab shows unless the Focus or Tasks page is in front of the
-    /// tabs.
+    /// keyed pane's tab shows unless the Focus or Tasks page is in front of
+    /// the tabs.
     fn session_tabs_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        self.keyed = Pane::Main;
         self.write();
         self.drop_closed(cx);
-        self.ensure_side(window, cx);
+        self.ensure_shown(window, cx);
         let show = self.tabs_shown(cx);
         cx.defer_in(window, move |workspace, window, cx| {
             if show {
@@ -582,34 +669,34 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the active tab in the content area: its note through the
-    /// library, or the new tab page.
+    /// Makes the library's open note the keyed pane's: its note, or none
+    /// for the new tab page and the recent notes, which take the keys.
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.switched_at = Some(Instant::now());
         self.strip_scroll.scroll_to_item(self.tabs.active_index());
-        match self.tabs.active() {
-            Tab::Note(id) => {
-                self.keyed = Pane::Main;
+        match self.tabs.shows(self.tabs.keyed()) {
+            Shows::Tab(Tab::Note(id)) => {
                 let now = Clock::now(cx);
                 self.library.update(cx, |library, cx| {
                     library.open_space(id, now);
                     cx.notify();
                 });
             }
-            Tab::New => {
+            Shows::Tab(Tab::New) | Shows::Recent => {
                 self.library.update(cx, |library, cx| {
                     library.close_space();
                     cx.notify();
                 });
-                window.focus(&self.new_tab_keys, cx);
+                window.focus(&self.blank_keys(), cx);
             }
         }
+        self.ensure_shown(window, cx);
         self.changed(cx);
     }
 
-    /// Shows the active tab again, as a click on it does, from the Focus or
-    /// Tasks page.
+    /// Shows the keyed pane's tab again, as a click on it does, from the
+    /// Focus or Tasks page.
     pub fn back_to_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_active(window, cx);
     }
@@ -620,17 +707,21 @@ impl Workspace {
         self.changed(cx);
     }
 
+    /// A click on tab `ix`: a tab on screen gives its pane the keys, and
+    /// any other opens in the pane you work in.
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.activate(ix);
         self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
     }
 
     pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.hovered_tab = None;
-        let active = ix == self.tabs.active_index();
+        let before = (self.tabs.keyed(), self.tabs.shows(self.tabs.keyed()));
         let note = self.tabs.tabs().get(ix).and_then(|tab| tab.note());
         self.tabs.close(ix);
-        if active && self.tabs_shown(cx) {
+        let after = (self.tabs.keyed(), self.tabs.shows(self.tabs.keyed()));
+        if before != after && self.tabs_shown(cx) {
             self.show_active(window, cx);
         } else {
             self.changed(cx);
@@ -687,11 +778,13 @@ impl Workspace {
         }
     }
 
-    /// `Ctrl+W`: closes the side pane while it holds the keys, else the
-    /// active tab.
+    /// `Ctrl+W`: closes the tab you work in, which ends a split, or the
+    /// recent notes while they have the keys.
     pub fn close_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.side().is_some() && self.side_has_keys(window, cx) {
-            self.close_side(window, cx);
+        if self.tabs.shows(self.tabs.keyed()) == Shows::Recent {
+            self.tabs.close_keyed();
+            self.show_active(window, cx);
+            self.focus_keyed_soon(window, cx);
         } else {
             self.close(self.tabs.active_index(), window, cx);
         }
@@ -700,6 +793,7 @@ impl Workspace {
     pub fn cycle(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.cycle(back);
         self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
     }
 
     pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -712,6 +806,7 @@ impl Workspace {
         }
     }
 
+    /// `+` and `Ctrl+T`: the new tab page, in the pane you work in.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.new_tab();
         self.show_active(window, cx);
@@ -724,122 +819,126 @@ impl Workspace {
             true => from + 1,
             false => from.wrapping_sub(1),
         };
-        self.move_tab(from, to, cx);
-    }
-
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         self.tabs.move_tab(from, to);
         self.strip_scroll.scroll_to_item(self.tabs.active_index());
         self.changed(cx);
     }
 
-    /// The split button and `Ctrl+\`.
+    /// The split button and `Ctrl+\`: on, the note you are in stays where
+    /// it is with the keys and the right pane opens the last other tab you
+    /// used; off, the other pane closes and you stay in your note.
     pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was = self.tabs.side();
-        self.tabs.split();
-        match self.tabs.side() {
-            Some(_) if was.is_none() => {
-                self.show_active(window, cx);
-                self.ensure_side(window, cx);
-                self.focus_side_soon(window, cx);
-            }
-            _ => {
-                self.keyed = Pane::Main;
-                self.changed(cx);
-                self.focus_main(window, cx);
-            }
-        }
+        crate::report::SplitReport::pressed(cx);
+        self.tabs.toggle_split();
+        self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
     }
 
-    /// **Open to the side** from a tab's or a note's menu. The tabs show,
-    /// as the side pane only shows beside them.
-    pub fn open_to_side(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+    /// The tab a note has, made after the active tab when it has none, if
+    /// a session lets it open.
+    fn tab_for(&mut self, note: SpaceId, cx: &mut Context<Self>) -> Option<Tab> {
+        if self.tabs.place(note).is_some() {
+            return Some(Tab::Note(note));
+        }
         let allowed = self.library.update(cx, |library, cx| {
             cx.notify();
-            library.ask_to_open(note)
+            library.space(note).is_some_and(Space::is_active) && library.ask_to_open(note)
         });
-        if !allowed {
+        allowed.then(|| self.tabs.ensure_tab(note))
+    }
+
+    /// **Open beside** from a note's menu or its row's: without a split
+    /// the window splits with it on the right; while split it shows in the
+    /// pane you don't work in. It takes the keys.
+    pub fn open_beside(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_for(note, cx) else {
             return;
-        }
-        self.tabs.open_to_side(note);
-        self.show_active(window, cx);
-        self.ensure_side(window, cx);
-        self.focus_side_soon(window, cx);
-    }
-
-    pub fn swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.swap();
-        self.ensure_side(window, cx);
-        self.show_active(window, cx);
-    }
-
-    pub fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.close_side();
-        self.menu = None;
-        self.keyed = Pane::Main;
-        self.changed(cx);
-        self.focus_main(window, cx);
-    }
-
-    /// `F6`: the keys go to the other pane's note.
-    pub fn other_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.side().is_none() || !self.tabs_shown(cx) {
-            return;
-        }
-        if self.side_has_keys(window, cx) {
-            self.focus_main(window, cx);
-        } else {
-            self.focus_side(window, cx);
-        }
-    }
-
-    fn side_has_keys(&self, window: &Window, cx: &App) -> bool {
-        self.side_keys.contains_focused(window, cx)
-    }
-
-    fn focus_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keyed = Pane::Side;
-        let target = match self.tabs.side().and_then(|id| self.editor(id)) {
-            Some(editor) => editor.read(cx).focus_handle(cx),
-            None => self.side_keys.clone(),
         };
-        window.focus(&target, cx);
-        cx.notify();
+        self.tabs.open_beside(tab);
+        self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
     }
 
-    /// Gives the side pane the keys once the library's observers have run,
-    /// so the main pane, which takes them as its note shows, can't take
-    /// them back.
-    fn focus_side_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keyed = Pane::Side;
+    /// A tab's menu's **Open beside** and **Move to the other pane**.
+    fn tab_beside(&mut self, ix: usize, other: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&tab) = self.tabs.tabs().get(ix) else {
+            return;
+        };
+        match other {
+            true => self.tabs.move_to_other_pane(tab),
+            false => self.tabs.open_beside(tab),
+        };
+        self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
+    }
+
+    /// The `...` menu's **Close this pane**: the pane showing `note`
+    /// closes, and its tab stays.
+    pub fn close_pane_of(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.tabs.shown(note).filter(|_| self.tabs.is_split()) {
+            self.tabs.close_pane(pane);
+            self.show_active(window, cx);
+            self.focus_keyed_soon(window, cx);
+        }
+    }
+
+    /// A click in `pane` gives it the keys, and its note becomes the open
+    /// one.
+    fn give_keys(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.keyed() == pane || (pane == Pane::Right && !self.tabs.is_split()) {
+            return;
+        }
+        self.tabs.give_keys(pane);
+        self.show_active(window, cx);
+    }
+
+    /// `F6`: the keys go to the other pane.
+    pub fn other_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_split() || !self.tabs_shown(cx) {
+            return;
+        }
+        self.give_keys(self.tabs.keyed().other(), window, cx);
+        self.focus_keyed_soon(window, cx);
+    }
+
+    /// Gives the keyed pane's note the keys once the library's observers
+    /// have run, so the other pane's note, which takes them as it shows,
+    /// can't take them back.
+    fn focus_keyed_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.defer_in(window, |workspace, window, cx| {
-            workspace.focus_side(window, cx)
+            if workspace.tabs_shown(cx) {
+                workspace.focus_keyed(window, cx);
+            }
         });
     }
 
-    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keyed = Pane::Main;
-        match self.view(cx) {
-            View::Note(id) => {
-                if let Some(editor) = self.editor(id) {
-                    window.focus(&editor.read(cx).focus_handle(cx), cx);
-                }
-            }
-            View::NewTab => window.focus(&self.new_tab_keys, cx),
-            View::Page(_) => {}
+    fn focus_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.tabs.keyed();
+        let target = match self.tabs.shows(pane) {
+            Shows::Tab(Tab::Note(id)) => match (self.pdf_view(id), self.editor(id)) {
+                (Some(view), _) => view.focus_handle(cx),
+                (None, Some(editor)) => editor.read(cx).focus_handle(cx),
+                (None, None) => self.pane_keys[pane_ix(pane)].clone(),
+            },
+            Shows::Tab(Tab::New) => self.new_tab_keys.clone(),
+            Shows::Recent => self.recent_keys.clone(),
+        };
+        if !target.contains_focused(window, cx) {
+            window.focus(&target, cx);
         }
         cx.notify();
     }
 
-    /// Whether the content area shows a tab: a note or the new tab page.
+    /// Whether the content area shows the tabs: a note, the new tab page,
+    /// or the recent notes.
     fn tabs_shown(&self, cx: &App) -> bool {
         !matches!(self.view(cx), View::Page(_))
     }
 
-    /// Drops the editors of notes no longer in a tab or the side pane. One
-    /// that is still storing images stays until a later change, because the
-    /// images land through it; reopening its note meanwhile reuses it, so a
-    /// note never has two editors.
+    /// Drops the editors of notes no longer in a tab. One that is still
+    /// storing images stays until a later change, because the images land
+    /// through it; reopening its note meanwhile reuses it, so a note never
+    /// has two editors.
     fn drop_closed(&mut self, cx: &mut Context<Self>) {
         let open: HashSet<SpaceId> = self.tabs.notes().collect();
         self.pdfs.retain(|id, view| {
@@ -861,8 +960,10 @@ impl Workspace {
         });
     }
 
-    pub fn set_side_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.tabs.set_side_width(width);
+    /// The left pane's share of the width, which the next start brings
+    /// back.
+    fn set_share(&mut self, share: f32, cx: &mut Context<Self>) {
+        self.tabs.set_share(share);
         self.changed(cx);
     }
 
@@ -879,13 +980,43 @@ impl Workspace {
         }));
     }
 
+    /// Keeps each shown note's zoom, and writes the tabs soon when one
+    /// changed.
+    fn keep_zooms(&mut self, cx: &mut Context<Self>) {
+        let shown: Vec<SpaceId> = self
+            .panes()
+            .into_iter()
+            .filter_map(|(_, shows)| shows.note())
+            .collect();
+        let mut moved = false;
+        for note in shown {
+            let zoom = match (self.pdfs.get(&note), self.editors.get(&note)) {
+                (Some(view), _) => view.read(cx).note_zoom(),
+                (None, Some(editor)) => editor.read(cx).page_zoom(),
+                (None, None) => None,
+            };
+            if let Some(zoom) = zoom
+                && self.zooms.get(&note) != Some(&zoom)
+            {
+                self.zooms.insert(note, zoom);
+                moved = true;
+            }
+        }
+        if moved {
+            self.save(cx);
+        }
+    }
+
     /// Writes the tabs now when they changed: the next file is written
     /// whole beside the old one and then takes its name, so a crash leaves
     /// one or the other.
     pub fn write(&mut self) {
         self.save = None;
+        let open: HashSet<SpaceId> = self.tabs.notes().chain(self.tabs.hidden_notes()).collect();
+        self.zooms.retain(|note, _| open.contains(note));
         let mut value = self.tabs.to_json();
         value[NOTES_BAR] = self.bar_open.into();
+        value[ZOOMS] = state::zooms_to_json(&self.zooms);
         let text = value.to_string();
         if text == self.written {
             return;
@@ -899,7 +1030,7 @@ impl Workspace {
     }
 
     /// Before the window closes or the app quits: every open note keeps
-    /// where its canvas is viewed, and the tabs are written.
+    /// where its canvas is viewed and its zoom, and the tabs are written.
     pub fn before_quit(&mut self, cx: &mut Context<Self>) {
         for editor in self.editors.values() {
             editor.update(cx, |editor, cx| {
@@ -907,6 +1038,18 @@ impl Workspace {
                 editor.save_view(cx);
             });
         }
+        let zooms: Vec<(SpaceId, f32)> = self
+            .editors
+            .iter()
+            .filter(|(note, _)| !self.pdfs.contains_key(note))
+            .filter_map(|(note, editor)| Some((*note, editor.read(cx).page_zoom()?)))
+            .chain(
+                self.pdfs
+                    .iter()
+                    .filter_map(|(note, view)| Some((*note, view.read(cx).note_zoom()?))),
+            )
+            .collect();
+        self.zooms.extend(zooms);
         let views: Vec<String> = self
             .pdfs
             .values()
@@ -919,19 +1062,19 @@ impl Workspace {
         self.write();
     }
 
-    /// Keeps which pane holds the keys, which the toolbar follows.
-    fn track_keys(&mut self, window: &Window, cx: &App) {
-        if self.side_has_keys(window, cx) {
-            self.keyed = Pane::Side;
-        } else if let View::Note(id) = self.view(cx)
-            && self.editor(id).is_some_and(|editor| {
-                editor
-                    .read(cx)
-                    .focus_handle(cx)
-                    .contains_focused(window, cx)
-            })
-        {
-            self.keyed = Pane::Main;
+    /// Gives the keys to the pane they went to by `Tab`, so the toolbar and
+    /// the open note follow.
+    fn track_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_split() {
+            return;
+        }
+        let other = self.tabs.keyed().other();
+        if self.pane_keys[pane_ix(other)].contains_focused(window, cx) {
+            cx.defer_in(window, move |workspace, window, cx| {
+                if workspace.pane_keys[pane_ix(other)].contains_focused(window, cx) {
+                    workspace.give_keys(other, window, cx);
+                }
+            });
         }
     }
 
@@ -961,7 +1104,36 @@ impl Workspace {
         }
     }
 
-    /// Tells `--report-focus` what the tabs show.
+    /// The pane a tab shows in while split, which its icon and its
+    /// accessible name say. `None` when not split, when the tab shows in
+    /// neither pane, and on a page such as Tasks.
+    fn pane_mark(&self, tab: Tab, cx: &App) -> Option<Pane> {
+        if !self.tabs.is_split() || !self.tabs_shown(cx) {
+            return None;
+        }
+        self.tabs.pane_of(tab)
+    }
+
+    /// A tab's accessible name: its note's, and its pane while split.
+    fn label(&self, tab: Tab, cx: &App) -> SharedString {
+        let name = self.name(tab, cx);
+        match self.pane_mark(tab, cx) {
+            Some(Pane::Left) => format!("{name}, left pane").into(),
+            Some(Pane::Right) => format!("{name}, right pane").into(),
+            None => name,
+        }
+    }
+
+    fn shows_name(&self, shows: Shows, cx: &App) -> SharedString {
+        match shows {
+            Shows::Tab(tab) => self.name(tab, cx),
+            Shows::Recent => "Recent notes".into(),
+        }
+    }
+
+    /// Tells `--report-focus` what the tabs show: `active` is the tab you
+    /// work in, `side` what the other pane shows while split, and `keys`
+    /// the pane that holds them.
     fn observe(&self, cx: &mut App) {
         let view = match self.view(cx) {
             View::Note(_) => "note",
@@ -976,19 +1148,22 @@ impl Workspace {
             .collect();
         let side = self
             .tabs
-            .side()
-            .map(|note| self.name(Tab::Note(note), cx).to_string());
-        let keys = match self.keyed {
-            Pane::Main => "main",
-            Pane::Side => "side",
-        };
+            .other()
+            .map(|shows| self.shows_name(shows, cx).to_string());
+        let labels: Vec<String> = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|tab| self.label(*tab, cx).to_string())
+            .collect();
         FocusReport::observe_tabs(cx, || TabsSnapshot {
             tabs,
             active: self.tabs.active_index(),
             side,
             view,
-            keys,
+            keys: self.tabs.keyed().key(),
             bar: self.bar_open,
+            labels,
         });
         let library = self.library.read(cx);
         let session = SessionSnapshot {
@@ -1023,6 +1198,57 @@ impl Workspace {
             Report::record(cx, |report| report.tab_switches.push(at.elapsed()));
         });
     }
+
+    /// Where a dragged tab or row lands: the strip, a pane, or the page.
+    fn drop_at(&mut self, drag: &NoteDrag, at: Drop, window: &mut Window, cx: &mut Context<Self>) {
+        self.dragging = false;
+        self.dropping = None;
+        let tab = match (drag.tab, drag.from_row) {
+            (Tab::Note(note), true) => match self.tab_for(note, cx) {
+                Some(tab) => tab,
+                None => {
+                    cx.notify();
+                    return;
+                }
+            },
+            (tab, _) => tab,
+        };
+        match at {
+            Drop::Gap(gap) => {
+                self.tabs.move_to_gap(tab, gap);
+                if drag.from_row {
+                    self.tabs.drop_on(self.tabs.keyed(), tab);
+                    self.show_active(window, cx);
+                }
+                self.changed(cx);
+                return;
+            }
+            Drop::Here => self.tabs.drop_on(Pane::Left, tab),
+            Drop::Beside => {
+                self.tabs.open_beside(tab);
+            }
+            Drop::Pane(pane) => self.tabs.drop_on(pane, tab),
+        }
+        self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
+    }
+
+    /// A drag let go where nothing takes it leaves no drop targets behind.
+    fn settle_drag(&mut self, cx: &App) {
+        if self.dragging && !cx.has_active_drag() {
+            self.dragging = false;
+            self.dropping = None;
+        }
+    }
+
+    /// Where the pointer is during a drag, as the strip, a tab, or the page
+    /// heard it.
+    fn drag_over(&mut self, at: Option<Drop>, cx: &mut Context<Self>) {
+        if self.dropping != at {
+            self.dropping = at;
+            cx.notify();
+        }
+    }
 }
 
 /// How a tab draws, from where its note is on screen.
@@ -1039,20 +1265,16 @@ pub enum TabLook {
 
 /// What the title bar and the content area draw from the workspace.
 impl Workspace {
-    /// How tab `ix` draws. While the Focus or Tasks page is in front no tab
+    /// How `tab` draws. While the Focus or Tasks page is in front no tab
     /// is on screen, so none is filled.
-    fn look(&self, ix: usize, tab: Tab, cx: &App) -> TabLook {
+    fn look(&self, tab: Tab, cx: &App) -> TabLook {
         if !self.tabs_shown(cx) {
             return TabLook::Plain;
         }
-        if ix == self.tabs.active_index() {
-            return TabLook::Keyed;
-        }
-        // The side pane holds a note that is not in the strip in M11a's
-        // layout, so this lights only once the two panes are tabs (M19b).
-        match (tab.note(), self.tabs.side()) {
-            (Some(note), Some(side)) if note == side => TabLook::Shown,
-            _ => TabLook::Plain,
+        match self.tabs.pane_of(tab) {
+            Some(pane) if pane == self.tabs.keyed() => TabLook::Keyed,
+            Some(_) => TabLook::Shown,
+            None => TabLook::Plain,
         }
     }
 
@@ -1075,16 +1297,29 @@ impl Workspace {
     pub fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         self.observe(cx);
+        self.settle_drag(cx);
         let all = self.tabs.tabs().to_vec();
+        let count = all.len();
         let tabs: Vec<AnyElement> = all
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                let look = self.look(ix, *tab, cx);
+                let look = self.look(*tab, cx);
                 self.tab(ix, *tab, look, &theme, cx)
             })
             .collect();
         let hover = theme.hover;
+        let gap_line = |gap: usize, theme: &Theme| {
+            div()
+                .absolute()
+                .top(px(6.))
+                .bottom(px(2.))
+                .left(px(if gap == 0 { 2. } else { FLARE / 2. - 1. }))
+                .w(px(2.))
+                .rounded(px(1.))
+                .bg(theme.accent)
+                .child(probe("tab-drop-line", 0))
+        };
         // The title bar's buttons stay out of the Tab walk, as the rail does:
         // Ctrl+T and Ctrl+\ are their keys.
         let plus = div()
@@ -1106,8 +1341,18 @@ impl Workspace {
             .hover(move |s| s.bg(hover))
             .child(GLYPH_ADD)
             .child(probe("tab-new", 0))
+            .when(self.dropping == Some(Drop::Gap(count)), |plus| {
+                plus.child(gap_line(count, &theme).left(px(-3.)))
+            })
+            .on_drag_move(
+                cx.listener(move |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        workspace.drag_over(Some(Drop::Gap(count)), cx);
+                    }
+                }),
+            )
             .on_click(cx.listener(|workspace, _, window, cx| workspace.new_tab(window, cx)));
-        let split_open = self.tabs.side().is_some();
+        let split_open = self.tabs.is_split();
         let split_color = if split_open {
             theme.accent
         } else {
@@ -1117,8 +1362,8 @@ impl Workspace {
             .id("tab-split")
             .role(Role::Button)
             .aria_label(match split_open {
-                true => "Close the side pane (Ctrl+\\)",
-                false => "Open to the side (Ctrl+\\)",
+                true => "Split off (Ctrl+\\)",
+                false => "Split (Ctrl+\\)",
             })
             .aria_toggled(match split_open {
                 true => gpui::Toggled::True,
@@ -1160,7 +1405,25 @@ impl Workspace {
                     .overflow_x_scroll()
                     .track_scroll(&self.strip_scroll)
                     .children(tabs)
-                    .child(plus),
+                    .child(plus)
+                    // Off the strip, the drag no longer lands in it.
+                    .on_drag_move(cx.listener(
+                        |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
+                            let off = !event.bounds.contains(&event.event.position);
+                            if off && matches!(workspace.dropping, Some(Drop::Gap(_))) {
+                                workspace.drag_over(None, cx);
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(|workspace, drag: &NoteDrag, window, cx| {
+                        match workspace.dropping {
+                            Some(at @ Drop::Gap(_)) => workspace.drop_at(drag, at, window, cx),
+                            _ => {
+                                workspace.dragging = false;
+                                cx.notify();
+                            }
+                        }
+                    })),
             )
             .child(
                 div()
@@ -1170,7 +1433,7 @@ impl Workspace {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(split)
-            .child(titlebar::caption_buttons(true, window, &theme))
+            .child(titlebar::caption_buttons(true, window, cx, &theme))
             .children(menu)
             .into_any_element()
     }
@@ -1188,7 +1451,7 @@ impl Workspace {
             Tab::Note(note) => format!("tab-{note}").into(),
             Tab::New => "tab-new-page".into(),
         };
-        let hovered = self.hovered_tab == Some(ix);
+        let hovered = self.hovered_tab == Some(ix) && !self.dragging;
         let keyed = look == TabLook::Keyed;
         let filled = look != TabLook::Plain;
         let fill = self.tab_fill(tab, theme, cx);
@@ -1244,6 +1507,26 @@ impl Workspace {
                 }),
             Tab::New => GLYPH_ADD,
         };
+        // While split, a shown tab's icon says its pane, in the accent for
+        // the pane you work in, as each pane's corner repeats it.
+        let icon = match self.pane_mark(tab, cx) {
+            Some(pane) => pane_icon(
+                pane,
+                if keyed { theme.accent } else { theme.muted },
+                TAB_ICON,
+            )
+            .child(probe("pane-mark", ix))
+            .into_any_element(),
+            None => div()
+                .flex_none()
+                .font_family(CAPTION_FONT)
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::NORMAL)
+                .text_color(if keyed { theme.accent } else { theme.faint })
+                .child(glyph)
+                .into_any_element(),
+        };
+        let label = self.label(tab, cx);
         let shape = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -1255,12 +1538,29 @@ impl Workspace {
         .bottom_0()
         .left_0()
         .right_0();
-        let ghost_name = name.clone();
+        // The accent line where a dragged tab would land, at this tab's left
+        // edge. It floats, so it moves nothing.
+        let line = (self.dropping == Some(Drop::Gap(ix))).then(|| {
+            div()
+                .absolute()
+                .top(px(6.))
+                .bottom(px(2.))
+                .left(px(if ix == 0 { 0. } else { FLARE / 2. - 1. }))
+                .w(px(2.))
+                .rounded(px(1.))
+                .bg(theme.accent)
+                .child(probe("tab-drop-line", 0))
+        });
         let weak = cx.weak_entity();
+        let drag = NoteDrag {
+            tab,
+            name: name.clone(),
+            from_row: false,
+        };
         div()
             .id(id)
             .role(Role::Tab)
-            .aria_label(name.clone())
+            .aria_label(label)
             .aria_selected(keyed)
             .relative()
             .flex()
@@ -1285,15 +1585,7 @@ impl Workspace {
                     .px(px(2.))
                     .gap(px(6.))
                     .items_center()
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(if keyed { theme.accent } else { theme.faint })
-                            .child(glyph),
-                    )
+                    .child(icon)
                     .child(
                         div()
                             .relative()
@@ -1301,11 +1593,15 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .child(name.clone())
-                            .when(keyed, |name| name.child(probe("tab-name", 0))),
+                            .when(keyed, |name| name.child(probe("tab-name", 0)))
+                            .when(look == TabLook::Shown, |name| {
+                                name.child(probe("tab-shown", 0))
+                            }),
                     )
                     .children(dot)
                     .children(close),
             )
+            .children(line)
             .child(probe("tab", ix))
             .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
                 let was = workspace.hovered_tab;
@@ -1341,22 +1637,26 @@ impl Workspace {
                     cx.notify();
                 }),
             )
-            .on_drag(
-                TabDrag {
-                    from: ix,
-                    name: ghost_name,
-                },
-                |drag, _, _, cx| cx.new(|_| Ghost(Some(drag.name.clone()))),
+            .on_drag(drag, move |drag, _, _, cx| start_drag(&weak, drag, cx))
+            // The left half lands before this tab, and the right half after.
+            .on_drag_move(
+                cx.listener(move |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
+                    let (bounds, at) = (event.bounds, event.event.position);
+                    if bounds.contains(&at) {
+                        let gap = match at.x < bounds.center().x {
+                            true => ix,
+                            false => ix + 1,
+                        };
+                        workspace.drag_over(Some(Drop::Gap(gap)), cx);
+                    }
+                }),
             )
-            .drag_over::<TabDrag>(move |style, _, _, _| style.bg(hover))
-            .on_drop(move |drag: &TabDrag, _, cx| {
-                let _ = weak.update(cx, |workspace, cx| workspace.move_tab(drag.from, ix, cx));
-            })
             .into_any_element()
     }
 
-    /// A tab's right-click menu: open its note to the side, star it,
-    /// export it, study its cards, move it to the Trash, or close the tab.
+    /// A tab's right-click menu: open its note beside, move it to the other
+    /// pane while split, star it, export it, study its cards, move it to
+    /// the Trash, or close the tab.
     fn menu_element(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let ix = menu.tab;
@@ -1373,10 +1673,7 @@ impl Workspace {
             .is_some_and(|doc| Review::cards(doc).next().is_some());
         let pdf = tab.note().is_some_and(|note| library.pdf(note).is_some());
         let item = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .role(Role::MenuItem)
-                .aria_label(label)
+            keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
                 .relative()
                 .px(px(10.))
                 .py(px(5.))
@@ -1386,12 +1683,20 @@ impl Workspace {
                 .child(label)
                 .child(probe(id, 0))
         };
-        let side =
-            tab.note().map(|note| {
-                item("tab-menu-side", "Open to the side").on_click(cx.listener(
-                    move |workspace, _, window, cx| workspace.open_to_side(note, window, cx),
-                ))
-            });
+        let beside = item("tab-menu-beside", "Open beside").on_click(cx.listener(
+            move |workspace, _, window, cx| {
+                workspace.menu = None;
+                workspace.tab_beside(ix, false, window, cx)
+            },
+        ));
+        let other = self.tabs.is_split().then(|| {
+            item("tab-menu-other", "Move to the other pane").on_click(cx.listener(
+                move |workspace, _, window, cx| {
+                    workspace.menu = None;
+                    workspace.tab_beside(ix, true, window, cx)
+                },
+            ))
+        });
         let note_items: Vec<AnyElement> = tab
             .note()
             .map(|note| {
@@ -1441,8 +1746,9 @@ impl Workspace {
                             .id("tab-menu")
                             .role(Role::Menu)
                             .aria_label("Tab")
+                            .key_context(keys::ITEMS)
                             .occlude()
-                            .min_w(px(180.))
+                            .min_w(px(200.))
                             .p(px(4.))
                             .rounded(px(8.))
                             .border_1()
@@ -1454,7 +1760,8 @@ impl Workspace {
                                 workspace.menu = None;
                                 cx.notify();
                             }))
-                            .children(side)
+                            .child(beside)
+                            .children(other)
                             .children(note_items)
                             .child(close),
                     ),
@@ -1463,184 +1770,393 @@ impl Workspace {
         )
     }
 
-    /// The content area while a tab shows: the main pane with the toolbar
-    /// floating over its top centre, and the side pane when a note is open
-    /// there.
+    /// The content area while a tab shows: each pane as the shell drew it,
+    /// the one with the keys with an accent line along its top while split
+    /// and the toolbar floating over its top centre, the divider between
+    /// them, and while a tab or a row is dragged the places it can land.
     pub fn content(
         &mut self,
-        main: AnyElement,
+        panes: Vec<(Pane, AnyElement)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = *cx.global::<Theme>();
+        self.settle_drag(cx);
         self.track_keys(window, cx);
         self.time_switch(window, cx);
-        let bar = self
+        self.keep_zooms(cx);
+        let split = self.tabs.is_split();
+        let keyed = self.tabs.keyed();
+        let share = self.tabs.share();
+        let mut bar = self
             .keyed_editor(cx)
             .map(|editor| editor_toolbar(editor, &theme, cx));
-        let main = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(MAIN_MIN.min(240.)))
-            .min_h_0()
-            .child(div().flex().flex_1().min_h_0().child(main))
-            .children(bar);
-        let side = self.side_pane(&theme, window, cx);
+        for (pane, shows) in self.panes() {
+            let Some(note) = shows.note() else { continue };
+            let mark = split.then_some((pane, pane == keyed));
+            if let Some(editor) = self.editors.get(&note) {
+                editor.update(cx, |editor, _| editor.pane_mark = mark);
+            }
+            if let Some(view) = self.pdfs.get(&note) {
+                view.update(cx, |view, _| view.pane_mark = mark);
+            }
+        }
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (pane, element) in panes {
+            let name = match self.tabs.shows(pane) {
+                shows if split => format!(
+                    "{} pane, {}",
+                    match pane {
+                        Pane::Left => "Left",
+                        Pane::Right => "Right",
+                    },
+                    self.shows_name(shows, cx)
+                ),
+                shows => format!("Pane, {}", self.shows_name(shows, cx)),
+            };
+            let lit = split && pane == keyed;
+            let accent = lit.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .bg(theme.accent)
+                    .child(probe("pane-keyed", pane_ix(pane)))
+            });
+            let toolbar = if pane == keyed { bar.take() } else { None };
+            // A pane with no note, so no zoom, still shows its icon.
+            let corner = (split && self.tabs.shows(pane).note().is_none()).then(|| {
+                let color = if pane == keyed {
+                    theme.accent
+                } else {
+                    theme.muted
+                };
+                div()
+                    .absolute()
+                    .bottom(px(8.))
+                    .right(px(16.))
+                    .child(pane_icon(pane, color, CORNER_ICON))
+            });
+            let column = div()
+                .id(("pane", pane_ix(pane)))
+                .role(Role::Pane)
+                .aria_label(name)
+                .track_focus(&self.pane_keys[pane_ix(pane)])
+                .relative()
+                .flex()
+                .flex_col()
+                .min_w(px(if split { PANE_MIN } else { 0. }))
+                .min_h_0()
+                .h_full()
+                .map(|column| match (split, pane) {
+                    (true, Pane::Left) => column.flex_none().w(relative(share)),
+                    _ => column.flex_1().min_w_0(),
+                })
+                .overflow_hidden()
+                .child(div().flex().flex_1().min_h_0().min_w_0().child(element))
+                .children(toolbar)
+                .children(corner)
+                .children(accent)
+                .child(probe("pane", pane_ix(pane)))
+                // A press anywhere in the pane gives it the keys, before the
+                // note under the pointer hears it.
+                .capture_any_mouse_down(cx.listener(move |workspace, _, window, cx| {
+                    workspace.give_keys(pane, window, cx)
+                }));
+            children.push(column.into_any_element());
+            if split && pane == Pane::Left {
+                children.push(self.divider(&theme, cx));
+            }
+        }
+        let overlay = self.dragging.then(|| self.drop_zones(&theme, cx));
         div()
             .id("panes")
+            .relative()
             .flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(main)
-            .children(side)
+            .overflow_hidden()
+            .children(children)
+            .children(overlay)
             .on_drag_move(
                 cx.listener(|workspace, event: &DragMoveEvent<DividerDrag>, _, cx| {
-                    let width = event.bounds.right() - event.event.position.x;
-                    let most = (event.bounds.size.width - px(MAIN_MIN)).max(px(state::SIDE_MIN));
-                    workspace.tabs.set_side_width(f32::from(width.min(most)));
-                    workspace.changed(cx);
+                    let bounds = event.bounds;
+                    let width = f32::from(bounds.size.width).max(1.);
+                    let at = f32::from(event.event.position.x - bounds.left()) / width;
+                    let least = (PANE_MIN / width).min(0.5);
+                    workspace.set_share(at.clamp(least, 1. - least), cx);
                 }),
             )
             .into_any_element()
     }
 
-    fn side_pane(
-        &mut self,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let note = self.tabs.side()?;
-        let editor = self.ensure(note, window, cx);
-        let pdf = self.pdf_view(note);
-        let name = self.name(Tab::Note(note), cx);
-        let hover = theme.hover;
-        let header_button = |id: &'static str, label: &'static str, glyph: &'static str| {
-            keys::tab_stop(div().id(id), Role::Button, label, theme)
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(6.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                .child(glyph)
-                .child(probe(id, 0))
-        };
-        let header = div()
-            .flex()
-            .flex_none()
-            .h(px(36.))
-            .px(px(12.))
-            .gap(px(4.))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .child(name.clone())
-                    .child(probe("side-name", 0)),
-            )
-            .child(
-                header_button("side-swap", "Swap with the main note", "\u{E8AB}")
-                    .on_click(cx.listener(|workspace, _, window, cx| workspace.swap(window, cx))),
-            )
-            .child(
-                header_button("side-close", "Close the side pane", GLYPH_CLOSE)
-                    .text_size(px(9.))
-                    .on_click(
-                        cx.listener(|workspace, _, window, cx| workspace.close_side(window, cx)),
-                    ),
-            );
-        let body = match (editor, pdf) {
-            (_, Some(pdf)) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(pdf)
-                .into_any_element(),
-            (Some(editor), None) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(editor)
-                .into_any_element(),
-            (None, None) => div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .child(match self.load_failure(note) {
-                    Some(reason) => format!("This document can't be opened. {reason}"),
-                    None => "Opening the document.".to_owned(),
-                })
-                .into_any_element(),
-        };
+    /// The line between the panes, which drags to set their widths, and
+    /// whose double-click, or `Home`, puts them back to half and half.
+    fn divider(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let accent = theme.accent;
-        let divider = keys::tab_stop(
-            div().id("side-divider"),
+        keys::tab_stop(
+            div().id("pane-divider"),
             Role::Splitter,
-            "Side pane width (Left and Right)",
+            "Pane widths (Left and Right, Home for half and half)",
             theme,
         )
         .track_focus(&self.divider_keys)
         .relative()
         .flex_none()
-        .w(px(5.))
+        .w(px(DIVIDER))
         .h_full()
         .bg(theme.border)
         .cursor_col_resize()
         .hover(move |s| s.bg(accent))
-        .child(probe("side-divider", 0))
+        .child(probe("pane-divider", 0))
         .on_drag(DividerDrag, |_, _, _, cx| cx.new(|_| Ghost(None)))
+        .on_click(cx.listener(|workspace, event: &gpui::ClickEvent, _, cx| {
+            if event.click_count() == 2 {
+                workspace.set_share(state::SHARE_HALF, cx);
+            }
+        }))
         .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, _, cx| {
-            let by = match event.keystroke.key.as_str() {
-                "left" => DIVIDER_STEP,
-                "right" => -DIVIDER_STEP,
+            let share = workspace.tabs.share();
+            let to = match event.keystroke.key.as_str() {
+                "left" => share - DIVIDER_STEP,
+                "right" => share + DIVIDER_STEP,
+                "home" => state::SHARE_HALF,
                 _ => return,
             };
             cx.stop_propagation();
-            let width = workspace.tabs.side_width() + by;
-            workspace.set_side_width(width, cx);
-        }));
-        Some(
-            div()
+            workspace.set_share(to, cx);
+        }))
+        .into_any_element()
+    }
+
+    /// Over the panes while a tab or a row is dragged: **Open here** and
+    /// **Open beside**, the right 2/5 of the page, or while split **Show
+    /// here** on each pane. The place under the pointer is lit.
+    fn drop_zones(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let split = self.tabs.is_split();
+        let share = self.tabs.share();
+        let zones: Vec<(Drop, &'static str, &'static str, f32)> = match split {
+            false => vec![
+                (Drop::Here, "drop-here", "Open here", 1. - BESIDE_SHARE),
+                (Drop::Beside, "drop-beside", "Open beside", BESIDE_SHARE),
+            ],
+            true => vec![
+                (Drop::Pane(Pane::Left), "drop-left", "Show here", share),
+                (
+                    Drop::Pane(Pane::Right),
+                    "drop-right",
+                    "Show here",
+                    1. - share,
+                ),
+            ],
+        };
+        let lit = self.dropping;
+        let zone = |(at, id, label, part): (Drop, &'static str, &'static str, f32),
+                    theme: &Theme| {
+            let on = lit == Some(at);
+            keys::tab_stop(div().id(id), Role::Group, label, theme)
+                .relative()
                 .flex()
-                .flex_shrink(1.)
-                .min_w(px(state::SIDE_MIN))
-                .w(px(self.tabs.side_width()))
+                .flex_none()
+                .w(relative(part))
                 .h_full()
-                .child(divider)
+                .p(px(10.))
                 .child(
                     div()
-                        .id("side-pane")
-                        .role(Role::Pane)
-                        .aria_label(format!("Side pane, {name}"))
-                        .track_focus(&self.side_keys)
                         .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .bg(theme.surface)
-                        .child(header)
-                        .child(body),
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .border_2()
+                        .border_dashed()
+                        .border_color(if on { theme.accent } else { theme.border })
+                        .when(on, |zone| zone.bg(theme.accent_soft))
+                        .text_size(px(13.))
+                        .text_color(if on { theme.accent } else { theme.muted })
+                        .child(label),
                 )
-                .into_any_element(),
+                .child(probe(id, 0))
+                .when(on, |zone| zone.child(probe("drop-lit", 0)))
+        };
+        let children: Vec<AnyElement> = zones
+            .into_iter()
+            .map(|z| zone(z, theme).into_any_element())
+            .collect();
+        div()
+            .id("drop-zones")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .bg(theme.background.opacity(0.55))
+            .children(children)
+            .on_drag_move(
+                cx.listener(move |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
+                    let (bounds, at) = (event.bounds, event.event.position);
+                    if !bounds.contains(&at) {
+                        if !matches!(workspace.dropping, Some(Drop::Gap(_)) | None) {
+                            workspace.drag_over(None, cx);
+                        }
+                        return;
+                    }
+                    let along =
+                        f32::from(at.x - bounds.left()) / f32::from(bounds.size.width).max(1.);
+                    let drop = match split {
+                        false if along >= 1. - BESIDE_SHARE => Drop::Beside,
+                        false => Drop::Here,
+                        true if along < share => Drop::Pane(Pane::Left),
+                        true => Drop::Pane(Pane::Right),
+                    };
+                    workspace.drag_over(Some(drop), cx);
+                }),
+            )
+            .on_drop(cx.listener(
+                |workspace, drag: &NoteDrag, window, cx| match workspace.dropping {
+                    Some(at) if !matches!(at, Drop::Gap(_)) => {
+                        workspace.drop_at(drag, at, window, cx)
+                    }
+                    _ => {
+                        workspace.dragging = false;
+                        cx.notify();
+                    }
+                },
+            ))
+            .into_any_element()
+    }
+
+    /// The right pane while there is no other tab: your recent notes to
+    /// pick from, and **New note page**. A pick opens in this pane.
+    pub fn recent_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.global::<Theme>();
+        let hover = theme.hover;
+        let library = self.library.read(cx);
+        let shown: HashSet<SpaceId> = self.tabs.notes().collect();
+        let filter = NoteFilter {
+            sort: NoteSort::LastOpened,
+            ..NoteFilter::default()
+        };
+        let recent: Vec<(SpaceId, SharedString, Layout)> = library
+            .notes(&filter)
+            .into_iter()
+            .filter(|space| !shown.contains(&space.id()))
+            .take(RECENT_COUNT)
+            .map(|space| (space.id(), display_title(space), space.layout()))
+            .collect();
+        let rows: Vec<AnyElement> = recent
+            .into_iter()
+            .enumerate()
+            .map(|(k, (id, title, layout))| {
+                keys::tab_stop(
+                    div().id(("recent-note", k)),
+                    Role::ListItem,
+                    format!("{title}, {}", crate::spaces::layout_label(layout)),
+                    &theme,
+                )
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w(px(280.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(12.))
+                        .text_color(theme.faint)
+                        .child(crate::spaces::layout_glyph(layout)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(probe("recent-note", k))
+                .on_click(cx.listener(move |workspace, _, window, cx| {
+                    workspace.open_in_recent(id, window, cx)
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let empty = rows.is_empty().then(|| {
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child("No other notes yet.")
+        });
+        let new_page = keys::tab_stop(
+            div().id("recent-new"),
+            Role::Button,
+            "New note page",
+            &theme,
         )
+        .relative()
+        .w(px(280.))
+        .mt(px(6.))
+        .py(px(7.))
+        .flex()
+        .justify_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .text_size(px(13.))
+        .hover(move |s| s.bg(hover))
+        .child("New note page")
+        .child(probe("recent-new", 0))
+        .on_click(cx.listener(|workspace, _, _, cx| {
+            workspace.tabs.give_keys(Pane::Right);
+            let now = Clock::now(cx);
+            workspace.library.update(cx, |library, cx| {
+                library.new_note(Layout::Pages, now);
+                cx.notify();
+            });
+        }));
+        div()
+            .id("recent-notes")
+            .role(Role::List)
+            .aria_label("Recent notes")
+            .track_focus(&self.recent_keys)
+            .key_context(keys::ITEMS)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .bg(theme.background)
+            .child(
+                div()
+                    .relative()
+                    .w(px(280.))
+                    .pb(px(6.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child("Recent notes")
+                    .child(probe("recent-notes", 0)),
+            )
+            .children(rows)
+            .children(empty)
+            .child(new_page)
+            .into_any_element()
+    }
+
+    /// A pick from the recent notes, which opens in their pane.
+    fn open_in_recent(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_split() {
+            return;
+        }
+        if self.tab_for(note, cx).is_none() {
+            return;
+        }
+        self.tabs.drop_on(Pane::Right, Tab::Note(note));
+        self.show_active(window, cx);
+        self.focus_keyed_soon(window, cx);
     }
 
     /// The new tab page: Open finds a note by name, and the two buttons
@@ -1800,6 +2316,77 @@ fn app_mark(theme: &Theme) -> AnyElement {
             .size(px(20.)),
         )
         .into_any_element()
+}
+
+/// The width of the pane icon on a tab, and in a pane's corner.
+const TAB_ICON: f32 = 14.;
+pub const CORNER_ICON: f32 = 12.;
+
+/// The pane icon: a rounded outline `width` wide with the half of its
+/// pane filled, the left half for the left pane and the right half for
+/// the right one. It stands before a tab's name while split, and in each
+/// pane's corner before its zoom.
+pub fn pane_icon(pane: Pane, color: gpui::Hsla, width: f32) -> gpui::Div {
+    div().relative().flex_none().size(px(width)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                paint_pane_icon(bounds, pane, color, width, window)
+            },
+        )
+        .absolute()
+        .size_full(),
+    )
+}
+
+/// Paints the pane icon centred in `bounds`, its edges on whole device
+/// pixels so it stays crisp at 100%, 125%, and 150%.
+pub fn paint_pane_icon(
+    bounds: Bounds<Pixels>,
+    pane: Pane,
+    color: gpui::Hsla,
+    width: f32,
+    window: &mut Window,
+) {
+    let scale = window.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (w, h) = (snap(width), snap(width * 0.8));
+    let c = bounds.center();
+    let (left, top) = (snap(f32::from(c.x) - w / 2.), snap(f32::from(c.y) - h / 2.));
+    let line = snap(1.).max(1. / scale);
+    let radius = px(snap(width * 0.2));
+    let outline = Bounds::new(point(px(left), px(top)), gpui::size(px(w), px(h)));
+    window.paint_quad(gpui::quad(
+        outline,
+        radius,
+        gpui::transparent_black(),
+        px(line),
+        color,
+        gpui::BorderStyle::Solid,
+    ));
+    let half = snap(w / 2.);
+    let (x, fill_w, corners) = match pane {
+        Pane::Left => (
+            left,
+            half,
+            gpui::Corners {
+                top_left: radius,
+                bottom_left: radius,
+                ..Default::default()
+            },
+        ),
+        Pane::Right => (
+            left + half,
+            w - half,
+            gpui::Corners {
+                top_right: radius,
+                bottom_right: radius,
+                ..Default::default()
+            },
+        ),
+    };
+    let filled = Bounds::new(point(px(x), px(top)), gpui::size(px(fill_w), px(h)));
+    window.paint_quad(gpui::fill(filled, color).corner_radii(corners));
 }
 
 /// Two panes side by side.

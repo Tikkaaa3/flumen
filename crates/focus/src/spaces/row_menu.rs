@@ -31,8 +31,10 @@ pub enum NoteItem {
     /// Exports a note space as a JSON Canvas file.
     ExportCanvas,
     Trash,
-    /// Opens the note in the side pane.
-    Side,
+    /// Opens the note beside the one you work in.
+    Beside,
+    /// Closes the pane that shows the note, while split. Its tab stays.
+    ClosePane,
     /// Reviews the note's cards.
     Study,
     /// A linked PDF's **Keep a copy in Focus**.
@@ -68,7 +70,7 @@ impl NoteItem {
         NoteItem::ExportCanvas,
         NoteItem::KeepCopy,
         NoteItem::Trash,
-        NoteItem::Side,
+        NoteItem::Beside,
     ];
 
     pub fn label(self, starred: bool) -> &'static str {
@@ -80,7 +82,8 @@ impl NoteItem {
             NoteItem::Export => "Export as Markdown\u{2026}",
             NoteItem::ExportCanvas => "Export as JSON Canvas\u{2026}",
             NoteItem::Trash => "Move to Trash",
-            NoteItem::Side => "Open to the side",
+            NoteItem::Beside => "Open beside",
+            NoteItem::ClosePane => "Close this pane",
             NoteItem::Study => "Study cards",
             NoteItem::KeepCopy => "Keep a copy in Focus",
             NoteItem::Link => "Link to a task\u{2026}",
@@ -101,7 +104,8 @@ impl NoteItem {
             NoteItem::Export => "export",
             NoteItem::ExportCanvas => "export-canvas",
             NoteItem::Trash => "trash",
-            NoteItem::Side => "side",
+            NoteItem::Beside => "beside",
+            NoteItem::ClosePane => "close-pane",
             NoteItem::Study => "study",
             NoteItem::KeepCopy => "keep-copy",
             NoteItem::Link => "link",
@@ -120,7 +124,8 @@ impl NoteItem {
             NoteItem::Export => "row-menu-export",
             NoteItem::ExportCanvas => "row-menu-export-canvas",
             NoteItem::Trash => "row-menu-trash",
-            NoteItem::Side => "row-menu-side",
+            NoteItem::Beside => "row-menu-beside",
+            NoteItem::ClosePane => "row-menu-close-pane",
             NoteItem::Study => "row-menu-study",
             NoteItem::KeepCopy => "row-menu-keep-copy",
             NoteItem::Link => "row-menu-link",
@@ -332,10 +337,15 @@ impl SpacesPage {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);
             }
-            NoteItem::Side => {
+            NoteItem::Beside => {
                 self.popover = None;
                 self.workspace
-                    .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx));
+                    .update(cx, |workspace, cx| workspace.open_beside(id, window, cx));
+            }
+            NoteItem::ClosePane => {
+                self.popover = None;
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.close_pane_of(id, window, cx));
             }
             NoteItem::Study => self.study(id, window, cx),
             NoteItem::KeepCopy => {
@@ -380,9 +390,12 @@ impl SpacesPage {
                 self.start_export(id, canvas, false, window, cx);
             }
             NoteItem::Trash => self.edit(cx, |library, now| library.trash_space(id, now)),
-            NoteItem::Side => self
+            NoteItem::Beside => self
                 .workspace
-                .update(cx, |workspace, cx| workspace.open_to_side(id, window, cx)),
+                .update(cx, |workspace, cx| workspace.open_beside(id, window, cx)),
+            NoteItem::ClosePane => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.close_pane_of(id, window, cx)),
             NoteItem::Study => self.study(id, window, cx),
             NoteItem::KeepCopy => match self.workspace.read(cx).pdf_view(id) {
                 Some(view) => view.update(cx, |view, cx| view.keep_copy(cx)),

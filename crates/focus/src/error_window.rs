@@ -77,7 +77,7 @@ impl Render for ErrorView {
             .bg(theme.background)
             .text_color(theme.text)
             .font_family(UI_FONT)
-            .child(title_bar("Focus", false, window, &theme))
+            .child(title_bar("Focus", false, window, cx, &theme))
             .child(
                 div()
                     .flex()

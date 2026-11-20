@@ -571,6 +571,14 @@ impl DocumentEditor {
     /// `Ctrl+=` and `Ctrl+-` zoom a step in or out around the view's
     /// centre, and `Ctrl+0`, as `None`, goes back to 100%.
     pub(super) fn zoom_by_keys(&mut self, steps: Option<i32>, cx: &mut Context<Self>) {
+        if self.canvas.is_none() {
+            let zoom = match steps {
+                Some(steps) => super::surface::step_page_zoom(self.page_zoom, steps),
+                None => 1.,
+            };
+            self.set_page_zoom(zoom, cx);
+            return;
+        }
         self.on_canvas(cx, |canvas, viewport| match steps {
             Some(steps) => canvas.view.step(steps, viewport.center(), viewport),
             None => canvas.view.actual_size(viewport.center(), viewport),
@@ -580,6 +588,12 @@ impl DocumentEditor {
     /// The pane column's Fit: shows every box at the largest step that
     /// holds them all, never above 100%. An empty canvas goes to 100%.
     pub(super) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        if self.canvas.is_none() {
+            // A note page fits its sheet's width to the pane, up to 100%.
+            let zoom = super::surface::fit_zoom(self.view.viewport().size.width);
+            self.set_page_zoom(zoom, cx);
+            return;
+        }
         let bounds = self.frame.as_ref().and_then(|frame| {
             frame
                 .boxes()

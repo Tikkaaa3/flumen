@@ -22,7 +22,7 @@ use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
 use crate::session::SessionOverlay;
 use crate::settings::{SettingsJobs, SettingsPanel};
 use crate::spaces::{Landing, NoteMenu, SpacesPage};
-use crate::tabs::{self, View, Workspace};
+use crate::tabs::{self, Pane, Shows, Tab, View, Workspace};
 use crate::tasks::TasksPage;
 use crate::theme::Theme;
 use crate::ticker::Ticker;
@@ -276,7 +276,7 @@ impl Shell {
                 return;
             }
             if shell.workspace.read(cx).view(cx) == View::NewTab {
-                let keys = shell.workspace.read(cx).new_tab_keys();
+                let keys = shell.workspace.read(cx).blank_keys();
                 window.focus(&keys, cx);
                 return;
             }
@@ -423,7 +423,7 @@ impl Shell {
         match self.workspace.read(cx).view(cx) {
             View::Page(Page::Tasks) => Some(self.tasks.focus_handle(cx)),
             View::Page(Page::Focus) => Some(self.focus.focus_handle(cx)),
-            View::NewTab => Some(self.workspace.read(cx).new_tab_keys()),
+            View::NewTab => Some(self.workspace.read(cx).blank_keys()),
             View::Page(Page::Spaces) | View::Note(_) => None,
         }
     }
@@ -784,6 +784,38 @@ impl Shell {
             .child(self.rail_foot(theme, cx))
     }
 
+    /// The content area while the tabs show: each pane's note, new tab
+    /// page, or recent notes, which the workspace lays out side by side.
+    /// The notes bar's page draws a note, as it reads the workspace, so each
+    /// is drawn here rather than from inside the workspace.
+    fn panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.ensure_shown(window, cx));
+        let (panes, keyed) = {
+            let workspace = self.workspace.read(cx);
+            (workspace.panes(), workspace.tabs().keyed())
+        };
+        let drawn: Vec<(Pane, gpui::AnyElement)> = panes
+            .into_iter()
+            .map(|(pane, shows)| {
+                let element = match shows {
+                    Shows::Tab(Tab::Note(id)) => self
+                        .spaces
+                        .update(cx, |page, cx| page.note_pane(id, pane == keyed, window, cx)),
+                    Shows::Tab(Tab::New) => self
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
+                    Shows::Recent => self
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.recent_page(cx)),
+                };
+                (pane, element)
+            })
+            .collect();
+        self.workspace
+            .update(cx, |workspace, cx| workspace.content(drawn, window, cx))
+    }
+
     fn banner(&self, theme: &Theme) -> Option<impl IntoElement> {
         let text: SharedString = match &self.save {
             SaveHealth::Saving => return None,
@@ -808,29 +840,21 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::report::SplitReport::frame_began(cx);
         let theme = *cx.global::<Theme>();
         if self.search.is_none() {
             FocusReport::observe_search(cx, SearchSnapshot::default());
         }
         let view = self.workspace.read(cx).view(cx);
-        let body = match view {
-            View::Page(Page::Focus) => self.focus.clone().into_any_element(),
-            View::Page(Page::Tasks) => self.tasks.clone().into_any_element(),
-            View::Note(_) => self.spaces.clone().into_any_element(),
-            View::Page(Page::Spaces) | View::NewTab => self
-                .workspace
-                .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
-        };
         let bar = self
             .workspace
             .read(cx)
             .bar_open()
             .then(|| self.spaces.update(cx, |page, cx| page.bar(window, cx)));
         let content = match view {
-            View::Note(_) | View::NewTab => self
-                .workspace
-                .update(cx, |workspace, cx| workspace.content(body, window, cx)),
-            View::Page(_) => body,
+            View::Page(Page::Focus) => self.focus.clone().into_any_element(),
+            View::Page(Page::Tasks) => self.tasks.clone().into_any_element(),
+            View::Note(_) | View::NewTab | View::Page(Page::Spaces) => self.panes(window, cx),
         };
         let title_bar = self
             .workspace
@@ -950,7 +974,19 @@ impl Render for Shell {
                     ),
             )
             .children(self.search.clone())
+            .child(frame_end())
     }
+}
+
+/// The root's last child: under `--report-pages` it times the window's
+/// frame, from the start of the shell's render to the end of this paint.
+fn frame_end() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        |_, _, _, cx| crate::report::SplitReport::frame_painted(cx),
+    )
+    .absolute()
+    .size_0()
 }
 
 fn restore_focus(to: Option<FocusHandle>, window: &mut Window, cx: &mut App) {

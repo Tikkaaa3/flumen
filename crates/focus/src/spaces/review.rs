@@ -149,14 +149,17 @@ impl SpacesPage {
             (Some(reviewing), Some(doc)) => shows(reviewing.review.face(doc)),
             _ => ReviewShows::Closed,
         };
-        FocusReport::observe_review(
-            cx,
-            ReviewSnapshot {
-                space: title,
-                cards,
-                shows,
-            },
-        );
+        let passive = self.passive;
+        if !passive {
+            FocusReport::observe_review(
+                cx,
+                ReviewSnapshot {
+                    space: title,
+                    cards,
+                    shows,
+                },
+            );
+        }
         if cards == 0 {
             return None;
         }
@@ -164,7 +167,7 @@ impl SpacesPage {
         let handle = self.controls.handle(Control::Study, cx);
         let keys = div()
             .id("review")
-            .track_focus(&handle)
+            .when(!passive, |keys| keys.track_focus(&handle))
             .role(Role::Button)
             .aria_label(label.clone())
             .absolute()
@@ -173,7 +176,7 @@ impl SpacesPage {
             .into_any_element();
         let (hover, accent) = (theme.hover, theme.accent);
         let focused = handle.is_focused(window);
-        let face = self.reviewing.is_none().then(|| {
+        let face = (passive || self.reviewing.is_none()).then(|| {
             // A chip in the pane's top-right corner, beside the `...`.
             keys::keep_keys_on_click(div().id("review-face"))
                 .relative()
@@ -189,7 +192,7 @@ impl SpacesPage {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .child(label)
-                .child(probe("space-review", 0))
+                .child(probe("space-review", usize::from(passive)))
                 .on_click(
                     cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)),
                 )

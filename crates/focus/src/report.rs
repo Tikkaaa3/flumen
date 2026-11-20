@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use focus_model::{BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, TasksView};
+use focus_model::{BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, SpaceId, TasksView};
 use gpui::{App, Global};
 
 use crate::highlight::Token;
@@ -624,6 +624,204 @@ impl PageReport {
     }
 }
 
+/// Present under `--report-pages`, beside `PageReport`: whether what a
+/// pane draws over its note is placed in the frame that draws the note,
+/// each press of Split, and what the presses leave alive.
+#[derive(Default)]
+pub struct SplitReport {
+    /// When Split was last pressed, and how many presses there were.
+    pub pressed_at: Option<Instant>,
+    pub presses: usize,
+    /// Each note page's sheet head in this frame, in the window, from its
+    /// editor's prepaint, by the note's id.
+    pub heads: Vec<(SpaceId, f32, f32)>,
+    /// Frames that drew a note page's name, those that drew it somewhere
+    /// else than its sheet's head, and how long after a press the last of
+    /// those came.
+    pub head_frames: usize,
+    pub head_stale: usize,
+    pub head_stale_ms: f64,
+    /// The same for a PDF's pages, placed for other bounds than the pane's.
+    pub pdf_frames: usize,
+    pub pdf_stale: usize,
+    pub pdf_stale_ms: f64,
+    /// After each press, once its frame has drawn: the editors, the PDF
+    /// panes, and the renders asked for and not yet back.
+    pub live: Vec<(usize, usize, usize)>,
+    /// When the window's frame began, and each press's first frame's time,
+    /// from the start of its render to the end of its paint.
+    pub frame_started: Option<Instant>,
+    pub press_frame_pending: bool,
+    pub press_frames: Vec<Duration>,
+    /// The title bar's caption buttons: when the pointer last moved, the
+    /// buttons lit in the frame being painted, and each change of what
+    /// was lit with how long after the pointer's move its frame painted.
+    pub moved_at: Option<Instant>,
+    pub caption_frame: Vec<&'static str>,
+    pub caption_shown: Option<String>,
+    pub caption: Vec<(String, f64)>,
+}
+
+impl Global for SplitReport {}
+
+/// Editors and PDF panes alive, for `SplitReport::live`.
+pub static LIVE_EDITORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static LIVE_PDF_VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static PDF_RENDERS_ASKED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+impl SplitReport {
+    pub fn with(cx: &mut App, f: impl FnOnce(&mut SplitReport)) {
+        if cx.has_global::<SplitReport>() {
+            f(cx.global_mut::<SplitReport>());
+        }
+    }
+
+    pub fn pressed(cx: &mut App) {
+        Self::with(cx, |r| {
+            r.pressed_at = Some(Instant::now());
+            r.presses += 1;
+            r.press_frame_pending = true;
+        });
+    }
+
+    fn since_press(&self) -> f64 {
+        self.pressed_at
+            .map_or(0., |at| at.elapsed().as_secs_f64() * 1000.)
+    }
+
+    /// A note page's sheet head this frame, in the window.
+    pub fn head(cx: &mut App, note: SpaceId, x: f32, y: f32) {
+        Self::with(cx, |r| {
+            r.heads.retain(|(id, _, _)| *id != note);
+            r.heads.push((note, x, y));
+        });
+    }
+
+    /// Where a note page's name painted: stale when its sheet's head is
+    /// elsewhere in the same frame.
+    pub fn heading_painted(cx: &mut App, note: SpaceId, x: f32, y: f32) {
+        Self::with(cx, |r| {
+            let Some(&(_, hx, hy)) = r.heads.iter().find(|(id, _, _)| *id == note) else {
+                return;
+            };
+            r.head_frames += 1;
+            if (hx - x).abs() > 0.5 || (hy - y).abs() > 0.5 {
+                r.head_stale += 1;
+                r.head_stale_ms = r.head_stale_ms.max(r.since_press());
+            }
+        });
+    }
+
+    /// A PDF's pages painted, placed for `laid_out` in a pane at `bounds`.
+    pub fn pdf_painted(cx: &mut App, stale: bool) {
+        Self::with(cx, |r| {
+            r.pdf_frames += 1;
+            if stale {
+                r.pdf_stale += 1;
+                r.pdf_stale_ms = r.pdf_stale_ms.max(r.since_press());
+            }
+        });
+    }
+
+    pub fn frame_began(cx: &mut App) {
+        Self::with(cx, |r| r.frame_started = Some(Instant::now()));
+    }
+
+    /// The window's frame is painted: a press's first frame records its
+    /// time and what is alive after it.
+    pub fn frame_painted(cx: &mut App) {
+        use std::sync::atomic::Ordering::Relaxed;
+        Self::with(cx, |r| {
+            if !std::mem::take(&mut r.press_frame_pending) {
+                return;
+            }
+            if let Some(at) = r.frame_started {
+                r.press_frames.push(at.elapsed());
+            }
+            r.live.push((
+                LIVE_EDITORS.load(Relaxed),
+                LIVE_PDF_VIEWS.load(Relaxed),
+                PDF_RENDERS_ASKED.load(Relaxed),
+            ));
+        });
+    }
+
+    /// The window dispatched a pointer move.
+    pub fn pointer_moved(cx: &mut App) {
+        Self::with(cx, |r| r.moved_at = Some(Instant::now()));
+    }
+
+    /// A caption button painted, lit or not.
+    pub fn caption_painted(cx: &mut App, name: &'static str, lit: bool) {
+        Self::with(cx, |r| {
+            if lit {
+                r.caption_frame.push(name);
+            }
+        });
+    }
+
+    /// The caption buttons of this frame are painted.
+    pub fn caption_done(cx: &mut App) {
+        Self::with(cx, |r| {
+            let lit = match r.caption_frame.is_empty() {
+                true => "-".to_owned(),
+                false => r.caption_frame.join("+"),
+            };
+            r.caption_frame.clear();
+            // Nothing lit is where every run starts, so a run that never
+            // goes near the buttons prints no line.
+            if r.caption_shown.as_deref().unwrap_or("-") != lit {
+                let after = r
+                    .moved_at
+                    .map_or(-1., |at| at.elapsed().as_secs_f64() * 1000.);
+                r.caption.push((lit.clone(), after));
+                r.caption_shown = Some(lit);
+            }
+        });
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .caption
+            .iter()
+            .map(|(lit, after)| format!("caption-lit buttons={lit} after-move-ms={after:.1}"))
+            .collect();
+        if self.presses == 0 {
+            return lines;
+        }
+        let ms = |d: &Duration| format!("{:.2}", d.as_secs_f64() * 1000.);
+        lines.extend([
+            format!(
+                "split-heading frames={} stale={} stale-ms={:.0}",
+                self.head_frames, self.head_stale, self.head_stale_ms
+            ),
+            format!(
+                "split-pdf frames={} stale={} stale-ms={:.0}",
+                self.pdf_frames, self.pdf_stale, self.pdf_stale_ms
+            ),
+            format!(
+                "split-live presses={} values={}",
+                self.presses,
+                self.live
+                    .iter()
+                    .map(|(e, p, r)| format!("{e}/{p}/{r}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            format!(
+                "split-frame-ms values={}",
+                self.press_frames
+                    .iter()
+                    .map(ms)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ]);
+        lines
+    }
+}
+
 /// Present only under `--report-ink`. Like `PageReport`, it keeps values
 /// in memory until quit.
 #[derive(Default)]
@@ -1098,6 +1296,8 @@ pub struct TabsSnapshot {
     pub keys: &'static str,
     /// Whether the notes bar shows.
     pub bar: bool,
+    /// Each tab's accessible name, which says its pane while split.
+    pub labels: Vec<String>,
 }
 
 /// The focus session as the title bar last drew it: whether one is on and
@@ -1783,6 +1983,15 @@ impl FocusReport {
                     .map_or("-".to_owned(), |side| format!("{side:?}")),
                 s.keys,
                 if s.bar { "open" } else { "closed" },
+            ));
+            lines.push(format!(
+                "tab-labels snapshot={} labels=[{}] unix-ms={at}",
+                n + 1,
+                s.labels
+                    .iter()
+                    .map(|name| format!("{name:?}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
             ));
         }
         for (n, (at, s)) in self.session.iter().enumerate() {
