@@ -13,7 +13,7 @@ use super::view::{CACHE_BYTES, PX_PER_PT, plan_wants};
 
 /// One PDFium thread for every test: PDFium binds once per process, so a
 /// second thread's bind fails while tests run side by side.
-fn engine() -> Engine {
+pub(super) fn engine() -> Engine {
     static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
     ENGINE.get_or_init(Engine::start).clone()
 }

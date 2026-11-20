@@ -56,7 +56,7 @@ use capture::Captures;
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;
-pub use drawings::drawings;
+pub use drawings::{ArtKind, ArtPaint, MarkArt, Record, drawings, pdf_art};
 use element::DocumentElement;
 pub use image::ImageFiles;
 use ink::{
@@ -413,6 +413,9 @@ pub struct DocumentEditor {
     /// Sees the window go inactive, which keeps the editor's focus but
     /// sends the key-up that ends a `Space` pan to another window.
     _activation: Subscription,
+    /// Set for a PDF note's marks, which its PDF pane shows over its pages:
+    /// the pane sets the view, routes the pointer, and paints the paper.
+    pdf: bool,
 }
 
 impl DocumentEditor {
@@ -431,15 +434,17 @@ impl DocumentEditor {
             .document(space)
             .expect("the editor opens a loaded document");
         let (selection, canvas) = match document.layout() {
-            // A PDF note opens in its own pane, never in an editor.
-            Layout::Pages | Layout::Pdf => {
+            Layout::Pages => {
                 let start = document
                     .start()
                     .expect("a Pages document always holds a block");
                 (Some(Selection::caret(start)), None)
             }
-            Layout::Canvas => (None, Some(Canvas::open(document.view()))),
+            // A PDF note's marks sit on its pages as on a note space, and
+            // its pane sets the view.
+            Layout::Canvas | Layout::Pdf => (None, Some(Canvas::open(document.view()))),
         };
+        let pdf = document.layout() == Layout::Pdf;
         let _activation = cx.observe_window_activation(window, |editor, window, cx| {
             if !window.is_window_active() {
                 editor.end_space_pan(cx);
@@ -503,7 +508,53 @@ impl DocumentEditor {
             wants_next_frame: false,
             _keys: Self::watch_keys(cx),
             _activation,
+            pdf,
         }
+    }
+
+    // ---- On a PDF page --------------------------------------------------
+
+    /// Whether this edits a PDF note's marks.
+    pub fn is_pdf(&self) -> bool {
+        self.pdf
+    }
+
+    /// The view's top-left corner in canvas units and its zoom.
+    pub fn pdf_view(&self) -> Option<([f32; 2], f32)> {
+        let view = &self.canvas.as_ref()?.view;
+        Some((view.corner_coords(), view.zoom()))
+    }
+
+    /// The PDF pane moved its pages: the marks follow.
+    pub fn set_pdf_view(&mut self, corner: [f32; 2], zoom: f32) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.view.set(corner, zoom);
+        }
+    }
+
+    /// The PDF pane's pointer moved, which the marks follow as their own.
+    pub fn pdf_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mouse_move(event, window, cx);
+    }
+
+    /// The PDF pane's left button went up.
+    pub fn pdf_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mouse_up(window, cx);
+    }
+
+    /// Whether draw mode is on.
+    pub fn is_drawing(&self) -> bool {
+        self.draw.is_some()
+    }
+
+    /// Whether the toolbar's text row shows, the text tool on a PDF page.
+    pub fn types_notes(&self) -> bool {
+        self.text_row
     }
 
     fn watch_keys(cx: &mut Context<Self>) -> Subscription {
@@ -1213,6 +1264,7 @@ impl DocumentEditor {
                 .cards
                 .flipping(Instant::now())
                 .and_then(|(id, done)| Some((frame.index_of(id)?, done))),
+            bare: self.pdf,
         }
     }
 
@@ -1483,7 +1535,7 @@ impl DocumentEditor {
                     .and_then(|at| toolbar::Target::read(self.document(cx), at, self.typing_marks)),
             },
             (None, false) => toolbar::State::Main {
-                canvas: self.canvas.is_some(),
+                canvas: self.canvas.is_some() && !self.pdf,
                 hand: self.hand,
             },
         }
@@ -2604,7 +2656,8 @@ impl DocumentEditor {
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let column = toolbar::column(self.canvas.is_some(), &theme, cx);
+        // On a PDF page the pane's own column zooms, so this one only undoes.
+        let column = toolbar::column(self.canvas.is_some() && !self.pdf, &theme, cx);
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
@@ -2639,10 +2692,10 @@ impl Render for DocumentEditor {
         let keyed = div()
             .id("editor")
             .role(Role::MultilineTextInput)
-            .aria_label(if self.canvas.is_some() {
-                "Canvas"
-            } else {
-                "Page"
+            .aria_label(match (self.pdf, self.canvas.is_some()) {
+                (true, _) => "Marks on the PDF",
+                (false, true) => "Canvas",
+                (false, false) => "Page",
             })
             .aria_value(caret_block)
             .key_context(keys)
@@ -2773,9 +2826,18 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_action(cx.listener(|e, _: &LineMenu, window, cx| e.press_caret_control(window, cx)))
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
-            .on_action(cx.listener(|e, _: &ZoomIn, _, cx| e.zoom_by_keys(Some(1), cx)))
-            .on_action(cx.listener(|e, _: &ZoomOut, _, cx| e.zoom_by_keys(Some(-1), cx)))
-            .on_action(cx.listener(|e, _: &ZoomReset, _, cx| e.zoom_by_keys(None, cx)))
+            .on_action(cx.listener(|e, _: &ZoomIn, _, cx| match e.pdf {
+                true => cx.propagate(),
+                false => e.zoom_by_keys(Some(1), cx),
+            }))
+            .on_action(cx.listener(|e, _: &ZoomOut, _, cx| match e.pdf {
+                true => cx.propagate(),
+                false => e.zoom_by_keys(Some(-1), cx),
+            }))
+            .on_action(cx.listener(|e, _: &ZoomReset, _, cx| match e.pdf {
+                true => cx.propagate(),
+                false => e.zoom_by_keys(None, cx),
+            }))
             .on_action(cx.listener(|e, _: &PickNext, w, cx| e.pick_in_turn(Dir::Forward, w, cx)))
             .on_action(cx.listener(|e, _: &PickPrev, w, cx| e.pick_in_turn(Dir::Back, w, cx)))
             .on_action(cx.listener(|e, _: &ConnectPick, w, cx| e.connect_pick(w, cx)))

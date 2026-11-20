@@ -510,6 +510,7 @@ impl Rows {
                 }
                 Change::Shape(_) | Change::ShapeRemoved { .. } => {}
                 Change::Space(_)
+                | Change::PdfMarks(_)
                 | Change::Connection(_)
                 | Change::ConnectionRemoved { .. }
                 | Change::Ui(_)

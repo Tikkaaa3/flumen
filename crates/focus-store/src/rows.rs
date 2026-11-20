@@ -17,7 +17,7 @@ use focus_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
     TaskEvent,
 };
-use focus_model::{Completion, CompletionId, Estimate, Repeat};
+use focus_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::OpenError;
@@ -623,6 +623,25 @@ commit_statements! {
                      kept = excluded.kept";
     PDF_PAGES_CLEAR = "DELETE FROM pdf_page WHERE space = ?1";
     PDF_PAGE_INSERT = "INSERT INTO pdf_page (space, page, text) VALUES (?1, ?2, ?3)";
+    PDF_MARKS_UPSERT = "INSERT INTO pdf_marks (space, behind, base, dropped) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (space) DO UPDATE SET
+                     behind = excluded.behind,
+                     base = excluded.base,
+                     dropped = excluded.dropped";
+    PDF_MARKUPS_CLEAR = "DELETE FROM pdf_markup WHERE space = ?1";
+    // An upsert, so a markup id another note's row already holds moves the
+    // row to this note instead of failing the whole batch: markups have no
+    // layout trigger, and the note that held it rewrites its own rows.
+    PDF_MARKUP_INSERT = "INSERT INTO pdf_markup (id, space, page, kind, color, rects, text, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (id) DO UPDATE SET
+                     space = excluded.space,
+                     page = excluded.page,
+                     kind = excluded.kind,
+                     color = excluded.color,
+                     rects = excluded.rects,
+                     text = excluded.text,
+                     seq = excluded.seq";
 }
 
 /// Writes one full record, and with a Space its tag rows. A Space's `layout`
@@ -974,6 +993,37 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 insert.execute(params![space.to_bytes(), page as i64, text])?;
             }
         }
+        Change::PdfMarks(marks) => {
+            let space = marks.space().to_bytes();
+            let dropped: Vec<&str> = marks.dropped().iter().map(String::as_str).collect();
+            conn.prepare_cached(PDF_MARKS_UPSERT)?.execute(params![
+                space,
+                marks.is_behind(),
+                marks.base().map(|hash| hash.to_hex()),
+                dropped.join("\n"),
+            ])?;
+            conn.prepare_cached(PDF_MARKUPS_CLEAR)?
+                .execute(params![space])?;
+            let mut insert = conn.prepare_cached(PDF_MARKUP_INSERT)?;
+            for (seq, markup) in marks.markups().iter().enumerate() {
+                let rects: Vec<u8> = markup
+                    .rects()
+                    .iter()
+                    .flatten()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect();
+                insert.execute(params![
+                    markup.id().to_bytes(),
+                    space,
+                    i64::from(markup.page()),
+                    markup.kind().key(),
+                    focus_model::hex(markup.color()),
+                    rects,
+                    markup.text(),
+                    seq as i64,
+                ])?;
+            }
+        }
         Change::Calendar(_)
         | Change::CalendarRemoved { .. }
         | Change::CalendarEntry(_)
@@ -1143,7 +1193,81 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             "SELECT space, path, hash, size, modified, pages, kept FROM pdf ORDER BY space",
             pdf_from_row,
         )?,
+        pdf_marks: load_pdf_marks(conn)?,
     })
+}
+
+/// Every PDF note's marks. A markup row that doesn't parse is left out, as
+/// a shape's is, so one bad row never keeps the app from opening.
+fn load_pdf_marks(conn: &Connection) -> Result<Vec<PdfMarks>, OpenError> {
+    let sql = |e: rusqlite::Error| corrupt(format!("pdf_markup: {e}"));
+    let mut markups: BTreeMap<SpaceId, Vec<Markup>> = BTreeMap::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, space, page, kind, color, rects, text FROM pdf_markup ORDER BY space, seq",
+        )
+        .map_err(sql)?;
+    let mut rows = stmt.query([]).map_err(sql)?;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let parsed = (|| {
+            let space = SpaceId::from_bytes(&row.get::<_, Vec<u8>>(1).ok()?)?;
+            let raw: Vec<u8> = row.get(5).ok()?;
+            let floats: Vec<f32> = raw
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            let rects = floats
+                .chunks_exact(4)
+                .map(|r| [r[0], r[1], r[2], r[3]])
+                .collect();
+            let markup = Markup::from_stored(
+                focus_model::MarkupId::from_bytes(&row.get::<_, Vec<u8>>(0).ok()?)?,
+                u32::try_from(row.get::<_, i64>(2).ok()?).ok()?,
+                MarkupKind::from_key(&row.get::<_, String>(3).ok()?)?,
+                focus_model::parse_hex(&row.get::<_, String>(4).ok()?)?,
+                rects,
+                row.get(6).ok()?,
+            )?;
+            Some((space, markup))
+        })();
+        if let Some((space, markup)) = parsed {
+            markups.entry(space).or_default().push(markup);
+        }
+    }
+    let sql = |e: rusqlite::Error| corrupt(format!("pdf_marks: {e}"));
+    let mut stmt = conn
+        .prepare("SELECT space, behind, base, dropped FROM pdf_marks ORDER BY space")
+        .map_err(sql)?;
+    let mut rows = stmt.query([]).map_err(sql)?;
+    let mut all = vec![];
+    while let Some(row) = rows.next().map_err(sql)? {
+        let raw: Vec<u8> = row.get(0).map_err(sql)?;
+        let space: SpaceId = id_from(&raw, || "pdf_marks: space".into())?;
+        let base: Option<String> = row.get(2).map_err(sql)?;
+        let dropped: String = row.get(3).map_err(sql)?;
+        all.push(PdfMarks::from_stored(
+            space,
+            markups.remove(&space).unwrap_or_default(),
+            dropped
+                .split('\n')
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            row.get(1).map_err(sql)?,
+            base.as_deref().and_then(ImageHash::parse),
+        ));
+    }
+    // Markups whose note has no state row still count.
+    for (space, markups) in markups {
+        all.push(PdfMarks::from_stored(
+            space,
+            markups,
+            Default::default(),
+            true,
+            None,
+        ));
+    }
+    Ok(all)
 }
 
 /// Calendar rows are what a calendar sent, which the next read sends again,
@@ -1798,9 +1922,14 @@ pub(crate) fn load_document(
     }
     let document = match layout {
         Layout::Pages => Document::pages(space, blocks, strokes),
-        // A PDF note has no document: its file is what shows.
-        Layout::Pdf => return Err(format!("document {space}: a PDF note has no document")),
-
+        // What is drawn on a PDF note's pages sits as on a note space.
+        Layout::Pdf => Document::pdf(
+            space,
+            load_view(conn, space)?,
+            load_boxes(conn, space)?,
+            blocks,
+            strokes,
+        ),
         Layout::Canvas => Document::canvas(
             space,
             load_view(conn, space)?,

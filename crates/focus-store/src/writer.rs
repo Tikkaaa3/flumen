@@ -88,7 +88,7 @@ pub(crate) struct Committed {
 /// A tag's rows may apply before or after the Spaces that carry it: tag
 /// names have no unique index, the foreign keys are deferred, and no
 /// pending Space carries a tag the same commit removes.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Key {
     Ui,
     Space(SpaceId),
@@ -114,6 +114,7 @@ enum Key {
     Google,
     Pdf(SpaceId),
     PdfText(SpaceId),
+    PdfMarks(SpaceId),
 }
 
 fn key(change: &Change) -> Key {
@@ -157,6 +158,7 @@ fn key(change: &Change) -> Key {
         Change::Google(_) => Key::Google,
         Change::Pdf(pdf) => Key::Pdf(pdf.space()),
         Change::PdfText { space, .. } => Key::PdfText(*space),
+        Change::PdfMarks(marks) => Key::PdfMarks(marks.space()),
     }
 }
 
@@ -191,6 +193,7 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::View { space: of, .. } => *of == space,
         Change::Pdf(pdf) => pdf.space() == space,
         Change::PdfText { space: of, .. } => *of == space,
+        Change::PdfMarks(marks) => marks.space() == space,
         Change::Space(_)
         | Change::Ui(_)
         | Change::Task(_)
@@ -446,6 +449,9 @@ impl Storage {
         if written.as_ref().is_err_and(is_corrupt) && rebuild(&self.conn).is_ok() {
             written = self.write();
         }
+        if written.as_ref().is_err_and(is_refused) {
+            written = self.write_refusing();
+        }
         match written {
             Ok(()) => {
                 self.batches.committed(self.pending_batches);
@@ -482,7 +488,8 @@ impl Storage {
                                 | Key::TaskEvent(_)
                                 | Key::Google
                                 | Key::Pdf(_)
-                                | Key::PdfText(_) => None,
+                                | Key::PdfText(_)
+                                | Key::PdfMarks(_) => None,
                             })
                             .collect(),
                     });
@@ -545,6 +552,41 @@ impl Storage {
         }
         tx.commit()
     }
+
+    /// `write` again after the database refused a change, each change in
+    /// its own savepoint: one it refuses is left out and logged, and the
+    /// rest commit. A refused change never commits however often it is
+    /// retried, so retrying the whole batch would hold every later change
+    /// back with it. A deferred foreign key that fails at the commit still
+    /// fails the whole batch, as before.
+    fn write_refusing(&mut self) -> rusqlite::Result<()> {
+        let mut tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ordered: Vec<(&Key, &Change)> = self.pending.iter().collect();
+        ordered.sort_by_key(|(_, change)| tier(change));
+        let mut refused = vec![];
+        for (key, change) in ordered {
+            let point = tx.savepoint()?;
+            match apply(&point, change) {
+                Ok(()) => point.commit()?,
+                // Dropping the savepoint rolls the change back.
+                Err(error) if is_refused(&error) => refused.push(format!("{key:?}: {error}")),
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit()?;
+        for refused in refused {
+            eprintln!("focus-store: the database refused a change, which was left out: {refused}");
+        }
+        Ok(())
+    }
+}
+
+/// Whether the database refused a change for breaking one of its rules,
+/// such as a unique id or a trigger, which no retry can fix.
+fn is_refused(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)
 }
 
 #[cfg(test)]
@@ -981,6 +1023,51 @@ b"
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_change_the_database_refuses_is_left_out_and_the_rest_still_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("focus.db");
+        let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        let a = library.create_space(Layout::Canvas, Timestamp::now());
+        let b = library.create_space(Layout::Canvas, Timestamp::now());
+        let mut sink = writer.clone();
+        let theirs = textbox(a, 1, [0.0, 0.0], 320.0, 0);
+        sink.persist(vec![Change::TextBox(theirs.clone())]);
+        writer.flush(Duration::from_secs(2)).unwrap();
+
+        // A block of b's in a's box: the database's trigger refuses it, and
+        // no retry can change that.
+        let mine = textbox(b, 2, [0.0, 0.0], 320.0, 0);
+        sink.persist(vec![
+            Change::Block(boxed(b, 1, &theirs, "refused")),
+            Change::TextBox(mine.clone()),
+            Change::Block(boxed(b, 2, &mine, "kept")),
+        ]);
+        assert_eq!(writer.flush(Duration::from_secs(2)), Ok(()));
+        let later = textbox(b, 3, [9.0, 9.0], 100.0, 1);
+        sink.persist(vec![
+            Change::TextBox(later.clone()),
+            Change::Block(boxed(b, 3, &later, "later")),
+        ]);
+        assert_eq!(
+            writer.flush(Duration::from_secs(2)),
+            Ok(()),
+            "a later change isn't held back behind the refused one"
+        );
+        drop((library, sink, writer));
+
+        let conn = Connection::open(&path).unwrap();
+        let texts: Vec<String> = conn
+            .prepare("SELECT text FROM block WHERE space = ?1 ORDER BY ord")
+            .unwrap()
+            .query_map([b.to_bytes()], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(texts, ["kept", "later"]);
     }
 
     #[test]

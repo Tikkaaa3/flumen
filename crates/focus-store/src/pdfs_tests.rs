@@ -173,3 +173,172 @@ fn a_backup_holds_the_kept_copies_and_restores_them() {
         "a linked PDF's file is never in a backup"
     );
 }
+
+#[test]
+fn a_pdfs_marks_and_save_state_are_written_and_read_back_with_its_drawn_marks() {
+    use focus_model::{Edit, InkAnchor, InkColor, InkWidth, Markup, MarkupKind, Selected};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("focus.db");
+    let (writer, mut library) = open(&db);
+    let id = library
+        .add_pdf(seen(r"C:\Papers\Marked.pdf", 3), false, t(1100))
+        .id();
+    library
+        .edit(
+            id,
+            Selected::Nothing,
+            Edit::AddStroke {
+                anchor: InkAnchor::Canvas {
+                    origin: [120., 900.],
+                },
+                width: InkWidth::Bold,
+                color: InkColor::Custom([0x10, 0x20, 0x30]),
+                points: vec![[0., 0.], [40., 12.5]],
+            },
+            t(1200),
+        )
+        .unwrap();
+    let markup = Markup::new(
+        2,
+        MarkupKind::Strike,
+        [0xd9, 0x30, 0x25],
+        vec![[72., 100.5, 300., 114.], [72., 116., 180.25, 130.]],
+        "struck words".into(),
+    )
+    .unwrap();
+    library.add_markup(id, markup);
+    library.drop_foreign(id, "0:5:400.0,600.0,500.0,700.0".into());
+    library.drop_foreign(id, "1:15:1.0,2.0,3.0,4.0".into());
+    writer.flush(Duration::from_secs(5)).unwrap();
+    let marks = library.pdf_marks(id).unwrap().clone();
+    let stroke = library
+        .document(id)
+        .unwrap()
+        .strokes()
+        .next()
+        .unwrap()
+        .clone();
+    drop((writer, library));
+
+    let (writer, snapshot) = crate::start(db.clone()).wait().unwrap();
+    assert_eq!(snapshot.pdf_marks, vec![marks.clone()]);
+    assert!(marks.is_behind() && marks.dropped().len() == 2);
+    let document = block_on(writer.load_document(id, Layout::Pdf))
+        .expect("a PDF note's document of marks loads");
+    assert_eq!(document.strokes().next(), Some(&stroke));
+    drop(writer);
+
+    // A save clears what the file now has.
+    let (writer, mut library) = open(&db);
+    library.pdf_saved(id, seen(r"C:\Papers\Marked.pdf", 4));
+    writer.flush(Duration::from_secs(5)).unwrap();
+    drop((writer, library));
+    let (writer, snapshot) = crate::start(db).wait().unwrap();
+    drop(writer);
+    let marks = &snapshot.pdf_marks[0];
+    assert!(!marks.is_behind() && marks.dropped().is_empty());
+    assert_eq!(marks.base(), Some(ImageHash::from_bytes([4; 32])));
+    assert_eq!(marks.markups().len(), 1);
+}
+
+fn id_of<K>(n: u8) -> focus_model::Id<K> {
+    let mut bytes = [n; 16];
+    bytes[6] = 0x70 | (n & 0x0f);
+    bytes[8] = 0x80 | (n & 0x3f);
+    focus_model::Id::from_bytes(&bytes).unwrap()
+}
+
+#[test]
+fn a_markup_id_another_note_holds_is_taken_afresh_and_saving_goes_on() {
+    use focus_model::{Markup, MarkupId, MarkupKind};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("focus.db");
+    let (writer, mut library) = open(&db);
+    let a = library.add_pdf(seen(r"C:\a.pdf", 1), false, t(1100)).id();
+    let b = library
+        .add_pdf(seen(r"C:\a copy.pdf", 1), false, t(1200))
+        .id();
+    let mk = |id: MarkupId| {
+        Markup::from_stored(
+            id,
+            0,
+            MarkupKind::Highlight,
+            [1, 2, 3],
+            vec![[1., 1., 5., 5.]],
+            "x".into(),
+        )
+        .unwrap()
+    };
+    let same: MarkupId = id_of(9);
+    library.add_markup(a, mk(same));
+    writer
+        .flush(Duration::from_secs(5))
+        .expect("first flush fine");
+    // The annotated copy of the file, opened as a second note, takes its
+    // marks, which hold note a's ids, one of them twice.
+    let doc = focus_model::Document::pdf(b, None, vec![], vec![], vec![]).unwrap();
+    assert!(library.take_file_marks(
+        b,
+        doc,
+        vec![mk(same), mk(same)],
+        ImageHash::from_bytes([1; 32])
+    ));
+    let r = writer.flush(Duration::from_secs(5));
+    // An unrelated edit afterwards.
+    library.add_markup(a, mk(id_of(10)));
+    let r2 = writer.flush(Duration::from_secs(3));
+    assert!(
+        r.is_ok() && r2.is_ok(),
+        "the writer is jammed: {r:?} / {r2:?}"
+    );
+    let taken = library.pdf_marks(b).unwrap().markups();
+    assert_eq!(taken.len(), 1, "a repeated markup is taken once");
+    assert_ne!(taken[0].id(), same, "and with a fresh id");
+    drop((writer, library));
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM pdf_markup WHERE space = ?1", a),
+        2
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM pdf_markup WHERE space = ?1", b),
+        1
+    );
+}
+
+#[test]
+fn a_stroke_id_another_note_holds_stays_with_each_note() {
+    use focus_model::{InkAnchor, InkColor, InkWidth, Stroke};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("focus.db");
+    let (writer, mut library) = open(&db);
+    let a = library.add_pdf(seen(r"C:\a.pdf", 1), false, t(1100)).id();
+    let b = library
+        .add_pdf(seen(r"C:\a copy.pdf", 1), false, t(1200))
+        .id();
+    let stroke = |space| {
+        Stroke::from_stored(
+            id_of(2),
+            space,
+            InkAnchor::Canvas { origin: [10., 10.] },
+            InkWidth::Bold,
+            InkColor::Red,
+            1,
+            vec![[0., 0.], [5., 5.]],
+        )
+        .unwrap()
+    };
+    let da = focus_model::Document::pdf(a, None, vec![], vec![], vec![stroke(a)]).unwrap();
+    assert!(library.take_file_marks(a, da, vec![], ImageHash::from_bytes([1; 32])));
+    writer.flush(Duration::from_secs(5)).unwrap();
+    let db_b = focus_model::Document::pdf(b, None, vec![], vec![], vec![stroke(b)]).unwrap();
+    assert!(library.take_file_marks(b, db_b, vec![], ImageHash::from_bytes([1; 32])));
+    writer.flush(Duration::from_secs(5)).unwrap();
+    drop((writer, library));
+    let na = count(&db, "SELECT count(*) FROM stroke WHERE space = ?1", a);
+    let nb = count(&db, "SELECT count(*) FROM stroke WHERE space = ?1", b);
+    assert_eq!(
+        nb, 1,
+        "note b's taken stroke is stored for note b (a has {na})"
+    );
+    assert_eq!(na, 1, "and note a keeps its own");
+}

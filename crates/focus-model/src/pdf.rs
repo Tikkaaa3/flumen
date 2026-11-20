@@ -1,7 +1,9 @@
 //! A PDF note's file: where it is, what was in it when Focus last saw it,
 //! and whether Focus keeps a copy of its own.
 
-use crate::id::SpaceId;
+use std::collections::BTreeSet;
+
+use crate::id::{MarkupId, SpaceId};
 use crate::image::ImageHash;
 
 /// How many days a copy no active note uses waits before Storage offers to
@@ -167,6 +169,238 @@ impl KeptCopy {
     pub fn offered(&self, since: i64, now_ms: i64) -> bool {
         let last = self.opened_at.unwrap_or(since);
         !self.used && now_ms - last >= UNUSED_COPY_DAYS * 24 * 60 * 60 * 1000
+    }
+}
+
+// ---- Marks on a PDF ------------------------------------------------------
+
+/// How a markup marks the PDF's own text.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum MarkupKind {
+    Highlight,
+    Underline,
+    Strike,
+}
+
+impl MarkupKind {
+    pub const ALL: [MarkupKind; 3] = [
+        MarkupKind::Highlight,
+        MarkupKind::Underline,
+        MarkupKind::Strike,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            MarkupKind::Highlight => "highlight",
+            MarkupKind::Underline => "underline",
+            MarkupKind::Strike => "strike",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<MarkupKind> {
+        MarkupKind::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
+    /// The colour a new markup of this kind takes.
+    pub fn default_color(self) -> [u8; 3] {
+        match self {
+            MarkupKind::Highlight => [0xff, 0xd4, 0x00],
+            MarkupKind::Underline => [0x1e, 0x6f, 0xd9],
+            MarkupKind::Strike => [0xd9, 0x30, 0x25],
+        }
+    }
+}
+
+/// A highlight, an underline, or a strike-out on a run of the PDF's own
+/// text, on one page. Each rect is one line's box, in points from the
+/// page's top-left corner as it shows: left, top, right, bottom.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Markup {
+    id: MarkupId,
+    page: u32,
+    kind: MarkupKind,
+    color: [u8; 3],
+    rects: Vec<[f32; 4]>,
+    text: String,
+}
+
+impl Markup {
+    /// `None` without a rect, or with a rect that isn't finite or has no
+    /// area.
+    pub fn new(
+        page: u32,
+        kind: MarkupKind,
+        color: [u8; 3],
+        rects: Vec<[f32; 4]>,
+        text: String,
+    ) -> Option<Markup> {
+        Markup::from_stored(MarkupId::generate(), page, kind, color, rects, text)
+    }
+
+    pub fn from_stored(
+        id: MarkupId,
+        page: u32,
+        kind: MarkupKind,
+        color: [u8; 3],
+        rects: Vec<[f32; 4]>,
+        text: String,
+    ) -> Option<Markup> {
+        let fits = |r: &[f32; 4]| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1];
+        (!rects.is_empty() && rects.iter().all(fits)).then_some(Markup {
+            id,
+            page,
+            kind,
+            color,
+            rects,
+            text,
+        })
+    }
+
+    pub fn id(&self) -> MarkupId {
+        self.id
+    }
+
+    pub fn page(&self) -> u32 {
+        self.page
+    }
+
+    pub fn kind(&self) -> MarkupKind {
+        self.kind
+    }
+
+    pub fn color(&self) -> [u8; 3] {
+        self.color
+    }
+
+    pub fn rects(&self) -> &[[f32; 4]] {
+        &self.rects
+    }
+
+    /// The text it marks, as it was selected.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn set_color(&mut self, color: [u8; 3]) -> bool {
+        std::mem::replace(&mut self.color, color) != color
+    }
+
+    /// Whether a point on its page, in points, is on one of its lines.
+    pub fn contains(&self, page: u32, at: [f32; 2]) -> bool {
+        page == self.page
+            && self
+                .rects
+                .iter()
+                .any(|r| at[0] >= r[0] && at[0] <= r[2] && at[1] >= r[1] && at[1] <= r[3])
+    }
+}
+
+/// What a PDF note keeps besides its file and its drawn marks: its text
+/// markups, the other apps' annotations deleted in Focus, and whether the
+/// file is behind what Focus holds. Keyed by its Space.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PdfMarks {
+    space: SpaceId,
+    markups: Vec<Markup>,
+    /// Another app's annotations deleted in Focus, by `foreign_key`, which
+    /// the next Save takes out of the file.
+    dropped: BTreeSet<String>,
+    /// Whether Focus holds marks the file doesn't have yet, which the dot
+    /// on the tab and the row shows.
+    behind: bool,
+    /// The file's hash when Focus last wrote its marks into it or took them
+    /// from it, so a Save can tell a file another app changed since.
+    base: Option<ImageHash>,
+}
+
+impl PdfMarks {
+    pub fn new(space: SpaceId) -> PdfMarks {
+        PdfMarks {
+            space,
+            markups: vec![],
+            dropped: BTreeSet::new(),
+            behind: false,
+            base: None,
+        }
+    }
+
+    pub fn from_stored(
+        space: SpaceId,
+        markups: Vec<Markup>,
+        dropped: BTreeSet<String>,
+        behind: bool,
+        base: Option<ImageHash>,
+    ) -> PdfMarks {
+        PdfMarks {
+            space,
+            markups,
+            dropped,
+            behind,
+            base,
+        }
+    }
+
+    pub fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    pub fn markups(&self) -> &[Markup] {
+        &self.markups
+    }
+
+    pub fn markup(&self, id: MarkupId) -> Option<&Markup> {
+        self.markups.iter().find(|m| m.id == id)
+    }
+
+    pub fn dropped(&self) -> &BTreeSet<String> {
+        &self.dropped
+    }
+
+    pub fn is_behind(&self) -> bool {
+        self.behind
+    }
+
+    pub fn base(&self) -> Option<ImageHash> {
+        self.base
+    }
+
+    pub(crate) fn markups_mut(&mut self) -> &mut Vec<Markup> {
+        &mut self.markups
+    }
+
+    pub(crate) fn dropped_mut(&mut self) -> &mut BTreeSet<String> {
+        &mut self.dropped
+    }
+
+    pub(crate) fn set_behind(&mut self, behind: bool) -> bool {
+        std::mem::replace(&mut self.behind, behind) != behind
+    }
+
+    pub(crate) fn set_base(&mut self, base: Option<ImageHash>) -> bool {
+        std::mem::replace(&mut self.base, base) != base
+    }
+}
+
+/// The key an annotation from another app goes by in `PdfMarks::dropped`:
+/// its page, its subtype, and its rect in PDF units to a tenth of a point,
+/// which together tell it from its neighbours without depending on where
+/// it sits in the page's list.
+pub fn foreign_key(page: u32, subtype: i32, rect: [f32; 4]) -> String {
+    foreign_key_nth(page, subtype, rect, 0)
+}
+
+/// The key of the `nth` annotation from 0, in the page's order, of those
+/// with this page, subtype, and rect, so two at one place are two keys. The
+/// first one's key is `foreign_key`'s.
+pub fn foreign_key_nth(page: u32, subtype: i32, rect: [f32; 4], nth: u32) -> String {
+    let r = rect.map(|v| (v * 10.).round() / 10.);
+    let key = format!(
+        "{page}:{subtype}:{:.1},{:.1},{:.1},{:.1}",
+        r[0], r[1], r[2], r[3]
+    );
+    match nth {
+        0 => key,
+        n => format!("{key}#{n}"),
     }
 }
 

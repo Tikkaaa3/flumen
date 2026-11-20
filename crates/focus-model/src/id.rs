@@ -51,6 +51,7 @@ pub type LinkId = Id<Link>;
 pub type CompletionId = Id<Completion>;
 pub type ShapeId = Id<Shape>;
 pub type GroupId = Id<Group>;
+pub type MarkupId = Id<crate::pdf::Markup>;
 pub type CalendarId = Id<Calendar>;
 
 impl SpaceId {

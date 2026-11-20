@@ -352,6 +352,11 @@ impl Stroke {
         self.anchor = anchor;
     }
 
+    /// Gives the stroke another id, as taking a file's marks does.
+    pub(crate) fn set_id(&mut self, id: StrokeId) {
+        self.id = id;
+    }
+
     pub(crate) fn set_color(&mut self, color: InkColor) {
         self.color = color;
     }

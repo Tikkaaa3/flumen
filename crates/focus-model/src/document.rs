@@ -164,6 +164,12 @@ impl Block {
         self.id
     }
 
+    /// Gives the block another id and box, as taking a file's marks does.
+    pub(crate) fn set_id(&mut self, id: BlockId, textbox: Option<BoxId>) {
+        self.id = id;
+        self.textbox = textbox;
+    }
+
     pub fn space(&self) -> SpaceId {
         self.space
     }
@@ -523,6 +529,18 @@ impl Document {
         Document::from_stored(space, Layout::Canvas, view, boxes, blocks, strokes)
     }
 
+    /// Rebuilds a PDF note's marks, checked like `canvas`: they sit on its
+    /// pages as things sit on a note space.
+    pub fn pdf(
+        space: SpaceId,
+        view: Option<Viewport>,
+        boxes: Vec<TextBox>,
+        blocks: Vec<Block>,
+        strokes: Vec<Stroke>,
+    ) -> Result<Document, DocumentError> {
+        Document::from_stored(space, Layout::Pdf, view, boxes, blocks, strokes)
+    }
+
     fn from_stored(
         space: SpaceId,
         layout: Layout,
@@ -595,7 +613,7 @@ impl Document {
                 return Err(DocumentError::DuplicateStroke(id));
             }
             match (layout, stroke.anchor()) {
-                (Layout::Canvas, InkAnchor::Margin { .. }) => {
+                (Layout::Canvas | Layout::Pdf, InkAnchor::Margin { .. }) => {
                     return Err(DocumentError::MarginOnCanvas(id));
                 }
                 (Layout::Pages, InkAnchor::Canvas { .. }) => {
@@ -713,7 +731,7 @@ impl Document {
 
     /// Only a canvas keeps a view. True when it changed.
     pub(crate) fn set_view(&mut self, view: Viewport) -> bool {
-        let changed = self.layout == Layout::Canvas && self.view != Some(view);
+        let changed = self.layout.is_free() && self.view != Some(view);
         if changed {
             self.view = Some(view);
         }
@@ -837,7 +855,7 @@ impl Document {
                     },
                 )
                 | (
-                    Layout::Canvas,
+                    Layout::Canvas | Layout::Pdf,
                     BlockKind::Image {
                         fit: ImageFit::Own(_),
                         ..
@@ -850,10 +868,10 @@ impl Document {
             match (self.layout, block.textbox) {
                 (Layout::Pages, None) => {}
                 (Layout::Pages, Some(_)) => return Err(DocumentError::BlockInBoxOnPages(block.id)),
-                (Layout::Canvas, None) => return Err(DocumentError::BlockOutsideBox(block.id)),
-                (Layout::Pdf, _) => return Err(DocumentError::BlockOutsideBox(block.id)),
-
-                (Layout::Canvas, Some(id)) => {
+                (Layout::Canvas | Layout::Pdf, None) => {
+                    return Err(DocumentError::BlockOutsideBox(block.id));
+                }
+                (Layout::Canvas | Layout::Pdf, Some(id)) => {
                     if !self.boxes.contains_key(&id) {
                         return Err(DocumentError::BlockInMissingBox(block.id));
                     }
@@ -997,7 +1015,7 @@ impl Document {
     /// isn't finite. Otherwise its offset is clamped like a point's.
     pub fn clamp_anchor(&self, anchor: InkAnchor) -> Option<InkAnchor> {
         match (self.layout, anchor) {
-            (Layout::Canvas, InkAnchor::Margin { .. })
+            (Layout::Canvas | Layout::Pdf, InkAnchor::Margin { .. })
             | (Layout::Pages, InkAnchor::Canvas { .. }) => None,
             (_, InkAnchor::Canvas { .. }) => check_origin(anchor).ok().map(|()| anchor),
             (_, InkAnchor::Text { block, at } | InkAnchor::Margin { block, at }) => self
@@ -1010,7 +1028,7 @@ impl Document {
     /// box, so a shape or line there must sit on the canvas itself: removing
     /// a box carries its ink and nothing else.
     pub fn clamp_drawn_anchor(&self, anchor: InkAnchor) -> Option<InkAnchor> {
-        if self.layout == Layout::Canvas && !matches!(anchor, InkAnchor::Canvas { .. }) {
+        if self.layout.is_free() && !matches!(anchor, InkAnchor::Canvas { .. }) {
             return None;
         }
         self.clamp_anchor(anchor)

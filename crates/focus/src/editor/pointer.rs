@@ -799,6 +799,47 @@ impl DocumentEditor {
         );
     }
 
+    /// A left press on a PDF page, which the PDF pane hands on first. The
+    /// marks take it in draw mode, with the text tool, on a double click,
+    /// and when it lands on a mark, its handle, or the pick. Anywhere else
+    /// the PDF's own text takes it, and the marks let go of their pick.
+    /// True when the marks took it.
+    pub fn pdf_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.canvas.is_none() {
+            return false;
+        }
+        let typing = self.types_notes() || event.click_count >= 2;
+        if self.is_drawing() || typing {
+            self.mouse_down(event, window, cx);
+            return true;
+        }
+        let frame = self.fresh_frame(window, cx);
+        let at = self.view.to_page(event.position);
+        let under = self.under(&frame, at, true, cx);
+        if !matches!(under, Under::Empty) {
+            self.mouse_down(event, window, cx);
+            return true;
+        }
+        self.pdf_let_go(window, cx);
+        false
+    }
+
+    /// Lets go of whatever is picked or written in.
+    pub fn pdf_let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_none() {
+            return;
+        }
+        self.close_label(true, window, cx);
+        self.leave(&Selected::Nothing, window, cx);
+        self.set_pointer(Pointer::Idle);
+        cx.notify();
+    }
+
     /// A left press on a canvas. With `Space` held it starts a pan.
     /// Otherwise it takes a box's handle or grip, starts moving the pick,
     /// places the caret in a box's text, or starts a click or a marquee on

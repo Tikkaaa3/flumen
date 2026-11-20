@@ -1061,6 +1061,18 @@ impl SpacesPage {
             )
             .child(title)
             .child(chips)
+            .when(self.library.read(cx).pdf_behind(id), |line| {
+                // A PDF whose file is behind what Focus holds.
+                line.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .size(px(7.))
+                        .rounded(px(4.))
+                        .bg(theme.accent)
+                        .child(probe("row-behind", ix)),
+                )
+            })
             .when(row.linked, |line| {
                 line.child(
                     div()

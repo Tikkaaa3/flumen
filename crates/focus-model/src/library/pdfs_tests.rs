@@ -55,7 +55,7 @@ fn a_linked_pdf_is_a_named_note_with_its_file_record_saved_with_it() {
     assert!(!pdf.is_kept(), "linked by default");
     assert!(
         !lib.needs_document(id),
-        "a PDF note has no document to load"
+        "a new PDF note's document of marks is in memory already"
     );
     let batches = std::mem::take(&mut lib.sink);
     assert!(
@@ -336,4 +336,298 @@ fn a_file_name_loses_its_folder_and_its_pdf() {
     assert_eq!(file_title("d/e.PDF"), "e");
     assert_eq!(file_title("notes.txt"), "notes.txt");
     assert_eq!(file_title(".pdf"), "");
+}
+
+// ---- Marks ---------------------------------------------------------------
+
+fn stroke_at(x: f32) -> crate::Edit {
+    crate::Edit::AddStroke {
+        anchor: crate::InkAnchor::Canvas { origin: [x, 40.] },
+        width: crate::InkWidth::Medium,
+        color: crate::InkColor::Red,
+        points: vec![[0., 0.], [20., 5.]],
+    }
+}
+
+fn marks_changes(batch: &[Change]) -> Vec<crate::PdfMarks> {
+    batch
+        .iter()
+        .filter_map(|c| match c {
+            Change::PdfMarks(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn drawing_on_a_pdf_puts_its_file_behind_in_the_same_batch_and_undo_keeps_it_behind() {
+    let mut lib = empty();
+    let Added::New(id) = lib.add_pdf(seen(r"C:\Docs.pdf", 1), false, t(10)) else {
+        panic!()
+    };
+    assert!(!lib.pdf_behind(id), "a new PDF is not behind");
+    std::mem::take(&mut lib.sink);
+    lib.edit(id, crate::Selected::Nothing, stroke_at(10.), t(20))
+        .expect("a stroke draws on a PDF note's page");
+    assert!(lib.pdf_behind(id));
+    let batches = std::mem::take(&mut lib.sink);
+    assert_eq!(batches.len(), 1, "one batch: {batches:?}");
+    assert!(batches[0].iter().any(|c| matches!(c, Change::Stroke(_))));
+    assert_eq!(
+        marks_changes(&batches[0])
+            .iter()
+            .map(|m| m.is_behind())
+            .collect::<Vec<_>>(),
+        [true],
+        "the stroke and the file being behind commit together"
+    );
+
+    lib.edit(id, crate::Selected::Nothing, stroke_at(80.), t(30));
+    assert!(
+        marks_changes(&changes(&mut lib)).is_empty(),
+        "a second stroke writes no state, which is behind already"
+    );
+    lib.undo(id, t(40));
+    assert!(
+        lib.pdf_behind(id),
+        "an undo is a change the file doesn't have either"
+    );
+
+    // Viewing is not editing.
+    lib.set_view(id, crate::Viewport::new([5., 6.], 1.5).unwrap());
+    lib.pdf_saved(id, seen(r"C:\Docs.pdf", 2));
+    assert!(!lib.pdf_behind(id));
+    lib.set_view(id, crate::Viewport::new([50., 6.], 1.5).unwrap());
+    assert!(
+        !lib.pdf_behind(id),
+        "moving the view leaves the file as it is"
+    );
+}
+
+#[test]
+fn markups_and_deleted_annotations_put_the_file_behind_until_a_save() {
+    let mut lib = empty();
+    let Added::New(id) = lib.add_pdf(seen(r"C:\Docs.pdf", 1), false, t(10)) else {
+        panic!()
+    };
+    let markup = crate::Markup::new(
+        0,
+        crate::MarkupKind::Highlight,
+        [1, 2, 3],
+        vec![[10., 10., 50., 22.]],
+        "words".into(),
+    )
+    .unwrap();
+    let markup_id = markup.id();
+    assert!(lib.add_markup(id, markup));
+    assert!(lib.pdf_behind(id));
+    assert!(lib.recolor_markup(id, markup_id, [9, 9, 9]));
+    assert!(
+        !lib.recolor_markup(id, markup_id, [9, 9, 9]),
+        "the same colour changes nothing"
+    );
+    assert!(lib.drop_foreign(id, "0:5:1.0,2.0,3.0,4.0".into()));
+    assert!(!lib.drop_foreign(id, "0:5:1.0,2.0,3.0,4.0".into()));
+
+    let saved = seen(r"C:\Docs.pdf", 7);
+    assert!(lib.pdf_saved(id, saved.clone()));
+    let marks = lib.pdf_marks(id).unwrap();
+    assert!(!marks.is_behind());
+    assert_eq!(marks.base(), Some(saved.hash), "a save is the new base");
+    assert!(
+        marks.dropped().is_empty(),
+        "the deleted annotation is gone from the file"
+    );
+    assert_eq!(marks.markups().len(), 1, "the markups stay Focus's to edit");
+    assert_eq!(
+        lib.pdf(id).unwrap().hash(),
+        saved.hash,
+        "the note takes the saved bytes"
+    );
+    assert_eq!(lib.pdf(id).unwrap().path(), r"C:\Docs.pdf");
+
+    assert!(lib.remove_markup(id, markup_id));
+    assert!(lib.pdf_behind(id));
+    let last = marks_changes(&changes(&mut lib)).pop().unwrap();
+    assert!(
+        last.markups().is_empty() && last.is_behind(),
+        "each change is saved whole"
+    );
+}
+
+#[test]
+fn the_marks_in_a_file_are_taken_only_by_a_note_that_holds_none() {
+    let mut lib = empty();
+    let Added::New(id) = lib.add_pdf(seen(r"C:\Docs.pdf", 1), false, t(10)) else {
+        panic!()
+    };
+    let hash = ImageHash::from_bytes([1; 32]);
+    let make = || {
+        let stroke = crate::Stroke::from_stored(
+            crate::StrokeId::from_bytes(&[0x42; 16]).unwrap(),
+            id,
+            crate::InkAnchor::Canvas { origin: [1., 2.] },
+            crate::InkWidth::Fine,
+            crate::InkColor::Blue,
+            1,
+            vec![[0., 0.], [3., 4.]],
+        )
+        .unwrap();
+        crate::Document::pdf(id, None, vec![], vec![], vec![stroke]).unwrap()
+    };
+    let doc = make();
+    assert!(lib.take_file_marks(id, doc, vec![], hash));
+    assert_eq!(lib.document(id).unwrap().strokes().len(), 1);
+    assert!(
+        !lib.pdf_behind(id),
+        "the file holds what Focus took from it"
+    );
+    assert_eq!(lib.pdf_marks(id).unwrap().base(), Some(hash));
+    let batch = changes(&mut lib);
+    assert!(
+        batch.iter().any(|c| matches!(c, Change::Stroke(_))),
+        "the taken marks are saved"
+    );
+    assert!(
+        !marks_changes(&batch).last().unwrap().is_behind(),
+        "and the last word on the state is that nothing is behind"
+    );
+    assert_eq!(lib.undo(id, t(20)), None, "taking them made no undo step");
+
+    let again = make();
+    assert!(
+        !lib.take_file_marks(id, again, vec![], hash),
+        "a note that holds marks keeps its own"
+    );
+
+    // Opening the file again with the marks it has: nothing to do. With a
+    // new hash and nothing behind, the file is the new base.
+    let other = ImageHash::from_bytes([3; 32]);
+    assert!(lib.pdf_synced(id, other, false));
+    assert_eq!(lib.pdf_marks(id).unwrap().base(), Some(other));
+}
+
+#[test]
+fn a_files_marks_take_fresh_ids_and_keep_what_refers_to_what() {
+    use crate::{
+        Block, BlockKind, BoxSide, Connection, End, EndAt, GroupId, Head, InkAnchor, LineStyle,
+        Look, Marks, OrderKey, Shape, ShapeKind, TextBox, Tint,
+    };
+    let mut lib = empty();
+    let Added::New(id) = lib.add_pdf(seen(r"C:\Docs.pdf", 1), false, t(10)) else {
+        panic!()
+    };
+    let n = |b: u8| [b; 16];
+    let group = GroupId::from_bytes(&n(0x60)).unwrap();
+    let textbox = TextBox::from_stored(BoxId::from_bytes(&n(0x10)).unwrap(), id, [5., 5.], 200., 1)
+        .unwrap()
+        .with_group(Some(group));
+    let block = Block::from_stored(
+        crate::BlockId::from_bytes(&n(0x20)).unwrap(),
+        id,
+        Some(textbox.id()),
+        OrderKey::from_bytes(vec![0x80]).unwrap(),
+        BlockKind::Paragraph,
+        "note".into(),
+        Marks::from_spans("note", &[]).unwrap(),
+        None,
+    )
+    .unwrap();
+    let shape = Shape::from_stored(
+        crate::ShapeId::from_bytes(&n(0x30)).unwrap(),
+        id,
+        ShapeKind::Rectangle,
+        InkAnchor::Canvas {
+            origin: [300., 300.],
+        },
+        [0., 0.],
+        [40., 40.],
+        0.,
+        Look::default(),
+        2,
+        Some(group),
+    )
+    .unwrap();
+    let line = Connection::from_stored(
+        crate::ConnectionId::from_bytes(&n(0x40)).unwrap(),
+        id,
+        End::on_box(textbox.id(), BoxSide::Right, Head::None),
+        End {
+            at: EndAt::Shape {
+                shape: shape.id(),
+                side: BoxSide::Left,
+            },
+            head: Head::Arrow,
+        },
+        Tint::Text,
+        "",
+        LineStyle::Straight,
+        3,
+    )
+    .unwrap()
+    .styled(
+        Look::default(),
+        InkAnchor::Canvas { origin: [0., 0.] },
+        None,
+    );
+    let doc = crate::Document::pdf(id, None, vec![textbox.clone()], vec![block.clone()], vec![])
+        .unwrap()
+        .with_shapes(vec![shape.clone()])
+        .with_connections(vec![line.clone()]);
+    assert!(lib.take_file_marks(id, doc, vec![], ImageHash::from_bytes([1; 32])));
+    let held = lib.document(id).unwrap();
+    let (b, s, l) = (
+        held.boxes().next().unwrap(),
+        held.shapes().next().unwrap(),
+        held.connections().next().unwrap(),
+    );
+    assert!(b.id() != textbox.id() && s.id() != shape.id() && l.id() != line.id());
+    let (taken_block, _) = held.iter().next().unwrap();
+    assert_ne!(taken_block.id(), block.id());
+    assert_eq!(
+        taken_block.textbox(),
+        Some(b.id()),
+        "the note's text stays in its box"
+    );
+    assert_eq!(
+        l.from().textbox(),
+        Some(b.id()),
+        "the line stays on the box"
+    );
+    assert!(
+        matches!(l.to().at, EndAt::Shape { shape, .. } if shape == s.id()),
+        "and on the shape"
+    );
+    assert_eq!(b.group(), s.group(), "the group stays one group");
+    assert_ne!(b.group(), Some(group), "under a fresh id");
+}
+
+#[test]
+fn a_save_clears_only_what_it_wrote_and_marks_made_meanwhile_stay_behind() {
+    let mut lib = empty();
+    let Added::New(id) = lib.add_pdf(seen(r"C:\Docs.pdf", 1), false, t(10)) else {
+        panic!()
+    };
+    assert!(lib.drop_foreign(id, "0:5:1.0,2.0,3.0,4.0".into()));
+    let wrote = lib.pdf_marks(id).unwrap().dropped().clone();
+    // Deleted while the save ran.
+    assert!(lib.drop_foreign(id, "0:5:9.0,9.0,9.0,9.0".into()));
+    assert!(lib.pdf_saved_with(id, seen(r"C:\Docs.pdf", 7), &wrote, false));
+    let marks = lib.pdf_marks(id).unwrap();
+    assert_eq!(
+        marks.dropped().iter().collect::<Vec<_>>(),
+        ["0:5:9.0,9.0,9.0,9.0"],
+        "the one deleted since goes at the next Save"
+    );
+    assert!(marks.is_behind(), "so the file is still behind");
+
+    let wrote = marks.dropped().clone();
+    assert!(lib.pdf_saved_with(id, seen(r"C:\Docs.pdf", 8), &wrote, true));
+    let marks = lib.pdf_marks(id).unwrap();
+    assert!(marks.dropped().is_empty());
+    assert!(
+        marks.is_behind(),
+        "marks made while it saved aren't in the file"
+    );
+    assert_eq!(marks.base(), Some(ImageHash::from_bytes([8; 32])));
 }

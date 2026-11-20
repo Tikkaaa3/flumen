@@ -1150,6 +1150,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     // Migration 17 adds PDF notes and their text, and no older file holds one.
     tables.insert("pdf", Vec::new());
     tables.insert("pdf_page", Vec::new());
+    // Migration 19 adds a PDF note's marks, and no older file holds one.
+    tables.insert("pdf_marks", Vec::new());
+    tables.insert("pdf_markup", Vec::new());
 
     let mut views = Vec::new();
     if v >= 4 {

@@ -4,7 +4,12 @@
 //! a blank sheet of its own size.
 //!
 //! Every place on a page is kept in PDF points from the page's top-left
-//! corner, so M17b's marks can sit on a page the way its text does.
+//! corner. The pages stack in the canvas units of `marks::Pages`, and the
+//! note's drawn marks show over them through an editor of its own, whose
+//! view the pane sets. What annotating adds is in `annotate`.
+
+#[path = "annotate.rs"]
+pub(crate) mod annotate;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -19,9 +24,12 @@ use gpui::{
     fill, point, px, rgba, size,
 };
 
+use super::annots::Foreign;
 use super::engine::{DocKey, Engine, OpenFailed, PageSize, Rendered, TextChar, Want, Wanted};
+use super::marks::Pages;
 use super::{PdfFiles, PdfReport, read_file};
 use crate::clock::Clock;
+use crate::editor::DocumentEditor;
 use crate::keys;
 use crate::platform::{CAPTION_FONT, GLYPH_CLOSE};
 use crate::replay::probe;
@@ -47,6 +55,10 @@ actions!(
         PdfEscape,
         PdfNextMatch,
         PdfPrevMatch,
+        PdfSave,
+        PdfSaveCopy,
+        PdfDeletePicked,
+        PdfDraw,
     ]
 );
 
@@ -54,8 +66,10 @@ const CONTEXT: &str = "PdfView";
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(CONTEXT);
-    // Keys a find field also takes stay with the field while it has them.
-    let pane = Some("PdfView && !TextField");
+    // Keys a find field also takes stay with the field while it has them,
+    // and so do the keys of the marks' editor, such as a space typed in a
+    // note.
+    let pane = Some("PdfView && !TextField && !Editor");
     cx.bind_keys([
         KeyBinding::new("ctrl-=", PdfZoomIn, context),
         KeyBinding::new("ctrl-+", PdfZoomIn, context),
@@ -78,14 +92,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f3", PdfNextMatch, Some("PdfView || PdfFind")),
         KeyBinding::new("shift-f3", PdfPrevMatch, Some("PdfView || PdfFind")),
         KeyBinding::new("shift-enter", PdfPrevMatch, Some("PdfFind")),
+        KeyBinding::new("ctrl-s", PdfSave, context),
+        KeyBinding::new("ctrl-d", PdfDraw, pane),
+        KeyBinding::new("ctrl-shift-s", PdfSaveCopy, context),
+        KeyBinding::new("delete", PdfDeletePicked, pane),
+        KeyBinding::new("backspace", PdfDeletePicked, pane),
     ]);
 }
 
 /// Logical pixels per PDF point at 100%: a point is a 72nd of an inch and a
 /// logical pixel a 96th.
 pub const PX_PER_PT: f32 = 96. / 72.;
-/// Between two pages and around them, in logical pixels.
-const GAP: f32 = 12.;
+/// Around the pages, in logical pixels. Between two of them is
+/// `marks::GAP`, which zooms with them.
 const MARGIN: f32 = 24.;
 const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 5.;
@@ -134,6 +153,8 @@ impl State {
 struct Doc {
     key: DocKey,
     pages: Vec<PageSize>,
+    /// Where each page sits in canvas units, which the marks are drawn in.
+    layout: Pages,
 }
 
 /// A place in the text: a page and a character index on it.
@@ -190,6 +211,32 @@ pub struct PdfView {
     first_page: Option<Duration>,
     /// A page to show once the PDF has opened, as a search hit asks.
     pending_page: Option<u32>,
+    /// The editor of what is drawn on the pages, once the note's document
+    /// is in memory.
+    editor: Option<Entity<DocumentEditor>>,
+    /// The view last handed to the editor, so a move the editor made, such
+    /// as showing its caret, comes back to the pages.
+    pushed: Option<([f32; 2], f32)>,
+    /// Whether the editor took the press now down.
+    editor_pressed: bool,
+    /// The other apps' annotations on the pages in view, by page.
+    foreign: HashMap<u32, Vec<Foreign>>,
+    foreign_asked: HashSet<u32>,
+    /// A markup or another app's annotation picked with a click.
+    picked: Option<annotate::Picked>,
+    /// Where the left button went down on a page, to tell a click.
+    pressed_at: Option<(u32, [f32; 2])>,
+    /// A save under way, or the question a changed file asks.
+    saving: annotate::Saving,
+    /// Focus's own marks the file holds, read when it opened, waiting for
+    /// the note's document: the file's hash and each mark's page and
+    /// payload.
+    file_marks: Option<(focus_model::ImageHash, Vec<(u32, String)>)>,
+    /// The file holds marks Focus wrote that the note couldn't take, so
+    /// they show and save as the file's own, never taken out.
+    keep_file_marks: bool,
+    /// Where the view was before the file opened again, to go back to.
+    restore: Option<(Point<f32>, f32, bool)>,
 }
 
 impl PdfView {
@@ -223,6 +270,17 @@ impl PdfView {
             opened: Instant::now(),
             first_page: None,
             pending_page: None,
+            editor: None,
+            pushed: None,
+            editor_pressed: false,
+            foreign: HashMap::new(),
+            foreign_asked: HashSet::new(),
+            picked: None,
+            pressed_at: None,
+            saving: annotate::Saving::Idle,
+            file_marks: None,
+            keep_file_marks: false,
+            restore: None,
         };
         view.load(window, cx);
         view
@@ -306,8 +364,50 @@ impl PdfView {
     }
 
     /// Opens the bytes, and once they open takes what was read as the
-    /// note's file, reindexing its text when it changed.
+    /// note's file, reindexing its text when it changed. Focus's own marks
+    /// in the file, and the other apps' ones deleted in Focus, are taken
+    /// out first, since Focus draws its own.
     fn open_bytes(&mut self, seen: PdfSeen, bytes: Vec<u8>, reindex: bool, cx: &mut Context<Self>) {
+        let dropped = self.dropped(cx);
+        if !super::annots::may_hold_marks(&bytes) && dropped.is_empty() {
+            self.open_shown(seen, bytes, reindex, vec![], cx);
+            return;
+        }
+        let bytes = Arc::new(bytes);
+        let answer = cx
+            .global::<Engine>()
+            .scan(bytes.clone(), dropped, self.keep_file_marks);
+        cx.spawn(async move |view, cx| {
+            let scanned = answer.recv().await;
+            let _ = view.update(cx, |view, cx| {
+                let (shown, found) = match scanned {
+                    Ok(Ok(scanned)) => (scanned.shown, scanned.focus),
+                    _ => (None, vec![]),
+                };
+                PdfReport::with(cx, |r| {
+                    r.lines.push(format!(
+                        "pdf-scanned focus={} taken-out={}",
+                        found.len(),
+                        shown.is_some()
+                    ))
+                });
+                let shown = shown.unwrap_or_else(|| {
+                    Arc::try_unwrap(bytes).unwrap_or_else(|b| b.as_ref().clone())
+                });
+                view.open_shown(seen, shown, reindex, found, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_shown(
+        &mut self,
+        seen: PdfSeen,
+        bytes: Vec<u8>,
+        reindex: bool,
+        found: Vec<(u32, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let engine = cx.global::<Engine>().clone();
         let (key, answer) = engine.open(bytes);
         cx.spawn(async move |view, cx| {
@@ -320,6 +420,7 @@ impl PdfView {
                     Ok(pages) => {
                         let mut seen = seen;
                         seen.pages = pages.len() as u32;
+                        let seen_hash = seen.hash;
                         let library = view.library.clone();
                         let space = view.space;
                         let changed = library.update(cx, |library, cx| {
@@ -327,13 +428,22 @@ impl PdfView {
                             cx.notify();
                             changed
                         });
-                        view.state = State::Ready(Doc { key, pages });
+                        let layout = Pages::new(&pages);
+                        view.state = State::Ready(Doc { key, pages, layout });
+                        view.file_marks = Some((seen_hash, found));
+                        view.take_file_marks(cx);
                         view.scroll = point(0., 0.);
                         if view.bounds.is_some() && view.fit {
                             view.zoom = view.fit_zoom();
                         }
                         if let Some(page) = view.pending_page.take() {
                             view.show_page(page as usize, 0., cx);
+                        }
+                        if let Some((scroll, zoom, fit)) = view.restore.take() {
+                            view.zoom = zoom;
+                            view.fit = fit;
+                            view.scroll = scroll;
+                            view.clamp_scroll();
                         }
 
                         if reindex || changed {
@@ -387,6 +497,9 @@ impl PdfView {
         self.texts.clear();
         self.texts_asked.clear();
         self.selection = None;
+        self.foreign.clear();
+        self.foreign_asked.clear();
+        self.picked = None;
         if let Ok(mut wanted) = self.wanted.lock() {
             wanted.clear();
         }
@@ -411,9 +524,11 @@ impl PdfView {
         }
     }
 
+    /// The widest page, in points.
     fn widest(&self) -> f32 {
         self.doc()
-            .map(|doc| doc.pages.iter().map(|p| p.width).fold(1., f32::max))
+            .map(|doc| doc.layout.extent()[0] / PX_PER_PT)
+            .filter(|w| *w > 0.)
             .unwrap_or(612.)
     }
 
@@ -431,14 +546,22 @@ impl PdfView {
 
     /// Each page's top in the stacked pages, and the whole height.
     fn tops(&self) -> (Vec<f32>, f32) {
-        let scale = self.scale();
-        let mut tops = vec![];
-        let mut y = MARGIN;
-        for page in self.doc().map(|d| d.pages.as_slice()).unwrap_or(&[]) {
-            tops.push(y);
-            y += page.height * scale + GAP;
-        }
-        (tops, y - GAP + MARGIN)
+        let Some(doc) = self.doc() else {
+            return (vec![], 2. * MARGIN);
+        };
+        let zoom = self.zoom;
+        let tops = (0..doc.layout.len())
+            .filter_map(|ix| doc.layout.rect(ix))
+            .map(|(at, _)| MARGIN + at[1] * zoom)
+            .collect();
+        (tops, doc.layout.extent()[1] * zoom + 2. * MARGIN)
+    }
+
+    /// Where canvas place 0, 0 is in the stacked pages.
+    fn content_origin(&self) -> (f32, f32) {
+        let (view_w, _) = self.view_size();
+        let width = self.widest() * self.scale();
+        ((self.content_width().max(view_w) - width) / 2., MARGIN)
     }
 
     fn content_width(&self) -> f32 {
@@ -447,14 +570,12 @@ impl PdfView {
 
     /// Where page `ix` is in the stacked pages.
     fn page_rect(&self, ix: usize, tops: &[f32]) -> Option<Bounds<f32>> {
-        let page = self.doc()?.pages.get(ix)?;
-        let scale = self.scale();
-        let (view_w, _) = self.view_size();
-        let width = page.width * scale;
-        let left = (self.content_width().max(view_w) - width) / 2.;
+        let (at, extent) = self.doc()?.layout.rect(ix)?;
+        let zoom = self.zoom;
+        let (left, _) = self.content_origin();
         Some(Bounds {
-            origin: point(left, tops[ix]),
-            size: size(width, page.height * scale),
+            origin: point(left + at[0] * zoom, *tops.get(ix)?),
+            size: size(extent[0] * zoom, extent[1] * zoom),
         })
     }
 
@@ -789,10 +910,23 @@ impl PdfView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
         if event.button != MouseButton::Left {
+            window.focus(&self.focus, cx);
             return;
         }
+        if let Some(editor) = self.editor.clone() {
+            self.sync_editor(cx);
+            let took = editor.update(cx, |editor, cx| editor.pdf_press(event, window, cx));
+            self.editor_pressed = took;
+            if took {
+                self.selection = None;
+                self.picked = None;
+                cx.notify();
+                return;
+            }
+        }
+        window.focus(&self.focus, cx);
+        self.pressed_at = self.page_point(event.position);
         self.selection = None;
         if let Some((page, at)) = self.page_point(event.position)
             && let Some(at) = self.char_at(page, at)
@@ -803,7 +937,15 @@ impl PdfView {
         cx.notify();
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone()
+            && (self.editor_pressed || !self.selecting)
+        {
+            editor.update(cx, |editor, cx| editor.pdf_mouse_move(event, window, cx));
+            if self.editor_pressed {
+                return;
+            }
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -816,7 +958,17 @@ impl PdfView {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if std::mem::take(&mut self.editor_pressed) {
+            if let Some(editor) = self.editor.clone() {
+                editor.update(cx, |editor, cx| editor.pdf_mouse_up(window, cx));
+            }
+            return;
+        }
+        let pressed = self.pressed_at.take();
         if self.selecting {
             self.selecting = false;
             if self.selection.is_some_and(|(a, b)| a == b) {
@@ -824,6 +976,11 @@ impl PdfView {
             }
             PdfReport::selected(cx, &self.selected_text());
             cx.notify();
+        }
+        if self.selection.is_none()
+            && let Some((page, at)) = pressed
+        {
+            self.click(page, at, cx);
         }
     }
 
@@ -1142,7 +1299,7 @@ impl PdfView {
             .and_then(|s| s.title().map(|t| t.as_str().to_owned()))
             .unwrap_or_default();
         format!(
-            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} scroll={:.0} shown={}..{} rendered={} held-mb={:.1} selection={:?} notice={:?}{find}",
+            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} scroll={:.0} shown={}..{} rendered={} held-mb={:.1} selection={:?} notice={:?}{find}{}",
             name,
             self.state.name(),
             self.doc().map_or(0, |d| d.pages.len()),
@@ -1155,6 +1312,7 @@ impl PdfView {
             self.held as f64 / 1_048_576.,
             self.selected_text(),
             self.notice.as_deref().unwrap_or(""),
+            self.marks_snapshot(cx),
         )
     }
 }
@@ -1282,11 +1440,20 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
             .on_action(cx.listener(|v, _: &PdfPrevMatch, _, cx| v.step_match(false, cx)))
             .on_action(cx.listener(|v, _: &PdfEscape, _, cx| {
-                if v.find.take().is_none() {
+                if v.find.take().is_none() && v.picked.take().is_none() {
                     v.selection = None;
                 }
                 cx.notify();
             }))
+            .on_action(cx.listener(|v, _: &PdfSave, w, cx| v.save(false, w, cx)))
+            .on_action(cx.listener(|v, _: &PdfDraw, w, cx| v.toggle_draw(w, cx)))
+            .on_action(cx.listener(|v, _: &PdfSaveCopy, w, cx| v.save_copy(w, cx)))
+            .on_action(cx.listener(|v, _: &PdfDeletePicked, w, cx| v.delete_picked(w, cx)))
+            .on_action(cx.listener(|v, _: &crate::editor::ZoomIn, _, cx| v.zoom_by(ZOOM_STEP, cx)))
+            .on_action(
+                cx.listener(|v, _: &crate::editor::ZoomOut, _, cx| v.zoom_by(1. / ZOOM_STEP, cx)),
+            )
+            .on_action(cx.listener(|v, _: &crate::editor::ZoomReset, _, cx| v.fit_width(cx)))
             .children(bar)
             .child(body);
         PdfReport::frame_work(cx, started.elapsed());
@@ -1297,7 +1464,9 @@ impl Render for PdfView {
 impl PdfView {
     fn pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = *cx.global::<Theme>();
+        self.sync_editor(cx);
         self.request(window.scale_factor(), cx);
+        self.request_foreign(cx);
         let (tops, _) = self.tops();
         let (_, view_h) = self.view_size();
         let near = self.pages_near(&tops, view_h / 2.);
@@ -1317,11 +1486,13 @@ impl PdfView {
             .into_iter()
             .map(|r| (r, rgba(SELECTION).into()))
             .collect();
+        highlights.splice(0..0, self.markup_rects(&theme, cx));
         highlights.extend(
             self.match_rects()
                 .into_iter()
                 .map(|(r, current)| (r, rgba(if current { CURRENT_MATCH } else { MATCH }).into())),
         );
+        highlights.extend(self.picked_rects(&theme, cx));
         let frame = Frame {
             pages,
             highlights,
@@ -1391,9 +1562,9 @@ impl PdfView {
                 view.scroll_by(-f32::from(delta.y), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(surface)
+            .child(self.follow_pointer(cx))
+            .children(self.marks_layer())
             .child(probe("pdf-view", 0))
             .children(ready.then(|| probe("pdf-ready", 0)))
             .child(self.column(&theme, cx))
@@ -1422,9 +1593,11 @@ impl PdfView {
             ("pdf-fit", "\u{E9A6}", "Fit to width (Ctrl+0)", 2),
         ];
         let hover = theme.hover;
+        // Under the marks' own column, which undoes and redoes.
+        let top = if self.editor.is_some() { 84. } else { 12. };
         div()
             .absolute()
-            .top(px(12.))
+            .top(px(top))
             .right(px(10.))
             .flex()
             .flex_col()
@@ -1574,7 +1747,13 @@ impl PdfView {
                         .child(GLYPH_CLOSE),
                 )
         });
-        if find.is_none() && keep.is_none() && kept.is_none() && notice.is_none() {
+        let marking = ready.then(|| self.marking_row(theme, cx));
+        if find.is_none()
+            && keep.is_none()
+            && kept.is_none()
+            && notice.is_none()
+            && marking.is_none()
+        {
             return None;
         }
         Some(
@@ -1590,6 +1769,7 @@ impl PdfView {
                 .border_color(theme.border)
                 .bg(theme.surface)
                 .children(find)
+                .children(marking)
                 .child(div().flex_1().min_w_0().children(notice))
                 .children(kept)
                 .children(keep)

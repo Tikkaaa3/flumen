@@ -14,6 +14,12 @@ pub fn pdf(pages: &[PageLines]) -> Vec<u8> {
 /// The same with pages `width` by `height` points, which may be shapes no
 /// real PDF has, to try the renderer on them.
 pub fn pdf_of_size(pages: &[PageLines], width: f32, height: f32) -> Vec<u8> {
+    pdf_with(pages, width, height, "")
+}
+
+/// The same with `extra` added to each page's dictionary, such as a
+/// `/Rotate`, a `/CropBox`, or an `/Annots` array of direct annotations.
+pub fn pdf_with(pages: &[PageLines], width: f32, height: f32, extra: &str) -> Vec<u8> {
     let mut objects: Vec<String> = vec![];
     // 1 catalog, 2 pages, 3 font, then a page and its content per page.
     let kids: Vec<String> = (0..pages.len())
@@ -29,7 +35,7 @@ pub fn pdf_of_size(pages: &[PageLines], width: f32, height: f32) -> Vec<u8> {
     for (n, lines) in pages.iter().enumerate() {
         objects.push(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
-             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R {extra} >>",
             5 + 2 * n
         ));
         let mut stream = String::from("BT /F1 12 Tf 16 TL 72 720 Td\n");

@@ -3,7 +3,7 @@
 //! Nothing here runs on the main thread, and a panic inside a job fails that
 //! job alone: its PDF shows an error page and the app keeps running.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui::Global;
 use pdfium_render::prelude::*;
+
+use super::annots::{self, Annot, Foreign, PageFrame, Scanned};
 
 /// One open document on the PDFium thread.
 pub type DocKey = u64;
@@ -106,6 +108,33 @@ enum Job {
     Close {
         key: DocKey,
     },
+    /// Finds Focus's annotations in a file's bytes and takes them out, with
+    /// the other apps' dropped ones, for the view to show.
+    Scan {
+        bytes: Arc<Vec<u8>>,
+        dropped: BTreeSet<String>,
+        /// Leaves Focus's annotations in, as the file's own.
+        keep: bool,
+        reply: async_channel::Sender<Result<Scanned, String>>,
+    },
+    /// Writes every mark into a new copy of a file's bytes.
+    Write {
+        bytes: Arc<Vec<u8>>,
+        annots: Vec<Annot>,
+        dropped: BTreeSet<String>,
+        /// Keeps what Focus wrote before, as the file's own.
+        keep: bool,
+        reply: async_channel::Sender<Result<Vec<u8>, String>>,
+    },
+    /// The other apps' annotations on a page of an open document, and the
+    /// page's frame.
+    Foreign {
+        key: DocKey,
+        page: u32,
+        /// The deleted ones the document was opened without.
+        dropped: BTreeSet<String>,
+        reply: async_channel::Sender<Result<(PageFrame, Vec<Foreign>), String>>,
+    },
 }
 
 impl Job {
@@ -193,6 +222,56 @@ impl Engine {
 
     pub fn close(&self, key: DocKey) {
         let _ = self.jobs.send(Job::Close { key });
+    }
+
+    pub fn scan(
+        &self,
+        bytes: Arc<Vec<u8>>,
+        dropped: BTreeSet<String>,
+        keep: bool,
+    ) -> async_channel::Receiver<Result<Scanned, String>> {
+        let (reply, answer) = async_channel::bounded(1);
+        let _ = self.jobs.send(Job::Scan {
+            bytes,
+            dropped,
+            keep,
+            reply,
+        });
+        answer
+    }
+
+    pub fn write(
+        &self,
+        bytes: Arc<Vec<u8>>,
+        annots: Vec<Annot>,
+        dropped: BTreeSet<String>,
+        keep: bool,
+    ) -> async_channel::Receiver<Result<Vec<u8>, String>> {
+        let (reply, answer) = async_channel::bounded(1);
+        let _ = self.jobs.send(Job::Write {
+            bytes,
+            annots,
+            dropped,
+            keep,
+            reply,
+        });
+        answer
+    }
+
+    pub fn foreign(
+        &self,
+        key: DocKey,
+        page: u32,
+        dropped: BTreeSet<String>,
+    ) -> async_channel::Receiver<Result<(PageFrame, Vec<Foreign>), String>> {
+        let (reply, answer) = async_channel::bounded(1);
+        let _ = self.jobs.send(Job::Foreign {
+            key,
+            page,
+            dropped,
+            reply,
+        });
+        answer
     }
 }
 
@@ -353,6 +432,53 @@ impl Thread {
             Job::Close { key } => {
                 self.docs.remove(&key);
             }
+            Job::Scan {
+                bytes,
+                dropped,
+                keep,
+                reply,
+            } => {
+                let answer = match &self.pdfium {
+                    Ok(pdfium) => catch_unwind(AssertUnwindSafe(|| {
+                        annots::scan(pdfium, &bytes, &dropped, keep)
+                    }))
+                    .unwrap_or_else(|_| Err("PDFium stopped on this file.".into())),
+                    Err(reason) => Err(reason.clone()),
+                };
+                let _ = reply.try_send(answer);
+            }
+            Job::Write {
+                bytes,
+                annots,
+                dropped,
+                keep,
+                reply,
+            } => {
+                let answer = match &self.pdfium {
+                    Ok(pdfium) => catch_unwind(AssertUnwindSafe(|| {
+                        annots::write(pdfium, &bytes, &annots, &dropped, keep)
+                    }))
+                    .unwrap_or_else(|_| Err("PDFium stopped while writing.".into())),
+                    Err(reason) => Err(reason.clone()),
+                };
+                let _ = reply.try_send(answer);
+            }
+            Job::Foreign {
+                key,
+                page,
+                dropped,
+                reply,
+            } => {
+                let answer = match self.docs.get(&key) {
+                    Some(doc) => catch_unwind(AssertUnwindSafe(|| {
+                        let p = doc.pages().get(page as i32).map_err(|e| format!("{e:?}"))?;
+                        Ok((annots::frame_of(&p), annots::foreign(&p, page, &dropped)))
+                    }))
+                    .unwrap_or_else(|_| Err("PDFium stopped on this page.".into())),
+                    None => Err("the document is closed".into()),
+                };
+                let _ = reply.try_send(answer);
+            }
         }
     }
 }
@@ -440,7 +566,7 @@ fn page_chars(doc: &PdfDocument<'static>, index: u32) -> Result<Vec<TextChar>, S
         .pages()
         .get(index as i32)
         .map_err(|e| format!("{e:?}"))?;
-    let height = page.height().value;
+    let frame = annots::frame_of(&page);
     let text = page.text().map_err(|e| format!("{e:?}"))?;
     let mut chars = vec![];
     for ch in text.chars().iter() {
@@ -450,12 +576,12 @@ fn page_chars(doc: &PdfDocument<'static>, index: u32) -> Result<Vec<TextChar>, S
         let rect = ch
             .loose_bounds()
             .map(|r| {
-                [
+                frame.rect_to_shown([
                     r.left().value,
-                    height - r.top().value,
+                    r.bottom().value,
                     r.right().value,
-                    height - r.bottom().value,
-                ]
+                    r.top().value,
+                ])
             })
             .unwrap_or([0.; 4]);
         chars.push(TextChar { c, rect });

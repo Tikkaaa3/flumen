@@ -985,6 +985,8 @@ pub struct Overlay {
     /// The card being flipped, by block index, and how far the flip has
     /// gone, from 0 to 1.
     pub flip: Option<(usize, f32)>,
+    /// Paint no ground under a canvas, as over a PDF's pages.
+    pub bare: bool,
 }
 
 impl Frame {
@@ -2205,7 +2207,9 @@ impl Frame {
         theme: &Theme,
         window: &mut Window,
     ) -> (Duration, Duration, Option<Duration>) {
-        window.paint_quad(fill(view.viewport, theme.surface));
+        if !overlay.bare {
+            window.paint_quad(fill(view.viewport, theme.surface));
+        }
         let mut images_took: Option<Duration> = None;
         let text = Text::on_canvas(view);
         let boxes = self.boxes();
@@ -3212,6 +3216,19 @@ impl CanvasView {
 
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    /// The top-left corner in canvas units.
+    pub fn corner_coords(&self) -> [f32; 2] {
+        [f32::from(self.corner.x), f32::from(self.corner.y)]
+    }
+
+    /// Puts the view where a PDF pane shows its pages, at any zoom.
+    pub fn set(&mut self, corner: [f32; 2], zoom: f32) {
+        self.corner = point(px(corner[0]), px(corner[1]));
+        if zoom.is_finite() && zoom > 0. {
+            self.zoom = zoom;
+        }
     }
 
     pub fn map(&self, viewport: Bounds<Pixels>) -> ViewMap {

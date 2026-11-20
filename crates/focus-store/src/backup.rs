@@ -3200,13 +3200,16 @@ mod tests {
         assert_untouched();
 
         let mut damaged_db = valid_db.clone();
-        // Corrupt a b-tree page after page 1 so SQLite opens the file but
-        // `PRAGMA integrity_check` or schema read fails. The bytes start at a
-        // page's header, since a page's unused space holds nothing to check.
-        let page = usize::from(u16::from_be_bytes([damaged_db[16], damaged_db[17]]));
-        let mid = damaged_db.len() / 2 / page * page;
-        for byte in &mut damaged_db[mid..mid + 512] {
-            *byte = 0xFF;
+        // Corrupt the header of every b-tree page after page 1 so SQLite
+        // opens the file but `PRAGMA integrity_check` or schema read fails,
+        // wherever the tables happen to sit.
+        let page = u16::from_be_bytes([damaged_db[16], damaged_db[17]]) as usize;
+        let page = if page == 1 { 65_536 } else { page.max(512) };
+        let len = damaged_db.len();
+        for start in (page..len).step_by(page) {
+            for byte in &mut damaged_db[start..(start + 64).min(len)] {
+                *byte = 0xFF;
+            }
         }
         let damaged_db_zip = temp.path().join("damaged_db.zip");
         write_custom_zip(

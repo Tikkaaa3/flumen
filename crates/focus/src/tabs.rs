@@ -402,20 +402,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<DocumentEditor>> {
+        // A PDF note has a pane of its own, and its document holds what is
+        // drawn on its pages, which an editor over the pane shows.
+        if self.library.read(cx).pdf(note).is_some() {
+            self.ensure_pdf(note, window, cx);
+            return None;
+        }
         if let Some(editor) = self.editors.get(&note) {
             return Some(editor.clone());
         }
         let library = self.library.read(cx);
         if library.space(note).is_none_or(|space| !space.is_active()) {
-            return None;
-        }
-        // A PDF note has a pane of its own and no document.
-        if library.pdf(note).is_some() {
-            if !self.pdfs.contains_key(&note) {
-                let library = self.library.clone();
-                let view = cx.new(|cx| PdfView::new(library, note, window, cx));
-                self.pdfs.insert(note, view);
-            }
             return None;
         }
         if library.document(note).is_some() {
@@ -440,6 +437,56 @@ impl Workspace {
             .detach();
         }
         None
+    }
+
+    /// A PDF note's pane, and the editor of its marks once its document is
+    /// in memory.
+    fn ensure_pdf(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        if library.space(note).is_none_or(|space| !space.is_active()) {
+            return;
+        }
+        let loaded = library.document(note).is_some();
+        let needs = library.needs_document(note);
+        let view = match self.pdfs.get(&note) {
+            Some(view) => view.clone(),
+            None => {
+                let library = self.library.clone();
+                let view = cx.new(|cx| PdfView::new(library, note, window, cx));
+                self.pdfs.insert(note, view.clone());
+                view
+            }
+        };
+        if loaded {
+            let editor = match self.editors.get(&note) {
+                Some(editor) => editor.clone(),
+                None => {
+                    let (library, moves) = (self.library.clone(), self.moves.clone());
+                    let editor = cx.new(|cx| DocumentEditor::new(library, moves, note, window, cx));
+                    self.failed.remove(&note);
+                    self.editors.insert(note, editor.clone());
+                    editor
+                }
+            };
+            if view.read(cx).editor().is_none() {
+                view.update(cx, |view, cx| view.attach_editor(editor, cx));
+            }
+            return;
+        }
+        if needs && self.loading.insert(note) {
+            let load = loads::load(&self.store, &self.library, note, cx);
+            cx.spawn(async move |workspace, cx| {
+                let loaded = load.await;
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.loading.remove(&note);
+                    if let Err(reason) = loaded {
+                        workspace.failed.insert(note, reason);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn ensure_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -878,6 +925,21 @@ impl Workspace {
         }
     }
 
+    /// A dot on a PDF note's tab while its file is behind what Focus holds.
+    fn behind_dot(&self, tab: Tab, ix: usize, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let Tab::Note(id) = tab else { return None };
+        self.library.read(cx).pdf_behind(id).then(|| {
+            div()
+                .relative()
+                .flex_none()
+                .size(px(7.))
+                .rounded(px(4.))
+                .bg(theme.accent)
+                .child(probe("tab-behind", ix))
+                .into_any_element()
+        })
+    }
+
     fn name(&self, tab: Tab, cx: &App) -> SharedString {
         match tab {
             Tab::New => "New tab".into(),
@@ -1139,6 +1201,7 @@ impl Workspace {
                     .truncate()
                     .child(name.clone()),
             )
+            .children(self.behind_dot(tab, ix, theme, cx))
             .child(close)
             .child(probe("tab", ix))
             .on_click(

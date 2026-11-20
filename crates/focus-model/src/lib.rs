@@ -60,8 +60,8 @@ pub use export::{
     files_dir_name, is_asset_name, json_canvas, markdown, sanitize_file_stem, sniff_ext,
 };
 pub use id::{
-    BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, SessionId,
-    ShapeId, SpaceId, StrokeId, TagId, TaskId,
+    BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, MarkupId,
+    SessionId, ShapeId, SpaceId, StrokeId, TagId, TaskId,
 };
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{
@@ -76,7 +76,10 @@ pub use library::{
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;
-pub use pdf::{KeptCopy, Located, PdfFile, PdfSeen, UNUSED_COPY_DAYS, same_path};
+pub use pdf::{
+    KeptCopy, Located, Markup, MarkupKind, PdfFile, PdfMarks, PdfSeen, UNUSED_COPY_DAYS,
+    foreign_key, foreign_key_nth, same_path,
+};
 pub use prefs::Prefs;
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
 pub use review::{Face, Grade, Review, Side};

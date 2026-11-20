@@ -379,6 +379,14 @@ impl Connection {
         self.anchor = anchor;
     }
 
+    /// Gives the line another id and ends, as taking a file's marks does,
+    /// which renames what the ends sit on.
+    pub(crate) fn set_id(&mut self, id: ConnectionId, from: End, to: End) {
+        self.id = id;
+        self.from = from;
+        self.to = to;
+    }
+
     /// Gives the line a new place. The ends keep their arrowheads, and when
     /// both would sit on one box or shape the line keeps the ends it had.
     pub(crate) fn place(&mut self, anchor: InkAnchor, from: EndAt, to: EndAt) {

@@ -97,7 +97,8 @@ impl Element for DocumentElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let started = Instant::now();
-        let sheets = sheets(bounds);
+        let pdf = self.editor.read(cx).is_pdf();
+        let sheets = sheets_of(bounds, pdf);
         let hitbox = window.insert_hitbox(sheets, HitboxBehavior::Normal);
         let mut prepaint = self.editor.update(cx, |editor, cx| {
             let focused = editor.focus.is_focused(window);
@@ -185,6 +186,7 @@ impl Element for DocumentElement {
     ) {
         let started = Instant::now();
         let theme = *cx.global::<Theme>();
+        let pdf = self.editor.read(cx).is_pdf();
         let Prepaint {
             frame,
             view,
@@ -211,7 +213,7 @@ impl Element for DocumentElement {
         if let Some(rect) = selection.filter(|_| pick_frame.is_none()) {
             window.with_content_mask(
                 Some(ContentMask {
-                    bounds: sheets(bounds),
+                    bounds: sheets_of(bounds, pdf),
                 }),
                 |window| paint_selection(view.to_screen(rect), &theme, window),
             );
@@ -219,7 +221,7 @@ impl Element for DocumentElement {
         if let Some(shown) = &pick_frame {
             window.with_content_mask(
                 Some(ContentMask {
-                    bounds: sheets(bounds),
+                    bounds: sheets_of(bounds, pdf),
                 }),
                 |window| paint_pick_frame(shown, view, &theme, window),
             );
@@ -230,7 +232,7 @@ impl Element for DocumentElement {
         };
         window.with_content_mask(
             Some(ContentMask {
-                bounds: sheets(bounds),
+                bounds: sheets_of(bounds, pdf),
             }),
             |window| {
                 for control in &lines.controls {
@@ -238,7 +240,9 @@ impl Element for DocumentElement {
                 }
             },
         );
-        paint_strip(bounds, label, &theme, window, cx);
+        if !pdf {
+            paint_strip(bounds, label, &theme, window, cx);
+        }
         let editor = self.editor.read(cx);
         if let Some(cursor) = editor
             .grip_cursor(frame, view.to_page(window.mouse_position()), cx)
@@ -315,7 +319,8 @@ impl Element for DocumentElement {
         // A replay is the only pointer while it runs. Windows still sends
         // the real mouse's moves to the window under it, active or not,
         // and on a shared PC those would end a replayed press or drag.
-        if !cx.has_global::<Replay>() {
+        // On a PDF page the PDF pane hands the pointer on.
+        if !cx.has_global::<Replay>() && !pdf {
             self.editor_mouse(hitbox, window);
         }
         // After the editor's own, so these hear a press first and keep it
@@ -577,6 +582,11 @@ fn paint_ring(
         theme.muted,
         BorderStyle::Solid,
     ));
+}
+
+/// The sheets, or on a PDF page, whose pane has its own strip, the whole.
+fn sheets_of(bounds: Bounds<Pixels>, pdf: bool) -> Bounds<Pixels> {
+    if pdf { bounds } else { sheets(bounds) }
 }
 
 fn sheets(bounds: Bounds<Pixels>) -> Bounds<Pixels> {

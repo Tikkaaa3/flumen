@@ -336,6 +336,11 @@ impl Shape {
         self.group = group;
     }
 
+    /// Gives the shape another id, as taking a file's marks does.
+    pub(crate) fn set_id(&mut self, id: ShapeId) {
+        self.id = id;
+    }
+
     /// Gives the shape a new place. The caller has checked it.
     pub(crate) fn place(&mut self, anchor: InkAnchor, at: [f32; 2], size: [f32; 2], angle: f32) {
         self.anchor = anchor;

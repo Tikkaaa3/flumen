@@ -127,6 +127,8 @@ $gates = @(
         Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1', 'scripts/fetch-pdfium.ps1') }
     @{ Name = 'check-pdfs'; Run = 'beside'; Args = @()
         Paths = @($pdf, $spaces, 'crates/focus/src/settings.rs', 'crates/focus/src/search.rs', 'scripts/check-pdfs.ps1') }
+    @{ Name = 'check-pdf-notes'; Run = 'beside'; Args = @()
+        Paths = @($pdf, $editor, 'crates/focus/src/tabs.rs', 'crates/focus-model/src/library/pdfs.rs', 'crates/focus-store/src/rows.rs', 'scripts/check-pdf-notes.ps1') }
     @{ Name = 'check-keyboard'; Run = 'beside'; Args = @()
         Paths = @('crates/focus/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
     @{ Name = 'check-a11y'; Run = 'beside'; Args = @()

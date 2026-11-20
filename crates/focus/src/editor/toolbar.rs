@@ -414,6 +414,12 @@ impl State {
         )
     }
 
+    /// Whether the row shows `item` on a PDF page, where an image has no
+    /// place and the PDF pane pans.
+    fn shows_on(self, item: &Item, pdf: bool) -> bool {
+        self.shows(item) && !(pdf && matches!(item.does, Does::Image | Does::Hand))
+    }
+
     fn lit(self, does: Does) -> bool {
         match (self, does) {
             (State::Main { hand, .. }, Does::Hand) => hand,
@@ -452,13 +458,14 @@ impl State {
 /// them to `editor`.
 pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyElement {
     let state = editor.read(cx).bar_state(cx);
+    let pdf = editor.read(cx).is_pdf();
     let (name, rows) = state.rows();
     ToolbarReport::observe(cx, || ToolbarSnapshot {
         bar: name,
         items: rows
             .iter()
             .flat_map(|group| group.iter())
-            .filter(|item| state.shows(item))
+            .filter(|item| state.shows_on(item, pdf))
             .map(|item| ToolbarItemLine {
                 id: item.id,
                 lit: state.lit(item.does),
@@ -495,7 +502,7 @@ pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyEl
                 .children(
                     group
                         .iter()
-                        .filter(|item| state.shows(item))
+                        .filter(|item| state.shows_on(item, pdf))
                         .map(|item| button(item, state, editor.clone(), theme).into_any_element()),
                 )
         }));

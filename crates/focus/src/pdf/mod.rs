@@ -1,9 +1,15 @@
 //! PDF notes: opening a file linked or kept, the PDFium thread, the pane
 //! that shows one, and the copies Focus keeps.
 
+pub mod annots;
+#[cfg(test)]
+mod annots_tests;
 pub mod engine;
 #[cfg(test)]
+mod file_tests;
+#[cfg(test)]
 mod make;
+pub mod marks;
 pub mod replay;
 #[cfg(test)]
 mod tests;
@@ -311,6 +317,32 @@ fn index_text(space: SpaceId, key: engine::DocKey, library: Entity<AppLibrary>, 
     .detach();
 }
 
+/// Whether two paths name one file: the same volume and file index when
+/// both are there, so a hard link, a junction, or a mapped drive is caught
+/// too, or else as Windows compares their spellings.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Some(x), Some(y)) = (file_identity(a), file_identity(b)) {
+        return x == y;
+    }
+    let full = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+    focus_model::same_path(&full(a).to_string_lossy(), &full(b).to_string_lossy())
+}
+
+/// The volume serial number and file index of the file at `path`, which
+/// every name of one file shares. `None` when it can't be opened.
+fn file_identity(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = std::fs::File::open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some((info.dwVolumeSerialNumber, index))
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -581,6 +613,26 @@ impl PdfReport {
             if r.scrolling {
                 r.frames.push(r.render_us + took.as_micros() as u64);
             }
+        });
+    }
+
+    pub(crate) fn picked(cx: &mut App, picked: Option<String>) {
+        Self::with(cx, |r| {
+            r.lines
+                .push(format!("pdf-picked {}", picked.as_deref().unwrap_or("-")))
+        });
+    }
+
+    pub(crate) fn marked(cx: &mut App, kind: focus_model::MarkupKind, count: usize) {
+        Self::with(cx, |r| {
+            r.lines
+                .push(format!("pdf-marked kind={} count={count}", kind.key()))
+        });
+    }
+
+    pub(crate) fn saved(cx: &mut App, hash: ImageHash) {
+        Self::with(cx, |r| {
+            r.lines.push(format!("pdf-saved hash={}", hash.to_hex()))
         });
     }
 

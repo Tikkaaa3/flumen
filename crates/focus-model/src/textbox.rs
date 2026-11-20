@@ -111,6 +111,11 @@ impl TextBox {
         self.group = group;
     }
 
+    /// Gives the box another id, as taking a file's marks does.
+    pub(crate) fn set_id(&mut self, id: BoxId) {
+        self.id = id;
+    }
+
     pub(crate) fn set_seq(&mut self, seq: u64) {
         self.seq = seq;
     }

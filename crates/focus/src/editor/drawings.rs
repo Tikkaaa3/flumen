@@ -9,7 +9,10 @@ use std::rc::Rc;
 
 use ::image::imageops::{FilterType, resize};
 use ::image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use focus_model::{BlockId, Document, ImageHash, InkColor, Layout, Shape, Stroke, TagColor, Tint};
+use focus_model::{
+    BlockId, BoxId, ConnectionId, Document, ImageHash, InkColor, Layout, Shape, ShapeId, ShapeKind,
+    Stroke, StrokeId, TagColor, Tint,
+};
 use gpui::{Bounds, Pixels, WindowTextSystem, px};
 
 use super::connect::{self, ExportLine};
@@ -58,8 +61,7 @@ pub fn drawings(
 pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem) -> Frame {
     let markers = document.markers();
     match document.layout() {
-        // A PDF note has no document to place.
-        Layout::Pages | Layout::Pdf => {
+        Layout::Pages => {
             let surface = Surface::a4();
             let room = surface.room();
             let placed = document
@@ -77,7 +79,8 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                 .collect();
             surface.place(placed)
         }
-        Layout::Canvas => {
+        // A PDF note's marks sit on its pages as a note space's do.
+        Layout::Canvas | Layout::Pdf => {
             let mut runs: Vec<(Shown, Range<usize>)> = vec![];
             let mut placed = Vec::with_capacity(document.iter().len());
             for (ix, ((block, _), marker)) in document.iter().zip(markers).enumerate() {
@@ -109,9 +112,8 @@ pub(crate) fn drawings_in_frame(
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Vec<Drawing> {
     match document.layout() {
-        Layout::Pages | Layout::Pdf => pages_drawings(document, frame),
-
-        Layout::Canvas => canvas_drawing(document, frame, image_bytes)
+        Layout::Pages => pages_drawings(document, frame),
+        Layout::Canvas | Layout::Pdf => canvas_drawing(document, frame, image_bytes)
             .into_iter()
             .collect(),
     }
@@ -611,6 +613,188 @@ fn dist_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     };
     let (nx, ny) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
     (nx * nx + ny * ny).sqrt()
+}
+
+// ---- A PDF note's marks ------------------------------------------------
+
+/// Which record a mark on a PDF page is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Record {
+    Stroke(StrokeId),
+    Shape(ShapeId),
+    Line(ConnectionId),
+    Note(BoxId),
+}
+
+/// What kind of annotation a mark becomes.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ArtKind {
+    /// A stroke, along its points.
+    Ink(Vec<[f32; 2]>),
+    Shape(ShapeKind),
+    Line,
+    /// A text box: its lines from the top, its text's size, and its
+    /// top-left corner.
+    Note {
+        lines: Vec<String>,
+        size: f32,
+        at: [f32; 2],
+    },
+}
+
+/// One thing a mark paints, in canvas units.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ArtPaint {
+    Line {
+        points: Vec<[f32; 2]>,
+        width: f32,
+        color: [u8; 3],
+    },
+    Fill {
+        ring: Vec<[f32; 2]>,
+        color: [u8; 3],
+    },
+}
+
+/// One stroke, shape, line, or text box of a PDF note, as its appearance
+/// in the file paints it, in the light palette, since a page is paper.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MarkArt {
+    pub record: Record,
+    pub seq: u64,
+    pub kind: ArtKind,
+    pub paints: Vec<ArtPaint>,
+    pub color: [u8; 3],
+    /// In percent.
+    pub opacity: u8,
+}
+
+fn paints_of(art: Vec<Art>) -> Vec<ArtPaint> {
+    art.into_iter()
+        .map(|art| match art {
+            Art::Line {
+                points,
+                width,
+                color,
+                ..
+            } => ArtPaint::Line {
+                points,
+                width,
+                color: ink_rgb(color),
+            },
+            Art::Fill { ring, color, .. } => ArtPaint::Fill {
+                ring,
+                color: ink_rgb(color),
+            },
+        })
+        .collect()
+}
+
+/// The size a text box's text takes in a PDF note's file, in canvas units:
+/// a paragraph's.
+pub const NOTE_TEXT: f32 = 16.;
+
+/// Every mark of a PDF note's `document`, placed as the editor places them,
+/// in paint order.
+pub fn pdf_art(document: &Document, text_system: &WindowTextSystem) -> Vec<MarkArt> {
+    let frame = place_document(document, text_system);
+    let mut out = vec![];
+    for stroke in document.strokes() {
+        let Some(origin) = ink::origin_of(&frame, stroke.anchor()) else {
+            continue;
+        };
+        let art = stroke_art(stroke, origin.at);
+        let points = match &art {
+            Art::Line { points, .. } => points.clone(),
+            Art::Fill { ring, .. } => ring.clone(),
+        };
+        out.push(MarkArt {
+            record: Record::Stroke(stroke.id()),
+            seq: stroke.seq(),
+            kind: ArtKind::Ink(points),
+            paints: paints_of(vec![art]),
+            color: ink_rgb(stroke.color()),
+            opacity: stroke.opacity(),
+        });
+    }
+    for shape in document.shapes() {
+        let Some(placed) = placed_shape(&frame, shape) else {
+            continue;
+        };
+        out.push(MarkArt {
+            record: Record::Shape(shape.id()),
+            seq: shape.seq(),
+            kind: ArtKind::Shape(shape.kind()),
+            paints: paints_of(shape_art(shape, &placed)),
+            color: ink_rgb(shape.look().stroke),
+            opacity: shape.look().opacity,
+        });
+    }
+    let ids: Vec<ConnectionId> = document.connections().map(|line| line.id()).collect();
+    let seqs: Vec<u64> = document.connections().map(|line| line.seq()).collect();
+    for line in connect::export_lines(&frame, document) {
+        let Some(at) = seqs.iter().position(|seq| *seq == line.seq) else {
+            continue;
+        };
+        let (color, opacity) = (ink_rgb(line.color), line.opacity);
+        out.push(MarkArt {
+            record: Record::Line(ids[at]),
+            seq: line.seq,
+            kind: ArtKind::Line,
+            paints: paints_of(line_art(line)),
+            color,
+            opacity,
+        });
+    }
+    for textbox in document.boxes() {
+        let Some(blocks) = document.box_blocks(textbox.id()) else {
+            continue;
+        };
+        // About half an em a character, as Helvetica sets plain text.
+        let per_line = ((textbox.width() / (NOTE_TEXT * 0.5)).floor() as usize).max(8);
+        let mut lines = vec![];
+        for ix in blocks {
+            let Some(block) = document.get(ix) else {
+                continue;
+            };
+            for paragraph in block.text().split('\n') {
+                lines.extend(wrap(paragraph, per_line));
+            }
+        }
+        out.push(MarkArt {
+            record: Record::Note(textbox.id()),
+            seq: textbox.seq(),
+            kind: ArtKind::Note {
+                lines,
+                size: NOTE_TEXT,
+                at: textbox.origin(),
+            },
+            paints: vec![],
+            color: ink_rgb(InkColor::Ink),
+            opacity: 100,
+        });
+    }
+    out.sort_by_key(|mark| mark.seq);
+    out
+}
+
+/// A paragraph broken at spaces into lines of at most `width` characters,
+/// a longer word on a line of its own.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut line = String::new();
+    for word in text.split(' ') {
+        let fits = line.chars().count() + 1 + word.chars().count() <= width;
+        if !line.is_empty() && !fits {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    lines.push(line);
+    lines
 }
 
 #[cfg(test)]

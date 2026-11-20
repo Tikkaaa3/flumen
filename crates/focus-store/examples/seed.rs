@@ -861,6 +861,9 @@ fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize)
 /// and starred. "Seeded handbook" keeps a copy of a 5-page file, stored by
 /// its hash under `<data-dir>/pdfs`. "Seeded moved" links a file the seed
 /// then deletes, so it shows File not found. Each one's text is indexed.
+/// The paper carries marks not yet saved into its file: a red pen stroke
+/// and an ellipse on its first page and a highlight over its heading, so
+/// its tab and row show the dot.
 fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
     let files = dir.join("seed-files");
     std::fs::create_dir_all(&files).expect("make the seed files folder");
@@ -900,6 +903,54 @@ fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
     library
         .set_favorite(paper, true)
         .expect("a PDF takes a star");
+    // Canvas units are 96/72 of a point, from the first page's corner.
+    let k = 96. / 72.;
+    library
+        .edit(
+            paper,
+            focus_model::Selected::Nothing,
+            focus_model::Edit::AddStroke {
+                anchor: focus_model::InkAnchor::Canvas {
+                    origin: [72. * k, 420. * k],
+                },
+                width: focus_model::InkWidth::Medium,
+                color: focus_model::InkColor::Red,
+                points: (0..24)
+                    .map(|n| [n as f32 * 12., (n as f32 * 0.6).sin() * 14.])
+                    .collect(),
+            },
+            now,
+        )
+        .expect("a stroke draws on a PDF's page");
+    library
+        .edit(
+            paper,
+            focus_model::Selected::Nothing,
+            focus_model::Edit::AddShape(focus_model::NewShape {
+                kind: focus_model::ShapeKind::Ellipse,
+                anchor: focus_model::InkAnchor::Canvas {
+                    origin: [380. * k, 400. * k],
+                },
+                at: [0., 0.],
+                size: [160. * k, 70. * k],
+                angle: 0.,
+                look: focus_model::Look {
+                    stroke: focus_model::InkColor::Blue,
+                    ..focus_model::Look::default()
+                },
+            }),
+            now,
+        )
+        .expect("an ellipse draws on a PDF's page");
+    let heading = focus_model::Markup::new(
+        0,
+        focus_model::MarkupKind::Highlight,
+        focus_model::MarkupKind::Highlight.default_color(),
+        vec![[72., 62., 196., 78.]],
+        "Page 1 of the sample".into(),
+    )
+    .expect("a highlight over the heading");
+    library.add_markup(paper, heading);
     add(library, "Seeded handbook", 5, None, true);
     let (_, moved) = add(library, "Seeded moved", 3, None, false);
     std::fs::remove_file(moved).expect("move the file away");

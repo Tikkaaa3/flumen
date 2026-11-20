@@ -11,6 +11,14 @@ pub enum Layout {
     Pdf,
 }
 
+impl Layout {
+    /// Whether things sit at free places, as on a note space: a canvas, and
+    /// a PDF note, whose marks sit on its pages.
+    pub fn is_free(self) -> bool {
+        matches!(self, Layout::Canvas | Layout::Pdf)
+    }
+}
+
 /// Whether a Space is live or in the Trash. A trashed Space keeps every
 /// field, so restoring it only flips this back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

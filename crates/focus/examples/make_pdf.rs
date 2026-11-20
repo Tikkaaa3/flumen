@@ -3,7 +3,9 @@
 //! cargo run --release -p focus --example make_pdf -- <out.pdf> <pages> [<word>=<page> ...]
 //!
 //! Each page holds a heading and some lines of text. `<word>=<page>` puts
-//! the word on that page, from 1, so a check can find it.
+//! the word on that page, from 1, so a check can find it. `foreign` gives
+//! each page a green square annotation from another app, at 400..500 by
+//! 92..192 points from the page's top-left corner.
 
 #[path = "../src/pdf/make.rs"]
 mod make;
@@ -18,7 +20,10 @@ fn main() {
         eprintln!("make_pdf: pages must be a whole number");
         std::process::exit(2);
     });
-    let words: Vec<(String, usize)> = args
+    let rest: Vec<String> = args.collect();
+    let foreign = rest.iter().any(|arg| arg == "foreign");
+    let words: Vec<(String, usize)> = rest
+        .iter()
         .filter_map(|arg| {
             let (word, page) = arg.split_once('=')?;
             Some((word.to_owned(), page.parse().ok()?))
@@ -33,7 +38,15 @@ fn main() {
             make::sample_page(n, word)
         })
         .collect();
-    let bytes = make::pdf(&lines);
+    let bytes = match foreign {
+        true => make::pdf_with(
+            &lines,
+            612.,
+            792.,
+            "/Annots [<< /Type /Annot /Subtype /Square /Rect [400 600 500 700]              /C [0 0.6 0] /NM (other-app) /Contents (theirs) >>]",
+        ),
+        false => make::pdf(&lines),
+    };
     std::fs::write(&out, &bytes).unwrap_or_else(|error| {
         eprintln!("make_pdf: {out}: {error}");
         std::process::exit(1);

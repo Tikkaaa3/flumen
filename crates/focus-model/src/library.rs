@@ -13,7 +13,7 @@ use crate::id::{
 use crate::id::{CalendarId, ConnectionId, TaskId};
 use crate::ink::Stroke;
 use crate::link::Link;
-use crate::pdf::PdfFile;
+use crate::pdf::{PdfFile, PdfMarks};
 use crate::prefs::Prefs;
 use crate::repeat::Completion;
 use crate::session::FocusSession;
@@ -139,6 +139,9 @@ pub enum Change {
         space: SpaceId,
         pages: Vec<String>,
     },
+    /// A PDF note's markups and whether its file is behind. Keyed by its
+    /// Space.
+    PdfMarks(PdfMarks),
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -219,6 +222,8 @@ pub struct Snapshot {
     pub google: Option<GoogleAccount>,
     /// Every PDF note's file record.
     pub pdfs: Vec<PdfFile>,
+    /// Every PDF note's markups and save state that has any.
+    pub pdf_marks: Vec<PdfMarks>,
 }
 
 /// The single owner of the state the UI renders.
@@ -256,6 +261,9 @@ pub struct Library<P: Persist> {
     calendars: calendars::Calendars,
     /// Each PDF note's file, by its Space.
     pdfs: BTreeMap<SpaceId, PdfFile>,
+    /// Each PDF note's markups and save state, by its Space. A note with no
+    /// entry has none and is not behind.
+    pdf_marks: BTreeMap<SpaceId, PdfMarks>,
     sink: P,
 }
 
@@ -324,6 +332,11 @@ impl<P: Persist> Library<P> {
                 .pdfs
                 .into_iter()
                 .map(|pdf| (pdf.space(), pdf))
+                .collect(),
+            pdf_marks: snapshot
+                .pdf_marks
+                .into_iter()
+                .map(|marks| (marks.space(), marks))
                 .collect(),
             sink,
         };
@@ -517,11 +530,9 @@ impl<P: Persist> Library<P> {
     }
 
     /// True for an active Space whose document isn't in memory yet. A PDF
-    /// note has no document: its file is what it shows.
+    /// note's document holds what is drawn on its pages.
     pub fn needs_document(&self, space: SpaceId) -> bool {
-        self.is_active(space)
-            && !self.documents.contains_key(&space)
-            && !self.pdfs.contains_key(&space)
+        self.is_active(space) && !self.documents.contains_key(&space)
     }
 
     /// Adds a document the store loaded. Ignored when the document is
@@ -571,6 +582,8 @@ impl<P: Persist> Library<P> {
             documents,
             tasks,
             sink,
+            pdfs,
+            pdf_marks,
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
@@ -588,6 +601,7 @@ impl<P: Persist> Library<P> {
         }
         let mut batch = changes(document, &records, tasks, now);
         notes::touched(spaces, document, now, &mut batch);
+        pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
         sink.persist(batch);
         history.record(document, records, at, selected.clone(), applied.class, now);
 
@@ -599,6 +613,7 @@ impl<P: Persist> Library<P> {
             let records = tx.finish();
             let mut batch = changes(document, &records, tasks, now);
             notes::touched(spaces, document, now, &mut batch);
+            pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
             sink.persist(batch);
             history.record(
                 document,
@@ -654,6 +669,8 @@ impl<P: Persist> Library<P> {
             documents,
             tasks,
             sink,
+            pdfs,
+            pdf_marks,
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
@@ -666,6 +683,7 @@ impl<P: Persist> Library<P> {
         if !records.is_empty() {
             let mut batch = changes(document, &records, tasks, now);
             notes::touched(spaces, document, now, &mut batch);
+            pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
             sink.persist(batch);
         }
         let restored = step.restore.clone();
@@ -705,7 +723,8 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    fn commit(&mut self, batch: Vec<Change>) {
+    fn commit(&mut self, mut batch: Vec<Change>) {
+        self.mark_pdfs_behind(&mut batch);
         if !batch.is_empty() {
             self.sink.persist(batch);
         }

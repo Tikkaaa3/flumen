@@ -655,7 +655,7 @@ impl Edit {
                 marks,
                 by,
             } => {
-                let fits = doc.layout() == Layout::Canvas
+                let fits = doc.layout().is_free()
                     && finite(&origin)
                     && by != InsertBy::CompositionUpdate
                     && !clean(&text).is_empty();
@@ -669,7 +669,7 @@ impl Edit {
             Edit::AddConnection { from, to } => {
                 textbox(from.0)?;
                 textbox(to.0)?;
-                let fits = doc.layout() == Layout::Canvas && from.0 != to.0;
+                let fits = doc.layout().is_free() && from.0 != to.0;
                 fits.then_some(Edit::AddConnection { from, to })?
             }
             Edit::ChangeConnection { id, change } => {
