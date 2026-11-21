@@ -349,6 +349,68 @@ $imeLines = @(Space-Lines (Get-Dump $imeDir) 'Ime')
 $wantIme = "h1 [] `"ab$([char]0x304B)$([char]0x306A)`""
 Check (($imeLines -join ' | ') -ceq $wantIme) "a press during a composition leaves it to finish once, and a press after the commit acts ($($imeLines -join ' | '))"
 
+# A press on the floating bar or the pane's pill never reaches the page
+# under it, on a note space, a note page, and a PDF: with nothing picked and
+# before any typing, each tool is picked, and the next press on the page
+# uses it. Each replayed press that reaches a pane's page prints
+# `pane-pressed`, by the test the page's own press handler uses.
+function Through([string[]]$lines) { @($lines | Where-Object { $_ -like 'pane-pressed *' }) }
+function All-Lines($dump, [string]$title) {
+    $in = $false
+    foreach ($line in $dump) {
+        if ($line -like 'space *') { $in = $line -like "space `"$title`"*"; continue }
+        if ($in) { $line.Trim() }
+    }
+}
+function Run-Lines([string]$dir, [string]$name, [object[]]$steps, [string[]]$Extra = @()) {
+    $p = Start-Focus $dir (Save-Replay $name $steps) (@('--report-toolbar') + $Extra)
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
+    try { if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $name" } } finally { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${name}: $($stderr.Result)" }
+    @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+}
+$over = Join-Path $Data 'over'
+$spaceSteps = @(
+    Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
+    Key 'f2'; Text 'Tools'; Pause 300; Key 'enter'; Pause 300; @{ blur = $true }; Pause 200
+    Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200
+    @{ down = @{ x = 200; y = 220 } }; @{ move = @{ x = 260; y = 260 } }; @{ up = @{ x = 330; y = 300 } }; Pause 300
+    Click 'bar-pen'; Pause 200
+    @{ down = @{ x = 200; y = 360 } }; @{ move = @{ x = 260; y = 380 } }; @{ up = @{ x = 330; y = 370 } }; Pause 300
+    Click 'bar-done'; Pause 200; Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200
+)
+$spaceRun = Run-Lines $over 'over-space' $spaceSteps
+$spaceDump = @(All-Lines (Get-Dump $over) 'Tools')
+Check ((Through $spaceRun).Count -eq 0) "on a note space no press on the floating bar or the pill reaches the canvas ($((Through $spaceRun) -join ', '))"
+Check (@($spaceDump | Where-Object { $_ -like 'shape * rectangle *' -or $_ -like 'shape *rectangle*' }).Count -eq 1 -and @($spaceDump | Where-Object { $_ -like 'stroke *' }).Count -eq 1 -and @($spaceDump | Where-Object { $_ -like 'box *' }).Count -eq 0) "with nothing picked, the rectangle and the pen are picked from the bar and the next press uses each, and no text box starts ($($spaceDump -join ' | '))"
+
+$pageSteps = @(
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Key 'f2'; Text 'Paged'; Pause 300; Key 'enter'; Pause 300; @{ blur = $true }; Pause 200
+    Click 'bar-draw'; Pause 200; Click 'bar-ellipse'; Pause 200
+    @{ down = @{ page = 1; x = 300; y = 300 } }; @{ move = @{ page = 1; x = 350; y = 330 } }; @{ up = @{ page = 1; x = 420; y = 360 } }; Pause 300
+    Click 'bar-done'; Pause 200; @{ blur = $true }; Click 'bar-text-tool'; Pause 200; Click 'bar-heading'; Text 'Head'; Pause 200
+    Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200
+)
+$pageRun = Run-Lines $over 'over-page' $pageSteps
+$pageDump = @(All-Lines (Get-Dump $over) 'Paged')
+Check ((Through $pageRun).Count -eq 0) "on a note page no press on the floating bar or the pill reaches the page ($((Through $pageRun) -join ', '))"
+Check (@($pageDump | Where-Object { $_ -like 'shape *ellipse*' }).Count -eq 1 -and @($pageDump | Where-Object { $_ -ceq 'h1 [] "Head"' }).Count -eq 1) "with nothing picked, the ellipse and a heading are picked from the bar and used ($($pageDump -join ' | '))"
+
+$overPdf = Join-Path $Data 'over.pdf'
+& "$examples\make_pdf.exe" $overPdf 2 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
+$pdfSteps = @(
+    Wait 'note-name'; @{ pdf = 'open'; path = $overPdf }; Wait 'pdf-ready'; Pause 400
+    Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200; Click 'pdf-zoom-in'; Pause 200; Click 'pdf-zoom-out'; Pause 300
+    @{ pdf = 'drag'; page = 0; from = @(320, 240); to = @(420, 300) }; Pause 400
+)
+$pdfRun = Run-Lines $over 'over-pdf' $pdfSteps @('--report-pdf')
+$pdfView = [string]($pdfRun | Where-Object { $_ -like 'pdf-view space="over"*' } | Select-Object -Last 1)
+Check ((Through $pdfRun).Count -eq 1) "on a PDF no press on the floating bar or the pill reaches the pages, and the drag after does ($((Through $pdfRun) -join ', '))"
+Check ($pdfView -match ' shapes=1 ') "the rectangle picked from the bar draws on the PDF ($(if ($pdfView -match '(strokes=\d+ shapes=\d+)') { $Matches[1] }))"
+
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"
 

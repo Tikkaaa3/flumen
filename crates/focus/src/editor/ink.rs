@@ -2150,6 +2150,7 @@ mod tests {
                 id: block.id(),
                 metrics: Metrics::Measured(Rc::new(BlockLayout::from_rows(vec![row], style))),
                 marker: Marker::None,
+                spare: false,
             });
             let textbox = doc.textbox(block.textbox().unwrap()).unwrap();
             match runs.last_mut() {

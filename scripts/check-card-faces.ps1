@@ -59,6 +59,7 @@ function Read-Report([string[]]$lines) {
         Pieces = $pieces.ToArray()
         Reviews = @($lines | Where-Object { $_ -like 'review snapshot=*' })
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
+        Canvas = @($lines | Where-Object { $_ -like 'canvas*' })
     }
 }
 
@@ -83,7 +84,7 @@ function Invoke-Focus([string]$dir, [string]$replay) {
         $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
         $saved['notes_bar'] = $true
         [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
-    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-focus')) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-focus', '--report-canvas')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
@@ -235,11 +236,110 @@ Check (@($seen | Where-Object { $_ -match 'side=answer blank=false picked=true' 
 $board = @(Get-Blocks $dir 'Board')
 Check ($board[1] -ceq 'card [] "Canvas question\nCanvas answer more"') "Enter writes in a card whose box is picked ($($board[1]))"
 
+# 6b. A card made in a box as people make it, its answer left with Enter
+# twice, and a click away. The empty line Enter made stays in the note, but
+# once the caret leaves it the box is the card again: its outline is the
+# card's frame, its bottom is the card's, and its bottom connection handle
+# sits 12 px below the card, on the question face and after a flip.
+$diagramDir = Join-Path $Data 'diagram'
+$diagram = @(
+    Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
+    Key 'f2'; Text 'Diagram'; Pause 300; Key 'enter'; Pause 300
+    TapView 200 160; Text '?? fine'; Key 'enter'; Text 'answer'; Key 'enter'; Key 'enter'; Pause 400
+    TapView 600 480; Pause 200; Key 'escape'; Pause 300
+    @{ move = @{ x = 230; y = 190 } }; Pause 400
+)
+$num = { param($s) [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture) }
+# Box 0 as the run left it: its bottoms while it held the caret and at the
+# end, its outline, its card's frame, and its bottom handle's y.
+function Get-Box($run) {
+    $boxes = @($run.Canvas | Where-Object { $_ -match '^canvas-box seq=0 ' } | ForEach-Object {
+            $null = $_ -match ' origin=\S+,(\S+) width=\S+ height=(\S+) blocks=(\d+)\.\.(\d+) '
+            [pscustomobject]@{ Bottom = (& $num $Matches[1]) + (& $num $Matches[2]); Blocks = [int]$Matches[4] - [int]$Matches[3] } })
+    $line = @($run.Canvas | Where-Object { $_ -match '^canvas-outline seq=0 ' })[-1]
+    $o = @(); $c = @()
+    if ($line -match 'outline=(\S+),(\S+),(\S+),(\S+) cards=(\S+),(\S+),(\S+),(\S+)$') {
+        $o = @(1..4 | ForEach-Object { & $num $Matches[$_] }); $c = @(5..8 | ForEach-Object { & $num $Matches[$_] })
+    }
+    $spot = @($run.Canvas | Where-Object { $_ -match '^canvas-connector box=0 ' })[-1]
+    $snap = @($run.Canvas | Where-Object { $_ -like 'canvas snapshot=*' })[-1]
+    [pscustomobject]@{
+        Bottoms = @($boxes | ForEach-Object Bottom); Last = $boxes[-1]; Line = $line; Outline = $o; Card = $c
+        Handle = $(if ($spot -match ' bottom=\S+,(\S+) ') { & $num $Matches[1] } else { [double]::NaN })
+        Zoom = & $num ([regex]::Match($snap, 'zoom=(\S+)').Groups[1].Value)
+    }
+}
+function Test-Hug($box, [string]$face) {
+    $off = @(0..3 | Where-Object { $box.Outline.Count -ne 4 -or [Math]::Abs($box.Outline[$_] - $box.Card[$_]) -gt 0.5 })
+    Check ($box.Last.Blocks -eq 2 -and $box.Card.Count -eq 4 -and [Math]::Abs($box.Last.Bottom - $box.Card[3]) -le 2) "on the $face face the box's bottom is the card's ($($box.Last.Bottom) and $($box.Card[3]))"
+    Check ($off.Count -eq 0) "on the $face face the box's outline is the card's frame ($($box.Line))"
+    Check ([Math]::Abs(($box.Handle - $box.Card[3]) * $box.Zoom - 12) -le 0.5) "on the $face face the bottom connection handle sits 12 px below the card ($($box.Handle), the card's bottom at $($box.Card[3]))"
+}
+$run = Invoke-Focus $diagramDir (Save-Replay 'diagram' $diagram)
+Check (Ran $run $diagram) "the diagram replay ran all its steps ($($run.Steps.Count) step lines)"
+$stored = @(Get-Blocks $diagramDir 'Diagram' | Where-Object { $_ -notlike 'box *' })
+Check (($stored -join ' | ') -ceq 'card [] "fine\nanswer" | p [] ""') "the card and the empty line after it are both in the note ($($stored -join ' | '))"
+$box = Get-Box $run
+Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question ') "the card shows its question ($($run.Faces[-1] -join ' / '))"
+Test-Hug $box 'question'
+Check (@($box.Bottoms | Where-Object { $_ -gt $box.Card[3] + 20 }).Count -ge 1) 'while the caret was on the empty line the box held it'
+$flip = @(Pause 800; @{ move = @{ x = 230; y = 190 } }; Pause 300; TapView 260 190; Pause 500)
+$run = Invoke-Focus $diagramDir (Save-Replay 'diagram-flip' $flip)
+Check ((Ran $run $flip) -and (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=answer ')) "a click flips the card to its answer ($($run.Faces[-1] -join ' / '))"
+Test-Hug (Get-Box $run) 'answer'
+
 # 7. A restart shows every card's question again, and the database is clean.
 $reopen = @(Pause 1500)
 $run = Invoke-Focus $dir (Save-Replay 'reopen' $reopen)
 Check (Has $run.Faces[-1] 'side=question') "a restart shows the question side ($($run.Faces[-1] -join ' / '))"
 Check (-not (Has $run.Faces[-1] 'side=answer')) 'no card stays flipped after the note closes'
+# 8. Below a card that ends the note: a click in the empty space under it,
+# Down from its last line, and Right at its end each go to a new paragraph
+# after it, where typing lands. Left empty, that paragraph goes again. A
+# code block that ends the note takes a click below it the same way.
+function Get-All([string]$dir, [string]$title) {
+    $dump = & "$examples\dump.exe" $dir 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "dump failed on $dir" }
+    $in = $false
+    foreach ($line in $dump) {
+        if ($line -like 'space *') { $in = $line -like "space `"$title`"*"; continue }
+        if ($in -and $line -match '^(card|p|code\S*|h\d|box) ') { $line }
+    }
+}
+$tailCard = @(
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Key 'f2'; Text 'Tail'; Pause 300; Key 'enter'; Pause 300
+    Text '?? Last question'; Key 'enter'; Text 'Its answer'; Pause 300
+)
+$card = 'card [] "Last question\nIts answer"'
+$ways = [ordered]@{
+    'click' = @(@{ blur = $true }; Pause 300; Tap 300 900; Pause 300; Text 'Below by click')
+    'down' = @(Key 'down'; Pause 300; Text 'Below by Down')
+    'right' = @(Key 'end'; Key 'right'; Pause 300; Text 'Below by Right')
+}
+foreach ($way in $ways.Keys) {
+    $tailDir = Join-Path $Data "tail-$way"
+    $steps = @($tailCard) + @($ways[$way]) + @(Pause 400)
+    $run = Invoke-Focus $tailDir (Save-Replay "tail-$way" $steps)
+    $got = @(Get-All $tailDir 'Tail')
+    $want = @($card, "p [] `"$(@($ways[$way])[-1].text)`"")
+    Check ((Ran $run $steps) -and ($got -join "`n") -ceq ($want -join "`n")) "below a card that ends the note, $way puts the caret on a new paragraph after it, where typing lands ($($got -join ' | '))"
+}
+$emptyDir = Join-Path $Data 'tail-empty'
+$steps = @($tailCard) + @(@{ blur = $true }; Pause 300; Tap 300 900; Pause 300; Key 'up'; Pause 300; Key 'down'; Pause 200; Key 'up'; Pause 400)
+$run = Invoke-Focus $emptyDir (Save-Replay 'tail-empty' $steps)
+$got = @(Get-All $emptyDir 'Tail')
+Check ((Ran $run $steps) -and ($got -join "`n") -ceq $card) "a paragraph made below the card and left empty goes again, and nothing is left after the card ($($got -join ' | '))"
+$codeDir = Join-Path $Data 'tail-code'
+$steps = @(
+    Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
+    Key 'f2'; Text 'Tail'; Pause 300; Key 'enter'; Pause 300
+    Text '```'; Text 'let x = 1;'; Pause 300; @{ blur = $true }; Pause 200; Tap 300 900; Pause 300; Text 'After the code'; Pause 400
+)
+$run = Invoke-Focus $codeDir (Save-Replay 'tail-code' $steps)
+$got = @(Get-All $codeDir 'Tail')
+Check ((Ran $run $steps) -and $got.Count -eq 2 -and $got[0] -like 'code* "let x = 1;"' -and $got[1] -ceq 'p [] "After the code"') "a click below a code block that ends the note writes after it ($($got -join ' | '))"
+
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"
 

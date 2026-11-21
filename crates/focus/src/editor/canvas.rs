@@ -8,7 +8,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use focus_model::{Block, BlockId, BoxId, Document, Marker, Rev, Viewport};
+use focus_model::{
+    Block, BlockId, BlockKind, BoxId, BoxSide, Document, Marker, Rev, Selection, Viewport,
+};
 use gpui::{
     App, Bounds, Context, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, TouchPhase, Window,
     point, px,
@@ -23,7 +25,9 @@ use super::{
     DocumentEditor, FIRST_FRAME_SHAPING, LINES_PER_NOTCH, MEASURE_BUDGET, PrepareMode, WHEEL_LINE,
     Wheeled, ink,
 };
-use crate::report::{BoxLine, CanvasReport, CanvasSnapshot, ConnectionLine, Report, StrokeLine};
+use crate::report::{
+    BoxLine, CanvasReport, CanvasSnapshot, ConnectionLine, ConnectorsLine, Report, StrokeLine,
+};
 
 /// How long the view must stay still before it is saved.
 const VIEW_SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -36,8 +40,13 @@ pub struct Canvas {
     pub view: CanvasView,
     pub pointer: Pointer,
     /// What the pointer is over with no button down, which picks the
-    /// cursor and shows that box's grip and handle.
+    /// cursor, as a press there would land.
     pub hover: Under,
+    /// The box that shows as hovered, with its grip, its handle, and the
+    /// handles a connection starts from: the box under the pointer, kept
+    /// while the pointer stays within reach of those handles, so it can
+    /// cross the gap out to one. Another box under the pointer takes over.
+    pub near: Option<BoxId>,
     /// Saves the view once it has stayed still for `VIEW_SAVE_DELAY`. A new
     /// move replaces it, which cancels the old wait.
     save: Option<Task<()>>,
@@ -61,6 +70,7 @@ impl Canvas {
             view: CanvasView::open(saved),
             pointer: Pointer::Idle,
             hover: Under::Empty,
+            near: None,
             save: None,
             notches: 0.,
             pinch_from: None,
@@ -84,6 +94,9 @@ pub struct Placement {
     reshape: Reshape,
     /// Which faces the cards show.
     faces: u64,
+    /// The blocks that hold the selection's anchor and head, which a spare
+    /// line after a card counts again for.
+    held: Option<[BlockId; 2]>,
 }
 
 /// What placing a canvas reads from its document: each block with the
@@ -95,6 +108,7 @@ struct Placing<'a> {
     rooms: Vec<Room>,
     metrics: Vec<Metrics>,
     markers: Vec<Marker>,
+    spare: Vec<bool>,
 }
 
 impl Placing<'_> {
@@ -106,10 +120,12 @@ impl Placing<'_> {
             .iter()
             .zip(&self.metrics)
             .zip(&self.markers)
-            .map(|(((block, _), metrics), marker)| Placed {
+            .zip(&self.spare)
+            .map(|((((block, _), metrics), marker), spare)| Placed {
                 id: block.id(),
                 metrics: cards.shown(block, metrics.clone()),
                 marker: *marker,
+                spare: *spare,
             })
             .collect();
         surface::place_canvas(placed, self.runs.clone())
@@ -138,6 +154,28 @@ impl Placing<'_> {
         }
         shaped
     }
+}
+
+/// The blocks that hold `selection`'s anchor and head.
+fn held(selection: Option<Selection>) -> Option<[BlockId; 2]> {
+    selection.map(|selection| [selection.anchor.block, selection.head.block])
+}
+
+/// Per block, whether it is a spare line: an empty paragraph that holds
+/// neither end of the selection, `held`, and has no ink anchored to it.
+/// `place_canvas` gives the ones that end a box after a card no room, so
+/// the box hugs the card. Nothing is removed: the caret still reaches such
+/// a line from the keyboard, and in it the line counts again.
+pub(super) fn spare_lines(document: &Document, held: Option<[BlockId; 2]>) -> Vec<bool> {
+    document
+        .iter()
+        .map(|(block, _)| {
+            block.kind() == BlockKind::Paragraph
+                && block.is_blank()
+                && held.is_none_or(|held| !held.contains(&block.id()))
+                && document.strokes_in(block.id()).next().is_none()
+        })
+        .collect()
 }
 
 impl DocumentEditor {
@@ -173,6 +211,7 @@ impl DocumentEditor {
             rooms,
             metrics,
             markers: document.markers(),
+            spare: spare_lines(document, held(self.selection)),
         }
     }
 
@@ -246,11 +285,13 @@ impl DocumentEditor {
             .expect("the editor's document stays loaded");
         self.cards.sync(document, self.selection);
         let faces = self.cards.generation();
+        let held = held(self.selection);
         let placement = |shapes| Placement {
             rev: document.rev(),
             shapes,
             reshape: reshape.clone(),
             faces,
+            held,
         };
         let kept = (canvas.placed.as_ref() == Some(&placement(self.layouts.shapes())))
             .then(|| self.frame.clone())
@@ -370,10 +411,12 @@ impl DocumentEditor {
             return;
         }
         let document = self.document(cx);
+        let edges = |b: Bounds<Pixels>| [b.left(), b.top(), b.right(), b.bottom()].map(f32::from);
         let boxes = frame
             .boxes()
             .iter()
-            .map(|column| {
+            .enumerate()
+            .map(|(ix, column)| {
                 let rows = column
                     .blocks
                     .clone()
@@ -401,6 +444,8 @@ impl DocumentEditor {
                     height: bounds.size.height.into(),
                     blocks: column.blocks.clone(),
                     rows,
+                    outline: edges(column.outline()),
+                    cards: frame.card_frames(ix).into_iter().map(edges).collect(),
                 }
             })
             .collect();
@@ -498,6 +543,35 @@ impl DocumentEditor {
             borders,
         };
         CanvasReport::observe(cx, snapshot);
+        let marks = self.canvas_marks(frame, cx);
+        let seq_of = |id: BoxId| {
+            let ix = frame.boxes().iter().position(|column| column.id == id)?;
+            Some((ix, frame.boxes()[ix].seq))
+        };
+        let mut shown: Vec<(u64, [[f32; 2]; 4])> = marks
+            .connectors
+            .iter()
+            .filter_map(|id| {
+                let (ix, seq) = seq_of(*id)?;
+                let spots = frame
+                    .connector_spots(ix, &self.view)
+                    .map(|(_, spot)| spot.coords());
+                Some((seq, spots))
+            })
+            .collect();
+        shown.sort_by_key(|(seq, _)| *seq);
+        shown.dedup_by_key(|(seq, _)| *seq);
+        let target = marks.target.and_then(|(id, side)| {
+            let (_, seq) = seq_of(id)?;
+            Some((seq, side.map(BoxSide::key)))
+        });
+        CanvasReport::observe_connectors(
+            cx,
+            ConnectorsLine {
+                boxes: shown,
+                target,
+            },
+        );
     }
 
     /// Changes the canvas's view or pointer, if this is a canvas, and draws

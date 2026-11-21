@@ -579,8 +579,8 @@ impl DocumentEditor {
         }
     }
 
-    /// The boxes showing the handles a connection starts from: the one under
-    /// the pointer and a lone pick.
+    /// The boxes showing the handles a connection starts from: the one
+    /// near the pointer and a lone pick.
     fn connectable(&self) -> Vec<BoxId> {
         let Some(canvas) = &self.canvas else {
             return vec![];
@@ -593,7 +593,7 @@ impl DocumentEditor {
             | Pointer::Line { .. } => None,
             _ => return vec![],
         };
-        held.into_iter().chain(canvas.hover.textbox()).collect()
+        held.into_iter().chain(canvas.near).collect()
     }
 
     /// Whether `at` is inside the box around the pick, if there is one.
@@ -1049,11 +1049,18 @@ impl DocumentEditor {
             }
             Pointer::Pressed { .. } => return true,
             Pointer::Marquee { from, .. } => Pointer::Marquee { from, to: at },
-            Pointer::Connecting { from, side, .. } => {
-                let over = self
-                    .frame
-                    .as_ref()
-                    .and_then(|frame| frame.drop_target(at, &self.view, from));
+            Pointer::Connecting {
+                from, side, over, ..
+            } => {
+                // The target stays while the pointer is within reach of its
+                // handles, so it isn't lost on the way out to one. Another
+                // box's body or handles take over.
+                let over = self.frame.as_ref().and_then(|frame| {
+                    frame.drop_target(at, &self.view, from).or_else(|| {
+                        let (id, _) = over?;
+                        Some((id, frame.connector_reach(at, &self.view, id)?))
+                    })
+                });
                 Pointer::Connecting {
                     from,
                     side,
@@ -1109,15 +1116,25 @@ impl DocumentEditor {
 
     /// Notes what the pointer is over with no button down, and draws again
     /// when that changed, for the cursor and the grip and handle shown.
+    /// The box it was over stays near while the pointer is within reach of
+    /// its connection handles, over empty canvas, a line, or a shape, so
+    /// they don't hide on the way out to one. A press there still lands on
+    /// what is under it, and so the cursor shows that.
     fn hover(&mut self, at: PagePoint, cx: &mut Context<Self>) {
         let Some(frame) = self.frame.clone() else {
             return;
         };
         let under = self.under(&frame, at, false, cx);
-        if let Some(canvas) = &mut self.canvas
-            && canvas.hover != under
-        {
+        let view = self.view;
+        let Some(canvas) = &mut self.canvas else {
+            return;
+        };
+        let near = near_after(under, canvas.near, |id| {
+            frame.connector_reach(at, &view, id).is_some()
+        });
+        if canvas.hover != under || canvas.near != near {
             canvas.hover = under;
+            canvas.near = near;
             cx.notify();
         }
     }
@@ -1280,6 +1297,7 @@ impl DocumentEditor {
         }
         if let Some(canvas) = &mut self.canvas {
             canvas.hover = Under::Empty;
+            canvas.near = None;
         }
     }
 
@@ -1849,7 +1867,7 @@ impl DocumentEditor {
         if self.draw.is_none() {
             marks.connectors.extend(self.connectable());
         }
-        if hover && let Some(id) = canvas.hover.textbox() {
+        if hover && let Some(id) = canvas.near {
             marks.handles.push(id);
             marks.outlined.push(id);
         }
@@ -1858,6 +1876,17 @@ impl DocumentEditor {
         }
         marks
     }
+}
+
+/// The box that shows as hovered once the pointer is over `under`: the box
+/// it is on, else the box that was near while `in_reach` of its connection
+/// handles, else none.
+fn near_after(
+    under: Under,
+    near: Option<BoxId>,
+    in_reach: impl Fn(BoxId) -> bool,
+) -> Option<BoxId> {
+    under.textbox().or_else(|| near.filter(|id| in_reach(*id)))
 }
 
 fn handle_cursor(handle: Handle) -> CursorStyle {
@@ -1887,6 +1916,44 @@ mod tests {
 
     fn bx(n: u8) -> BoxId {
         BoxId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    #[test]
+    fn a_box_stays_near_within_reach_of_its_handles_until_another_takes_over() {
+        let (a, b) = (bx(1), bx(2));
+        let reach = |inside: bool| move |id: BoxId| inside && id == a;
+        assert_eq!(near_after(Under::Text(a), None, reach(false)), Some(a));
+        for gap in [
+            Under::Empty,
+            Under::Line(ConnectionId::from_bytes(&[3; 16]).unwrap()),
+            Under::Picked,
+        ] {
+            assert_eq!(
+                near_after(gap, Some(a), reach(true)),
+                Some(a),
+                "{gap:?} in the gap out to a handle keeps the box near"
+            );
+            assert_eq!(
+                near_after(gap, Some(a), reach(false)),
+                None,
+                "{gap:?} out of reach lets it go"
+            );
+        }
+        assert_eq!(
+            near_after(Under::Connector(a, BoxSide::Top), Some(a), reach(true)),
+            Some(a)
+        );
+        assert_eq!(
+            near_after(Under::Grip(b), Some(a), reach(true)),
+            Some(b),
+            "another box's grip wins over the reach"
+        );
+        assert_eq!(
+            near_after(Under::Text(b), Some(a), reach(true)),
+            Some(b),
+            "and so does its text"
+        );
+        assert_eq!(near_after(Under::Empty, None, reach(true)), None);
     }
 
     #[test]

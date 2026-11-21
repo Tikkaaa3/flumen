@@ -74,6 +74,7 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                         id: block.id(),
                         metrics: Metrics::Measured(Rc::new(layout)),
                         marker,
+                        spare: false,
                     }
                 })
                 .collect();
@@ -83,6 +84,7 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
         Layout::Canvas | Layout::Pdf => {
             let mut runs: Vec<(Shown, Range<usize>)> = vec![];
             let mut placed = Vec::with_capacity(document.iter().len());
+            let spare = super::canvas::spare_lines(document, None);
             for (ix, ((block, _), marker)) in document.iter().zip(markers).enumerate() {
                 let textbox = block
                     .textbox()
@@ -95,6 +97,7 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                     id: block.id(),
                     metrics: Metrics::Measured(Rc::new(layout)),
                     marker,
+                    spare: spare[ix],
                 });
                 match runs.last_mut() {
                     Some((last, run)) if last.id == textbox.id() => run.end = ix + 1,
@@ -867,6 +870,115 @@ mod tests {
         ::image::load_from_memory_with_format(bytes, ImageFormat::Png)
             .unwrap()
             .into_rgba8()
+    }
+
+    fn card_block(n: u8, textbox: BoxId, text: &str) -> Block {
+        Block::from_stored(
+            block_id(n),
+            space_id(),
+            Some(textbox),
+            OrderKey::from_bytes(vec![0x80 + n]).unwrap(),
+            BlockKind::Card,
+            text.into(),
+            Marks::from_spans(text, &[]).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn on_line(n: u8, block: u8) -> Stroke {
+        make_stroke(
+            n,
+            InkAnchor::Text {
+                block: block_id(block),
+                at: 0,
+            },
+            InkWidth::Medium,
+            InkColor::Red,
+            n as u64,
+            vec![[0., 0.], [20., 0.]],
+        )
+    }
+
+    /// A box at (40, 30) holding `blocks`, with `strokes`.
+    fn boxed(blocks: Vec<Block>, strokes: Vec<Stroke>) -> Document {
+        let textbox = TextBox::from_stored(box_id(1), space_id(), [40., 30.], 300., 0).unwrap();
+        Document::canvas(space_id(), None, vec![textbox], blocks, strokes).unwrap()
+    }
+
+    #[test]
+    fn an_empty_line_after_a_card_adds_no_height_unless_it_holds_text_or_ink() {
+        let text_system = test_text_system();
+        let card = || card_block(1, box_id(1), "fine\nanswer");
+        let line = |text: &str| text_block(2, Some(box_id(1)), text);
+        let placed = |doc: &Document| {
+            let frame = place_document(doc, &text_system);
+            let column = frame.boxes()[0].clone();
+            (
+                f32::from(column.bounds.size.height),
+                column.lone_card,
+                frame.card_frames(0),
+            )
+        };
+        let (alone, lone, frames) = placed(&boxed(vec![card()], vec![]));
+        assert!(lone);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            f32::from(frames[0].size.height),
+            alone,
+            "the box is the card"
+        );
+
+        let empty = boxed(vec![card(), line("")], vec![]);
+        assert_eq!(
+            placed(&empty),
+            (alone, true, frames.clone()),
+            "an empty line after the card adds no height, and the box is still the card"
+        );
+        assert_eq!(empty.iter().count(), 2, "the line is still in the note");
+
+        let (written, lone, _) = placed(&boxed(vec![card(), line("more")], vec![]));
+        assert!(
+            !lone && written >= alone + 8. + 26.,
+            "a line with text counts ({written})"
+        );
+        let (inked, lone, _) = placed(&boxed(vec![card(), line("")], vec![on_line(5, 2)]));
+        assert!(
+            !lone && inked >= alone + 8. + 26.,
+            "so does an empty line with ink on it ({inked})"
+        );
+    }
+
+    #[test]
+    fn a_spare_line_is_never_one_with_text_the_selection_or_ink() {
+        let doc = boxed(
+            vec![
+                card_block(1, box_id(1), "fine\nanswer"),
+                text_block(2, Some(box_id(1)), ""),
+                text_block(3, Some(box_id(1)), "text"),
+                text_block(4, Some(box_id(1)), ""),
+                text_block(5, Some(box_id(1)), ""),
+            ],
+            vec![on_line(9, 4)],
+        );
+        let spare = |held: Option<[u8; 2]>| {
+            super::super::canvas::spare_lines(&doc, held.map(|held| held.map(block_id)))
+        };
+        assert_eq!(
+            spare(None),
+            [false, true, false, false, true],
+            "only the empty lines without ink, never the card or the line with text"
+        );
+        assert_eq!(
+            spare(Some([5, 5])),
+            [false, true, false, false, false],
+            "the caret's line is not spare"
+        );
+        assert_eq!(
+            spare(Some([2, 5])),
+            [false, false, false, false, false],
+            "nor is the line the selection is anchored on"
+        );
     }
 
     #[test]

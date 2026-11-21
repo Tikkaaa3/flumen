@@ -35,8 +35,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockId, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy, Layout,
-    Mark, MarkSet, Point as Caret, Rev, Selected, Selection, SpaceId, Stroke, StrokeId,
+    Block, BlockId, BlockKind, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy,
+    Layout, Mark, MarkSet, Point as Caret, Rev, Selected, Selection, SpaceId, Stroke, StrokeId,
     StrokePlacement,
 };
 use gpui::{
@@ -446,6 +446,9 @@ pub struct DocumentEditor {
     page_fitted: bool,
     /// Where on its thumb a drag holds the sideways scrollbar.
     sideways_grab: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
+    /// The empty paragraph made below a note page's last card, image, or
+    /// code, which goes again when the caret leaves it empty.
+    end_line: Option<BlockId>,
     /// Set by edits and caret moves: the next frame scrolls the caret into
     /// view.
     reveal: bool,
@@ -568,6 +571,7 @@ impl DocumentEditor {
             page_fit: true,
             page_fitted: false,
             sideways_grab: Default::default(),
+            end_line: None,
             reveal: false,
             centre: false,
             measuring: Some(Measuring {
@@ -909,6 +913,7 @@ impl DocumentEditor {
                         id: block.id(),
                         metrics: cards.shown(block, metrics.clone()),
                         marker: *marker,
+                        spare: false,
                     })
                     .collect(),
             )
@@ -1490,7 +1495,63 @@ impl DocumentEditor {
         self.typing_marks = None;
         self.reveal = true;
         self.centre = false;
+        self.leave_end_line(cx);
         cx.notify();
+    }
+
+    /// Below a note page's last block, when it is a card, an image, code,
+    /// or anything but a paragraph, which can hold the caret only on its
+    /// own terms: a new empty paragraph after it, with the caret in it.
+    /// True when it made one.
+    fn add_end_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.canvas.is_some() {
+            return false;
+        }
+        let doc = self.document(cx);
+        let Some((last, _)) = doc.iter().last() else {
+            return false;
+        };
+        if last.kind() == BlockKind::Paragraph {
+            return false;
+        }
+        let after = last.id();
+        self.begin_input();
+        if !self.apply(|_, _| Some(Edit::AddEndLine { after }), window, cx) {
+            return false;
+        }
+        self.end_line = self.selection.map(|selection| selection.head.block);
+        true
+    }
+
+    /// A move forward from `head` that went nowhere, at the end of the
+    /// note's last block, goes on to a new line after it.
+    fn past_end(&mut self, head: Caret, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let last = self.document(cx).iter().last().map(|(block, _)| block.id());
+        last == Some(head.block) && self.add_end_line(window, cx)
+    }
+
+    /// Takes away the line `add_end_line` made once the caret has left it
+    /// empty, joining the step that made it when nothing came between.
+    fn leave_end_line(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.end_line else {
+            return;
+        };
+        let Some(selection) = self.selection else {
+            return;
+        };
+        // A selection still anchored on the line keeps it: removing it
+        // would leave the anchor on a block that is gone, and every edit
+        // after that would be refused. It goes once the selection
+        // collapses somewhere else.
+        if selection.head.block == line || selection.anchor.block == line {
+            return;
+        }
+        self.end_line = None;
+        let (space, now) = (self.space, Clock::now(cx));
+        let edit = Edit::RemoveEndLine { block: line };
+        self.library.update(cx, |library, _| {
+            library.edit(space, selection.into(), edit, now)
+        });
     }
 
     /// Sets the selection, which takes a card's face whole.
@@ -1573,6 +1634,7 @@ impl DocumentEditor {
         self.marked = None;
         self.typing_marks = None;
         self.reveal = true;
+        self.leave_end_line(cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
         true
@@ -1947,17 +2009,27 @@ impl DocumentEditor {
             return;
         };
         let doc = self.document(cx);
-        if let Some(head) = self.cards.step(doc, selection.head, dir) {
-            self.move_head(head, select, Affinity::Downstream, cx);
+        let head = match self.cards.step(doc, selection.head, dir) {
+            Some(head) => head,
+            None => match doc.range(selection.anchor, selection.head) {
+                Some(range) if !select && !range.is_empty() && unit == Unit::Grapheme => {
+                    match dir {
+                        Dir::Back => range.start(),
+                        Dir::Forward => range.end(),
+                    }
+                }
+                _ => motion::horizontal(doc, selection.head, dir, unit),
+            },
+        };
+        // Right at the very end of a last card, image, or code block goes
+        // on to a new line after it.
+        if !select
+            && dir == Dir::Forward
+            && head == selection.head
+            && self.past_end(head, window, cx)
+        {
             return;
         }
-        let head = match doc.range(selection.anchor, selection.head) {
-            Some(range) if !select && !range.is_empty() && unit == Unit::Grapheme => match dir {
-                Dir::Back => range.start(),
-                Dir::Forward => range.end(),
-            },
-            _ => motion::horizontal(doc, selection.head, dir, unit),
-        };
         self.move_head(head, select, Affinity::Downstream, cx);
     }
 
@@ -1969,8 +2041,11 @@ impl DocumentEditor {
             self.canvas_arrow([0., dir.sign()], select, window, cx);
             return;
         };
-        if let Some(head) = self.cards.step(self.document(cx), head, dir) {
-            self.move_head(head, select, Affinity::Downstream, cx);
+        if let Some(step) = self.cards.step(self.document(cx), head, dir) {
+            if !select && dir == Dir::Forward && step == head && self.past_end(head, window, cx) {
+                return;
+            }
+            self.move_head(step, select, Affinity::Downstream, cx);
             return;
         }
         let frame = self.fresh_frame(window, cx);
@@ -1984,6 +2059,15 @@ impl DocumentEditor {
         let Some(blocks) = self.scope(cx) else {
             return;
         };
+        // Down from the last row of a last card, image, or code block goes
+        // on to a new line after it.
+        if !select && dir == Dir::Forward && block + 1 == frame.len() {
+            let layout = self.layout_of(&frame, block, window, cx);
+            let last_row = layout.row_of(head.offset, self.affinity) + 1 >= layout.rows().len();
+            if last_row && self.past_end(head, window, cx) {
+                return;
+            }
+        }
         let goal = self.goal(&frame, at, window, cx);
         let affinity = self.affinity;
         let mut layout = |ix: usize| self.layout_of(&frame, ix, window, cx);
@@ -2179,6 +2263,15 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A press in the empty space below a last card, image, or code
+        // block writes on a new line after it, as a document editor does.
+        if event.click_count <= 1
+            && !event.modifiers.shift
+            && frame.below_end(at)
+            && self.add_end_line(window, cx)
+        {
+            return;
+        }
         if let Some(ix) = frame.checkbox_at(at) {
             if event.click_count <= 1 {
                 self.toggle_done(frame.id(ix), window, cx);

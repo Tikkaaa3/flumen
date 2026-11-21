@@ -1626,6 +1626,7 @@ impl SpacesPage {
         let passive = self.passive;
         let button = div()
             .id("note-link")
+            .occlude()
             .when(!passive, |button| button.track_focus(&handle))
             .role(Role::Button)
             .aria_label("Link this note to a task")
@@ -1866,6 +1867,7 @@ impl SpacesPage {
         });
         let button = div()
             .id("note-more")
+            .occlude()
             .when(!passive, |button| button.track_focus(&handle))
             .role(Role::Button)
             .aria_label("Note menu")

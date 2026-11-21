@@ -342,6 +342,21 @@ impl Element for DocumentElement {
         // On a PDF page the PDF pane hands the pointer on.
         if !cx.has_global::<Replay>() && !pdf {
             self.editor_mouse(hitbox, window);
+        } else if !pdf {
+            // A replayed press that the editor's own press handler would
+            // take, by the same test, is reported, so a check can tell a
+            // press on something over the page from one that reaches it.
+            let down = hitbox.clone();
+            let canvas = self.editor.read(cx).canvas.is_some();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && down.is_hovered(window)
+                {
+                    let surface = if canvas { "canvas" } else { "pages" };
+                    crate::report::ToolbarReport::pressed(cx, surface);
+                }
+            });
         }
         // After the editor's own, so these hear a press first and keep it
         // from placing the caret.

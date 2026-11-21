@@ -1046,6 +1046,7 @@ impl PdfView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::report::ToolbarReport::pressed(cx, "pdf");
         if event.button != MouseButton::Left {
             window.focus(&self.focus, cx);
             return;
@@ -1894,7 +1895,7 @@ impl PdfView {
         let hover = theme.hover;
         Some(
             keys::tab_stop(
-                div().id("pdf-save"),
+                div().id("pdf-save").occlude(),
                 Role::Button,
                 "Save to file (Ctrl+S)",
                 theme,

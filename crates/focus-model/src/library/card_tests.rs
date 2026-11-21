@@ -442,3 +442,117 @@ fn merging_into_a_card_keeps_one_block_and_out_of_one_splits_it() {
         "the card's lines become paragraphs"
     );
 }
+
+/// The head of a caret the edit left.
+fn head_of(selected: Option<Selected>) -> Point {
+    selected.and_then(|s| s.text()).expect("a caret").head
+}
+
+#[test]
+fn a_line_after_a_last_card_takes_typing_and_goes_unseen_when_left_empty() {
+    let mut lib = lib_with(&[(P, "one"), (CARD, "Q\nA")]);
+    recorded(&mut lib);
+    let line = head_of(apply_at(
+        &mut lib,
+        caret(at(2, 3)),
+        Edit::AddEndLine { after: id(2) },
+    ));
+    assert_eq!(line.offset, 0, "the caret goes into the new line");
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(P, "one"), (CARD, "Q\nA"), (P, "")]),
+        "an empty paragraph after the card"
+    );
+    type_text(&mut lib, line, "below", InsertBy::Typing);
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(P, "one"), (CARD, "Q\nA"), (P, "below")])
+    );
+    let edit = Edit::RemoveEndLine { block: line.block };
+    assert_eq!(
+        apply_at(&mut lib, caret(at(1, 0)), edit),
+        None,
+        "a line with text stays"
+    );
+
+    // Made and left empty: the removal joins the step that made it, so
+    // nothing is written in the end and there is no step to undo.
+    let mut lib = lib_with(&[(P, "one"), (CARD, "Q\nA")]);
+    recorded(&mut lib);
+    let line = head_of(apply_at(
+        &mut lib,
+        caret(at(2, 3)),
+        Edit::AddEndLine { after: id(2) },
+    ));
+    let left = apply_at(
+        &mut lib,
+        caret(at(1, 1)),
+        Edit::RemoveEndLine { block: line.block },
+    );
+    assert_eq!(left, Some(caret(at(1, 1))), "the caret stays where it went");
+    assert_eq!(blocks(&lib), owned(&[(P, "one"), (CARD, "Q\nA")]));
+    assert_eq!(lib.undo(space_id(), NOW), None, "no step is left to undo");
+    let written: Vec<Change> = recorded(&mut lib).into_iter().flatten().collect();
+    let kept = written
+        .iter()
+        .filter(|change| matches!(change, Change::Block(..)))
+        .count();
+    assert!(
+        written
+            .iter()
+            .any(|change| matches!(change, Change::BlockRemoved { id, .. } if *id == line.block)),
+        "the line written by the first step is deleted by the second ({written:?})"
+    );
+    assert_eq!(kept, 1, "and only it was ever written ({written:?})");
+
+    // Typed into, emptied, and left: it goes as a step of its own.
+    let mut lib = lib_with(&[(P, "one"), (CARD, "Q\nA")]);
+    let line = head_of(apply_at(
+        &mut lib,
+        caret(at(2, 3)),
+        Edit::AddEndLine { after: id(2) },
+    ));
+    type_text(&mut lib, line, "x", InsertBy::Typing);
+    delete(&mut lib, line, Point { offset: 1, ..line }, DeleteBy::Char);
+    apply_at(
+        &mut lib,
+        caret(at(1, 0)),
+        Edit::RemoveEndLine { block: line.block },
+    )
+    .expect("the emptied line goes");
+    assert_eq!(blocks(&lib), owned(&[(P, "one"), (CARD, "Q\nA")]));
+    undo(&mut lib);
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(P, "one"), (CARD, "Q\nA"), (P, "")]),
+        "undo brings back the line it removed"
+    );
+
+    // Only after the last block of a note page, and only an empty last
+    // paragraph goes.
+    let mut lib = lib_with(&[(CARD, "Q\nA"), (P, "two")]);
+    assert_eq!(
+        apply_at(&mut lib, caret(at(1, 0)), Edit::AddEndLine { after: id(1) }),
+        None
+    );
+    assert_eq!(
+        apply_at(
+            &mut lib,
+            caret(at(1, 0)),
+            Edit::RemoveEndLine { block: id(2) }
+        ),
+        None,
+        "a last line with text stays"
+    );
+    let mut canvas = canvas_with(&[&[(CARD, "Q\nA")]]);
+    assert_eq!(
+        apply_at(
+            &mut canvas,
+            Selected::Nothing,
+            Edit::AddEndLine { after: id(1) }
+        ),
+        None,
+        "a box ends where its text does"
+    );
+    redo(&mut lib);
+}

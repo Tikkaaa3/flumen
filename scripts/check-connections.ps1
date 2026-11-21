@@ -5,7 +5,9 @@
 # colour, arrowheads, label, and a border change from the keyboard; deleting a
 # box takes its connections and one undo brings both back; a connection is
 # made, picked, and removed from the keyboard alone; a restart finds the same
-# connections; and the note space exports as a JSON Canvas file.
+# connections; and the note space exports as a JSON Canvas file. Step 1b
+# walks the pointer out to a box's handles in small steps, and a drag out to
+# its target's handle, and the handles and the target must stay all the way.
 #   pwsh -File scripts/check-connections.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion, drives the editor with
@@ -44,7 +46,10 @@ function Read-Report([string[]]$lines) {
             $snaps.Add([pscustomobject]@{
                     X = Num $Matches[1]; Y = Num $Matches[2]; Zoom = Num $Matches[3]; Pointer = $Matches[4]; Picked = $Matches[5]
                     Boxes = $null; Lines = $null; Line = '-'; Borders = ''
+                    Handles = [Collections.Generic.List[object]]::new()
                 })
+        } elseif ($line -match '^canvas-connectors boxes=(\S+) target=(\S+)$') {
+            $snaps[-1].Handles.Add([pscustomobject]@{ Boxes = @(if ($Matches[1] -ne '-') { $Matches[1] -split ',' | ForEach-Object { [int]$_ } }); Target = $Matches[2] })
         } elseif ($line -match "^canvas-box seq=(\d+) id=\S+ origin=$n,$n width=$n height=$n ") {
             if ($null -eq $snaps[-1].Boxes) { $snaps[-1].Boxes = [Collections.Generic.List[object]]::new() }
             $snaps[-1].Boxes.Add([pscustomobject]@{ Seq = [int]$Matches[1]; X = Num $Matches[2]; Y = Num $Matches[3]; W = Num $Matches[4]; H = Num $Matches[5] })
@@ -150,6 +155,66 @@ function Test-Attached($snap, [string]$what) {
     Check $true "$what`: every connection is on its sides"
 }
 Test-Attached $end 'after connecting'
+
+# 1b. The handles stay while the pointer crosses the gap out to one. From
+# inside box 0, off its middle, the pointer goes up past its grip and then
+# across to its top handle, and down its right edge, out past its resize
+# handle, and then along to its right handle, in small steps. The handles
+# must show at every step, and a press there starts a connection. Then a
+# drag from that handle onto box 1's body goes on, off its middle, out to box
+# 1's top handle, keeping box 1 as its target all the way, and the release
+# there connects to box 1's top. In a copy of the seed, so the steps after
+# this one see one connection.
+$mainDir = $dir
+$dir = Join-Path $Data 'hover'
+& "$examples\seed.exe" $dir --canvas 3 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+function Walk([double]$x0, [double]$y0, [double]$x1, [double]$y1, [double]$step = 3) {
+    $n = [Math]::Max(1, [Math]::Ceiling([Math]::Max([Math]::Abs($x1 - $x0), [Math]::Abs($y1 - $y0)) / $step))
+    for ($k = 1; $k -le $n; $k++) { Move-To ($x0 + ($x1 - $x0) * $k / $n) ($y0 + ($y1 - $y0) * $k / $n) }
+}
+# Each handle state in order with the pointer it showed under. A snapshot
+# whose handles didn't change shows the ones before it.
+function Get-States($run) {
+    $last = $null
+    foreach ($s in $run) {
+        $shown = if ($s.Handles.Count) { $s.Handles } elseif ($last) { @($last) } else { @() }
+        foreach ($h in $shown) { $last = $h; [pscustomobject]@{ Pointer = $s.Pointer; Boxes = $h.Boxes; Target = $h.Target } }
+    }
+}
+# Every handle state from the first that shows box 0 up to the press:
+# whether each shows it, and whether the press started a connection.
+function Test-Kept($run, [string]$what) {
+    $seen = @(Get-States $run)
+    $from = [Array]::FindIndex($seen, [Predicate[object]] { param($h) $h.Boxes -contains 0 })
+    $to = [Array]::FindIndex($seen, [Predicate[object]] { param($h) $h.Pointer -eq 'connecting' })
+    $states = if ($from -ge 0 -and $to -gt $from) { @($seen[$from..($to - 1)]) } else { @() }
+    $hid = @($states | Where-Object { $_.Boxes -notcontains 0 })
+    Check ($states.Count -ge 1 -and $hid.Count -eq 0) "$what, box 0's handles show at every step ($($states.Count) states, $($hid.Count) without them)"
+    Check (@($run | Where-Object Pointer -eq 'connecting').Count -ge 1) "$what, a press on the handle starts a connection"
+}
+$topHandle = @($a.MidX, ($a.Top - 25))
+$fromSide = $a.Left + [Math]::Min(30, ($a.Right - $a.Left) / 4)
+$steps = @((Move-To $fromSide $a.MidY)) + @(Walk $fromSide $a.MidY $fromSide $topHandle[1]) + @(Walk $fromSide $topHandle[1] $topHandle[0] $topHandle[1])
+$steps += @((Down $topHandle[0] $topHandle[1]), (Move-To ($a.Left - 60) $clear), (Up ($a.Left - 60) $clear), (Key 'escape'))
+Test-Kept (Invoke-Focus 'hover-top' $steps) 'out past the grip to the top handle'
+$rightHandle = @(($a.Right + 17), $a.MidY)
+$high = $a.Top + [Math]::Min(6, ($a.Bottom - $a.Top) / 4)
+$steps = @((Move-To ($a.Right - 10) $high)) + @(Walk ($a.Right - 10) $high $rightHandle[0] $high 2) + @(Walk $rightHandle[0] $high $rightHandle[0] $rightHandle[1] 2)
+$steps += @((Down $rightHandle[0] $rightHandle[1]), (Move-To ($a.Left - 60) $clear), (Up ($a.Left - 60) $clear), (Key 'escape'))
+Test-Kept (Invoke-Focus 'hover-right' $steps) 'out past the resize handle to the right handle'
+$bTop = @($b.MidX, ($b.Top - 25))
+$bSide = $b.Left + [Math]::Min(30, ($b.Right - $b.Left) / 4)
+$steps = @((Move-To $a.MidX $a.MidY), (Move-To $rightHandle[0] $rightHandle[1]), (Down $rightHandle[0] $rightHandle[1]), (Move-To ($rightHandle[0] + 30) ($rightHandle[1] + 30)), (Move-To $bSide $b.MidY))
+$steps += @(Walk $bSide $b.MidY $bSide $bTop[1]) + @(Walk $bSide $bTop[1] $bTop[0] $bTop[1]) + @((Up $bTop[0] $bTop[1]))
+$run = Invoke-Focus 'target-kept' $steps
+$aimed = @(Get-States $run | Where-Object Pointer -eq 'connecting' | ForEach-Object Target)
+$aimedAt = [Array]::IndexOf($aimed, @($aimed | Where-Object { $_ -like '1:*' })[0])
+$lost = if ($aimedAt -ge 0) { @($aimed[$aimedAt..($aimed.Count - 1)] | Where-Object { $_ -notlike '1:*' }) } else { @('never') }
+Check ($aimedAt -ge 0 -and $lost.Count -eq 0) "a drag onto box 1 keeps it as the target on the way out to its top handle ($($aimed -join ' '))"
+$made = $run[-1].Lines
+Check ($made.Count -eq 1 -and $made[0].From -eq 0 -and $made[0].To -eq 1 -and $made[0].ToSide -eq 'top') "the release on box 1's top handle connects to its top ($(@($made | ForEach-Object { "$($_.From):$($_.FromSide) to $($_.To):$($_.ToSide)" }) -join ', '))"
+$dir = $mainDir
 
 # 2. Move one box by its grip, resize the other by its edge, and type in the first.
 $grip = @($a.MidX, ($a.Top - 7))

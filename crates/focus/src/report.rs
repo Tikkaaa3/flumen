@@ -1125,6 +1125,19 @@ pub struct CanvasReport {
     /// Each settled frame's image boxes that differ from the ones before
     /// them, with the snapshot they print under.
     pub images: Vec<(usize, Vec<CanvasImageLine>)>,
+    /// The connection handles each settled frame shows, when they differ
+    /// from the ones before, with the snapshot they print under, so a check
+    /// sees them stay or hide as the pointer moves.
+    pub connectors: Vec<(usize, ConnectorsLine)>,
+}
+
+/// The boxes that show the handles a connection starts from, each with
+/// where its top, right, bottom, and left handle is drawn, in canvas units,
+/// and the box and side a connection being made would land on.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ConnectorsLine {
+    pub boxes: Vec<(u64, [[f32; 2]; 4])>,
+    pub target: Option<(u64, Option<&'static str>)>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1212,6 +1225,10 @@ pub struct BoxLine {
     /// Per block: its kind, its row count, and how far its widest row
     /// reaches from the box's left edge.
     pub rows: Vec<(BlockKind, usize, f32)>,
+    /// Left, top, right, and bottom of the outline its border and its pick
+    /// draw, and of each card's frame in it.
+    pub outline: [f32; 4],
+    pub cards: Vec<[f32; 4]>,
 }
 
 impl Global for CanvasReport {}
@@ -1224,6 +1241,24 @@ impl CanvasReport {
         let report = cx.global_mut::<CanvasReport>();
         if report.snapshots.last() != Some(&snapshot) {
             report.snapshots.push(snapshot);
+        }
+    }
+
+    pub fn observe_connectors(cx: &mut App, connectors: ConnectorsLine) {
+        if !cx.has_global::<CanvasReport>() {
+            return;
+        }
+        let report = cx.global_mut::<CanvasReport>();
+        let Some(snapshot) = report.snapshots.len().checked_sub(1) else {
+            return;
+        };
+        let last = report.connectors.last().map(|(_, last)| last);
+        let changed = match last {
+            Some(last) => *last != connectors,
+            None => connectors != ConnectorsLine::default(),
+        };
+        if changed {
+            report.connectors.push((snapshot, connectors));
         }
     }
 
@@ -1248,7 +1283,10 @@ impl CanvasReport {
     /// `block:offset-block:offset`, anchor first, the pick as box seqs and
     /// stroke seqs, and the IME as its length, its selected range, and its
     /// composition. `-` is none. A stroke prints its anchor, the origin it
-    /// resolves to, and its points' bounds there.
+    /// resolves to, and its points' bounds there. A box holding a card
+    /// prints its outline and its cards' frames after it. The connection
+    /// handles print under the snapshot they first showed in, each time
+    /// they change, but not before they first show.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![];
         let mut printed: Option<&[BoxLine]> = None;
@@ -1310,6 +1348,9 @@ impl CanvasReport {
                 }
                 printed_lines = Some(wired);
             }
+            for (_, shown) in self.connectors.iter().filter(|(at, _)| *at == n) {
+                lines.extend(connector_lines(shown));
+            }
             for (_, images) in self.images.iter().filter(|(at, _)| *at == n) {
                 lines.extend(images.iter().map(|i| {
                     let [w, h] = i.size;
@@ -1337,6 +1378,33 @@ fn connection_line(c: &ConnectionLine) -> String {
     )
 }
 
+fn connector_lines(shown: &ConnectorsLine) -> Vec<String> {
+    let seqs: Vec<String> = shown.boxes.iter().map(|(seq, _)| seq.to_string()).collect();
+    let target = shown
+        .target
+        .map_or("-".to_owned(), |(seq, side)| match side {
+            Some(side) => format!("{seq}:{side}"),
+            None => seq.to_string(),
+        });
+    let mut lines = vec![format!(
+        "canvas-connectors boxes={} target={target}",
+        if seqs.is_empty() {
+            "-".to_owned()
+        } else {
+            seqs.join(",")
+        }
+    )];
+    lines.extend(shown.boxes.iter().map(|(seq, spots)| {
+        let [t, r, b, l] = spots.map(|[x, y]| format!("{x:.2},{y:.2}"));
+        format!("canvas-connector box={seq} top={t} right={r} bottom={b} left={l}")
+    }));
+    lines
+}
+
+fn edges_text([l, t, r, b]: [f32; 4]) -> String {
+    format!("{l:.2},{t:.2},{r:.2},{b:.2}")
+}
+
 fn stroke_line(s: &StrokeLine) -> String {
     let anchor = match s.text {
         Some((block, at)) => format!("text block={block} at={at}"),
@@ -1353,14 +1421,14 @@ fn stroke_line(s: &StrokeLine) -> String {
 fn box_lines(boxes: &[BoxLine]) -> Vec<String> {
     boxes
         .iter()
-        .map(|b| {
+        .flat_map(|b| {
             let [x, y] = b.origin;
             let rows: Vec<String> = b
                 .rows
                 .iter()
                 .map(|(kind, rows, widest)| format!("{}:{rows}:{widest:.2}", kind_name(*kind)))
                 .collect();
-            format!(
+            let line = format!(
                 "canvas-box seq={} id={} origin={x:.2},{y:.2} width={:.2} height={:.2} blocks={}..{} rows={}",
                 b.seq,
                 b.id,
@@ -1369,7 +1437,17 @@ fn box_lines(boxes: &[BoxLine]) -> Vec<String> {
                 b.blocks.start,
                 b.blocks.end,
                 rows.join(",")
-            )
+            );
+            let cards: Vec<String> = b.cards.iter().copied().map(edges_text).collect();
+            let outline = (!cards.is_empty()).then(|| {
+                format!(
+                    "canvas-outline seq={} outline={} cards={}",
+                    b.seq,
+                    edges_text(b.outline),
+                    cards.join(";")
+                )
+            });
+            std::iter::once(line).chain(outline)
         })
         .collect()
 }
@@ -2718,6 +2796,8 @@ pub enum ToolbarEntry {
         text: &'static str,
         note: Option<&'static str>,
     },
+    /// A replayed press reached a pane's page: `canvas`, `pages`, or `pdf`.
+    Pressed(&'static str),
 }
 
 /// Which row the bar showed, `text` or `draw`, and each of its buttons.
@@ -2753,10 +2833,19 @@ impl ToolbarReport {
         }
     }
 
+    /// A press reached a pane's page, under whatever lies over it.
+    pub fn pressed(cx: &mut App, surface: &'static str) {
+        if cx.has_global::<ToolbarReport>() {
+            cx.global_mut::<ToolbarReport>()
+                .entries
+                .push(ToolbarEntry::Pressed(surface));
+        }
+    }
+
     fn keep_bar(&mut self, snapshot: ToolbarSnapshot) {
         let last = self.entries.iter().rev().find_map(|entry| match entry {
             ToolbarEntry::Bar(bar) => Some(bar),
-            ToolbarEntry::Tip { .. } => None,
+            _ => None,
         });
         if last != Some(&snapshot) {
             self.entries.push(ToolbarEntry::Bar(snapshot));
@@ -2794,6 +2883,9 @@ impl ToolbarReport {
                     Some(note) => format!("toolbar-tip text={text:?} note={note:?}"),
                     None => format!("toolbar-tip text={text:?} note=-"),
                 }),
+                ToolbarEntry::Pressed(surface) => {
+                    lines.push(format!("pane-pressed surface={surface}"))
+                }
             }
         }
         lines
@@ -2907,6 +2999,8 @@ mod tests {
                 (BlockKind::Paragraph, 2, 301.256),
                 (BlockKind::Code(focus_model::CodeLang::Plain), 1, 90.),
             ],
+            outline: [-16.5, 296., 311.5, 304. + height],
+            cards: vec![],
         };
         let snapshot = |x: f32, pointer, height| CanvasSnapshot {
             corner: [x, -40.],
@@ -2960,6 +3054,7 @@ mod tests {
                 selected,
             ],
             images: vec![],
+            connectors: vec![],
         };
         let boxes = |height| {
             format!(
@@ -3150,6 +3245,98 @@ mod tests {
     }
 
     #[test]
+    fn canvas_lines_print_a_cards_outline_and_the_handles_that_show() {
+        let card = BoxLine {
+            seq: 0,
+            id: BoxId::from_bytes(&[7; 16]).unwrap(),
+            origin: [160., 107.],
+            width: 320.,
+            height: 110.,
+            blocks: 0..2,
+            rows: vec![(BlockKind::Card, 3, 56.3), (BlockKind::Paragraph, 1, 0.)],
+            outline: [160., 107., 480., 217.],
+            cards: vec![[160., 107., 480., 217.]],
+        };
+        let text = BoxLine {
+            seq: 1,
+            id: BoxId::from_bytes(&[8; 16]).unwrap(),
+            rows: vec![(BlockKind::Paragraph, 1, 40.)],
+            cards: vec![],
+            ..card.clone()
+        };
+        let snapshot = |pointer| CanvasSnapshot {
+            corner: [0., 0.],
+            zoom: 1.,
+            size: [800., 600.],
+            pointer,
+            caret: None,
+            picked: vec![],
+            picked_strokes: vec![],
+            ime: ImeState::default(),
+            boxes: vec![card.clone(), text.clone()],
+            strokes: vec![],
+            connections: vec![],
+            picked_line: None,
+            borders: vec![],
+        };
+        let spots = [[320., 82.], [497., 162.], [320., 229.], [148., 162.]];
+        let report = CanvasReport {
+            snapshots: vec![snapshot("idle"), snapshot("connecting")],
+            images: vec![],
+            connectors: vec![
+                (
+                    0,
+                    ConnectorsLine {
+                        boxes: vec![(0, spots)],
+                        target: None,
+                    },
+                ),
+                (
+                    1,
+                    ConnectorsLine {
+                        boxes: vec![(0, spots)],
+                        target: Some((1, Some("top"))),
+                    },
+                ),
+            ],
+        };
+        let rest = "boxes=2 caret=- picked=- picked-strokes=- ime=0:- marked=-";
+        let id = |n: u8| BoxId::from_bytes(&[n; 16]).unwrap();
+        let spot_line = "canvas-connector box=0 top=320.00,82.00 right=497.00,162.00 \
+                         bottom=320.00,229.00 left=148.00,162.00";
+        assert_eq!(
+            report.lines(),
+            [
+                format!(
+                    "canvas snapshot=1 view=0.00,0.00 zoom=1.000000 size=800.00,600.00 \
+                     pointer=idle {rest}"
+                ),
+                format!(
+                    "canvas-box seq=0 id={} origin=160.00,107.00 width=320.00 height=110.00 \
+                     blocks=0..2 rows=card:3:56.30,p:1:0.00",
+                    id(7)
+                ),
+                "canvas-outline seq=0 outline=160.00,107.00,480.00,217.00 \
+                 cards=160.00,107.00,480.00,217.00"
+                    .to_owned(),
+                format!(
+                    "canvas-box seq=1 id={} origin=160.00,107.00 width=320.00 height=110.00 \
+                     blocks=0..2 rows=p:1:40.00",
+                    id(8)
+                ),
+                "canvas-connectors boxes=0 target=-".to_owned(),
+                spot_line.to_owned(),
+                format!(
+                    "canvas snapshot=2 view=0.00,0.00 zoom=1.000000 size=800.00,600.00 \
+                     pointer=connecting {rest}"
+                ),
+                "canvas-connectors boxes=0 target=1:top".to_owned(),
+                spot_line.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn canvas_images_print_under_the_snapshot_they_changed_in() {
         let snapshot = |pointer| CanvasSnapshot {
             corner: [0., 0.],
@@ -3176,6 +3363,7 @@ mod tests {
         let report = CanvasReport {
             snapshots: vec![snapshot("idle"), snapshot("panning")],
             images: vec![(0, vec![image("waiting")]), (0, vec![image("ready")])],
+            connectors: vec![],
         };
         let rest = "boxes=0 caret=- picked=- picked-strokes=- ime=0:- marked=-";
         assert_eq!(

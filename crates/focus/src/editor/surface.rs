@@ -338,16 +338,29 @@ impl From<&TextBox> for Shown {
 /// its padding. `boxes` gives each box with its run of `blocks`, in block
 /// order, and every block is in one. A block is shaped at its box's width,
 /// and its piece holds all its rows.
+/// The spare lines that end a box after a card take no room: each sits at
+/// the card's bottom edge and the box ends there, so the box, its handles,
+/// and its connections hug the card that is drawn.
 pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> Frame {
     let mut pieces = Vec::with_capacity(blocks.len());
     let mut columns = Vec::with_capacity(boxes.len());
     for (column, (textbox, run)) in boxes.into_iter().enumerate() {
         let [x, top] = textbox.origin.map(px);
+        let spare = spare_end(&blocks, run.clone());
         let mut y = top;
         for ix in run.clone() {
             let placed = &blocks[ix];
             let style = placed.style();
             let rows = placed.rows();
+            if spare.contains(&ix) {
+                pieces.push(Piece {
+                    block: ix,
+                    page: column,
+                    rows: 0..rows,
+                    origin: point(x, y),
+                });
+                continue;
+            }
             y += if ix == run.start {
                 px(0.)
             } else {
@@ -361,12 +374,14 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             });
             y += style.line_height * rows as f32 + style.pad;
         }
-        let held = &blocks[run.clone()];
+        let held = &blocks[run.start..spare.start];
         columns.push(Column {
             id: textbox.id,
             seq: textbox.seq,
             border: textbox.border,
-            measured: held.iter().all(|placed| placed.layout().is_some()),
+            measured: blocks[run.clone()]
+                .iter()
+                .all(|placed| placed.layout().is_some()),
             image: held.iter().any(|placed| {
                 placed
                     .layout()
@@ -374,6 +389,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             }),
             lone_card: held.len() == 1 && held[0].style().whole,
             blocks: run,
+            spare,
             bounds: Bounds::new(point(x, top), size(px(textbox.width), y - top)),
         });
     }
@@ -382,6 +398,21 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
         pieces,
         index: OnceCell::new(),
         ground: Ground::Canvas(columns),
+    }
+}
+
+/// The blocks at the end of `run` that take no room: the spare lines after
+/// its last card, when everything after that card is spare. An empty range
+/// at `run.end` when there are none. A box's first block always counts.
+fn spare_end(blocks: &[Placed], run: Range<usize>) -> Range<usize> {
+    let mut start = run.end;
+    while start > run.start + 1 && blocks[start - 1].spare {
+        start -= 1;
+    }
+    if start < run.end && blocks[start - 1].style().whole {
+        start..run.end
+    } else {
+        run.end..run.end
     }
 }
 
@@ -414,6 +445,10 @@ pub struct Placed {
     pub id: BlockId,
     pub metrics: Metrics,
     pub marker: Marker,
+    /// An empty paragraph that holds neither end of the selection and no
+    /// ink, which `place_canvas` gives no room after a card that ends a
+    /// box. Pages place it as any other block.
+    pub spare: bool,
 }
 
 impl Placed {
@@ -491,6 +526,11 @@ pub struct Column {
     pub border: Option<Tint>,
     /// Its blocks, by index, which are also its pieces.
     pub blocks: Range<usize>,
+    /// The spare lines that end it after a card, which take no room, show
+    /// nothing, and take no click or ink. Empty, at `blocks.end`, when
+    /// there are none. The caret still reaches them from the keyboard, and
+    /// then they hold it and count again.
+    pub spare: Range<usize>,
     /// The box's origin and width, and the height of its text.
     pub bounds: Bounds<Pixels>,
     /// Whether every block is measured and none is stale, so its height is
@@ -501,6 +541,19 @@ pub struct Column {
     pub image: bool,
     /// Whether it holds one card and nothing else, so the box is the card.
     pub lone_card: bool,
+}
+
+impl Column {
+    /// What its border and its pick outline: its bounds with `BOX_PAD` to
+    /// spare, or its bounds alone for an image, so its corner handle sits
+    /// on the outline's corner, and for a lone card, which is the box.
+    pub fn outline(&self) -> Bounds<Pixels> {
+        if self.image || self.lone_card {
+            self.bounds
+        } else {
+            self.bounds.dilate(BOX_PAD)
+        }
+    }
 }
 
 /// Where on a text box a point is.
@@ -1287,6 +1340,49 @@ impl Frame {
             })
     }
 
+    /// Whether `at` is in reach of box `id`'s connection handles: inside the
+    /// box grown on each side past its handle there and `CONNECTOR_REACH`
+    /// more, in screen pixels. A box whose handles show stays hovered
+    /// there, so the pointer can cross the gap out to a handle. The side
+    /// nearest the pointer when it is.
+    pub fn connector_reach(&self, at: PagePoint, view: &ViewMap, id: BoxId) -> Option<BoxSide> {
+        let column = self.boxes().iter().find(|column| column.id == id)?;
+        let rect = view.rect(column.bounds);
+        let zone = Bounds::from_corners(
+            point(
+                rect.left() - CONNECTOR_OTHER - CONNECTOR_REACH,
+                rect.top() - CONNECTOR_TOP - CONNECTOR_REACH,
+            ),
+            point(
+                rect.right() + CONNECTOR_RIGHT + CONNECTOR_REACH,
+                rect.bottom() + CONNECTOR_OTHER + CONNECTOR_REACH,
+            ),
+        );
+        let on_screen = view.point(at.0);
+        let inside = (zone.left()..=zone.right()).contains(&on_screen.x)
+            && (zone.top()..=zone.bottom()).contains(&on_screen.y);
+        inside.then(|| {
+            super::connect::nearest_side(super::connect::edges(column.bounds), at.coords())
+        })
+    }
+
+    /// Where box `ix`'s four connection handles are drawn in `view`, in
+    /// canvas units, for `--report-canvas`.
+    pub fn connector_spots(&self, ix: usize, view: &ViewMap) -> [(BoxSide, PagePoint); 4] {
+        connectors(view.rect(self.boxes()[ix].bounds))
+            .map(|(side, spot)| (side, view.to_page(spot)))
+    }
+
+    /// The frame of each card in box `ix`, as the painter draws it: a face,
+    /// or its editable form while it is written in, for `--report-canvas`.
+    pub fn card_frames(&self, ix: usize) -> Vec<Bounds<Pixels>> {
+        self.pieces[self.boxes()[ix].blocks.clone()]
+            .iter()
+            .filter(|piece| self.blocks[piece.block].style().whole)
+            .filter_map(|piece| Some(self.panel(piece)?.0))
+            .collect()
+    }
+
     /// The topmost box a connection dragged to `at` lands on, and the side
     /// nearest the pointer. Its handles count as part of it.
     pub fn drop_target(
@@ -1357,7 +1453,7 @@ impl Frame {
                 .into_iter()
                 .flat_map(|ix| {
                     let column = &columns[ix];
-                    self.pieces[column.blocks.clone()]
+                    self.pieces[column.blocks.start..column.spare.start]
                         .iter()
                         .map(move |piece| (piece, column.bounds.left(), column.bounds.size.width))
                 })
@@ -1494,6 +1590,15 @@ impl Frame {
         self.line_height(piece) * piece.rows.len() as f32
     }
 
+    /// Whether `piece` is a spare line that ends a canvas box, which takes
+    /// no room and no click or ink.
+    fn spare(&self, piece: &Piece) -> bool {
+        match &self.ground {
+            Ground::Sheets(_) => false,
+            Ground::Canvas(columns) => columns[piece.page].spare.contains(&piece.block),
+        }
+    }
+
     /// The pieces that overlap `top..bottom`, with a code block's padding.
     fn visible(&self, top: Pixels, bottom: Pixels) -> impl Iterator<Item = &Piece> + '_ {
         let first = self.pieces.partition_point(|piece| {
@@ -1589,6 +1694,18 @@ impl Frame {
 
     pub fn picked_image(&self, at: Spot) -> Option<PageRect> {
         self.image_bounds(at).map(PageRect)
+    }
+
+    /// Whether `at` is in the empty space below a note page's last block.
+    pub fn below_end(&self, at: PagePoint) -> bool {
+        if !matches!(self.ground, Ground::Sheets(_)) {
+            return false;
+        }
+        let Some(last) = self.pieces.last() else {
+            return false;
+        };
+        let pad = self.blocks[last.block].style().pad;
+        at.0.y > last.origin.y + self.piece_height(last) + pad
     }
 
     /// The Pages image block whose picture is under `at`, if any.
@@ -1781,7 +1898,7 @@ impl Frame {
     fn hit_among(&self, pieces: &[Piece], at: PagePoint) -> Option<(Spot, Affinity)> {
         let measured = pieces
             .iter()
-            .filter(|piece| self.blocks[piece.block].layout().is_some());
+            .filter(|piece| self.blocks[piece.block].layout().is_some() && !self.spare(piece));
         let at = at.0;
         let (piece, row) = self.nearest_row(measured, at.y)?;
         let layout = self.blocks[piece.block].layout()?;
@@ -1967,7 +2084,7 @@ impl Frame {
         let to = self.pieces.partition_point(|piece| piece.page <= page);
         self.pieces[from..to]
             .iter()
-            .filter(|piece| self.settled_block(piece.block))
+            .filter(|piece| self.settled_block(piece.block) && !self.spare(piece))
             .filter_map(|piece| Some((piece, self.blocks[piece.block].layout()?.as_ref())))
             .flat_map(|(piece, layout)| {
                 piece.rows.clone().map(move |row| {
@@ -2408,20 +2525,14 @@ impl Frame {
                         let _took = TookInto(&text_took, Instant::now());
                         let pieces: Vec<&Piece> = self.pieces[boxes[ix].blocks.clone()]
                             .iter()
-                            .filter(|piece| self.settled_block(piece.block))
+                            .filter(|piece| self.settled_block(piece.block) && !self.spare(piece))
                             .collect();
                         let took = self.paint_sheet(&pieces, view, overlay, text, theme, window);
                         images_took = add(images_took, took);
                     }
                     paint_ink(&layers[ix], window);
                     let (id, bounds) = (boxes[ix].id, boxes[ix].bounds);
-                    // An image's outline hugs it, so its corner handle sits
-                    // on the outline's corner, and a lone card is the box.
-                    let outline = if boxes[ix].image || boxes[ix].lone_card {
-                        bounds
-                    } else {
-                        bounds.dilate(BOX_PAD)
-                    };
+                    let outline = boxes[ix].outline();
                     if let Some(tint) = boxes[ix].border {
                         paint_border(view.rect(outline), theme.tint(tint), window);
                     }
@@ -3614,6 +3725,7 @@ mod tests {
                     id: id(ix as u8 + 1),
                     metrics,
                     marker,
+                    spare: false,
                 })
                 .collect(),
         )
@@ -4413,6 +4525,7 @@ mod tests {
                     id: id(ix as u8 + 1),
                     metrics,
                     marker,
+                    spare: false,
                 })
                 .collect(),
         )
@@ -4915,6 +5028,7 @@ mod tests {
                 id: id(ix as u8 + 1),
                 metrics,
                 marker,
+                spare: false,
             })
             .collect()
     }
@@ -4949,6 +5063,225 @@ mod tests {
             point(px(0.), px(0.)),
             size(px(width), px(height)),
         ))
+    }
+
+    /// The face `side` of a two-row card whose answer is its second row, as
+    /// `CardFaces::shown` places it.
+    fn face(side: focus_model::Side) -> Metrics {
+        let (Metrics::Measured(full), _) = card(2, Some((1, false)), false) else {
+            unreachable!()
+        };
+        Metrics::Measured(Rc::new(full.face(side).unwrap()))
+    }
+
+    fn question() -> Metrics {
+        face(focus_model::Side::Question)
+    }
+
+    /// A block of a box, and whether it is spare.
+    type Held = (Metrics, bool);
+
+    /// One box at (100, 50), 320 wide, holding `blocks`, each with whether
+    /// it is spare.
+    fn one_box(blocks: Vec<Held>) -> Frame {
+        let textbox = textbox(1, [100., 50.], 320., 1);
+        let count = blocks.len();
+        let placed = blocks
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (metrics, spare))| Placed {
+                id: id(ix as u8 + 1),
+                metrics,
+                marker: Marker::None,
+                spare,
+            })
+            .collect();
+        place_canvas(placed, vec![((&textbox).into(), 0..count)])
+    }
+
+    #[test]
+    fn a_box_holding_only_a_card_is_its_frame_on_both_faces() {
+        let sides = [focus_model::Side::Question, focus_model::Side::Answer];
+        let heights: Vec<f32> = sides
+            .into_iter()
+            .map(|side| {
+                let frame = one_box(vec![(face(side), false)]);
+                let column = &frame.boxes()[0];
+                assert!(column.lone_card, "{side:?}: the box is the card");
+                assert_eq!(
+                    frame.card_frames(0),
+                    vec![column.bounds],
+                    "{side:?}: the card's frame is the box"
+                );
+                assert_eq!(
+                    column.outline(),
+                    column.bounds,
+                    "{side:?}: so is its outline"
+                );
+                column.bounds.size.height.into()
+            })
+            .collect();
+        assert_eq!(heights[0], heights[1], "both faces are as tall");
+        assert_eq!(heights[0], 30. * 3. + 20., "three face rows and the pad");
+    }
+
+    #[test]
+    fn a_spare_line_after_a_card_takes_no_room() {
+        let lone = one_box(vec![(question(), false)]);
+        let card = lone.boxes()[0].bounds;
+        let frame = one_box(vec![
+            (question(), false),
+            (layout(BlockKind::Paragraph, 1), true),
+        ]);
+        let column = &frame.boxes()[0];
+        assert_eq!(column.bounds, card, "the box ends at the card's bottom");
+        assert!(column.lone_card, "and is the card");
+        assert_eq!(column.spare, 1..2);
+        assert_eq!(column.blocks, 0..2, "the line is still the box's");
+        assert_eq!(frame.card_frames(0), vec![card]);
+        let view = canvas_view([0., 0.], 1., 800., 600.);
+        let [top, right, bottom, left] = frame.connector_spots(0, &view).map(|(_, at)| at.0);
+        assert_eq!(bottom.y, card.bottom() + CONNECTOR_OTHER);
+        assert_eq!(top.y, card.top() - CONNECTOR_TOP);
+        assert_eq!((left.y, right.y), (card.center().y, card.center().y));
+        let low = PagePoint(point(px(200.), card.bottom() - px(2.)));
+        assert_eq!(
+            frame.hit(low).map(|(at, _)| at.block),
+            Some(0),
+            "a click on the card's bottom edge lands on the card, not the line"
+        );
+        let below = PagePoint(point(px(200.), card.bottom() + px(10.)));
+        assert_eq!(frame.box_at(below), None, "and below it is empty canvas");
+        assert!(
+            frame
+                .control_lines(&view, Lines::All)
+                .iter()
+                .all(|line| line.block != 1),
+            "the line shows no control"
+        );
+
+        let held = one_box(vec![
+            (question(), false),
+            (layout(BlockKind::Paragraph, 1), false),
+        ]);
+        let column = &held.boxes()[0];
+        assert_eq!(
+            f32::from(column.bounds.size.height),
+            f32::from(card.size.height) + 8. + 26.,
+            "a line the caret is in counts, with the space above it"
+        );
+        assert!(!column.lone_card);
+        assert_eq!(column.spare, 2..2);
+        assert_eq!(column.outline(), column.bounds.dilate(BOX_PAD));
+    }
+
+    #[test]
+    fn a_card_and_text_in_a_box_both_count() {
+        let card = f32::from(
+            one_box(vec![(question(), false)]).boxes()[0]
+                .bounds
+                .size
+                .height,
+        );
+        let line = || layout(BlockKind::Paragraph, 1);
+        let cases: [(Vec<Held>, f32, &str); 4] = [
+            (
+                vec![
+                    (question(), false),
+                    (layout(BlockKind::Paragraph, 2), false),
+                ],
+                card + 8. + 52.,
+                "text after the card",
+            ),
+            (
+                vec![(line(), false), (question(), false)],
+                26. + 12. + card,
+                "text before the card",
+            ),
+            (
+                vec![(question(), false), (line(), false), (line(), true)],
+                card + 2. * (8. + 26.),
+                "a spare line after text, not after the card",
+            ),
+            (
+                vec![(question(), false), (line(), true), (line(), false)],
+                card + 2. * (8. + 26.),
+                "a spare line with a held line after it",
+            ),
+        ];
+        for (blocks, height, what) in cases {
+            let frame = one_box(blocks);
+            let column = &frame.boxes()[0];
+            assert_eq!(f32::from(column.bounds.size.height), height, "{what}");
+            assert!(!column.lone_card, "{what}");
+            assert!(column.spare.is_empty(), "{what}");
+            assert_eq!(column.outline(), column.bounds.dilate(BOX_PAD), "{what}");
+        }
+        let alone = one_box(vec![(line(), true)]);
+        assert_eq!(
+            f32::from(alone.boxes()[0].bounds.size.height),
+            26.,
+            "a box's first block always counts"
+        );
+    }
+
+    #[test]
+    fn a_box_stays_in_reach_out_to_its_handles_and_no_further() {
+        let frame = one_box(vec![(question(), false)]);
+        let b = frame.boxes()[0].bounds;
+        let id = frame.boxes()[0].id;
+        let top = f32::from(CONNECTOR_TOP + CONNECTOR_REACH);
+        let right = f32::from(CONNECTOR_RIGHT + CONNECTOR_REACH);
+        let other = f32::from(CONNECTOR_OTHER + CONNECTOR_REACH);
+        for zoom in [1., 2.] {
+            let view = canvas_view([0., 0.], zoom, 1600., 1200.);
+            // `dx` and `dy` screen pixels from `from`.
+            let at = |from: Point<Pixels>, dx: f32, dy: f32| {
+                PagePoint(point(from.x + px(dx / zoom), from.y + px(dy / zoom)))
+            };
+            let reach = |at: PagePoint| frame.connector_reach(at, &view, id);
+            let (top_left, top_right) = (b.origin, point(b.right(), b.top()));
+            let bottom_left = point(b.left(), b.bottom());
+            let cases = [
+                (
+                    at(top_left, 20., -(top - 1.)),
+                    true,
+                    "above, off the handle",
+                ),
+                (
+                    at(top_left, 20., -(top + 1.)),
+                    false,
+                    "past the top handle's reach",
+                ),
+                (at(top_right, right - 1., 6.), true, "right, off the handle"),
+                (
+                    at(top_right, right + 1., 6.),
+                    false,
+                    "past the right handle's reach",
+                ),
+                (at(bottom_left, -(other - 1.), -6.), true, "left"),
+                (
+                    at(bottom_left, -(other + 1.), -6.),
+                    false,
+                    "past the left handle's reach",
+                ),
+                (at(bottom_left, 20., other - 1.), true, "below"),
+                (
+                    at(bottom_left, 20., other + 1.),
+                    false,
+                    "past the bottom handle's reach",
+                ),
+            ];
+            for (point, inside, what) in cases {
+                assert_eq!(reach(point).is_some(), inside, "at {zoom}x, {what}");
+            }
+            for (side, spot) in frame.connector_spots(0, &view) {
+                assert!(
+                    reach(spot).is_some(),
+                    "at {zoom}x the {side:?} handle is in reach"
+                );
+            }
+        }
     }
 
     #[test]

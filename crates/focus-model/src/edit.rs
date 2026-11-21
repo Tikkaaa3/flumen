@@ -112,6 +112,19 @@ pub enum Edit {
         block: BlockId,
         before: Option<BlockId>,
     },
+    /// A new empty paragraph after `after`, the last block of a note page,
+    /// so the caret can get below a card, an image, or code that ends it.
+    /// The caret goes into it.
+    AddEndLine {
+        after: BlockId,
+    },
+    /// Removes `block`, an empty paragraph that ends a note page, once the
+    /// caret has left it. It joins the latest step when that step made the
+    /// paragraph, so a line made and left empty leaves nothing behind. It
+    /// keeps what is selected.
+    RemoveEndLine {
+        block: BlockId,
+    },
     /// The eraser or a lasso's `Delete`.
     RemoveStrokes {
         ids: Vec<StrokeId>,
@@ -721,6 +734,25 @@ impl Edit {
                 });
                 (own && width.is_finite()).then_some(Edit::ResizeImage { block: b, width })?
             }
+            Edit::AddEndLine { after } => {
+                let ix = doc.index_of(after)?;
+                let last = ix + 1 == doc.iter().len();
+                let fits = doc.layout() == Layout::Pages
+                    && last
+                    && doc.get(ix).is_some_and(|b| b.textbox().is_none());
+                fits.then_some(Edit::AddEndLine { after })?
+            }
+            Edit::RemoveEndLine { block: b } => {
+                let ix = doc.index_of(b)?;
+                let line = doc.get(ix)?;
+                let fits = doc.layout() == Layout::Pages
+                    && ix > 0
+                    && ix + 1 == doc.iter().len()
+                    && line.kind() == BlockKind::Paragraph
+                    && line.is_blank()
+                    && doc.ink_rev_in(b).is_none();
+                fits.then_some(Edit::RemoveEndLine { block: b })?
+            }
             Edit::MoveImage { block: b, before } => {
                 let from = doc.index_of(b)?;
                 let image = doc.get(from)?;
@@ -886,6 +918,8 @@ pub(crate) enum Class {
     DeleteChar,
     /// Joins the latest step when that step emptied the box.
     EmptyBoxRemoval(BoxId),
+    /// Joins the latest step when that step made the line.
+    EndLineRemoval(BlockId),
     Standalone,
 }
 
@@ -1069,6 +1103,22 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 block: *block,
                 offset: 0,
             }))
+        }
+        Edit::AddEndLine { after } => {
+            let ix = tx.ix(*after);
+            let line = tx.insert_after(ix, BlockKind::Paragraph);
+            standalone(caret(Point {
+                block: tx.block(line).id(),
+                offset: 0,
+            }))
+        }
+        Edit::RemoveEndLine { block } => {
+            let ix = tx.ix(*block);
+            tx.remove_blocks(ix..ix + 1);
+            Applied {
+                selected: at.clone(),
+                class: Class::EndLineRemoval(*block),
+            }
         }
         Edit::Delete { range, by } => {
             at.text()?;

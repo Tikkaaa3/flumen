@@ -474,8 +474,11 @@ pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyEl
             })
             .collect(),
     });
+    // A press on the bar is the bar's: it never reaches the page under it,
+    // which would place a caret or start a box before the button acts.
     let pill = div()
         .id("toolbar")
+        .occlude()
         .role(Role::Toolbar)
         .aria_label("Editor toolbar")
         .flex()
@@ -646,8 +649,11 @@ pub fn column(theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyEleme
 
 /// The vertical pill's frame at a pane's right edge, which the editor and
 /// a PDF's pane both fill.
-pub fn pill_frame(theme: &Theme) -> gpui::Div {
+/// It takes every press on it, so none reaches the page under it.
+pub fn pill_frame(theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
+        .id("pane-pill")
+        .occlude()
         .absolute()
         .top(PILL_TOP)
         .right(PILL_RIGHT)

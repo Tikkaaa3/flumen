@@ -1,6 +1,6 @@
 use crate::document::{Document, Point, Record, Records, Selected, Selection};
 use crate::edit::Class;
-use crate::id::BoxId;
+use crate::id::{BlockId, BoxId};
 use crate::time::Timestamp;
 
 const GROUP_PAUSE_MS: i64 = 1_000;
@@ -53,6 +53,7 @@ impl History {
         let caret = after.text().map(|after| after.head);
         let joins = |top: &Step| match class {
             Class::EmptyBoxRemoval(id) => latest && top.emptied(id),
+            Class::EndLineRemoval(id) => latest && top.made(id),
             _ => open.is_some_and(|open| open.joins(class, &at, now)),
         };
         match self.undo.last_mut() {
@@ -80,7 +81,10 @@ impl History {
             self.undo.pop();
             return;
         }
-        let groups = !matches!(class, Class::Standalone | Class::EmptyBoxRemoval(_));
+        let groups = !matches!(
+            class,
+            Class::Standalone | Class::EmptyBoxRemoval(_) | Class::EndLineRemoval(_)
+        );
         self.open = caret.filter(|_| groups).map(|caret| Open {
             class,
             caret,
@@ -117,6 +121,13 @@ impl History {
 impl Step {
     /// True when the step changed text of the box that was there before it.
     /// Called while the box is empty, so the step left it empty.
+    /// Whether this step made block `id`.
+    fn made(&self, id: BlockId) -> bool {
+        self.records
+            .iter()
+            .any(|record| matches!(record, Record::Block(made, None) if *made == id))
+    }
+
     fn emptied(&self, id: BoxId) -> bool {
         self.records.iter().any(|record| {
             matches!(record, Record::Block(_, Some(block))
