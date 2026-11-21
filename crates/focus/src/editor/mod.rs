@@ -377,9 +377,11 @@ pub struct DocumentEditor {
     /// The view, composition, and selection the IME windows were last
     /// placed for.
     ime_placed: Option<(ViewMap, (Caret, Caret), Option<Selection>)>,
-    /// Set by a mark shortcut with a collapsed caret: the marks the next
-    /// typed text takes. Any caret move or edit clears them.
+    /// Set by a mark shortcut with a collapsed caret (or on a canvas before a
+    /// text box starts): the marks the next typed text takes.
     typing_marks: Option<MarkSet>,
+    /// Pre-selected block kind on a canvas before typing creates a new box.
+    pending_kind: BlockKind,
     drag: Option<Drag>,
     resizing: Option<pick::ImageResize>,
     /// A Pages image pressed on, which a drag moves in the flow.
@@ -539,6 +541,7 @@ impl DocumentEditor {
             marked: None,
             ime_placed: None,
             typing_marks: None,
+            pending_kind: BlockKind::Paragraph,
             drag: None,
             resizing: None,
             image_move: None,
@@ -1672,10 +1675,22 @@ impl DocumentEditor {
         self.land(restored, window, cx);
     }
 
-    /// With a selection, toggles `mark` over it. With a caret, toggles it in
-    /// the marks the next typed text takes, except in code, which takes none.
+    /// Whether the text toolbar can pre-select formatting for a new canvas
+    /// text box before any text has been typed.
+    fn can_preset_canvas_text(&self) -> bool {
+        self.canvas.is_some() && self.selection.is_none()
+    }
+
+    /// With a selection, toggles `mark` over it. With a caret (or on a canvas
+    /// before typing starts a box), toggles it in the marks the next typed
+    /// text takes, except in code, which takes none.
     fn toggle_mark(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection else {
+            if self.can_preset_canvas_text() && !self.pending_kind.is_code() {
+                let marks = self.typing_marks.unwrap_or(MarkSet::EMPTY);
+                self.typing_marks = Some(marks.with(mark, !marks.contains(mark)));
+                cx.notify();
+            }
             return;
         };
         if selection.is_caret() {
@@ -1736,6 +1751,11 @@ impl DocumentEditor {
                 cx.notify();
             }
             toolbar::Does::Cycle(cycle) => {
+                if self.can_preset_canvas_text() {
+                    self.pending_kind = cycle.applied_to_kind(self.pending_kind);
+                    cx.notify();
+                    return;
+                }
                 self.begin_input();
                 self.apply(
                     |doc, at| {
@@ -1750,6 +1770,14 @@ impl DocumentEditor {
                 );
             }
             toolbar::Does::Shape(shape) => {
+                if self.can_preset_canvas_text() {
+                    self.pending_kind = shape.applied_to_kind(self.pending_kind);
+                    if self.pending_kind.is_code() {
+                        self.typing_marks = None;
+                    }
+                    cx.notify();
+                    return;
+                }
                 self.begin_input();
                 self.apply(
                     |doc, at| {
@@ -1766,6 +1794,10 @@ impl DocumentEditor {
             toolbar::Does::Mark(mark) => self.toggle_mark(mark, window, cx),
             toolbar::Does::Draw => {
                 if self.draw.is_none() {
+                    self.pending_kind = BlockKind::Paragraph;
+                    if self.selection.is_none() {
+                        self.typing_marks = None;
+                    }
                     self.toggle_draw(&ToggleDraw, window, cx);
                 }
             }
@@ -1774,6 +1806,10 @@ impl DocumentEditor {
                     self.toggle_draw(&ToggleDraw, window, cx);
                 }
                 self.text_row = false;
+                self.pending_kind = BlockKind::Paragraph;
+                if self.selection.is_none() {
+                    self.typing_marks = None;
+                }
                 cx.notify();
             }
             toolbar::Does::Tool(tool) => self.choose(tool, cx),
@@ -1802,9 +1838,13 @@ impl DocumentEditor {
                 tool: draw.gesture.tool(),
             },
             (None, true) => toolbar::State::Text {
-                at: self
-                    .selection
-                    .and_then(|at| toolbar::Target::read(self.document(cx), at, self.typing_marks)),
+                at: match self.selection {
+                    Some(at) => toolbar::Target::read(self.document(cx), at, self.typing_marks),
+                    None if self.can_preset_canvas_text() => {
+                        Some(toolbar::Target::pending(self.pending_kind, self.typing_marks))
+                    }
+                    None => None,
+                },
             },
             (None, false) => toolbar::State::Main {
                 canvas: self.canvas.is_some() && !self.pdf,

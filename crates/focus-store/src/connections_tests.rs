@@ -16,6 +16,7 @@ fn add_box(library: &mut Library<crate::Writer>, space: SpaceId, x: f32, text: &
     let edit = Edit::AddBox {
         origin: [x, 40.],
         text: text.into(),
+        kind: focus_model::BlockKind::Paragraph,
         marks: MarkSet::EMPTY,
         by: InsertBy::Paste,
     };

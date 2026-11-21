@@ -271,7 +271,7 @@ $canvas = @(
     Key 'f2'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     Hover 'bar-hand'; Pause 700; Hover 'bar-draw'; Pause 700
     Click 'bar-text-tool'; Pause 200; Hover 'bar-heading'; Pause 700
-    Click 'bar-heading'; Click 'bar-bold'; Text 'x'; Pause 200
+    Click 'bar-heading'; Click 'bar-bold'; Pause 200
     @{ down = @{ x = 200; y = 160 }; clicks = 1 }; @{ up = @{ x = 200; y = 160 } }
     Text 'boxed'; Click 'bar-heading'; Text '!'; Pause 200; Key 'escape'; Pause 200
     Click 'bar-done'; Pause 200; Click 'bar-hand'; Pause 200; Click 'bar-select'; Pause 200
@@ -279,17 +279,12 @@ $canvas = @(
 $board = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)
 Check (Ran $board $canvas) "the canvas replay ran all its steps and quit ($($board.Steps.Count) step lines)"
 Check (Test-Rows $board -Canvas) "every bar on the canvas shows the table's buttons and tooltips ($($board.Bars.Count) bars)"
-# The app reopens on Bar, so the canvas's bars come after its first inert one.
-$first = @($board.Bars | Where-Object { @($_.Items.Values | Where-Object Inert).Count -gt 0 })[0]
-$inert = @($first.Items.Keys | Where-Object { $first.Items[$_].Inert })
-Check (($inert -join ',') -ceq (@($textRow.Keys | Where-Object { $_ -cne 'bar-done' }) -join ',')) "a canvas with no caret leaves every block and mark button inert, and Done awake ($($inert -join ','))"
-Check (Test-InOrder @('Draw (Ctrl+D)|-', "Heading (type # , ## or ### )|$inertNote") $board.Tips) "an inert button's tooltip says to click in a text box first, and Draw's does not ($(@($board.Tips) -join ' / '))"
-$woke = @($board.Bars | Where-Object { $_.Items['bar-heading'] -and $_.Items['bar-heading'].Lit -and -not $_.Items['bar-heading'].Inert })
-Check ($woke.Count -ge 1) 'a caret in a box wakes the buttons and lights its kind'
+$preLit = @($board.Bars | Where-Object { $_.Row -eq 'text' -and $_.Items['bar-heading'] -and $_.Items['bar-heading'].Lit -and $_.Items['bar-bold'].Lit -and -not $_.Items['bar-heading'].Inert })
+Check ($preLit.Count -ge 1) 'on a canvas, block and mark buttons are awake before typing and light when pre-selected'
 $hands = @($board.Bars | Where-Object { $_.Row -eq 'main' -and $_.Items['bar-hand'] })
 Check ($hands.Count -ge 1 -and @($hands | Where-Object { (Lit $_) -ceq 'bar-hand' }).Count -ge 1 -and (Lit $hands[-1]) -ceq 'bar-select') "on a canvas the main row has the hand, which lights when picked, and Select takes over again ($(@($hands | ForEach-Object { Lit $_ }) -join ' / '))"
 $boxed = @(Space-Lines (Get-Dump $dir) 'Board')
-Check ($boxed.Count -eq 2 -and $boxed[0] -like 'box *' -and $boxed[1] -ceq 'h1 [] "boxed!"') "an inert press does nothing, and a press in a box acts on the box's line ($($boxed -join ' | '))"
+Check ($boxed.Count -eq 2 -and $boxed[0] -like 'box *' -and $boxed[1] -ceq 'h2 [b0-6] "boxed!"') "pre-selected heading and bold land on the new canvas box, and a heading press cycles it ($($boxed -join ' | '))"
 
 $code = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'

@@ -917,6 +917,7 @@ fn a_canvas_whose_box_was_removed_comes_back_with_its_ink_pinned() {
         let edit = Edit::AddBox {
             origin,
             text: text.into(),
+            kind: BlockKind::Paragraph,
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         };
@@ -1033,6 +1034,7 @@ fn captures_and_what_was_done_with_them_come_back_after_a_restart() {
             Edit::AddBox {
                 origin: [40.0, -10.0],
                 text: "already here".into(),
+                kind: BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             },

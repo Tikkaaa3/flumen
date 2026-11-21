@@ -102,6 +102,26 @@ impl Shape {
             }
         }
     }
+
+    /// The kind a press gives when there is no box yet on a canvas: toggles
+    /// back to a paragraph if `current` already has this shape, else this shape.
+    pub fn applied_to_kind(self, current: BlockKind) -> BlockKind {
+        if Shape::of(current) == Some(self) {
+            return BlockKind::Paragraph;
+        }
+        match self {
+            Shape::Paragraph => BlockKind::Paragraph,
+            Shape::Heading(level) => BlockKind::Heading(level),
+            Shape::Bulleted => BlockKind::Bulleted,
+            Shape::Numbered => BlockKind::Numbered,
+            Shape::Check => BlockKind::Check { done: false },
+            Shape::Card => BlockKind::Card,
+            Shape::Code => match current {
+                BlockKind::Code(lang) => BlockKind::Code(lang),
+                _ => BlockKind::Code(CodeLang::Plain),
+            },
+        }
+    }
 }
 
 /// A button that steps through a few kinds: each press gives the next,
@@ -136,6 +156,22 @@ impl Cycle {
         let shapes = self.shapes();
         let next = match Shape::shared(doc, range).and_then(|s| shapes.iter().position(|x| *x == s))
         {
+            Some(ix) if ix + 1 == shapes.len() => return BlockKind::Paragraph,
+            Some(ix) => shapes[ix + 1],
+            None => shapes[0],
+        };
+        match next {
+            Shape::Heading(level) => BlockKind::Heading(level),
+            Shape::Numbered => BlockKind::Numbered,
+            _ => BlockKind::Bulleted,
+        }
+    }
+
+    /// The kind a press gives when there is no box yet on a canvas: cycles
+    /// through this button's shapes, then back to a paragraph.
+    pub fn applied_to_kind(self, current: BlockKind) -> BlockKind {
+        let shapes = self.shapes();
+        let next = match Shape::of(current).and_then(|s| shapes.iter().position(|x| *x == s)) {
             Some(ix) if ix + 1 == shapes.len() => return BlockKind::Paragraph,
             Some(ix) => shapes[ix + 1],
             None => shapes[0],
@@ -394,6 +430,18 @@ impl Target {
             }))
         };
         Some(Target { shape, marks })
+    }
+
+    /// On a canvas before any box exists yet: reflects the pre-selected block
+    /// kind and inline marks the next box will start with.
+    pub fn pending(kind: BlockKind, typing: Option<MarkSet>) -> Target {
+        let shape = Shape::of(kind);
+        let marks = if kind.is_code() {
+            None
+        } else {
+            Some(typing.unwrap_or(MarkSet::EMPTY))
+        };
+        Target { shape, marks }
     }
 }
 

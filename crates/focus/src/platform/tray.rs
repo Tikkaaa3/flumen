@@ -136,12 +136,12 @@ impl OsEvents {
 pub struct Tray(Option<RealTray>);
 
 struct RealTray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     toggle: MenuItem,
 }
 
 impl Tray {
-    pub fn new(_: &OsEvents, icon_shown: bool) -> Result<Tray, String> {
+    pub fn new(_: &OsEvents, icon_shown: bool, dark: bool) -> Result<Tray, String> {
         let items: Vec<MenuItem> = ROWS
             .iter()
             .map(|(_, name, label)| MenuItem::with_id(*name, *label, true, None))
@@ -153,13 +153,13 @@ impl Tray {
         let menu = Menu::with_items(&rows).map_err(|error| error.to_string())?;
         let icon = TrayIconBuilder::new()
             .with_tooltip("Focus")
-            .with_icon(tray_image()?)
+            .with_icon(tray_image(dark)?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
             .map_err(|error| error.to_string())?;
         let tray = Tray(Some(RealTray {
-            _icon: icon,
+            icon,
             toggle: items.into_iter().next().expect("the toggle row is first"),
         }));
         tray.set_icon_shown(icon_shown);
@@ -182,37 +182,105 @@ impl Tray {
                 .set_text(if shown { ROWS[0].2 } else { SHOW_COMPANION });
         }
     }
+
+    /// Updates the tray icon to match the selected Light/Dark theme.
+    pub fn set_dark(&self, dark: bool) {
+        if let Some(tray) = &self.0
+            && let Ok(icon) = tray_image(dark)
+        {
+            let _ = tray.icon.set_icon(Some(icon));
+        }
+    }
 }
 
-/// The companion's mark: Focus's Editorial Slash (`/` in crimson + a mid-slate
-/// grounding dot), drawn analytically here so no raster file ships for the
-/// tray. Windows scales it to 16 px at 100%, and both tones read on a light
-/// and a dark taskbar.
-fn tray_image() -> Result<Icon, String> {
+/// The companion's tray icon: Focus's Editorial Slash tile rendered in the
+/// selected Light or Dark palette so it follows Settings → Appearance while
+/// staying legible on both light and dark Windows taskbars.
+fn tray_image(dark: bool) -> Result<Icon, String> {
     let n = 32u32;
-    let unit = n as f32 / 16.;
-    let (ax, ay) = (10.2 * unit, 2.6 * unit);
-    let (bx, by) = (5.2 * unit, 13.4 * unit);
-    let slash_r = 1.25 * unit;
-    let (dot_x, dot_y, dot_r) = (11.5 * unit, 12.0 * unit, 1.9 * unit);
+    let scale = 64. / n as f32;
+    let aa = scale * 0.7;
+    let (bg_top, bg_bot, border_rgb, slash_top, slash_bot, dot_rgb) = if dark {
+        (
+            [40., 40., 48.],
+            [22., 22., 27.],
+            [86., 86., 102.],
+            [255., 107., 107.],
+            [223., 61., 61.],
+            [236., 236., 240.],
+        )
+    } else {
+        (
+            [255., 255., 255.],
+            [235., 235., 240.],
+            [196., 196., 208.],
+            [227., 59., 59.],
+            [192., 34., 34.],
+            [28., 28., 34.],
+        )
+    };
+    let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let over = |dst: [f32; 3], dst_a: f32, src: [f32; 3], src_a: f32| {
+        let out_a = src_a + dst_a * (1. - src_a);
+        if out_a <= 1e-6 {
+            ([0.; 3], 0.)
+        } else {
+            let mix = |d: f32, s: f32| (s * src_a + d * dst_a * (1. - src_a)) / out_a;
+            (
+                [mix(dst[0], src[0]), mix(dst[1], src[1]), mix(dst[2], src[2])],
+                out_a,
+            )
+        }
+    };
+    let (ax, ay) = (39.5f32, 14.0f32);
+    let (bx, by) = (22.5f32, 50.0f32);
     let (bax, bay) = (bx - ax, by - ay);
     let ba_len2 = bax * bax + bay * bay;
+    let border_w = 2.4f32;
+    let slash_r = 4.25f32;
+    let dot_r = 6.0f32;
     let mut rgba = vec![0u8; (n * n * 4) as usize];
     for y in 0..n {
         for x in 0..n {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let px = (x as f32 + 0.5) * scale;
+            let py = (y as f32 + 0.5) * scale;
+            let qx = (px - 32.).abs() - 30. + 15.;
+            let qy = (py - 32.).abs() - 30. + 15.;
+            let d_box = qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - 15.;
+            let tile_a = (0.5 - d_box / aa).clamp(0., 1.);
+            if tile_a <= 0. {
+                continue;
+            }
+            let (mut rgb, mut a) = (lerp3(bg_top, bg_bot, ((py - 2.) / 60.).clamp(0., 1.)), tile_a);
+            let d_border = (d_box + border_w * 0.5).abs() - border_w * 0.5;
+            let border_a = (0.5 - d_border / aa).clamp(0., 1.) * tile_a;
+            if border_a > 0. {
+                (rgb, a) = over(rgb, a, border_rgb, border_a);
+            }
             let h = (((px - ax) * bax + (py - ay) * bay) / ba_len2).clamp(0., 1.);
             let d_slash = (px - ax - bax * h).hypot(py - ay - bay * h);
-            let slash = (slash_r + 0.5 - d_slash).clamp(0., 1.);
-            let d_dot = (px - dot_x).hypot(py - dot_y);
-            let dot = (dot_r + 0.5 - d_dot).clamp(0., 1.);
-            let (rgb, a) = if slash >= dot {
-                ([227u8, 59, 59], slash)
-            } else {
-                ([154u8, 154, 166], dot)
-            };
+            let slash_a = (0.5 - (d_slash - slash_r) / aa).clamp(0., 1.);
+            if slash_a > 0. {
+                (rgb, a) = over(rgb, a, lerp3(slash_top, slash_bot, h), slash_a);
+            }
+            let d_dot = (px - 43.5).hypot(py - 45.5) - dot_r;
+            let dot_a = (0.5 - d_dot / aa).clamp(0., 1.);
+            if dot_a > 0. {
+                (rgb, a) = over(rgb, a, dot_rgb, dot_a);
+            }
             let i = ((y * n + x) * 4) as usize;
-            rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], (a * 255.).round() as u8]);
+            rgba[i..i + 4].copy_from_slice(&[
+                rgb[0].round().clamp(0., 255.) as u8,
+                rgb[1].round().clamp(0., 255.) as u8,
+                rgb[2].round().clamp(0., 255.) as u8,
+                (a * 255.).round().clamp(0., 255.) as u8,
+            ]);
         }
     }
     Icon::from_rgba(rgba, n, n).map_err(|error| error.to_string())
@@ -487,5 +555,11 @@ mod tests {
             assert_eq!(TrayItem::named(item.name()), Some(item));
         }
         assert_eq!(TrayItem::all().count(), 4);
+    }
+
+    #[test]
+    fn tray_images_build_for_light_and_dark_themes() {
+        assert!(tray_image(false).is_ok());
+        assert!(tray_image(true).is_ok());
     }
 }

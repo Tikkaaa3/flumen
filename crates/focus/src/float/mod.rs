@@ -36,6 +36,7 @@ use crate::platform::{
 use crate::replay::{self, OsOutcome};
 use crate::report::{FloatReport, FloatSnapshot, IconSnapshot};
 use crate::shell::AppLibrary;
+use crate::theme::Theme;
 use crate::ticker::Ticker;
 use crate::ticker::{Face, FaceState};
 
@@ -382,6 +383,13 @@ impl Float {
             }
         })
         .detach();
+        cx.observe_global::<Theme>(|float, cx| {
+            let dark = cx.global::<Theme>().dark;
+            if let Some(tray) = &float.tray {
+                tray.set_dark(dark);
+            }
+        })
+        .detach();
         let displays = events.clone();
         cx.observe_displays(move |_, _| displays.send(FloatEvent::DisplaysChanged))
             .detach();
@@ -567,7 +575,7 @@ impl Float {
             }
             Wanted::On { icon_shown, hotkey } => {
                 if self.tray.is_none() {
-                    self.tray = self.new_tray(icon_shown);
+                    self.tray = self.new_tray(icon_shown, cx.global::<Theme>().dark);
                 }
                 if let Some(tray) = &self.tray {
                     tray.set_icon_shown(icon_shown);
@@ -596,11 +604,11 @@ impl Float {
         }
     }
 
-    fn new_tray(&self, icon_shown: bool) -> Option<Tray> {
+    fn new_tray(&self, icon_shown: bool, dark: bool) -> Option<Tray> {
         if !self.system_wide {
             return Some(Tray::pretend());
         }
-        Tray::new(&self.os_events, icon_shown)
+        Tray::new(&self.os_events, icon_shown, dark)
             .inspect_err(|error| eprintln!("focus: no tray icon: {error}"))
             .ok()
     }

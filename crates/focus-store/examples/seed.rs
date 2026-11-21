@@ -354,6 +354,7 @@ fn main() {
             Edit::AddBox {
                 origin: [200., top - 400.],
                 text: "The hub".into(),
+                kind: BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             },
@@ -681,6 +682,7 @@ fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize)
         Edit::AddBox {
             origin: [1000., 120.],
             text: "A text box".into(),
+            kind: BlockKind::Paragraph,
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         },
@@ -997,6 +999,7 @@ fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
         Edit::AddBox {
             origin: [80., 80.],
             text: "Project board".into(),
+            kind: BlockKind::Paragraph,
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         },
@@ -1295,6 +1298,7 @@ fn write_canvas<P: Persist>(library: &mut Library<P>, space: SpaceId, boxes: usi
                 Edit::AddBox {
                     origin,
                     text: first,
+                    kind: BlockKind::Paragraph,
                     marks: MarkSet::EMPTY,
                     by: InsertBy::Paste,
                 },
@@ -2174,6 +2178,7 @@ fn seed_export_canvas<P: Persist>(
             Edit::AddBox {
                 origin: [80., 80.],
                 text: "Canvas notes for export".into(),
+                kind: BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             },
@@ -2215,6 +2220,7 @@ fn seed_export_canvas<P: Persist>(
             Edit::AddBox {
                 origin: [520., 80.],
                 text: "What is a canvas?".into(),
+                kind: BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             },
@@ -2240,6 +2246,7 @@ fn seed_export_canvas<P: Persist>(
             Edit::AddBox {
                 origin: [80., 380.],
                 text: "fn main() {}".into(),
+                kind: BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             },
@@ -2437,6 +2444,7 @@ fn fill_canvas<P: Persist>(
                 Edit::AddBox {
                     origin,
                     text: vocabulary.text(rng, count),
+                    kind: BlockKind::Paragraph,
                     marks: MarkSet::EMPTY,
                     by: InsertBy::Paste,
                 },

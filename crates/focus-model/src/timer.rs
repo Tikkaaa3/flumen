@@ -543,6 +543,18 @@ impl Timer {
         effects
     }
 
+    /// Removes `space` from the timer's picked spaces, used when an empty
+    /// scratch note that auto-joined a session is discarded.
+    pub(crate) fn unpick_space(&mut self, space: SpaceId) -> bool {
+        if !self.picks.spaces.contains(&space) {
+            return false;
+        }
+        let mut spaces = self.picks.spaces.clone();
+        spaces.remove(&space);
+        self.picks = Picks::new(self.picks.tasks.clone(), spaces);
+        true
+    }
+
     /// Picks tasks and their Spaces. During a focus interval, running or
     /// paused, that only points the open session at them. Otherwise it
     /// opens a session and runs focus at once, ending a break early.

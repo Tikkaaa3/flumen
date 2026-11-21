@@ -151,6 +151,7 @@ fn a_note_space_takes_the_first_line_of_its_oldest_box() {
             Edit::AddBox {
                 origin: [n as f32 * 400., 0.],
                 text: text.into(),
+                kind: crate::BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             },
@@ -281,6 +282,39 @@ fn an_empty_scratch_note_is_removed_and_never_one_with_anything_in_it() {
         !lib.discard_empty_scratch(empty_one),
         "removing twice does nothing"
     );
+}
+
+#[test]
+fn empty_scratch_created_during_a_session_or_with_a_kind_change_is_still_discarded() {
+    let mut lib = empty();
+    let _ = lib.start_timer(t(1));
+    let during_session = lib.create_scratch(t(2));
+    assert!(lib.timer().picks().spaces().contains(&during_session));
+    assert!(
+        lib.discard_empty_scratch(during_session),
+        "auto-joined active session link must not keep an empty scratch saved"
+    );
+    assert!(lib.space(during_session).is_none());
+    assert!(!lib.timer().picks().spaces().contains(&during_session));
+
+    let kind_only = lib.create_scratch(t(3));
+    let block = lib.document(kind_only).unwrap().get(0).unwrap().id();
+    let caret = crate::Point { block, offset: 0 };
+    let range = lib.document(kind_only).unwrap().range(caret, caret).unwrap();
+    lib.edit(
+        kind_only,
+        Selected::Text(Selection::caret(caret)),
+        Edit::SetKind {
+            range,
+            kind: crate::BlockKind::Heading(crate::HeadingLevel::One),
+        },
+        t(4),
+    );
+    assert!(
+        lib.discard_empty_scratch(kind_only),
+        "an empty heading scratch note still has no content and should be discarded"
+    );
+    assert!(lib.space(kind_only).is_none());
 }
 
 #[test]

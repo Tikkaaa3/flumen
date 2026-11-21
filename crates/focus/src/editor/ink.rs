@@ -2185,6 +2185,7 @@ mod tests {
         let edit = Edit::AddBox {
             origin: [100., 50.],
             text: "abcd".into(),
+            kind: focus_model::BlockKind::Paragraph,
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         };
@@ -2245,6 +2246,7 @@ mod tests {
                 Edit::AddBox {
                     origin,
                     text,
+                    kind: focus_model::BlockKind::Paragraph,
                     marks,
                     by,
                 },

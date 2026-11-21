@@ -5,9 +5,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Change, Library, Loaded, Persist, Refused, changes, touch};
-use crate::document::{BlockKind, Copied, Document, Selected, Selection, Tx};
+use crate::document::{Copied, Document, Selected, Selection, Tx};
 use crate::edit::Class;
 use crate::id::{SpaceId, TagId};
+use crate::link::LinkFrom;
 use crate::space::{Layout, Space, Title};
 use crate::tag::{Tag, TagColor, TagName};
 use crate::time::Timestamp;
@@ -312,17 +313,14 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Whether `id` is an unnamed scratch note page with nothing in it that
-    /// nothing points at, which `discard_empty_scratch` removes. False while its
-    /// document isn't in memory, so a note never read is never removed.
-    pub fn is_empty_scratch(&self, id: SpaceId) -> bool {
+    /// Whether `id`'s metadata alone allows it to be an empty scratch note,
+    /// without inspecting its document. Used to decide whether an unloaded
+    /// closed scratch tab should be loaded and checked before discarding.
+    pub fn may_be_empty_scratch(&self, id: SpaceId) -> bool {
         let Some(space) = self.spaces.get(&id) else {
             return false;
         };
-        let Some(loaded) = self.documents.get(&id) else {
-            return false;
-        };
-        let document = &loaded.document;
+        let open_session = self.timer.session();
         space.is_active()
             && !space.is_inbox()
             && !space.is_favorite()
@@ -333,30 +331,58 @@ impl<P: Persist> Library<P> {
             && space.title().is_none()
             && space.layout() == Layout::Pages
             && self.is_scratch(id)
-            && document.boxes().len() == 0
-            && document.strokes().len() == 0
-            && document.iter().all(|(block, _)| {
-                !block.has_text()
-                    && !block.kind().is_image()
-                    && matches!(block.kind(), BlockKind::Paragraph)
+            // Keep notes linked to any task or any finished session; an
+            // active session's auto-joined link is removed with the scratch.
+            && !self.links.to(id).any(|link| match link.from() {
+                LinkFrom::Task(_) => true,
+                LinkFrom::Session(session) => open_session != Some(session),
             })
-            && self.links.to(id).next().is_none()
             && !self
                 .tasks
                 .all()
                 .any(|task| task.line().is_some_and(|line| line.space() == id))
-            && !self.timer.picks().spaces().contains(&id)
+    }
+
+    /// Whether `id` is an unnamed scratch note page with nothing in it that
+    /// no task or past session points at, which `discard_empty_scratch`
+    /// removes. False while its document isn't in memory, so a note never
+    /// read is never removed.
+    pub fn is_empty_scratch(&self, id: SpaceId) -> bool {
+        if !self.may_be_empty_scratch(id) {
+            return false;
+        }
+        let Some(loaded) = self.documents.get(&id) else {
+            return false;
+        };
+        let document = &loaded.document;
+        document.boxes().len() == 0
+            && document.strokes().len() == 0
+            && document.shapes().len() == 0
+            && document.connections().len() == 0
+            && document
+                .iter()
+                .all(|(block, _)| !block.has_text() && !block.kind().is_image())
     }
 
     /// Removes a scratch note left empty, for good: an empty note in the
     /// Trash is no use. True when it was removed. A note with any text,
-    /// ink, image, or box in it, a starred or retagged one, and one a task,
-    /// a session, or the timer points at, is never removed.
+    /// ink, shape, image, or box in it, a starred or retagged one, and one a
+    /// task or past session points at, is never removed.
     pub fn discard_empty_scratch(&mut self, id: SpaceId) -> bool {
         if !self.is_empty_scratch(id) {
             return false;
         }
         let mut batch = vec![];
+        // Drop any link and timer pick from the active session that
+        // `create_scratch` auto-joined, before removing the space row.
+        let session_links: Vec<_> = self.links.to(id).map(|link| link.id()).collect();
+        for link_id in session_links {
+            self.links.remove(link_id);
+            batch.push(Change::LinkRemoved { id: link_id });
+        }
+        if self.timer.unpick_space(id) {
+            batch.push(Change::Timer(self.timer.clone()));
+        }
         if let Some(loaded) = self.documents.remove(&id) {
             // Each block row a pending save would still write goes with it.
             for (block, _) in loaded.document.iter() {

@@ -320,6 +320,21 @@ impl Shell {
             cx.refresh_windows();
         })
         .detach();
+        let main_hwnd = crate::platform::Hwnd::of(window);
+        let sync_shortcuts = launch.system_wide;
+        let initial_dark = cx.global::<Theme>().dark;
+        crate::platform::set_window_icon(main_hwnd, initial_dark);
+        if sync_shortcuts {
+            crate::platform::sync_app_icon_shortcuts(initial_dark);
+        }
+        cx.observe_global::<Theme>(move |_, cx| {
+            let dark = cx.global::<Theme>().dark;
+            crate::platform::set_window_icon(main_hwnd, dark);
+            if sync_shortcuts {
+                crate::platform::sync_app_icon_shortcuts(dark);
+            }
+        })
+        .detach();
         // Before the notes bar, so a note opened anywhere has its tab, or is
         // shown where it already is, before the note's page follows it.
         let workspace = cx.new(|cx| {
@@ -376,7 +391,10 @@ impl Shell {
         let closing = workspace.clone();
         let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            closing.update(cx, |workspace, cx| workspace.before_quit(cx));
+            closing.update(cx, |workspace, cx| {
+                workspace.discard_empty_scratches(cx);
+                workspace.before_quit(cx);
+            });
             asked.read(cx).main_may_close(cx)
         });
         cx.spawn(async move |shell, cx| {
@@ -653,10 +671,16 @@ impl Shell {
     }
 
     /// `Ctrl+1` and `Ctrl+N`: a new note page tagged scratch, in a new tab,
-    /// with the caret in it, every time.
+    /// with the caret in it. If an empty scratch tab is already open, focuses
+    /// it rather than leaving duplicate empty `Untitled` scratch notes behind.
     fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_settings_for_view(cx);
         self.fold_notes(cx);
+        if let Some(ix) = self.workspace.read(cx).open_empty_scratch(cx) {
+            self.workspace
+                .update(cx, |workspace, cx| workspace.activate(ix, window, cx));
+            return;
+        }
         let now = Clock::now(cx);
         self.library.update(cx, |library, cx| {
             library.create_scratch(now);

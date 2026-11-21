@@ -750,17 +750,54 @@ impl Workspace {
             .is_some_and(|editor| editor.read(cx).intake_pending())
     }
 
+    /// An empty scratch tab that is already open in the strip, if any, so
+    /// clicking Scratch again focuses it instead of spawning duplicate
+    /// empty `Untitled` scratch notes.
+    pub fn open_empty_scratch(&self, cx: &App) -> Option<usize> {
+        let library = self.library.read(cx);
+        self.tabs.tabs().iter().position(|tab| {
+            tab.note()
+                .is_some_and(|note| !self.storing_images(note, cx) && library.is_empty_scratch(note))
+        })
+    }
+
     /// Removes `note` when it is a scratch note left empty, so the Scratch
-    /// button leaves no empty notes behind.
+    /// button leaves no empty notes behind. If the note wasn't loaded yet
+    /// (for instance a tab left over from an earlier launch), loads it first
+    /// so closing an untouched scratch tab still cleans it up.
     fn discard_if_empty(&mut self, note: SpaceId, cx: &mut Context<Self>) {
         if self.tabs.place(note).is_some() || self.storing_images(note, cx) {
             return;
         }
-        self.library.update(cx, |library, cx| {
+        let needs_load = self.library.update(cx, |library, cx| {
             if library.discard_empty_scratch(note) {
                 cx.notify();
+                return false;
             }
+            library.document(note).is_none() && library.may_be_empty_scratch(note)
         });
+        if !needs_load {
+            return;
+        }
+        let store = self.store.clone();
+        cx.spawn(async move |workspace, cx| {
+            let Ok(doc) = store.load_document(note, Layout::Pages).await else {
+                return;
+            };
+            let _ = workspace.update(cx, |workspace, cx| {
+                if workspace.tabs.place(note).is_some() || workspace.storing_images(note, cx) {
+                    return;
+                }
+                let now = Clock::now(cx);
+                workspace.library.update(cx, |library, cx| {
+                    library.attach_document(doc, now);
+                    if library.discard_empty_scratch(note) {
+                        cx.notify();
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     /// As the app quits: every scratch note left empty in a tab goes, and
@@ -2290,10 +2327,15 @@ fn paint_tab(
     }
 }
 
-/// The app mark above the rail: Focus's Editorial Slash (`/` in the accent
-/// colour paired with a grounding ink dot).
+/// The app mark above the rail: Focus's Editorial Slash tile, switching its
+/// surface and ink with the selected Light/Dark theme.
 fn app_mark(theme: &Theme) -> AnyElement {
     let (slash, dot) = (theme.accent, theme.text);
+    let (tile, rim) = if theme.dark {
+        (gpui::rgb(0x25252c), gpui::rgb(0x464654))
+    } else {
+        (gpui::rgb(0xffffff), gpui::rgb(0xd4d4dc))
+    };
     div()
         .flex()
         .flex_none()
@@ -2303,13 +2345,24 @@ fn app_mark(theme: &Theme) -> AnyElement {
         .justify_center()
         .window_control_area(WindowControlArea::Drag)
         .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds: Bounds<Pixels>, _, window, _| {
-                    crate::float::paint_slash(bounds, slash, dot, window);
-                },
-            )
-            .size(px(20.)),
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.))
+                .rounded(px(6.))
+                .bg(tile)
+                .border_1()
+                .border_color(rim)
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds: Bounds<Pixels>, _, window, _| {
+                            crate::float::paint_slash(bounds, slash, dot, window);
+                        },
+                    )
+                    .size(px(16.)),
+                ),
         )
         .into_any_element()
 }

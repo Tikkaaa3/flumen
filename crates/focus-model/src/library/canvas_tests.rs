@@ -412,6 +412,7 @@ fn add_box(
     let edit = Edit::AddBox {
         origin,
         text: text.into(),
+        kind: BlockKind::Paragraph,
         marks: MarkSet::EMPTY,
         by,
     };
@@ -443,6 +444,27 @@ fn type_on(lib: &mut Lib, from: Point, text: &str, now: i64) -> Point {
             .head;
     }
     caret
+}
+
+#[test]
+fn add_box_honors_preselected_kind_and_marks() {
+    let mut lib = canvas_with(&[]);
+    let edit = Edit::AddBox {
+        origin: [40., 60.],
+        text: "Title".into(),
+        kind: BlockKind::Heading(crate::HeadingLevel::One),
+        marks: MarkSet::EMPTY.with(crate::Mark::Bold, true),
+        by: InsertBy::Typing,
+    };
+    assert!(
+        lib.edit(space_id(), Selected::Nothing, edit, Timestamp::from_millis(2))
+            .is_some()
+    );
+    let doc = lib.document(space_id()).unwrap();
+    let block = doc.get(0).unwrap();
+    assert_eq!(block.kind(), BlockKind::Heading(crate::HeadingLevel::One));
+    assert_eq!(block.text(), "Title");
+    assert!(block.marks().covers(0..5, crate::Mark::Bold));
 }
 
 #[test]

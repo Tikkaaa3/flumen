@@ -283,6 +283,7 @@ mod tests {
             let edit = Edit::AddBox {
                 origin: [0., 100. * n as f32],
                 text: (*text).into(),
+                kind: focus_model::BlockKind::Paragraph,
                 marks: MarkSet::EMPTY,
                 by: InsertBy::Paste,
             };

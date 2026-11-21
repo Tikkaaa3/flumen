@@ -18,10 +18,13 @@ use windows::Win32::Graphics::Gdi::{
     HMONITOR, HRGN, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW,
     MonitorFromPoint, MonitorFromRect, MonitorFromWindow, RGN_OR, ScreenToClient, SetWindowRgn,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
 };
@@ -29,15 +32,17 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCAPTION, IsIconic, IsWindow,
-    IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_EXITSIZEMOVE, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WS_CAPTION, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    ASFW_ANY, AllowSetForegroundWindow, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    HTCAPTION, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, LR_SHARED,
+    LoadImageW, MONITORINFOF_PRIMARY, PostMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WM_CLOSE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
+    WM_SETICON, WS_CAPTION, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
-use windows::core::{BOOL, HSTRING};
+use windows::core::{BOOL, HSTRING, PCWSTR};
 
 use super::tray::{OsEvent, OsSender};
 
@@ -612,6 +617,61 @@ fn centred_in(rect: PhysRect, work: PhysRect) -> PhysRect {
         y: work.y + (work.h - h) / 2,
         w,
         h,
+    }
+}
+
+/// Switches `hwnd`'s taskbar, Alt+Tab, and window-class icons between the
+/// embedded light (resource ID `1`) and dark (resource ID `2`) icons so the
+/// Windows app icon follows the selected Light/Dark theme.
+pub fn set_window_icon(hwnd: Hwnd, dark: bool) {
+    if !hwnd.is_ours() {
+        return;
+    }
+    let resource_id: usize = if dark { 2 } else { 1 };
+    let dpi = dpi_of(hwnd).unwrap_or(96);
+    // SAFETY: `GetModuleHandleW(None)` returns this executable's HMODULE,
+    // `LR_SHARED` returns a process-owned icon handle that needs no destroy,
+    // and `hwnd` belongs to this process.
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else {
+            return;
+        };
+        let big_w = GetSystemMetricsForDpi(SM_CXICON, dpi);
+        let big_h = GetSystemMetricsForDpi(SM_CYICON, dpi);
+        let small_w = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        let small_h = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+        if let Ok(big) = LoadImageW(
+            Some(module.into()),
+            PCWSTR(resource_id as *const u16),
+            IMAGE_ICON,
+            big_w,
+            big_h,
+            LR_SHARED,
+        ) {
+            let _ = SetClassLongPtrW(hwnd.raw(), GCLP_HICON, big.0 as isize);
+            let _ = SendMessageW(
+                hwnd.raw(),
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big.0 as isize)),
+            );
+        }
+        if let Ok(small) = LoadImageW(
+            Some(module.into()),
+            PCWSTR(resource_id as *const u16),
+            IMAGE_ICON,
+            small_w,
+            small_h,
+            LR_SHARED,
+        ) {
+            let _ = SetClassLongPtrW(hwnd.raw(), GCLP_HICONSM, small.0 as isize);
+            let _ = SendMessageW(
+                hwnd.raw(),
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small.0 as isize)),
+            );
+        }
     }
 }
 

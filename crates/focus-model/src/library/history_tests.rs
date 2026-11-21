@@ -846,6 +846,7 @@ fn random_canvas_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edi
         let edit = Edit::AddBox {
             origin: random_place(rng),
             text,
+            kind: BlockKind::Paragraph,
             marks: MarkSet::EMPTY,
             by,
         };

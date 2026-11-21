@@ -38,17 +38,21 @@ fn main() {
     copy_if_changed(&dll, &profile.join("pdfium.dll"));
 }
 
-/// Compiles `assets/focus.ico` into a Win32 resource object (ID `1`) and links
-/// it into the `focus` binary. Resource ID `1` is both Explorer's first icon
-/// (`focus.exe,0`) and the ID GPUI loads for its window class.
+/// Compiles `assets/focus.ico` (ID `1`, light theme) and `assets/focus-dark.ico`
+/// (ID `2`, dark theme) into a Win32 resource object and links it into the
+/// `focus` binary. Resource ID `1` is Explorer's default icon (`focus.exe,0`)
+/// and the ID GPUI loads for its window class; `platform::set_window_icon`
+/// switches between IDs `1` and `2` as the selected Light/Dark theme changes.
 fn embed_windows_icon(manifest: &Path, out: &Path) {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let ico = manifest.join("assets").join("focus.ico");
-    println!("cargo:rerun-if-changed={}", ico.display());
-    if !ico.exists() {
-        println!("cargo:warning=missing app icon at {}", ico.display());
+    let light_ico = manifest.join("assets").join("focus.ico");
+    let dark_ico = manifest.join("assets").join("focus-dark.ico");
+    println!("cargo:rerun-if-changed={}", light_ico.display());
+    println!("cargo:rerun-if-changed={}", dark_ico.display());
+    if !light_ico.exists() {
+        println!("cargo:warning=missing app icon at {}", light_ico.display());
         return;
     }
     let Some((rc, is_llvm)) = find_resource_compiler() else {
@@ -57,8 +61,12 @@ fn embed_windows_icon(manifest: &Path, out: &Path) {
     };
     let rc_path = out.join("focus.rc");
     let res_path = out.join("focus.res");
-    let ico_escaped = ico.to_string_lossy().replace('\\', "/");
-    let rc_source = format!("1 ICON \"{ico_escaped}\"\n");
+    let light_escaped = light_ico.to_string_lossy().replace('\\', "/");
+    let mut rc_source = format!("1 ICON \"{light_escaped}\"\n");
+    if dark_ico.exists() {
+        let dark_escaped = dark_ico.to_string_lossy().replace('\\', "/");
+        rc_source.push_str(&format!("2 ICON \"{dark_escaped}\"\n"));
+    }
     if let Err(error) = std::fs::write(&rc_path, rc_source) {
         println!("cargo:warning=could not write {}: {error}", rc_path.display());
         return;

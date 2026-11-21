@@ -80,6 +80,7 @@ pub enum Edit {
     AddBox {
         origin: [f32; 2],
         text: String,
+        kind: BlockKind,
         marks: MarkSet,
         by: InsertBy,
     },
@@ -673,16 +674,19 @@ impl Edit {
             Edit::AddBox {
                 origin,
                 text,
+                kind,
                 marks,
                 by,
             } => {
                 let fits = doc.layout().is_free()
                     && finite(&origin)
+                    && !kind.is_image()
                     && by != InsertBy::CompositionUpdate
                     && !clean(&text).is_empty();
                 fits.then_some(Edit::AddBox {
                     origin,
                     text,
+                    kind,
                     marks,
                     by,
                 })?
@@ -1031,16 +1035,22 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         Edit::AddBox {
             origin,
             text,
+            kind,
             marks,
             by,
         } => {
             let text = clean(text);
-            let ix = tx.add_box(*origin);
+            let ix = tx.add_box_as(*origin, *kind);
             let start = Point {
                 block: tx.block(ix).id(),
                 offset: 0,
             };
-            let end = place_text(tx, start, &text, *marks);
+            let applied_marks = if kind.is_code() {
+                MarkSet::EMPTY
+            } else {
+                *marks
+            };
+            let end = place_text(tx, start, &text, applied_marks);
             Applied {
                 selected: caret(end),
                 class: inserted(*by, &text),

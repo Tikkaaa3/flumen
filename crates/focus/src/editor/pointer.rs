@@ -522,7 +522,7 @@ impl DocumentEditor {
     /// click, so the text appears where you clicked.
     pub(super) fn pending_row(&self) -> Option<PageRect> {
         let at = self.pending()?;
-        let height = f32::from(BlockStyle::of(focus_model::BlockKind::Paragraph).line_height);
+        let height = f32::from(BlockStyle::of(self.pending_kind).line_height);
         PageRect::around([at.offset([0., -height / 2.]), at.offset([1., height / 2.])])
     }
 
@@ -540,13 +540,24 @@ impl DocumentEditor {
         let Some(row) = self.pending_row() else {
             return false;
         };
+        let kind = self.pending_kind;
+        let marks = if kind.is_code() {
+            MarkSet::EMPTY
+        } else {
+            self.typing_marks.unwrap_or(MarkSet::EMPTY)
+        };
         let edit = Edit::AddBox {
             origin: row.origin().coords(),
             text: text.into(),
-            marks: MarkSet::EMPTY,
+            kind,
+            marks,
             by,
         };
-        self.commit(Selected::Nothing, edit, window, cx)
+        let committed = self.commit(Selected::Nothing, edit, window, cx);
+        if committed {
+            self.pending_kind = focus_model::BlockKind::Paragraph;
+        }
+        committed
     }
 
     /// What a press at `at` lands on: a box's handle or grip, the box

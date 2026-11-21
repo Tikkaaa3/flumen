@@ -1002,6 +1002,7 @@ fn canvas_child() {
                 Edit::AddBox {
                     origin: [count as f32 * 10.0, -(count as f32)],
                     text: c.to_string(),
+                    kind: focus_model::BlockKind::Paragraph,
                     marks: MarkSet::EMPTY,
                     by: InsertBy::Typing,
                 },

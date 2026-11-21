@@ -9,11 +9,13 @@ use windows::core::HSTRING;
 
 mod backdrop;
 mod desk;
+mod shortcuts;
 mod tray;
 
 pub use backdrop::acrylic;
 
-pub use desk::start_drag;
+pub use desk::{set_window_icon, start_drag};
+pub use shortcuts::sync_app_icon_shortcuts;
 pub use desk::{
     Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
     SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,

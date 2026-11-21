@@ -330,6 +330,12 @@ impl<'d> Tx<'d> {
         self.add_box_holding(origin, TextBox::NEW_WIDTH, BlockKind::Paragraph)
     }
 
+    /// A new box at `origin`, above every other box, holding one empty block
+    /// of `kind` keyed after every block. Returns the block's index.
+    pub(crate) fn add_box_as(&mut self, origin: [f32; 2], kind: BlockKind) -> usize {
+        self.add_box_holding(origin, TextBox::NEW_WIDTH, kind)
+    }
+
     /// A new box at `origin`, above every other box, holding only `image`
     /// keyed after every block. `width` is clamped to an image box's range.
     pub(crate) fn add_image_box(&mut self, origin: [f32; 2], image: Image, width: f32) -> BoxId {
