@@ -458,7 +458,9 @@ try {
     $main = Wait-Window -ProcessId $fid
     $icon = Wait-Window -ProcessId $fid -Tool
     "focus.exe ${fid}: main $main, icon $icon at $([FocusWin]::OuterRect($icon) -join ',')"
-    function Get-Popup { @([FocusWin]::ToolWindowsOf($fid)) | Where-Object { $r = [FocusWin]::OuterRect($_); $r[2] -ne $r[3] } | Select-Object -First 1 }
+    # The bar's window: the tool window that isn't the icon, which a hover
+    # label or a running timer can make wider than it is tall.
+    function Get-Popup { @([FocusWin]::ToolWindowsOf($fid)) | Where-Object { $_ -ne $icon } | Select-Object -First 1 }
     $iconShown = { @([FocusWin]::ToolWindowsOf($fid)) -contains $icon }
 
     # The other app gets the foreground by asking, or else by a click on it.
@@ -484,11 +486,14 @@ try {
     function Wait-PopupForeground {
         Wait-For { if ((Fg) -eq $icon) { $script:iconHadFg = $true }; $p = Get-Popup; $p -and (Fg) -eq $p } 2500
     }
-    function Escape-Popup([string]$what) {
+    # Esc or Enter saves, gives the foreground back at once, and the bar's
+    # confirmation goes by itself in under two seconds.
+    function Escape-Popup([string]$what, [uint16]$vk = 0x1B, [string]$key = 'Esc') {
         $popup = Get-Popup
-        [RealDesk]::Chord($popup, [uint16[]]@(), [uint16]0x1B)
+        [RealDesk]::Chord($popup, [uint16[]]@(), $vk)
+        $fgBack = Wait-For { (Fg) -eq $other } 1000
         $back = Wait-For { -not (Get-Popup) -and (Fg) -eq $other } 2500
-        Check $back "$what`: Esc closed the popup and gave the foreground back to the other app (popup open: $([bool](Get-Popup)), foreground $(Show-Fg))"
+        Check ($fgBack -and $back) "$what`: $key saved, gave the foreground back to the other app at once, and the bar's confirmation closed (popup open: $([bool](Get-Popup)), foreground $(Show-Fg))"
     }
     $null = Wait-For { & $iconShown } 3000
     Start-Sleep -Milliseconds 400
@@ -505,7 +510,7 @@ try {
         if ($opened) {
             [RealDesk]::Type($popup, $thoughts.hotkey, 12)
             Start-Sleep -Milliseconds 150
-            Escape-Popup 'after the hotkey'
+            Escape-Popup 'after the hotkey' 0x0D 'Enter'
         }
         $got = [RealDesk]::Received()
         Check (-not ($got | Where-Object { $_ -like '*char:*' -or $_ -like '*keydown:4e' }))"the other app received none of the typed keys, only: $($got -join ' ')"
@@ -547,16 +552,17 @@ try {
         $before = [FocusWin]::OuterRect($icon)
         $c = Center $icon
         if ([RealDesk]::RootAt($c[0], $c[1]) -ne $icon) { [RealDesk]::Raise($icon); $null = Wait-For { [RealDesk]::RootAt($c[0], $c[1]) -eq $icon } 2000 }
-        # 8 px starts the drag, past the app's 4 logical px, then 120 more.
-        $points = @($c[0], $c[1], ($c[0] - 8), $c[1]) + @(1..10 | ForEach-Object { ($c[0] - 8 - 12 * $_), $c[1] })
+        # 8 px starts the drag, past the app's 4 logical px, then 120 more
+        # up, where the icon then stays.
+        $points = @($c[0], $c[1], $c[0], ($c[1] - 8)) + @(1..10 | ForEach-Object { $c[0], ($c[1] - 8 - 12 * $_) })
         $seen = [RealDesk]::Press($other, $icon, $points, 25, 250)
         $null = Wait-For { (Fg) -eq $other } 500
         Start-Sleep -Milliseconds 600
         $after = [FocusWin]::OuterRect($icon)
-        $cursorAfterStart = $seen[2]; $cursorEnd = $seen[-2]
+        $cursorAfterStart = $seen[3]; $cursorEnd = $seen[-1]
         $dx = $after[0] - $before[0]; $dy = $after[1] - $before[1]
-        "cursor x: pressed $($seen[0]), drag started at $cursorAfterStart, released at $cursorEnd; icon $($before -join ',') -> $($after -join ',')"
-        Check ($dx -eq ($cursorEnd - $cursorAfterStart) -and $dx -eq -120 -and $dy -eq 0) "the icon moved by the 120 px the cursor went after the drag started (moved $dx,$dy)"
+        "cursor y: pressed $($seen[1]), drag started at $cursorAfterStart, released at $cursorEnd; icon $($before -join ',') -> $($after -join ',')"
+        Check ($dy -eq ($cursorEnd - $cursorAfterStart) -and $dy -eq -120 -and $dx -eq 0) "the icon moved up by the 120 px the cursor went after the drag started, and stayed where it was let go (moved $dx,$dy)"
         Check ((Fg) -eq $other) "the foreground stayed with the other app through the drag ($(Show-Fg))"
         $script:dragged = $after
         $script:iconHadFg = $false
@@ -701,7 +707,7 @@ if ($focus) {
     Check ($last -match "tray=on hotkey=$([regex]::Escape($chosen.Text)) hotkey-status=active") "the report has the real tray and the real hotkey active ($last)"
     Check (($events | Where-Object { $_ -ne 'companion-changed' } | Select-Object -First 1) -eq 'hotkey')"the report shows the hotkey event: $($events -join ' ')"
     $returned = @($lines | Where-Object { $_ -like 'float-foreground action=returned*' })
-    Check ($returned.Count -eq 3 -and -not ($returned | Where-Object { $_ -notlike '*ok=true*' })) "the foreground was given back after each Esc, and Windows agreed ($($returned.Count) returned lines, all ok=true)"
+    Check ($returned.Count -eq 3 -and -not ($returned | Where-Object { $_ -notlike '*ok=true*' })) "the foreground was given back after Enter and each Esc, and Windows agreed ($($returned.Count) returned lines, all ok=true)"
     Check (@($lines | Where-Object { $_ -like 'float-foreground action=left*' }).Count -eq 1 -and $events -contains 'dismiss-away') 'the click away left the foreground where the user put it (dismiss-away, action=left)'
     Check (@($lines | Where-Object { $_ -like 'float-ignored*' }).Count -eq 0) 'the controller ignored no event'
     if ($script:trayClicks) { Check (@($events | Where-Object { $_ -eq 'tray-click' }).Count -eq 2) "the report has two tray-click events ($(@($events | Where-Object { $_ -eq 'tray-click' }).Count))" }

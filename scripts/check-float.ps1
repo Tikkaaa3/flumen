@@ -158,6 +158,56 @@ function Read-Float([string[]]$lines) {
 }
 function Show-States($report) { ($report.States | ForEach-Object { "main=$($_.Main) icon=$($_.Icon)" }) -join ' -> ' }
 
+# Where a dropped disc comes to rest, as the app computes it: where it was
+# let go, moved only as far as it takes to be inside the work area.
+function Settle-Rect([int[]]$r, [int[]]$work) {
+    $x = [math]::Max([math]::Min($r[0], $work[0] + $work[2] - $r[2]), $work[0])
+    $y = [math]::Max([math]::Min($r[1], $work[1] + $work[3] - $r[3]), $work[1])
+    @($x, $y, $r[2], $r[3])
+}
+
+# A window's region as left, top, width, height in its own pixels, or
+# nothing when it has none.
+if (-not ('FloatRgn' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FloatRgn {
+    [StructLayout(LayoutKind.Sequential)] struct R { public int L, T, Rt, B; }
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int a, int b, int c, int d);
+    [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr h, IntPtr r);
+    [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr r, out R b);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+    public static int[] Box(IntPtr h) {
+        IntPtr r = CreateRectRgn(0, 0, 0, 0);
+        try {
+            if (GetWindowRgn(h, r) < 2) return null;
+            R b; GetRgnBox(r, out b);
+            return new int[] { b.L, b.T, b.Rt - b.L, b.B - b.T };
+        } finally { DeleteObject(r); }
+    }
+}
+'@
+}
+
+# Each state of the companion's bar the run drew, and each save from it.
+function Get-Bars($report) {
+    @($report.Lines | ForEach-Object {
+            if ($_ -match '^float-bar snapshot=\d+ view=(\w+) kind=(\w+) size=(\d+)x(\d+) hints=(\w+) menu=(\w+) dest="((?:[^"\\]|\\.)*)" chip="((?:[^"\\]|\\.)*)" shape=(-?\d+),(-?\d+),(\d+),(\d+) unix-ms=(\d+)$') {
+                [pscustomobject]@{
+                    View = $Matches[1]; Kind = $Matches[2]; W = [int]$Matches[3]; H = [int]$Matches[4]; Hints = $Matches[5] -eq 'true'
+                    Menu = $Matches[6]; Dest = $Matches[7]; Chip = $Matches[8]
+                    Shape = @([int]$Matches[9], [int]$Matches[10], [int]$Matches[11], [int]$Matches[12]); At = [long]$Matches[13]
+                }
+            } })
+}
+function Get-Saved($report) {
+    @($report.Lines | ForEach-Object {
+            if ($_ -match '^float-saved kind=(\w+) to=(\w+) name="((?:[^"\\]|\\.)*)" count=(\d+) unix-ms=\d+$') {
+                [pscustomobject]@{ Kind = $Matches[1]; To = $Matches[2]; Name = $Matches[3]; Count = [int]$Matches[4]; Text = "$($Matches[1]) $($Matches[2]) $($Matches[3]) $($Matches[4])" }
+            } })
+}
+
 $WS_POPUP = 0x80000000L; $WS_CAPTION = 0x00C00000L
 $WS_EX_TOPMOST = 0x8L; $WS_EX_TOOLWINDOW = 0x80L; $WS_EX_NOACTIVATE = 0x08000000L
 # One shown tool window of the process, as Windows describes it.

@@ -8,7 +8,7 @@ $displays = @([FocusWin]::Monitors())
 $primary = $displays | Where-Object Primary
 function Scale([int]$logical, [int]$dpi) { [int][math]::Round($logical * $dpi / 96.0, [MidpointRounding]::AwayFromZero) }
 # Where the icon opens: the middle of the primary work area's right edge.
-$side = Scale 56 $primary.Dpi
+$side = Scale 40 $primary.Dpi
 $defaultPlace = @(
     ($primary.Work[0] + $primary.Work[2] - (Scale 12 $primary.Dpi) - $side),
     ($primary.Work[1] + [int][math]::Floor(($primary.Work[3] - $side) / 2)), $side, $side)
@@ -153,7 +153,7 @@ Check ($last.Hotkey -eq 'Ctrl+Alt+N' -and $last.HotkeyStatus -eq 'taken' -and $l
 
 # The icon on a monitor at another scale keeps its logical size.
 $other = $displays | Where-Object { -not $_.Primary -and $_.Dpi -ne $primary.Dpi } | Select-Object -First 1
-$what = 'the icon moved to a monitor at another scale takes that monitor''s dpi and stays 56 logical px square'
+$what = 'the icon moved to a monitor at another scale takes that monitor''s dpi, stays 40 logical px square, and stays where it was let go'
 if ($displays.Count -lt 2) {
     Skip-Check $what 'one monitor'
 } elseif (-not $other) {
@@ -167,9 +167,10 @@ if ($displays.Count -lt 2) {
     $tools = Get-ToolWindows $run
     $report = Complete-Float $run
     $moved = $tools | Select-Object -First 1
-    $want = Scale 56 $other.Dpi
+    $want = Scale 40 $other.Dpi
+    $snapped = Settle-Rect @($target[0], $target[1], $want, $want) $other.Work
     $got = if ($moved) { "$($moved.Rect -join ',') at dpi $($moved.Dpi) on $($moved.Monitor.Device)" } else { 'no window' }
-    Check ($moved -and $moved.Dpi -eq $other.Dpi -and ($moved.Rect -join ',') -eq "$($target[0]),$($target[1]),$want,$want" -and $moved.Monitor.Device -eq $other.Device) "$what`: $want px at dpi $($other.Dpi) on $($other.Device) ($got)"
+    Check ($moved -and $moved.Dpi -eq $other.Dpi -and ($moved.Rect -join ',') -eq ($snapped -join ',') -and $moved.Monitor.Device -eq $other.Device) "$what`: $($snapped -join ',') at dpi $($other.Dpi) on $($other.Device) ($got)"
     $reported = $report.Icons | Select-Object -Last 1
     Check ($reported -and $reported.Dpi -eq $other.Dpi -and $reported.Rect[2] -eq $want -and $reported.Monitor -eq $other.Device) "the report follows the icon there (dpi $($reported.Dpi), $($reported.Rect[2]) px, $($reported.Monitor))"
 }

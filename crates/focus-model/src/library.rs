@@ -796,6 +796,7 @@ mod focus;
 mod links;
 mod notes;
 mod pdfs;
+mod quick;
 mod repeats;
 mod tags;
 mod tasks;
@@ -805,6 +806,7 @@ pub use focus::{Blocked, Chime};
 use links::Links;
 pub use notes::{FIRST_LINE_MAX, NoteFilter, NoteSort, SCRATCH_TAG, first_line};
 pub use pdfs::{Added, file_title};
+pub use quick::{Quick, QuickRefused, QuickTo, code_text};
 use repeats::Completions;
 use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
@@ -836,6 +838,8 @@ mod ink_tests;
 mod notes_tests;
 #[cfg(test)]
 mod pdfs_tests;
+#[cfg(test)]
+mod quick_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

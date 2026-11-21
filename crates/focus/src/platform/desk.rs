@@ -14,15 +14,17 @@ use windows::Win32::Foundation::{
     WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
-    MonitorFromWindow, ScreenToClient,
+    CombineRgn, CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC,
+    HMONITOR, HRGN, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW,
+    MonitorFromPoint, MonitorFromRect, MonitorFromWindow, RGN_OR, ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
@@ -66,13 +68,13 @@ impl Hwnd {
         Hwnd(n)
     }
 
-    fn raw(self) -> HWND {
+    pub(super) fn raw(self) -> HWND {
         HWND(self.0 as *mut c_void)
     }
 
     /// Whether the handle still names a window of this process. A handle of
     /// a destroyed window can be reused by another app's window.
-    fn is_ours(self) -> bool {
+    pub(super) fn is_ours(self) -> bool {
         let mut pid = 0;
         // SAFETY: both calls only read the handle, and `pid` outlives the call.
         unsafe {
@@ -301,6 +303,36 @@ pub fn pointer_in_client(hwnd: Hwnd) -> Option<(i32, i32)> {
     Some((at.x, at.y))
 }
 
+/// Whether the real mouse pointer is over `hwnd`'s shape: the window
+/// Windows would send a click there is `hwnd`. It reads only, so it is safe
+/// while GPUI is borrowed. False when Windows can't report the pointer.
+pub fn pointer_over(hwnd: Hwnd) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+    let mut at = POINT::default();
+    // SAFETY: all three calls only read, and `at` outlives the first.
+    unsafe {
+        if GetCursorPos(&mut at).is_err() {
+            return false;
+        }
+        let under = WindowFromPoint(at);
+        !under.is_invalid() && GetAncestor(under, GA_ROOT) == hwnd.raw()
+    }
+}
+
+/// Whether the primary mouse button is down now, swapped buttons counted.
+pub fn primary_button_down() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY: both calls take plain values and only read.
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        GetAsyncKeyState(i32::from(button.0)) < 0
+    }
+}
+
 /// The monitor under the mouse pointer.
 pub fn pointer_monitor() -> Option<Monitor> {
     let mut at = POINT::default();
@@ -347,6 +379,48 @@ pub enum Effect {
     /// `SetForegroundWindow`. Never GPUI's `activate_window`, which sends a
     /// synthetic Alt press to the app the user is in.
     Foreground(Hwnd),
+    /// Gives the window the shape of `outline`: Windows shows, blurs
+    /// behind, and hit-tests only inside it, so a click beside the shape
+    /// goes to the window under it.
+    Shape {
+        hwnd: Hwnd,
+        outline: Outline,
+    },
+}
+
+/// A rectangle with round corners, in physical pixels from the window's
+/// top-left corner.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RoundRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub radius: i32,
+}
+
+/// Up to three round rectangles that together are a window's shape.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Outline {
+    parts: [RoundRect; 3],
+    len: u8,
+}
+
+impl Outline {
+    /// The outline of these parts. Empty parts are left out, and a fourth
+    /// part on is dropped.
+    pub fn of(parts: &[RoundRect]) -> Outline {
+        let mut outline = Outline::default();
+        for part in parts.iter().filter(|p| p.w > 0 && p.h > 0).take(3) {
+            outline.parts[usize::from(outline.len)] = *part;
+            outline.len += 1;
+        }
+        outline
+    }
+
+    pub fn parts(&self) -> &[RoundRect] {
+        &self.parts[..usize::from(self.len)]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -391,6 +465,10 @@ pub fn apply(effects: Effects) -> Applied {
             Effect::Show(hwnd) if hwnd.is_ours() => show(hwnd, SW_SHOWNA),
             Effect::Hide(hwnd) if hwnd.is_ours() => show(hwnd, SW_HIDE),
             Effect::BringBack(hwnd) if hwnd.is_ours() => bring_back(hwnd),
+            Effect::Shape { hwnd, outline } if hwnd.is_ours() => {
+                shape(hwnd, &outline);
+                super::backdrop::shape(hwnd, &outline);
+            }
             Effect::Foreground(hwnd) => {
                 // SAFETY: SetForegroundWindow only reads the handle.
                 let ok = hwnd.is_window() && unsafe { SetForegroundWindow(hwnd.raw()) }.as_bool();
@@ -447,6 +525,56 @@ fn place(hwnd: Hwnd, rect: PhysRect, frame_changed: bool) {
             flags
         };
         let _ = SetWindowPos(hwnd.raw(), None, rect.x, rect.y, rect.w, rect.h, flags);
+    }
+}
+
+/// Sets the window's region to the union of the outline's parts. An
+/// outline with no part, or a region Windows can't make, leaves the window
+/// as it was.
+fn shape(hwnd: Hwnd, outline: &Outline) {
+    let mut total: Option<HRGN> = None;
+    for part in outline.parts() {
+        // A region has no soft edge, so it is one pixel larger all round
+        // than the shape, whose smooth edge the view and the backdrop draw
+        // inside it.
+        let d = (part.radius.max(0) + 1) * 2;
+        // The right and bottom edges of a round region are outside it, so
+        // one more pixel each way covers exactly `w` by `h`.
+        // SAFETY: plain values in, a region handle out, checked below.
+        let region = unsafe {
+            CreateRoundRectRgn(
+                part.x - 1,
+                part.y - 1,
+                part.x + part.w + 2,
+                part.y + part.h + 2,
+                d,
+                d,
+            )
+        };
+        if region.is_invalid() {
+            continue;
+        }
+        match total {
+            None => total = Some(region),
+            Some(into) => {
+                // SAFETY: both regions are this function's own and valid;
+                // `region` is deleted once it is merged into `into`.
+                unsafe {
+                    let _ = CombineRgn(Some(into), Some(into), Some(region), RGN_OR);
+                    let _ = DeleteObject(region.into());
+                }
+            }
+        }
+    }
+    let Some(region) = total else {
+        return;
+    };
+    // SAFETY: the window is this process's. On success Windows owns the
+    // region; on failure it is still ours to delete.
+    unsafe {
+        if SetWindowRgn(hwnd.raw(), Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
     }
 }
 

@@ -2351,6 +2351,49 @@ pub struct FloatReport {
     pub foreground: Vec<(u128, &'static str, Option<bool>)>,
     /// Each event the controller did nothing with, and why.
     pub ignored: Vec<(u128, &'static str, &'static str)>,
+    /// Each state of the companion's bar that differed from the one before.
+    pub bars: Vec<(u128, BarSnapshot)>,
+    /// What each save from the bar wrote, and where.
+    pub saved: Vec<(u128, SavedLine)>,
+    /// Each width the disc's window asked for, in logical pixels: wider
+    /// than the disc while the pill or the hover label shows.
+    pub icon_widths: Vec<(u128, u16)>,
+}
+
+/// The companion's bar as a frame drew it, in logical pixels, and its
+/// window's shape in physical ones.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BarSnapshot {
+    /// `capture`, `timer`, or `confirm`.
+    pub view: &'static str,
+    /// The quick type's key.
+    pub kind: &'static str,
+    pub width: u32,
+    pub height: u32,
+    /// Whether the hint line shows.
+    pub hints: bool,
+    /// `none`, `types`, or `dest`.
+    pub menu: &'static str,
+    /// What the destination chip names, `-` with none.
+    pub dest: String,
+    /// What the card count, the pasted cards, or the date chip says, `-`
+    /// with none.
+    pub chip: String,
+    /// The window's region as x, y, w, h, in physical pixels.
+    pub shape: (i32, i32, i32, i32),
+}
+
+/// One save from the bar.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SavedLine {
+    /// `note`, `checklist`, `list`, `code`, `cards`, or `task`.
+    pub kind: &'static str,
+    /// `new`, `note`, or `tasks`.
+    pub to: &'static str,
+    /// The note's name, or the task's date.
+    pub name: String,
+    /// Blocks, cards, or 1 for a task.
+    pub count: usize,
 }
 
 /// The companion's windows, the tray, and the hotkey, after an event.
@@ -2442,6 +2485,28 @@ impl FloatReport {
         }
     }
 
+    pub fn observe_bar(cx: &mut App, snapshot: BarSnapshot) {
+        if cx.has_global::<FloatReport>() {
+            keep_changed(&mut cx.global_mut::<FloatReport>().bars, snapshot);
+        }
+    }
+
+    pub fn icon_width(cx: &mut App, width: u16) {
+        if cx.has_global::<FloatReport>() {
+            cx.global_mut::<FloatReport>()
+                .icon_widths
+                .push((unix_ms(), width));
+        }
+    }
+
+    pub fn saved(cx: &mut App, saved: SavedLine) {
+        if cx.has_global::<FloatReport>() {
+            cx.global_mut::<FloatReport>()
+                .saved
+                .push((unix_ms(), saved));
+        }
+    }
+
     /// `action` is `returned`, `left`, or `none`.
     pub fn foreground(cx: &mut App, action: &'static str, ok: Option<bool>) {
         if cx.has_global::<FloatReport>() {
@@ -2516,6 +2581,31 @@ impl FloatReport {
         for (at, kind, why) in &self.ignored {
             lines.push(format!(
                 "float-ignored kind={kind} why={why:?} unix-ms={at}"
+            ));
+        }
+        for (n, (at, b)) in self.bars.iter().enumerate() {
+            let (x, y, w, h) = b.shape;
+            lines.push(format!(
+                "float-bar snapshot={} view={} kind={} size={}x{} hints={} menu={} dest={:?} \
+                 chip={:?} shape={x},{y},{w},{h} unix-ms={at}",
+                n + 1,
+                b.view,
+                b.kind,
+                b.width,
+                b.height,
+                b.hints,
+                b.menu,
+                b.dest,
+                b.chip,
+            ));
+        }
+        for (at, width) in &self.icon_widths {
+            lines.push(format!("float-icon-width width={width} unix-ms={at}"));
+        }
+        for (at, s) in &self.saved {
+            lines.push(format!(
+                "float-saved kind={} to={} name={:?} count={} unix-ms={at}",
+                s.kind, s.to, s.name, s.count
             ));
         }
         lines
@@ -3899,6 +3989,30 @@ mod tests {
             captures: vec![(6000, "saved", "Call \"Ann\"\nback".into())],
             foreground: vec![(7000, "returned", Some(true)), (7100, "none", None)],
             ignored: vec![(8000, "dismiss-escape", "the popup is closed")],
+            bars: vec![(
+                9000,
+                BarSnapshot {
+                    view: "capture",
+                    kind: "card",
+                    width: 720,
+                    height: 48,
+                    hints: true,
+                    menu: "none",
+                    dest: "Anatomy".into(),
+                    chip: "3 in".into(),
+                    shape: (0, 10, 900, 100),
+                },
+            )],
+            icon_widths: vec![],
+            saved: vec![(
+                9100,
+                SavedLine {
+                    kind: "cards",
+                    to: "note",
+                    name: "Anatomy".into(),
+                    count: 4,
+                },
+            )],
         };
         assert_eq!(
             report.lines(),
@@ -3918,6 +4032,8 @@ mod tests {
                 "float-foreground action=returned ok=true unix-ms=7000",
                 "float-foreground action=none ok=- unix-ms=7100",
                 r#"float-ignored kind=dismiss-escape why="the popup is closed" unix-ms=8000"#,
+                r#"float-bar snapshot=1 view=capture kind=card size=720x48 hints=true menu=none dest="Anatomy" chip="3 in" shape=0,10,900,100 unix-ms=9000"#,
+                r#"float-saved kind=cards to=note name="Anatomy" count=4 unix-ms=9100"#,
             ]
         );
     }

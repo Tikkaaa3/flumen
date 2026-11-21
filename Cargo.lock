@@ -1583,6 +1583,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "windows 0.62.2",
+ "windows-numerics 0.3.1",
  "windows-registry",
 ]
 

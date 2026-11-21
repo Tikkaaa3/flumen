@@ -7,16 +7,22 @@ use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::HSTRING;
 
+mod backdrop;
 mod desk;
 mod tray;
 
+pub use backdrop::acrylic;
+
 pub use desk::start_drag;
 pub use desk::{
-    Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, PhysRect, SeatKind, apply,
-    claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close, watch_drag_end,
-    window_rect,
+    Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
+    SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
+    watch_drag_end, window_rect,
 };
-pub use desk::{Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor};
+pub use desk::{
+    Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_over,
+    primary_button_down,
+};
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 
 /// `%APPDATA%\Focus` in the installer's build, and `%APPDATA%\Focus-dev` in

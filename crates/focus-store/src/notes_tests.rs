@@ -76,3 +76,51 @@ fn tag_colours_names_and_removed_scratch_notes_come_back_the_same_after_a_restar
         "the scratch note's two lines"
     );
 }
+
+#[test]
+fn a_card_note_from_before_a_restart_loads_within_the_wait_and_takes_cards_after_its_own() {
+    use focus_model::{Quick, QuickTo};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let note = {
+        let (writer, snapshot) = open(&path);
+        let mut library = Library::open(snapshot, writer.clone(), t(1000));
+        let note = library
+            .save_quick(&Quick::Note("Anatomy".into()), QuickTo::NewNote, t(1001))
+            .unwrap()
+            .unwrap();
+        library
+            .save_quick(
+                &Quick::Cards(vec![("first".into(), "one".into())]),
+                QuickTo::End(note),
+                t(1002),
+            )
+            .unwrap();
+        writer.flush(Duration::from_secs(5)).unwrap();
+        note
+    };
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(2000));
+    let card = Quick::Cards(vec![("second".into(), "two".into())]);
+    assert_eq!(
+        library.save_quick(&card, QuickTo::End(note), t(2001)),
+        Err(focus_model::QuickRefused::NeedsDocument(note)),
+        "after a restart the note is not in memory"
+    );
+    let loaded = writer
+        .load_document_within(note, Layout::Pages, Duration::from_secs(5))
+        .expect("it loads within the wait")
+        .unwrap();
+    library.attach_document(loaded, t(2002));
+    assert_eq!(
+        library.save_quick(&card, QuickTo::End(note), t(2003)),
+        Ok(Some(note))
+    );
+    assert_eq!(
+        library.card_count(note),
+        Some(2),
+        "the old card and the new one"
+    );
+}

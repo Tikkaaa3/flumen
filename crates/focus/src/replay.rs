@@ -47,7 +47,15 @@
 //! sideways, right when positive, as Windows reports `Shift`+wheel. `drag`
 //! presses at a probe, moves
 //! past the drag threshold, waits for probe `to` (number `to_nth`) to paint,
-//! moves there `dx` pixels right of its centre, and lets go a frame later. `wait` waits until the probe has
+//! moves there `dx` pixels right of its centre, and lets go a frame later.
+//! `press` presses at a probe's centre, holds it `ms` ms (default 0), moves
+//! the pointer `by` logical pixels `[dx, dy]` in eight steps a frame apart,
+//! and lets go; the pointer stays where it is on the screen, so a window
+//! that moves or grows under the press sees it where a real one would be.
+//! With `"away": true` the companion's bar also hears it lost the
+//! foreground right after the press, as Windows may tell it when the disc
+//! is clicked, before the release.
+//! `wait` waits until the probe has
 //! painted, up to 2 seconds. `nth` defaults to 0. A step naming a probe
 //! that hasn't painted fails the replay. So does a `click` or `hover` on a
 //! probe that something blocking the mouse, such as a popup, covers at its
@@ -245,6 +253,9 @@ enum Event {
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
     Hover(ProbeAt),
+    /// Presses at the probe, holds for the ms, moves by the logical pixels,
+    /// and lets go.
+    Press(ProbeAt, [f32; 2], u64, bool),
     /// A probe, the notches, and whether `Shift` is held.
     Scroll(ProbeAt, f32, bool),
     /// Drags from one probe to another, `dx` pixels right of its centre.
@@ -303,6 +314,7 @@ impl Event {
             Event::Blur => "blur",
             Event::Click(..) => "click",
             Event::Hover(_) => "hover",
+            Event::Press(..) => "press",
             Event::Scroll(..) => "scroll",
             Event::Drag(..) => "drag",
             Event::Wait(_) => "wait",
@@ -337,6 +349,7 @@ impl Event {
             Event::Export(_) | Event::Answer(_) => &[],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
+            Event::Press(..) => &["nth", "by", "ms", "away", "window"],
             Event::Scroll(..) => &["nth", "notches", "shift", "window"],
             Event::Drag(..) => &["nth", "to", "to_nth", "dx"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
@@ -442,6 +455,24 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Click(probe("click")?, clicks as usize, button)
     } else if step.get("hover").is_some() {
         Event::Hover(probe("hover")?)
+    } else if step.get("press").is_some() {
+        let by = match step.get("by").map(|by| {
+            by.as_array()
+                .map(|v| v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        }) {
+            None => vec![0., 0.],
+            Some(Some(Some(by))) if by.len() == 2 => by,
+            _ => return Err("by must be [dx, dy]".into()),
+        };
+        let hold = step
+            .get("ms")
+            .map_or(Some(0), Value::as_u64)
+            .ok_or("ms must be a whole number")?;
+        let away = step
+            .get("away")
+            .map_or(Some(false), Value::as_bool)
+            .ok_or("away must be true or false")?;
+        Event::Press(probe("press")?, [by[0] as f32, by[1] as f32], hold, away)
     } else if step.get("scroll").is_some() {
         let notches = step["notches"].as_f64().ok_or("notches must be a number")?;
         let shift = match step.get("shift") {
@@ -584,6 +615,9 @@ pub struct Probes {
     /// pointed into has it outside, so wherever the real pointer was hovers
     /// nothing.
     pointers: HashMap<WindowId, Point<Pixels>>,
+    /// The window the replay last moved the pointer in, which the pointer
+    /// is over until a step moves it in another.
+    last_pointer: Option<WindowId>,
     windows: HashMap<Target, AnyWindowHandle>,
     /// Every target a window registered as in this run, open or not.
     opened: HashSet<Target>,
@@ -615,6 +649,13 @@ impl Probes {
             .iter()
             .filter(|p| p.window == window && p.name == name)
             .count()
+    }
+
+    /// Puts `window`'s pointer at `at`, which takes it off every other
+    /// window.
+    fn point(&mut self, window: WindowId, at: Point<Pixels>) {
+        self.pointers.insert(window, at);
+        self.last_pointer = Some(window);
     }
 
     fn pointer(&self, window: WindowId) -> Point<Pixels> {
@@ -651,6 +692,14 @@ pub fn painted_line(cx: &App) -> Option<String> {
     let probes = cx.try_global::<Probes>()?;
     let names: Vec<&str> = probes.seen.iter().copied().collect();
     Some(format!("probes-painted names={}", names.join(",")))
+}
+
+/// While a replay runs, whether its pointer is over `window`: the last
+/// pointer step went to that window. `None` when no replay runs, and the
+/// real pointer says.
+pub fn pointer_over(window: WindowId, cx: &App) -> Option<bool> {
+    cx.try_global::<Probes>()
+        .map(|probes| probes.last_pointer == Some(window))
 }
 
 /// Whether probes register, which is only while a replay runs.
@@ -737,7 +786,11 @@ fn put_pointer_back(window: &mut Window, cx: &mut App) {
     let at = cx
         .global::<Probes>()
         .pointer(window.window_handle().window_id());
+    // The real pointer passing over a window doesn't take the replay's
+    // pointer there.
+    let last = cx.global::<Probes>().last_pointer;
     pointer(at, 0, MouseButton::Left, window, cx);
+    cx.global_mut::<Probes>().last_pointer = last;
 }
 
 /// Makes `window` the one replay steps naming `target` go to, while a
@@ -1058,6 +1111,7 @@ async fn one_step(
             INJECTING.with(|injecting| injecting.set(false));
             Ok(())
         }),
+        Event::Press(probe, by, hold, away) => press_step(target, &probe, by, hold, away, cx).await,
         Event::Wait(probe) => wait_for(target, &probe, cx).await,
         Event::Drag(from, to, dx) => drag_step(&from, &to, dx, cx).await,
         Event::Advance(by) => {
@@ -1433,7 +1487,7 @@ fn pointer(
 ) {
     INJECTING.with(|injecting| injecting.set(true));
     let this = window.window_handle().window_id();
-    cx.global_mut::<Probes>().pointers.insert(this, at);
+    cx.global_mut::<Probes>().point(this, at);
     let modifiers = Modifiers::default();
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -1545,7 +1599,7 @@ async fn drag_step(from: &ProbeAt, to: &ProbeAt, dx: f32, cx: &mut AsyncApp) -> 
         );
         INJECTING.with(|injecting| injecting.set(false));
         let this = window.window_handle().window_id();
-        cx.global_mut::<Probes>().pointers.insert(this, at + nudge);
+        cx.global_mut::<Probes>().point(this, at + nudge);
         Ok(at + nudge)
     })?;
     wait_for(Target::Main, to, cx).await?;
@@ -1573,7 +1627,7 @@ async fn drag_step(from: &ProbeAt, to: &ProbeAt, dx: f32, cx: &mut AsyncApp) -> 
             );
         }
         INJECTING.with(|injecting| injecting.set(false));
-        cx.global_mut::<Probes>().pointers.insert(this, end);
+        cx.global_mut::<Probes>().point(this, end);
         Ok(end)
     })?;
     cx.background_executor()
@@ -1585,6 +1639,99 @@ async fn drag_step(from: &ProbeAt, to: &ProbeAt, dx: f32, cx: &mut AsyncApp) -> 
             PlatformInput::MouseUp(MouseUpEvent {
                 button: MouseButton::Left,
                 position: end,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
+        INJECTING.with(|injecting| injecting.set(false));
+        Ok(())
+    })
+}
+
+/// A `press` step: the left button down at the probe's centre, held, moved
+/// `by` in eight steps, and let go. Each position is the pointer's place on
+/// the screen seen from where the window is now.
+async fn press_step(
+    target: Target,
+    probe: &ProbeAt,
+    by: [f32; 2],
+    hold: u64,
+    away: bool,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let modifiers = Modifiers::default();
+    let (start, origin) = on(target, cx, |window, cx| {
+        let at = probe_centre(probe, window, cx)?;
+        INJECTING.with(|injecting| injecting.set(true));
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        INJECTING.with(|injecting| injecting.set(false));
+        let this = window.window_handle().window_id();
+        cx.global_mut::<Probes>().point(this, at);
+        Ok((at, window.bounds().origin))
+    })?;
+    if away {
+        cx.update(|cx| {
+            if let Some(OsSteps(handler)) = cx.try_global::<OsSteps>().cloned() {
+                let _ = handler(OsEvent::ClickAway, cx);
+            }
+        });
+    }
+    let seen_at = move |t: f32, window: &Window| {
+        let now = window.bounds().origin;
+        point(
+            start.x + px(by[0] * t) + origin.x - now.x,
+            start.y + px(by[1] * t) + origin.y - now.y,
+        )
+    };
+    cx.background_executor()
+        .timer(Duration::from_millis(hold))
+        .await;
+    for k in 1..=8 {
+        on(target, cx, |window, cx| {
+            let at = seen_at(k as f32 / 8., window);
+            INJECTING.with(|injecting| injecting.set(true));
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers,
+                }),
+                cx,
+            );
+            INJECTING.with(|injecting| injecting.set(false));
+            let this = window.window_handle().window_id();
+            cx.global_mut::<Probes>().point(this, at);
+            Ok(())
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+    on(target, cx, |window, cx| {
+        let at = seen_at(1., window);
+        INJECTING.with(|injecting| injecting.set(true));
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
                 modifiers,
                 click_count: 1,
             }),
@@ -1645,7 +1792,7 @@ fn drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut Ap
         window,
         cx,
     );
-    cx.global_mut::<Probes>().pointers.insert(this, to);
+    cx.global_mut::<Probes>().point(this, to);
     INJECTING.with(|injecting| injecting.set(false));
 }
 

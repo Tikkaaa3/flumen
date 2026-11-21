@@ -442,8 +442,8 @@
             Reason = 'Tab stops on General the walks pass; their effect is the theme, which no report shows. M20 adds them to the walks.' }
         @{ Page = 'Settings'; Action = 'Restore and restart'; Pointer = 'settings-restore-yes'
             Reason = 'The walk to Cancel passes it; pressing it restarts Focus, which check-backup.ps1 covers.' }
-        @{ Page = 'Floating mode'; Action = 'The popup''s tabs, Open Focus, and timer buttons'; Pointer = 'float-tab-capture', 'float-tab-timer', 'float-open', 'float-start'
-            Reason = 'The walks run with --no-companion; check-float.ps1 walks the popup by Tab, Shift+Tab, Enter, and Esc.' }
+        @{ Page = 'Floating mode'; Action = 'The bar''s time, Open Focus, chips, type list, and timer buttons'; Pointer = 'float-time', 'float-back', 'float-open', 'float-start', 'float-kind', 'float-dest', 'float-due'
+            Reason = 'The walks run with --no-companion; check-float.ps1 walks the bar by Tab, Shift+Tab, Enter, and Esc.' }
     )
     # Actions that stay pointer-only, each with why.
     Exceptions = @(

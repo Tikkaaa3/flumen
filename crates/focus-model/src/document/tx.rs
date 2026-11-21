@@ -144,6 +144,22 @@ impl Copied {
         }
     }
 
+    /// One block of `kind` with plain text, which began at `created_at`.
+    /// Only a kind that holds `'\n'` may be given text with one.
+    pub(crate) fn plain(kind: BlockKind, text: String, created_at: Timestamp) -> Copied {
+        debug_assert!(
+            kind.is_multiline() || !text.contains('\n'),
+            "only a code block or a card holds a line break"
+        );
+        debug_assert!(!kind.is_image(), "an image is not text");
+        Copied {
+            kind,
+            marks: Marks::plain(text.len() as u32),
+            text,
+            created_at: Some(created_at),
+        }
+    }
+
     pub(super) fn into_parts(self) -> (BlockKind, String, Marks, Option<Timestamp>) {
         (self.kind, self.text, self.marks, self.created_at)
     }
@@ -859,6 +875,26 @@ impl<'d> Tx<'d> {
             && copies
                 .first()
                 .is_some_and(|copy| copy.kind == BlockKind::Paragraph);
+        let first = if fills {
+            last
+        } else {
+            self.insert_after(last, BlockKind::Paragraph)
+        };
+        self.write(first, copies)
+    }
+
+    /// Writes `copies` after the last block, into the last block itself
+    /// when that is an empty paragraph, whatever kind the first copy is.
+    /// Every block with text stays as it was.
+    pub(crate) fn append_filling(&mut self, copies: Vec<Copied>) -> Range<usize> {
+        let last = self.doc.slots.len() - 1;
+        let id = self.block(last).id();
+        // Ink drawn on an empty line belongs to that line, so it stays a
+        // paragraph.
+        let fills = self.block(last).kind() == BlockKind::Paragraph
+            && self.block(last).text().is_empty()
+            && self.doc.strokes_in(id).next().is_none()
+            && self.doc.shapes_in(id).next().is_none();
         let first = if fills {
             last
         } else {

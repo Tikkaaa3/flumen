@@ -224,6 +224,11 @@ pub struct TextField {
     affinity: Affinity,
     /// The x Up and Down keep to across rows of different lengths.
     goal_x: Option<Pixels>,
+    /// No frame, at this text size and line height, for a field that sits
+    /// in a bar of its own, such as the companion's.
+    in_bar: Option<(f32, f32)>,
+    /// Monospaced text, for code.
+    mono: bool,
 }
 
 /// The field's text as the last frame laid it out.
@@ -266,7 +271,37 @@ impl TextField {
             first_row: 0,
             affinity: Affinity::Downstream,
             goal_x: None,
+            in_bar: None,
+            mono: false,
         }
+    }
+
+    /// No border, fill, or padding, with text of `size` on lines `line`
+    /// tall, for a field inside a bar that draws its own frame.
+    pub fn in_bar(self, size: f32, line: f32) -> Self {
+        TextField {
+            in_bar: Some((size, line)),
+            ..self
+        }
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: &'static str, cx: &mut Context<Self>) {
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.into();
+            cx.notify();
+        }
+    }
+
+    pub fn set_mono(&mut self, mono: bool, cx: &mut Context<Self>) {
+        if self.mono != mono {
+            self.mono = mono;
+            cx.notify();
+        }
+    }
+
+    /// Types `text` at the caret, over any selection, as a key would.
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, text, window, cx);
     }
 
     /// Several lines: `Shift+Enter` breaks the line, the text wraps at the
@@ -1038,22 +1073,29 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px(px(if self.compact { 8. } else { 10. }))
-            .py(px(match (self.compact, multiline) {
-                (true, _) => 3.,
-                (false, false) => 6.,
-                (false, true) => 10.,
-            }))
-            .rounded(px(6.))
-            .when(!self.bare, |field| {
-                field
-                    .border_1()
-                    .border_color(if focused { theme.accent } else { theme.border })
-                    .bg(theme.surface)
+            .when(self.mono, |field| {
+                field.font_family(crate::platform::MONO_FONT)
             })
-            .when(self.bare, |field| field.px_0())
-            .text_size(px(if self.compact { 14. } else { 20. }))
-            .line_height(px(if self.compact { 20. } else { 28. }))
+            .map(|field| match self.in_bar {
+                Some((size, line)) => field.text_size(px(size)).line_height(px(line)),
+                None => field
+                    .px(px(if self.compact { 8. } else { 10. }))
+                    .py(px(match (self.compact, multiline) {
+                        (true, _) => 3.,
+                        (false, false) => 6.,
+                        (false, true) => 10.,
+                    }))
+                    .rounded(px(6.))
+                    .when(!self.bare, |field| {
+                        field
+                            .border_1()
+                            .border_color(if focused { theme.accent } else { theme.border })
+                            .bg(theme.surface)
+                    })
+                    .when(self.bare, |field| field.px_0())
+                    .text_size(px(if self.compact { 14. } else { 20. }))
+                    .line_height(px(if self.compact { 20. } else { 28. })),
+            })
             .child(TextElement { field: cx.entity() })
     }
 }

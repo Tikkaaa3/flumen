@@ -7,29 +7,36 @@
 //! no longer borrowed. That task holds the app's only call of
 //! `platform::apply`.
 
+mod bar;
+mod glass;
 mod icon;
 mod place;
-mod popup;
+mod prefs;
+mod quick;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use focus_model::{Companion, Hotkey, MonitorKey};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Render, Window, WindowBackgroundAppearance,
+    App, AppContext, Bounds, Context, Entity, Render, Task, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 
-use crate::capture;
+pub use prefs::load as load_bar_prefs;
+pub use quick::Kept;
+
 use crate::clock::Clock;
 use crate::platform::{
     self, Applied, Effect, Effects, FirstInstance, Foreground, Hotkeys, Hwnd, Monitor, OsEvent,
-    OsEvents, OsSender, PhysRect, Refusal, SeatKind, Tray, TrayItem,
+    OsEvents, OsSender, Outline, PhysRect, Refusal, RoundRect, SeatKind, Tray, TrayItem,
 };
 use crate::replay::{self, OsOutcome};
 use crate::report::{FloatReport, FloatSnapshot, IconSnapshot};
 use crate::shell::AppLibrary;
 use crate::ticker::Ticker;
+use crate::ticker::{Face, FaceState};
 
 /// Everything the companion reacts to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,6 +57,12 @@ pub enum FloatEvent {
     DisplaysChanged,
     /// The stored `Companion` record changed.
     CompanionChanged,
+    /// The icon's view wants its window this many logical pixels wide: the
+    /// disc, the pill, and the hover label beside them.
+    IconWidth(u16),
+    /// A press on the disc moved past the drag threshold: the system's move
+    /// loop has the window until `DragEnded`.
+    DragStarted,
 }
 
 impl FloatEvent {
@@ -71,6 +84,10 @@ impl FloatEvent {
             FloatEvent::Dismiss(Dismiss::Toggle) => "dismiss-toggle",
             FloatEvent::Dismiss(Dismiss::OpenMain) => "dismiss-open-main",
             FloatEvent::Dismiss(Dismiss::Off) => "dismiss-off",
+            FloatEvent::Dismiss(Dismiss::Saved) => "dismiss-saved",
+            FloatEvent::Dismiss(Dismiss::Done) => "dismiss-done",
+            FloatEvent::IconWidth(_) => "icon-width",
+            FloatEvent::DragStarted => "drag-started",
             FloatEvent::OpenMain => "open-main",
             FloatEvent::DisplaysChanged => "displays-changed",
             FloatEvent::CompanionChanged => "companion-changed",
@@ -90,26 +107,35 @@ impl From<OsEvent> for FloatEvent {
     }
 }
 
-/// How the popup closes.
+/// How the bar closes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dismiss {
     Escape,
     /// The user went to another window, so the foreground stays there.
     Away,
-    /// The icon was clicked while the popup was open.
+    /// The icon was clicked while the bar was open.
     Toggle,
     /// Leaving for the main window, which takes the foreground.
     OpenMain,
     /// The companion was turned off.
     Off,
+    /// `Enter` in the bar saved, and the bar shows the confirmation.
+    Saved,
+    /// The confirmation's time is up.
+    Done,
 }
 
-/// What the popup shows while it is open.
+/// What the bar shows while it is open.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PopupView {
     Capture,
     Timer,
+    /// The short confirmation after a save, for under two seconds.
+    Confirm,
 }
+
+/// How long the confirmation shows.
+const CONFIRM_FOR: Duration = Duration::from_millis(1600);
 
 /// What this run may do, decided once in `main` from the arguments.
 pub struct Launch {
@@ -227,14 +253,58 @@ struct IconWindow {
     hwnd: Hwnd,
     /// The monitor the app or the user last put it on.
     monitor: MonitorKey,
+    /// Where the disc is, in physical pixels. The window is the disc, or
+    /// wider by the pill and the label, growing away from the edge.
+    disc: PhysRect,
+    /// The window's width in logical pixels, as the view last asked.
+    width: u16,
+    shared: icon::Shared,
 }
 
 struct PopupWindow {
-    handle: WindowHandle<popup::Popup>,
+    handle: WindowHandle<bar::Bar>,
+    hwnd: Hwnd,
     view: Rc<Cell<PopupView>>,
     /// The window to give the foreground back to, `None` when this run may
     /// not take the foreground.
     prev: Option<Hwnd>,
+    /// Closes the confirmation once its time is up.
+    closing: Option<Task<()>>,
+}
+
+/// The window around a disc at `disc`, `width` logical pixels wide on a
+/// monitor at `dpi`, growing to the left of the disc or to its right.
+fn icon_rect(disc: PhysRect, width: u16, dpi: u32, toward_left: bool) -> PhysRect {
+    let w = (f32::from(width) * dpi as f32 / 96.).round() as i32;
+    let w = w.max(disc.w);
+    PhysRect {
+        x: if toward_left {
+            disc.x + disc.w - w
+        } else {
+            disc.x
+        },
+        w,
+        ..disc
+    }
+}
+
+/// The disc inside a window at `rect`, which grew to the left of it or to
+/// its right. The disc is as wide as the window is tall.
+fn disc_of(rect: PhysRect, toward_left: bool) -> PhysRect {
+    PhysRect {
+        x: if toward_left {
+            rect.x + rect.w - rect.h
+        } else {
+            rect.x
+        },
+        w: rect.h,
+        ..rect
+    }
+}
+
+/// Whether a disc on `work` grows to its left: it rests on the right half.
+fn grows_left(disc: PhysRect, work: PhysRect) -> bool {
+    disc.x + disc.w / 2 >= work.x + work.w / 2
 }
 
 pub struct Float {
@@ -392,19 +462,35 @@ impl Float {
             FloatReport::ignored(cx, event.kind(), why);
             return out;
         }
-        FloatReport::event(cx, event.kind());
+        // The icon asks for its width on every hover, which says nothing
+        // about what the companion did.
+        if !matches!(event, FloatEvent::IconWidth(_)) {
+            FloatReport::event(cx, event.kind());
+        }
         // The settings popover shows the hotkey's status, which only
         // changes in here.
         cx.notify();
         match event {
             FloatEvent::CompanionChanged => self.reconcile(&mut out, cx),
             FloatEvent::Hotkey | FloatEvent::TrayMenu(TrayItem::Capture) => {
-                self.open_popup(&mut out, cx)
+                self.open_popup(PopupView::Capture, &mut out, cx)
             }
-            FloatEvent::IconClicked if self.popup().is_some() => {
-                self.close_popup(Dismiss::Toggle, &mut out, cx)
+            FloatEvent::IconClicked => self.icon_clicked(&mut out, cx),
+            FloatEvent::IconWidth(width) => {
+                FloatReport::icon_width(cx, width);
+                self.icon_width(width, &mut out)
             }
-            FloatEvent::IconClicked => self.open_popup(&mut out, cx),
+            // The move loop moves the window; the drop settles it. A bar
+            // left open while the disc was pressed closes as a click away
+            // would have closed it.
+            FloatEvent::DragStarted => {
+                if let Some(icon) = &self.icon {
+                    icon.shared.away_held.set(false);
+                }
+                if matches!(self.popup(), Some(PopupView::Capture | PopupView::Timer)) {
+                    self.close_popup(Dismiss::Away, &mut out, cx)
+                }
+            }
             FloatEvent::Dismiss(how) => self.close_popup(how, &mut out, cx),
             FloatEvent::TrayClick | FloatEvent::TrayMenu(TrayItem::Toggle) => {
                 self.library.update(cx, |library, cx| {
@@ -441,6 +527,9 @@ impl Float {
             | FloatEvent::TrayMenu(TrayItem::Toggle | TrayItem::Open | TrayItem::Quit)
             | FloatEvent::MainCloseAsked
             | FloatEvent::DragEnded(_) => None,
+            FloatEvent::IconWidth(_) | FloatEvent::DragStarted => {
+                self.icon.is_none().then_some("the icon is not open")
+            }
             FloatEvent::Hotkey
             | FloatEvent::TrayMenu(TrayItem::Capture)
             | FloatEvent::IconClicked
@@ -520,15 +609,32 @@ impl Float {
             eprintln!("focus: no monitor to put the icon on");
             return;
         };
-        let (library, ticker, events) = (
+        let shared = icon::Shared::default();
+        shared.toward_left.set(grows_left(rect, monitor.work));
+        let (library, ticker, events, view_shared) = (
             self.library.clone(),
             self.ticker.clone(),
             self.events.clone(),
+            shared.clone(),
         );
-        let opened =
-            open_companion_window(&monitor, rect, SeatKind::Icon, out, cx, |window, cx| {
-                cx.new(|cx| icon::IconView::new(library, &ticker, events, window, cx))
-            });
+        let disc = Outline::of(&[RoundRect {
+            x: 0,
+            y: 0,
+            w: rect.w,
+            h: rect.h,
+            radius: rect.h / 2,
+        }]);
+        let opened = open_companion_window(
+            &monitor,
+            rect,
+            SeatKind::Icon,
+            Some(disc),
+            out,
+            cx,
+            |window, cx| {
+                cx.new(|cx| icon::IconView::new(library, &ticker, events, view_shared, window, cx))
+            },
+        );
         match opened {
             Ok((handle, hwnd)) => {
                 platform::watch_drag_end(hwnd, &self.os);
@@ -536,6 +642,9 @@ impl Float {
                     handle,
                     hwnd,
                     monitor: monitor.key,
+                    disc: rect,
+                    width: icon::DISC as u16,
+                    shared,
                 });
             }
             Err(error) => eprintln!("focus: the icon window did not open: {error}"),
@@ -558,6 +667,16 @@ impl Float {
     /// ran: a field here could disagree with the screen.
     fn report(&mut self, applied: Applied, cx: &mut Context<Float>) {
         self.popup_applied(applied, cx);
+        if let Some(icon) = &self.icon {
+            let open = self.popup.is_some();
+            icon.shared.bar_capturing.set(matches!(
+                self.popup(),
+                Some(PopupView::Capture | PopupView::Timer)
+            ));
+            if icon.shared.bar_open.replace(open) != open {
+                let _ = icon.handle.update(cx, |_, _, cx| cx.notify());
+            }
+        }
         if !cx.has_global::<FloatReport>() {
             return;
         }
@@ -572,6 +691,7 @@ impl Float {
                 None => "closed",
                 Some(PopupView::Capture) => "capture",
                 Some(PopupView::Timer) => "timer",
+                Some(PopupView::Confirm) => "confirm",
             },
             tray: match &self.tray {
                 None => "off",
@@ -583,7 +703,8 @@ impl Float {
         };
         FloatReport::observe(cx, snapshot);
         let icon = self.icon.as_ref().and_then(|icon| {
-            let rect = platform::window_rect(icon.hwnd)?;
+            let window = platform::window_rect(icon.hwnd)?;
+            let rect = disc_of(window, icon.shared.toward_left.get());
             let monitor = platform::monitor_of(icon.hwnd)?;
             let offset = place::offset_of(rect, &monitor);
             Some(IconSnapshot {
@@ -629,7 +750,55 @@ impl Float {
     fn popup_ignores(&self, event: FloatEvent) -> Option<&'static str> {
         match event {
             FloatEvent::Dismiss(_) if self.popup.is_none() => Some("the popup is closed"),
+            FloatEvent::Dismiss(Dismiss::Done) if self.popup() != Some(PopupView::Confirm) => {
+                Some("the confirmation is not showing")
+            }
+            FloatEvent::Dismiss(Dismiss::Away) if self.disc_pressed() => {
+                if let Some(icon) = &self.icon {
+                    icon.shared.away_held.set(true);
+                }
+                Some("the disc is pressed, and its click decides")
+            }
             _ => None,
+        }
+    }
+
+    /// Whether the bar lost the foreground to a press on the disc, whose
+    /// click then decides what happens to the bar: the disc's own press
+    /// heard, or, when Windows told the bar before GPUI told the disc, the
+    /// real button down with the real pointer over the disc.
+    fn disc_pressed(&self) -> bool {
+        self.icon.as_ref().is_some_and(|icon| {
+            icon.shared.pressed.get()
+                || (self.system_wide
+                    && platform::primary_button_down()
+                    && platform::pointer_over(icon.hwnd))
+        })
+    }
+
+    /// A click on the disc: with the bar open it closes the bar as a click
+    /// away does, keeping what was typed; during the confirmation it opens
+    /// a fresh bar; with nothing open it opens the bar, or the timer while
+    /// a session runs. What was open is read as the press came, so a bar
+    /// that closed between the press and the release stays closed.
+    fn icon_clicked(&mut self, out: &mut Effects, cx: &mut Context<Float>) {
+        if let Some(icon) = &self.icon {
+            icon.shared.away_held.set(false);
+        }
+        let open_at_press = self
+            .icon
+            .as_ref()
+            .is_some_and(|icon| icon.shared.open_at_press.replace(false));
+        match self.popup() {
+            Some(PopupView::Capture | PopupView::Timer) => {
+                self.close_popup(Dismiss::Toggle, out, cx)
+            }
+            Some(PopupView::Confirm) if open_at_press => {}
+            None if open_at_press => {}
+            Some(PopupView::Confirm) | None => {
+                let view = self.click_view(cx);
+                self.open_popup(view, out, cx)
+            }
         }
     }
 
@@ -639,65 +808,83 @@ impl Float {
         self.popup.as_ref().map(|popup| popup.view.get())
     }
 
-    /// `Hotkey`, `TrayMenu(Capture)`, and a click on the icon with the
-    /// popup closed. With the popup already open it shows the capture
-    /// view. It never replaces an open popup's window.
-    fn open_popup(&mut self, out: &mut Effects, cx: &mut Context<Float>) {
-        if let Some(popup) = &self.popup {
-            let _ = popup.handle.update(cx, |popup, window, cx| {
-                popup.show(PopupView::Capture, window, cx)
-            });
+    /// What a click on the icon opens: the timer while a session runs or
+    /// waits, the capture otherwise.
+    fn click_view(&self, cx: &App) -> PopupView {
+        let face = Face::of_library(self.library.read(cx), Clock::now(cx));
+        match face.state {
+            FaceState::Idle => PopupView::Capture,
+            _ => PopupView::Timer,
+        }
+    }
+
+    /// `Hotkey`, `TrayMenu(Capture)`, and a click on the icon with the bar
+    /// closed or confirming. With the bar already open it shows `view`; a
+    /// confirmation gives way to a fresh capture, which takes the
+    /// foreground again. It never replaces an open bar's window.
+    fn open_popup(&mut self, view: PopupView, out: &mut Effects, cx: &mut Context<Float>) {
+        if view == PopupView::Timer {
+            self.looked_at_timer(cx);
+        }
+        if let Some(popup) = &mut self.popup {
+            if popup.view.get() == PopupView::Confirm {
+                popup.closing = None;
+                if self.take_foreground {
+                    popup.prev = return_to(
+                        platform::foreground(),
+                        self.main,
+                        !platform::is_hidden(self.main),
+                    )
+                    .or(popup.prev);
+                    out.push(Effect::Foreground(popup.hwnd));
+                }
+                let _ = popup
+                    .handle
+                    .update(cx, |bar, window, cx| bar.reopen(view, window, cx));
+            } else {
+                let _ = popup
+                    .handle
+                    .update(cx, |bar, window, cx| bar.show(view, window, cx));
+            }
             return;
         }
-        // Read before the popup exists, which would then be the foreground.
+        // Read before the bar exists, which would then be the foreground.
         let back = return_to(
             platform::foreground(),
             self.main,
             !platform::is_hidden(self.main),
         );
         let prev = back.filter(|_| self.take_foreground);
-        let icon = self
+        // The monitor the icon is on, or else the user's window, or else
+        // the pointer, which has just been on the tray when the menu asked.
+        let monitor = self
             .icon
             .as_ref()
             .filter(|icon| !platform::is_hidden(icon.hwnd))
-            .and_then(|icon| {
-                Some((
-                    platform::monitor_of(icon.hwnd)?,
-                    platform::window_rect(icon.hwnd)?,
-                ))
-            });
-        let (monitor, icon_rect) = match icon {
-            Some((monitor, rect)) => (monitor, Some(rect)),
-            // The user's window, or else the pointer, which has just been on
-            // the tray when the menu asked.
-            None => {
-                let Some(monitor) = back
-                    .and_then(platform::monitor_holding)
-                    .or_else(platform::pointer_monitor)
-                    .or_else(|| platform::monitors().into_iter().find(|m| m.primary))
-                else {
-                    eprintln!("focus: no monitor to put the popup on");
-                    return;
-                };
-                (monitor, None)
-            }
+            .and_then(|icon| platform::monitor_of(icon.hwnd))
+            .or_else(|| back.and_then(platform::monitor_holding))
+            .or_else(platform::pointer_monitor)
+            .or_else(|| platform::monitors().into_iter().find(|m| m.primary));
+        let Some(monitor) = monitor else {
+            eprintln!("focus: no monitor to put the bar on");
+            return;
         };
-        let rect = popup::place(icon_rect, monitor.work, monitor.dpi);
-        let view = Rc::new(Cell::new(PopupView::Capture));
+        let rect = bar::place(monitor.work, monitor.dpi);
+        let view_cell = Rc::new(Cell::new(view));
         let (library, ticker, events, shown) = (
             self.library.clone(),
             self.ticker.clone(),
             self.events.clone(),
-            view.clone(),
+            view_cell.clone(),
         );
-        // The popup's own ways of closing are handled as soon as the key or
+        // The bar's own ways of closing are handled as soon as the key or
         // the activation change that asked has been dispatched, not a turn
         // later through the channel, so a crash right after Esc still finds
-        // the text saved. Deferred, because the popup's window is borrowed
+        // the text saved. Deferred, because the bar's window is borrowed
         // while it dispatches. The effects still go to the task that
         // applies them.
         let float = cx.weak_entity();
-        let dismiss: popup::Dismisser = Rc::new(move |how, cx: &mut App| {
+        let dismiss: bar::Dismisser = Rc::new(move |how, cx: &mut App| {
             let float = float.clone();
             cx.defer(move |cx| {
                 let _ = float.update(cx, |float, cx| {
@@ -706,52 +893,132 @@ impl Float {
                 });
             });
         });
-        let opened =
-            open_companion_window(&monitor, rect, SeatKind::Popup, out, cx, |window, cx| {
-                cx.new(|cx| popup::Popup::new(library, ticker, events, dismiss, shown, window, cx))
-            });
+        let first = bar::first_outline(monitor.dpi, !prefs::hints_seen(cx));
+        let opened = open_companion_window(
+            &monitor,
+            rect,
+            SeatKind::Popup,
+            Some(first),
+            out,
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    bar::Bar::new(library, ticker, events, dismiss, shown, view, window, cx)
+                })
+            },
+        );
         match opened {
             Ok((handle, hwnd)) => {
                 if self.take_foreground {
                     out.push(Effect::Foreground(hwnd));
                 }
-                self.popup = Some(PopupWindow { handle, view, prev });
+                self.popup = Some(PopupWindow {
+                    handle,
+                    hwnd,
+                    view: view_cell,
+                    prev,
+                    closing: None,
+                });
             }
-            Err(error) => eprintln!("focus: the popup did not open: {error}"),
+            Err(error) => eprintln!("focus: the bar did not open: {error}"),
         }
     }
 
-    /// Every way the popup closes: `Dismiss(..)` from its own keys or a
-    /// click elsewhere, a click on the icon (`Toggle`), opening the main
-    /// window (`OpenMain`), and the companion turning off (`Off`). The text
-    /// is kept on every one, and the popup closes at once whatever keeping
-    /// it takes.
+    /// The time's-up pill stops pulsing once the timer is opened.
+    fn looked_at_timer(&mut self, cx: &mut Context<Float>) {
+        if let Some(icon) = &self.icon {
+            icon.shared.looked.set(true);
+            let _ = icon.handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// Every way the bar closes: `Dismiss(..)` from its own keys or a click
+    /// elsewhere, a click on the icon (`Toggle`), opening the main window
+    /// (`OpenMain`), and the companion turning off (`Off`). What it holds
+    /// is saved on every one. A save the person made shows the
+    /// confirmation for under two seconds while the foreground goes back,
+    /// and an empty bar closes at once.
     fn close_popup(&mut self, how: Dismiss, out: &mut Effects, cx: &mut Context<Float>) {
-        let Some(popup) = self.popup.take() else {
+        let Some(view) = self.popup() else {
             return;
         };
-        let text = popup
-            .handle
-            .update(cx, |popup, window, cx| {
-                let text = popup.text(cx);
-                window.remove_window();
-                text
-            })
-            .unwrap_or_default();
-        capture::keep(&text, &self.library, cx);
         match how {
-            Dismiss::Escape | Dismiss::Toggle => match popup.prev {
-                Some(prev) => {
-                    out.push(Effect::Foreground(prev));
-                    self.returning = true;
-                }
-                None => FloatReport::foreground(cx, "none", None),
-            },
-            // The user picked another window, or the main window takes the
-            // foreground, or nothing is left to have it.
-            Dismiss::Away | Dismiss::OpenMain | Dismiss::Off => {
-                FloatReport::foreground(cx, "left", None)
+            Dismiss::Done => self.remove_popup(cx),
+            Dismiss::OpenMain | Dismiss::Off => {
+                self.finish_quietly(cx);
+                self.remove_popup(cx);
+                FloatReport::foreground(cx, "left", None);
             }
+            Dismiss::Saved => {
+                self.give_back(how, out, cx);
+                self.confirm_then_close(cx);
+            }
+            Dismiss::Escape | Dismiss::Toggle | Dismiss::Away if view == PopupView::Confirm => {
+                self.remove_popup(cx)
+            }
+            Dismiss::Escape | Dismiss::Toggle | Dismiss::Away => {
+                let kept = self
+                    .popup
+                    .as_ref()
+                    .and_then(|popup| {
+                        popup
+                            .handle
+                            .update(cx, |bar, window, cx| {
+                                bar.finish(true, quick::Save::Close, window, cx)
+                            })
+                            .ok()
+                    })
+                    .unwrap_or(false);
+                if kept {
+                    self.give_back(how, out, cx);
+                    self.confirm_then_close(cx);
+                } else {
+                    self.give_back(how, out, cx);
+                    self.remove_popup(cx);
+                }
+            }
+        }
+    }
+
+    /// Gives the foreground back to the window it came from, after Esc,
+    /// Enter, or a click on the icon. A click elsewhere leaves it there.
+    fn give_back(&mut self, how: Dismiss, out: &mut Effects, cx: &mut Context<Float>) {
+        if how == Dismiss::Away {
+            return FloatReport::foreground(cx, "left", None);
+        }
+        match self.popup.as_mut().and_then(|popup| popup.prev.take()) {
+            Some(prev) => {
+                out.push(Effect::Foreground(prev));
+                self.returning = true;
+            }
+            None => FloatReport::foreground(cx, "none", None),
+        }
+    }
+
+    fn confirm_then_close(&mut self, cx: &mut Context<Float>) {
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        popup.closing = Some(cx.spawn(async move |float, cx| {
+            cx.background_executor().timer(CONFIRM_FOR).await;
+            let _ = float.update(cx, |float, cx| {
+                let effects = float.handle(FloatEvent::Dismiss(Dismiss::Done), cx);
+                let _ = float.events.0.try_send(Message::Apply(effects));
+            });
+        }));
+    }
+
+    fn finish_quietly(&mut self, cx: &mut Context<Float>) {
+        if let Some(popup) = &self.popup {
+            let _ = popup.handle.update(cx, |bar, _, cx| bar.finish_quietly(cx));
+        }
+    }
+
+    fn remove_popup(&mut self, cx: &mut Context<Float>) {
+        if let Some(popup) = self.popup.take() {
+            let _ = popup
+                .handle
+                .update(cx, |_, window, _| window.remove_window());
         }
     }
 
@@ -764,13 +1031,36 @@ impl Float {
     }
 
     /// The app is quitting, and the writer flushes right after: keep what
-    /// the popup holds.
+    /// the bar holds.
     fn quit_popup(&mut self, cx: &mut Context<Float>) {
-        let Some(popup) = self.popup.take() else {
+        self.finish_quietly(cx);
+        self.popup = None;
+    }
+
+    /// The icon's view asked for a window of another width.
+    /// The disc is where its window is now, never where it was before a
+    /// move the user made, and nothing resizes the window during a drag.
+    fn icon_width(&mut self, width: u16, out: &mut Effects) {
+        let Some(icon) = self.icon.as_mut() else {
             return;
         };
-        if let Ok(text) = popup.handle.read(cx).map(|popup| popup.text(cx)) {
-            capture::keep(&text, &self.library, cx);
+        icon.width = width;
+        if icon.shared.dragging.get() {
+            return;
+        }
+        let Some(dpi) = platform::dpi_of(icon.hwnd) else {
+            return;
+        };
+        let left = icon.shared.toward_left.get();
+        if let Some(now) = platform::window_rect(icon.hwnd) {
+            icon.disc = disc_of(now, left);
+        }
+        let rect = icon_rect(icon.disc, width, dpi, left);
+        if platform::window_rect(icon.hwnd) != Some(rect) {
+            out.push(Effect::Move {
+                hwnd: icon.hwnd,
+                rect,
+            });
         }
     }
 
@@ -794,19 +1084,36 @@ impl Float {
         let Some(icon) = self.icon.as_mut().filter(|icon| icon.hwnd == hwnd) else {
             return;
         };
+        // The drag is over whatever the lookups below find: a stuck flag
+        // would freeze the window's width and hide the label until the
+        // pointer next crossed the icon.
+        icon.shared.dragging.set(false);
         let monitors = platform::monitors();
-        let Some(rect) = platform::window_rect(hwnd) else {
+        let looked = platform::window_rect(hwnd).and_then(|rect| {
+            let disc = disc_of(rect, icon.shared.toward_left.get());
+            place::dropped(disc, &monitors).map(|found| (rect, found))
+        });
+        let Some((rect, (monitor, offset, settled))) = looked else {
+            // No window rectangle or no monitor (one unplugged at the drop,
+            // a lock): keep the old place, but let the view take its size
+            // and shape again.
+            let _ = icon.handle.update(cx, |view, _, cx| view.reshape(cx));
             return;
         };
-        let Some((monitor, offset, settled)) = place::dropped(rect, &monitors) else {
-            return;
-        };
-        if settled != rect {
-            out.push(Effect::Move {
-                hwnd,
-                rect: settled,
-            });
+        icon.disc = settled;
+        icon.shared
+            .toward_left
+            .set(grows_left(settled, monitor.work));
+        let window = icon_rect(
+            settled,
+            icon.width,
+            monitor.dpi,
+            icon.shared.toward_left.get(),
+        );
+        if window != rect {
+            out.push(Effect::Move { hwnd, rect: window });
         }
+        let _ = icon.handle.update(cx, |view, _, cx| view.reshape(cx));
         icon.monitor = monitor.key.clone();
         let (key, now) = (monitor.key.clone(), Clock::now(cx));
         self.library
@@ -826,28 +1133,33 @@ impl Float {
         let Some(rect) = platform::window_rect(icon.hwnd) else {
             return;
         };
+        let disc = disc_of(rect, icon.shared.toward_left.get());
         let (monitor, seat) = match monitors.iter().find(|m| m.key == icon.monitor) {
             Some(monitor) => {
                 let side = place::side(monitor.dpi);
                 let sized = PhysRect {
                     w: side,
                     h: side,
-                    ..rect
+                    ..disc
                 };
-                (monitor.key.clone(), place::settle(sized, monitor.work))
+                (monitor.clone(), place::settle(sized, monitor.work))
             }
             None => match start {
-                Some((monitor, seat)) => (monitor.key, seat),
+                Some((monitor, seat)) => (monitor, seat),
                 None => return,
             },
         };
-        icon.monitor = monitor;
-        if seat != rect {
+        icon.monitor = monitor.key.clone();
+        icon.disc = seat;
+        icon.shared.toward_left.set(grows_left(seat, monitor.work));
+        let window = icon_rect(seat, icon.width, monitor.dpi, icon.shared.toward_left.get());
+        if window != rect {
             out.push(Effect::Move {
                 hwnd: icon.hwnd,
-                rect: seat,
+                rect: window,
             });
         }
+        let _ = icon.handle.update(cx, |view, _, cx| view.reshape(cx));
     }
 
     /// A replay's `drag-icon`: moves the icon by physical pixels, at the
@@ -865,16 +1177,21 @@ impl Float {
             y: from.y + dy,
             ..from
         };
-        let side = place::holder(moved, &platform::monitors())
-            .map_or(from.w, |monitor| place::side(monitor.dpi));
+        let monitor = place::holder(moved, &platform::monitors()).cloned();
+        let side = monitor
+            .as_ref()
+            .map_or(from.h, |monitor| place::side(monitor.dpi));
+        let dpi = monitor.map_or(96, |monitor| monitor.dpi);
+        let left = icon.shared.toward_left.get();
+        let disc = PhysRect {
+            w: side,
+            h: side,
+            ..disc_of(moved, left)
+        };
         let mut effects = Effects::default();
         effects.push(Effect::Move {
             hwnd: icon.hwnd,
-            rect: PhysRect {
-                w: side,
-                h: side,
-                ..moved
-            },
+            rect: icon_rect(disc, icon.width, dpi, left),
         });
         let _ = self.events.0.try_send(Message::Apply(effects));
         self.events.send(FloatEvent::DragEnded(icon.hwnd));
@@ -899,6 +1216,7 @@ fn open_companion_window<V: 'static + Render>(
     monitor: &Monitor,
     rect: PhysRect,
     kind: SeatKind,
+    outline: Option<Outline>,
     out: &mut Effects,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
@@ -917,6 +1235,8 @@ fn open_companion_window<V: 'static + Render>(
         kind: WindowKind::PopUp,
         is_resizable: false,
         is_minimizable: false,
+        // The view draws the glass. Only its region shows, so a click
+        // beside the shape goes to the window under it.
         window_background: WindowBackgroundAppearance::Transparent,
         display_id: Some(monitor.display_id()),
         ..Default::default()
@@ -928,6 +1248,9 @@ fn open_companion_window<V: 'static + Render>(
         .update(cx, |_, window, _| Hwnd::of(window))
         .map_err(|error| error.to_string())?;
     out.push(Effect::Seat { hwnd, rect, kind });
+    if let Some(outline) = outline {
+        out.push(Effect::Shape { hwnd, outline });
+    }
     Ok((handle, hwnd))
 }
 
@@ -1017,6 +1340,8 @@ mod tests {
             Dismiss::Toggle,
             Dismiss::OpenMain,
             Dismiss::Off,
+            Dismiss::Saved,
+            Dismiss::Done,
         ];
         let events = [
             FloatEvent::Hotkey,
@@ -1027,6 +1352,8 @@ mod tests {
             FloatEvent::OpenMain,
             FloatEvent::DisplaysChanged,
             FloatEvent::CompanionChanged,
+            FloatEvent::IconWidth(40),
+            FloatEvent::DragStarted,
         ]
         .into_iter()
         .chain(TrayItem::all().map(FloatEvent::TrayMenu))

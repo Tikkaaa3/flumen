@@ -184,23 +184,31 @@ impl Tray {
     }
 }
 
-/// A dark disc with an orange ring, drawn here so no image file ships.
+/// The companion's mark: a dot inside a ring, as the disc shows it, drawn
+/// here so no image file ships. Windows scales it to 16 px at 100%. The
+/// ring is a mid grey, which shows on a light and a dark taskbar.
 fn tray_image() -> Result<Icon, String> {
     let n = 32u32;
+    let unit = n as f32 / 20.;
+    let (ring_r, ring_w, dot_r) = (8. * unit, 2.2 * unit, 3.6 * unit);
     let mut rgba = vec![0u8; (n * n * 4) as usize];
     for y in 0..n {
         for x in 0..n {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let distance = (dx * dx + dy * dy).sqrt();
-            if distance < 14.0 {
-                let i = ((y * n + x) * 4) as usize;
-                let pixel = if distance > 10.0 {
-                    [249, 115, 22, 255]
-                } else {
-                    [41, 37, 36, 255]
-                };
-                rgba[i..i + 4].copy_from_slice(&pixel);
-            }
+            let (dx, dy) = (
+                x as f32 + 0.5 - n as f32 / 2.,
+                y as f32 + 0.5 - n as f32 / 2.,
+            );
+            let d = (dx * dx + dy * dy).sqrt();
+            // Coverage of the pixel by each shape, one pixel of soft edge.
+            let ring = (ring_w / 2. + 0.5 - (d - ring_r).abs()).clamp(0., 1.);
+            let dot = (dot_r + 0.5 - d).clamp(0., 1.);
+            let (rgb, a) = if dot > 0. {
+                ([226u8, 72, 72], dot)
+            } else {
+                ([150u8, 150, 160], ring)
+            };
+            let i = ((y * n + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], (a * 255.).round() as u8]);
         }
     }
     Icon::from_rgba(rgba, n, n).map_err(|error| error.to_string())

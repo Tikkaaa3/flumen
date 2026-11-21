@@ -70,8 +70,9 @@ pub use ink::{
 };
 pub use library::{
     Added, Blocked, CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError,
-    NeedsDocument, NoteFilter, NoteSort, Persist, RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG,
-    Snapshot, SpaceFilter, SpacesView, ToTask, file_title, first_line,
+    NeedsDocument, NoteFilter, NoteSort, Persist, Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS,
+    Refused, Renamed, SCRATCH_TAG, Snapshot, SpaceFilter, SpacesView, ToTask, code_text,
+    file_title, first_line,
 };
 pub use link::{Link, LinkFrom};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};

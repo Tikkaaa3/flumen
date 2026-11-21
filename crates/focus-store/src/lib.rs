@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::future::Future;
 
@@ -191,6 +191,38 @@ impl Writer {
             Ok(Err(reason)) => Err(FlushError::Failed { reason }),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(FlushError::Timeout),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(FlushError::Stopped),
+        }
+    }
+
+    /// Like `load_document`, but waits up to `wait` for the document, for
+    /// a save that must not go anywhere else while it loads. `None` when
+    /// it took longer; the load still finishes, and its document is
+    /// dropped.
+    pub fn load_document_within(
+        &self,
+        space: SpaceId,
+        layout: Layout,
+        wait: Duration,
+    ) -> Option<Result<Document, LoadError>> {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self.send(Msg::Load {
+            space,
+            layout,
+            reply,
+        });
+        if sent.is_err() {
+            return Some(Err(LoadError::Stopped));
+        }
+        let until = Instant::now() + wait;
+        loop {
+            match result.try_recv() {
+                Ok(loaded) => return Some(loaded),
+                Err(async_channel::TryRecvError::Closed) => return Some(Err(LoadError::Stopped)),
+                Err(async_channel::TryRecvError::Empty) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(async_channel::TryRecvError::Empty) => return None,
+            }
         }
     }
 

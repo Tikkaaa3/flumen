@@ -407,6 +407,7 @@ fn main() {
         Clock::init(args.clock_offset_ms, cx);
         let files = images.clone();
         editor::load_draw_prefs(args.data_dir.join("drawing.json"), cx);
+        float::load_bar_prefs(args.data_dir.join("companion.json"), cx);
         cx.set_global(editor::ImageFiles(std::sync::Arc::new(move |hash| {
             files.path(hash)
         })));

@@ -6,10 +6,10 @@ use focus_model::{IconOffset, IconPlace};
 
 use crate::platform::{Monitor, PhysRect};
 
-/// The icon window's side in logical pixels. A multiple of 4, so it is a
-/// whole number of physical pixels at 125%, 150%, and 175%.
-pub const SIDE: f32 = 56.;
-/// The default place's distance from the work area's right edge.
+/// The disc's side in logical pixels. A multiple of 4, so it is a whole
+/// number of physical pixels at 125%, 150%, and 175%.
+pub const SIDE: f32 = 40.;
+/// How far in from the work area's right edge the disc rests at first.
 const INSET: f32 = 12.;
 
 /// The icon window's side in physical pixels on a monitor at `dpi`.
@@ -83,9 +83,11 @@ pub fn holder(rect: PhysRect, monitors: &[Monitor]) -> Option<&Monitor> {
     })
 }
 
-/// Where a dropped icon comes to rest: on the monitor that holds its
-/// centre, at that monitor's size, fully inside its work area, and exactly
-/// where its offset reopens it.
+/// Where a dropped icon comes to rest: where it was let go, on the monitor
+/// that holds its centre, at that monitor's size, moved only as far as it
+/// takes to be inside the work area, and exactly where its offset reopens
+/// it. It floats wherever the person puts it; the user chose that over
+/// snapping to an edge on 2026-11-21.
 pub fn dropped(rect: PhysRect, monitors: &[Monitor]) -> Option<(&Monitor, IconOffset, PhysRect)> {
     let monitor = holder(rect, monitors)?;
     let side = side(monitor.dpi);
@@ -192,18 +194,16 @@ mod tests {
                     "dpi {} at {x},{y}",
                     monitor.dpi
                 );
-                assert_eq!(
-                    dropped(icon, std::slice::from_ref(&monitor)).unwrap().2,
-                    icon
-                );
+                let (_, at, rest) = dropped(icon, std::slice::from_ref(&monitor)).unwrap();
+                assert_eq!(icon_on(&monitor, at), rest, "dpi {}", monitor.dpi);
             }
         }
     }
 
     #[test]
-    fn the_side_is_56_logical_px() {
+    fn the_side_is_40_logical_px() {
         let sides = [96, 120, 144, 168].map(side);
-        assert_eq!(sides, [56, 70, 84, 98]);
+        assert_eq!(sides, [40, 50, 60, 70]);
     }
 
     #[test]
@@ -211,14 +211,14 @@ mod tests {
         let monitor = primary();
         let cases = [
             ((0, 0), (0, 0)),
-            ((1900, 10), (1864, 10)),
-            ((10, 1060), (10, 976)),
-            ((32767, 32767), (1864, 976)),
+            ((1900, 10), (1880, 10)),
+            ((10, 1060), (10, 992)),
+            ((32767, 32767), (1880, 992)),
         ];
         for ((x, y), (left, top)) in cases {
             assert_eq!(
                 icon_on(&monitor, offset(x, y)),
-                rect(left, top, 56, 56),
+                rect(left, top, 40, 40),
                 "{x},{y}"
             );
         }
@@ -243,29 +243,39 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_icon_comes_to_rest_on_the_monitor_under_its_centre() {
+    fn a_dropped_icon_stays_where_it_was_let_go_inside_the_work_area() {
         let monitors = [primary(), left()];
-        let (monitor, at, rect_) = dropped(rect(-40, 300, 56, 56), &monitors).unwrap();
+        let (monitor, at, rect_) = dropped(rect(-900, 300, 40, 40), &monitors).unwrap();
         assert_eq!(monitor.key, left().key, "the centre is on the left monitor");
-        assert_eq!(rect_, rect(-70, 300, 70, 70));
-        assert_eq!(at, offset(1480, 240));
+        assert_eq!(
+            rect_,
+            rect(-900, 300, 50, 50),
+            "where it was let go, at that monitor's size"
+        );
+        assert_eq!(at, offset(816, 240));
 
-        let (monitor, at, rect_) = dropped(rect(1900, 1050, 56, 56), &monitors).unwrap();
+        let (_, _, rect_) = dropped(rect(900, 400, 40, 40), &monitors).unwrap();
+        assert_eq!(rect_, rect(900, 400, 40, 40), "in the middle, the middle");
+
+        let (_, _, rect_) = dropped(rect(-40, 300, 40, 40), &monitors).unwrap();
+        assert_eq!(
+            rect_,
+            rect(-50, 300, 50, 50),
+            "partly off its monitor, just inside"
+        );
+
+        let (monitor, at, rect_) = dropped(rect(1900, 1050, 40, 40), &monitors).unwrap();
         assert_eq!(monitor.key, primary().key);
-        assert_eq!((at, rect_), (offset(1864, 976), rect(1864, 976, 56, 56)));
+        assert_eq!(
+            (at, rect_),
+            (offset(1880, 992), rect(1880, 992, 40, 40)),
+            "past a corner, just inside it"
+        );
 
         let (monitor, _, rect_) = dropped(rect(-900, 2000, 70, 70), &monitors).unwrap();
         assert_eq!(monitor.key, left().key, "below both, the nearest");
-        assert_eq!(rect_, rect(-900, 950, 70, 70));
-
-        let (_, at, rect_) = dropped(rect(-1819, 101, 70, 70), &monitors).unwrap();
-        assert_eq!(at, offset(81, 81));
-        assert_eq!(
-            rect_,
-            rect(-1819, 101, 70, 70),
-            "81.25 rounds to 101 and back"
-        );
-        assert!(dropped(rect(0, 0, 56, 56), &[]).is_none());
+        assert_eq!(rect_, rect(-900, 970, 50, 50));
+        assert!(dropped(rect(0, 0, 40, 40), &[]).is_none());
     }
 
     #[test]
@@ -297,12 +307,12 @@ mod tests {
         ];
         let (monitor, at) = start(&places, &monitors).unwrap();
         assert_eq!(monitor.key, left().key, "the latest plugged in");
-        assert_eq!(at, rect(-1820, 100, 70, 70));
+        assert_eq!(at, rect(-1820, 100, 50, 50));
 
         let only_primary = [primary()];
         let (monitor, at) = start(&places, &only_primary).unwrap();
         assert_eq!(monitor.key, primary().key);
-        assert_eq!(at, rect(100, 200, 56, 56));
+        assert_eq!(at, rect(100, 200, 40, 40));
 
         assert!(start(&places, &[]).is_none());
         let no_primary = [left()];
@@ -312,9 +322,9 @@ mod tests {
     #[test]
     fn the_default_place_is_the_middle_of_the_right_edge_at_every_scale() {
         let cases = [
-            (rect(0, 0, 1920, 1032), 96, rect(1852, 488, 56, 56)),
-            (rect(0, 0, 1920, 1008), 144, rect(1818, 462, 84, 84)),
-            (rect(-1920, 0, 1920, 1020), 120, rect(-85, 475, 70, 70)),
+            (rect(0, 0, 1920, 1032), 96, rect(1868, 496, 40, 40)),
+            (rect(0, 0, 1920, 1008), 144, rect(1842, 474, 60, 60)),
+            (rect(-1920, 0, 1920, 1020), 120, rect(-65, 485, 50, 50)),
         ];
         for (work, dpi, want) in cases {
             let monitor = Monitor::fake("m", work, work, dpi, true);

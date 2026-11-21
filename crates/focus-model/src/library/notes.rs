@@ -280,7 +280,7 @@ impl<P: Persist> Library<P> {
 
     /// Puts the scratch tag on `id`, making the tag when there is none, and
     /// commits it with `batch`.
-    fn tag_scratch(&mut self, id: SpaceId, now: Timestamp, mut batch: Vec<Change>) {
+    pub(super) fn tag_scratch(&mut self, id: SpaceId, now: Timestamp, mut batch: Vec<Change>) {
         let name = TagName::parse(SCRATCH_TAG).expect("a valid name");
         let tag = match self.tags.find(&name.key()) {
             Some(tag) => tag,

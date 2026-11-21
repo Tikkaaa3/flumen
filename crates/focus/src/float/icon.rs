@@ -1,45 +1,96 @@
-//! The companion's icon: a small round window that stays on top and never
-//! takes the foreground. A click opens the popup, a press that moves drags
-//! the window, and while a timer runs a thin ring shows how far it has gone.
+//! The companion's disc: a small round window that stays on top and never
+//! takes the foreground. It shows the mark, a dot inside a ring that fills
+//! as a session runs; while a session runs it grows into a pill with the
+//! time. On hover a quiet label says what a click does. A click opens the
+//! bar, and a press that moves drags the window.
+//!
+//! The window is as wide as what shows, growing away from the screen edge
+//! the disc rests on; its region is that shape, so the corners of the
+//! window take no click.
 
-use std::f32::consts::TAU;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
 
 use focus_model::{Phase, State};
 use gpui::{
-    Context, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
-    Pixels, Point, Role, Window, canvas, div, point, prelude::*, px,
+    App, Context, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Role, Task, TextRun, Window, div, prelude::*, px,
 };
 
-use super::{FloatEvent, FloatSender};
+use super::glass::{self, Glass, Mark};
+use super::{FloatEvent, FloatSender, Message};
 use crate::clock::Clock;
-use crate::platform::{self, CAPTION_FONT, GLYPH_PEN, Hwnd};
+use crate::platform::{self, Effect, Effects, Hwnd, Outline, RoundRect};
 use crate::replay;
 use crate::report::{FloatFace, FloatReport};
 use crate::shell::{AppLibrary, stop_navigation};
 use crate::theme::Theme;
-use crate::ticker::{self, Face, Ring, Ticker};
+use crate::ticker::{self, Face, FaceState, Ring, Ticker};
 
-const DISC: f32 = 44.;
-/// The ring sits between the disc and the window's edge.
-const RING_RADIUS: f32 = 25.;
-const RING_WIDTH: f32 = 2.;
+/// The disc's side, and the pill's height, in logical pixels.
+pub const DISC: f32 = 40.;
+const LABEL_H: f32 = 28.;
+const GAP: f32 = 8.;
 /// How far a press moves, in logical pixels, before it is a drag.
 const DRAG_AFTER: f32 = 4.;
+
+/// Shared with the controller.
+#[derive(Clone, Default)]
+pub struct Shared {
+    /// The window grows to the left of the disc, which rests on the right
+    /// half of its monitor.
+    pub toward_left: Rc<Cell<bool>>,
+    /// The time's-up pill was looked at, by opening the timer.
+    pub looked: Rc<Cell<bool>>,
+    /// The bar or its confirmation is open, so the label saying what a
+    /// click does stays away.
+    pub bar_open: Rc<Cell<bool>>,
+    /// The bar is open and not confirming: a click on the disc closes it.
+    pub bar_capturing: Rc<Cell<bool>>,
+    /// The left button is down on the disc and hasn't yet moved past the
+    /// drag threshold.
+    pub pressed: Rc<Cell<bool>>,
+    /// Whether the bar was open, and not confirming, when that press came.
+    /// The click decides by this, so a bar that closed between the press
+    /// and the release is not opened again.
+    pub open_at_press: Rc<Cell<bool>>,
+    /// A click away the bar heard during that press, held back for the
+    /// click to decide. A press that ends as neither a click nor a drag
+    /// hands it back, so the bar never stays open behind the user's back.
+    pub away_held: Rc<Cell<bool>>,
+    /// A drag of the disc is under way, from the press that moved past the
+    /// threshold until the controller hears the drag end. The window keeps
+    /// its size and shape all that time.
+    pub dragging: Rc<Cell<bool>>,
+}
 
 pub struct IconView {
     library: Entity<AppLibrary>,
     events: FloatSender,
-    hwnd: Hwnd,
+    shared: Shared,
+    hwnd: Option<Hwnd>,
     /// Where the left button went down on the disc, until it comes up or
     /// the press becomes a drag. A drag clears it, because GPUI gets no
     /// mouse-up after the system's move loop.
     press: Option<Point<Pixels>>,
+    hovered: bool,
     /// The timer state last drawn, so a library change that leaves the
     /// timer alone does not redraw the icon.
     drawn: State,
     /// Held from the start, so a key that reaches the icon reaches its
     /// root, not only the app's own handlers.
     focus: FocusHandle,
+    /// Draws the breathing dot or the pulse again, only while one moves.
+    motion: Option<Task<()>>,
+    /// Looks at the pointer while the label shows, and only then.
+    watch: Option<Task<()>>,
+    started: Instant,
+    /// The window width and the region last asked for.
+    sent: Option<(u32, Outline)>,
+    /// Whether the window last laid out had room for the label. A press or
+    /// a drag keeps that layout, so nothing under the pointer moves.
+    label_space: bool,
 }
 
 impl IconView {
@@ -47,6 +98,7 @@ impl IconView {
         library: Entity<AppLibrary>,
         ticker: &Entity<Ticker>,
         events: FloatSender,
+        shared: Shared,
         window: &mut Window,
         cx: &mut Context<IconView>,
     ) -> IconView {
@@ -73,45 +125,192 @@ impl IconView {
             drawn: library.read(cx).timer().state(),
             library,
             events,
-            hwnd: Hwnd::of(window),
+            shared,
+            hwnd: Hwnd::try_of(window),
             press: None,
+            hovered: false,
+            motion: None,
+            watch: None,
+            started: Instant::now(),
+            sent: None,
+            label_space: false,
         }
     }
 
-    fn moved(&mut self, event: &MouseMoveEvent) {
+    fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<IconView>) {
         let Some(from) = self.press else {
+            // A drag whose move loop never began, as when the button came up
+            // first, ends with the next move made with no button down.
+            if self.shared.dragging.get() && event.pressed_button != Some(MouseButton::Left) {
+                self.end_drag(cx);
+            }
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
             self.press = None;
+            self.shared.pressed.set(false);
+            self.hand_back_away();
+            cx.notify();
             return;
         }
         let (dx, dy) = (event.position.x - from.x, event.position.y - from.y);
         if dx.abs() > px(DRAG_AFTER) || dy.abs() > px(DRAG_AFTER) {
             self.press = None;
-            platform::start_drag(self.hwnd);
+            self.shared.pressed.set(false);
+            self.shared.dragging.set(true);
+            self.events.send(FloatEvent::DragStarted);
+            cx.notify();
+            // A replay moves the disc with its own steps, never with the
+            // system's move loop, which follows the real pointer.
+            if !crate::replay::probing(cx)
+                && let Some(hwnd) = self.hwnd
+            {
+                platform::start_drag(hwnd);
+            }
         }
     }
 
-    fn released(&mut self) {
+    /// A press that ended as neither a click nor a drag (released off the
+    /// disc, or its mouse-up lost) lets a click away it held back close
+    /// the bar after all, keeping what was typed.
+    fn hand_back_away(&self) {
+        if self.shared.away_held.replace(false) && self.shared.bar_capturing.get() {
+            self.events.send(FloatEvent::Dismiss(super::Dismiss::Away));
+        }
+    }
+
+    /// A press and release that never moved past the threshold is a click:
+    /// it opens the bar, or the timer while a session runs.
+    fn released(&mut self, cx: &mut Context<IconView>) {
+        self.shared.pressed.set(false);
         if self.press.take().is_some() {
             self.events.send(FloatEvent::IconClicked);
+            cx.notify();
+        } else if self.shared.dragging.get() {
+            self.end_drag(cx);
         }
+    }
+
+    /// Whether the pointer is over the disc's window now: the replay's
+    /// pointer while a replay runs, and the real one, against the window's
+    /// shape, otherwise.
+    fn pointer_over(&self, window: &Window, cx: &App) -> bool {
+        replay::pointer_over(window.window_handle().window_id(), cx)
+            .unwrap_or_else(|| self.hwnd.is_some_and(platform::pointer_over))
+    }
+
+    fn keep_watching(&mut self, watching: bool, cx: &mut Context<IconView>) {
+        match (watching, self.watch.is_some()) {
+            (true, false) => {
+                self.watch = Some(cx.spawn(async move |icon, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                        if icon.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            (false, true) => self.watch = None,
+            _ => {}
+        }
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<IconView>) {
+        self.shared.dragging.set(false);
+        self.reshape(cx);
+    }
+
+    /// Keeps a task drawing the icon again while the dot breathes or the
+    /// pill pulses, and none while nothing moves.
+    fn keep_moving(&mut self, moving: bool, cx: &mut Context<IconView>) {
+        match (moving, self.motion.is_some()) {
+            (true, false) => {
+                self.started = Instant::now();
+                self.motion = Some(cx.spawn(async move |icon, cx| {
+                    loop {
+                        cx.background_executor().timer(glass::FRAME).await;
+                        if icon.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            (false, true) => self.motion = None,
+            _ => {}
+        }
+    }
+
+    /// Asks the controller for a window `width` logical pixels wide, and
+    /// gives it the shape of what shows, once either changes. Both go
+    /// through the controller's task, never from inside this frame.
+    fn send_shape(&mut self, width: f32, parts: &[RoundRect]) {
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        let outline = Outline::of(parts);
+        let wanted = (width as u32, outline);
+        if self.sent == Some(wanted) {
+            return;
+        }
+        let width_changed = self.sent.is_none_or(|(w, _)| w != wanted.0);
+        self.sent = Some(wanted);
+        if width_changed {
+            self.events.send(FloatEvent::IconWidth(width as u16));
+        }
+        let mut effects = Effects::default();
+        effects.push(Effect::Shape { hwnd, outline });
+        let _ = self.events.0.try_send(Message::Apply(effects));
+    }
+
+    /// The shape is the controller's to resend after it moved the window,
+    /// such as onto a monitor of another scale.
+    pub fn reshape(&mut self, cx: &mut Context<IconView>) {
+        self.sent = None;
+        cx.notify();
     }
 }
 
+fn text_width(window: &Window, text: &str, size: f32, mono: bool) -> f32 {
+    let mut font = window.text_style().font();
+    if mono {
+        font.family = platform::MONO_FONT.into();
+    }
+    font.weight = FontWeight::SEMIBOLD;
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(size), &[run], None)
+            .width,
+    )
+}
+
+/// `w` rounded up to a multiple of 4.
+fn by_four(w: f32) -> f32 {
+    (w / 4.).ceil() * 4.
+}
+
 impl Render for IconView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
+        let g = Glass::of(&theme);
         let now = Clock::now(cx);
         let library = self.library.read(cx);
         let timer = library.timer();
         let ring = ticker::ring(timer, now);
         let face = Face::of_library(library, now);
-        let color = match face.phase {
-            Some(Phase::ShortBreak | Phase::LongBreak) => theme.muted,
-            Some(Phase::Focus) | None => theme.accent,
-        };
+        let hotkey = library.companion().hotkey().to_string();
+        let breaks = matches!(face.phase, Some(Phase::ShortBreak | Phase::LongBreak));
         FloatReport::observe_face(
             cx,
             FloatFace {
@@ -121,91 +320,261 @@ impl Render for IconView {
                 ring,
             },
         );
-        stop_navigation(div())
+        let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);
+        if !up {
+            self.shared.looked.set(false);
+        }
+        let running = face.state == FaceState::Running;
+        let paused = face.state == FaceState::Paused;
+        let pulsing = up && !self.shared.looked.get();
+        let animates = glass::animates();
+        self.keep_moving(animates && (running || pulsing), cx);
+        let since = self.started.elapsed();
+        let part = match ring {
+            Ring::Off => 0.,
+            Ring::Whole => 1.,
+            Ring::Part(part) => part,
+        };
+        let ring_color = if breaks { g.muted } else { g.accent };
+        let mut dot = if paused { g.faint } else { ring_color };
+        if running && animates {
+            dot.a *= glass::breath(since);
+        }
+        let text = match face.state {
+            FaceState::Idle => None,
+            FaceState::Running | FaceState::Paused => Some(face.time()),
+            FaceState::Waiting | FaceState::Finished => Some("Time's up".to_owned()),
+        };
+        let pill_w = match &text {
+            Some(text) => by_four(10. + 20. + GAP + text_width(window, text, 14., false) + 14.),
+            None => DISC,
+        };
+        let (label, key) = if face.state == FaceState::Idle {
+            ("Capture", Some(hotkey.clone()))
+        } else {
+            ("Open the timer", None)
+        };
+        let label_w = by_four(
+            12. + text_width(window, label, 12., false)
+                + key
+                    .as_ref()
+                    .map_or(0., |k| GAP + 12. + text_width(window, k, 12., true))
+                + 12.,
+        );
+        // While the button is down or the disc is being dragged the window
+        // keeps the size and shape it had at the press: resizing it under
+        // the pointer moved the pointer within it, which read as a drag, so
+        // a click never opened the bar, and a region left from the label
+        // squashed the disc while it moved. The label stays quiet then.
+        let frozen = self.press.is_some() || self.shared.dragging.get();
+        // The label shows only while the pointer really is over the disc
+        // or the label, and no bar or confirmation is open. GPUI's hover
+        // alone stayed on when Windows sent no leave, as when the pointer
+        // left fast or the window changed size under it, so the label
+        // stayed after the pointer had gone and came back as a bar closed.
+        let over = self.pointer_over(window, cx);
+        if self.hovered && !over && !frozen {
+            self.hovered = false;
+        }
+        let wants_label = over && !self.shared.bar_open.get();
+        let label_space = if frozen && self.sent.is_some() {
+            self.label_space
+        } else {
+            wants_label
+        };
+        self.label_space = label_space;
+        // While the label shows, look at the pointer again every 100 ms, so
+        // it goes as soon as the pointer is off the disc and the label.
+        self.keep_watching(label_space && !frozen, cx);
+        let width = if frozen && let Some((sent, _)) = self.sent {
+            sent as f32
+        } else {
+            pill_w + if label_space { GAP + label_w } else { 0. }
+        };
+        let left = self.shared.toward_left.get();
+        let scale = window.scale_factor();
+        let p = |v: f32| (v * scale).round() as i32;
+        let pill_x = if left { width - pill_w } else { 0. };
+        let label_x = if left { 0. } else { pill_w + GAP };
+        let mut parts = vec![RoundRect {
+            x: p(pill_x),
+            y: 0,
+            w: p(pill_x + pill_w) - p(pill_x),
+            h: p(DISC),
+            radius: p(DISC / 2.),
+        }];
+        if label_space {
+            parts.push(RoundRect {
+                x: p(label_x),
+                y: p((DISC - LABEL_H) / 2.),
+                w: p(label_x + label_w) - p(label_x),
+                h: p(LABEL_H),
+                radius: p(LABEL_H / 2.),
+            });
+        }
+        self.send_shape(width, &parts);
+        let edge = if up { g.accent } else { g.edge };
+        let mut glow = g.accent_soft;
+        if pulsing && animates {
+            glow.a *= 1. - glass::pulse(since);
+        }
+        let pill = div()
+            .id("float-icon")
+            .relative()
+            .child(replay::probe("float-icon", 0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(GAP))
+            .h(px(DISC))
+            .w(px(pill_w))
+            .when(text.is_some(), |pill| {
+                pill.justify_start().pl(px(10.)).pr(px(14.))
+            })
+            .rounded(px(DISC / 2.))
+            .bg(g.fill)
+            .border_1()
+            .border_color(edge)
+            .when(pulsing, |pill| {
+                pill.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(DISC / 2.))
+                        .bg(glow),
+                )
+            })
+            .child(
+                Mark {
+                    size: 20.,
+                    part: if up { 1. } else { part },
+                    track: g.track,
+                    ring: ring_color,
+                    dot,
+                }
+                .element(),
+            )
+            .when_some(text, |pill, text| {
+                pill.child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .text_color(if up {
+                            g.accent
+                        } else if paused {
+                            g.muted
+                        } else {
+                            g.text
+                        })
+                        .child(text),
+                )
+            });
+        let tag = label_space.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(GAP))
+                .h(px(LABEL_H))
+                .w(px(label_w))
+                .px(px(12.))
+                .rounded(px(LABEL_H / 2.))
+                .bg(g.fill)
+                .border_1()
+                .border_color(g.edge)
+                .text_size(px(12.))
+                // Quiet while the button is down: the press is the action.
+                .text_color(if frozen { g.faint } else { g.muted })
+                .whitespace_nowrap()
+                .child(label)
+                .when_some(key, |tag, key| {
+                    tag.child(
+                        div()
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .bg(g.key)
+                            .font_family(platform::MONO_FONT)
+                            .child(key),
+                    )
+                })
+        });
+        let name = match face.state {
+            FaceState::Idle => format!("Capture ({hotkey})"),
+            FaceState::Waiting | FaceState::Finished => "Time's up: open the timer".to_owned(),
+            _ => format!("Focus timer {}: open the timer", face.time()),
+        };
+        let root = stop_navigation(div())
             .id("float-icon-root")
             .role(Role::Button)
-            .aria_label("Focus companion")
+            .aria_label(name)
             .aria_description(face.title())
             .track_focus(&self.focus)
             .relative()
             .size_full()
             .flex()
             .items_center()
-            .justify_center()
-            .on_mouse_move(cx.listener(|icon, event, _, _| icon.moved(event)))
+            .when(left, |root| root.justify_end())
+            .gap(px(GAP))
+            .text_color(g.text)
+            // The label is part of the disc: a press on it is a press on
+            // the disc.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|icon, event: &MouseDownEvent, _, _| {
+                    icon.press = Some(event.position);
+                    icon.shared.pressed.set(true);
+                    icon.shared.away_held.set(false);
+                    icon.shared
+                        .open_at_press
+                        .set(icon.shared.bar_capturing.get());
+                }),
+            )
+            .on_hover(cx.listener(|icon, hovered: &bool, _, cx| {
+                if icon.hovered != *hovered {
+                    icon.hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|icon, event, _, cx| icon.moved(event, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|icon, _, _, _| icon.released()),
+                cx.listener(|icon, _, _, cx| icon.released(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|icon, _, _, _| icon.press = None),
+                cx.listener(|icon, _, _, cx| {
+                    let pressed = icon.press.take().is_some();
+                    icon.shared.pressed.set(false);
+                    if icon.shared.dragging.get() {
+                        icon.end_drag(cx);
+                    }
+                    if pressed {
+                        icon.hand_back_away();
+                    }
+                    cx.notify();
+                }),
             )
-            .child(replay::frame_start())
-            .child(ring_of(ring, color))
-            .child(
-                div()
-                    .id("float-icon")
-                    .relative()
-                    .child(replay::probe("float-icon", 0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(DISC))
-                    .rounded_full()
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_color(theme.muted)
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(16.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|icon, event: &MouseDownEvent, _, _| {
-                            icon.press = Some(event.position)
-                        }),
-                    )
-                    .child(GLYPH_PEN),
-            )
+            .child(replay::frame_start());
+        if left {
+            root.children(tag).child(pill)
+        } else {
+            root.child(pill).children(tag)
+        }
     }
 }
 
-/// The ring from the top, clockwise, as far as `ring` goes. GPUI paints the
-/// path at the window's scale, so it stays sharp at 125%.
-fn ring_of(ring: Ring, color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let part = match ring {
-                Ring::Off => return,
-                Ring::Whole => 1.,
-                Ring::Part(part) => part,
-            };
-            if part <= 0. {
-                return;
-            }
-            let (c, r) = (bounds.center(), px(RING_RADIUS));
-            let at = |turn: f32| {
-                let angle = TAU * turn;
-                point(c.x + r * angle.sin(), c.y - r * angle.cos())
-            };
-            let radii = point(r, r);
-            let mut path = PathBuilder::stroke(px(RING_WIDTH));
-            path.move_to(at(0.));
-            if part >= 1. {
-                path.arc_to(radii, px(0.), false, true, at(0.5));
-                path.arc_to(radii, px(0.), false, true, at(0.));
-                path.close();
-            } else {
-                path.arc_to(radii, px(0.), part > 0.5, true, at(part));
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths_round_up_to_a_multiple_of_4() {
+        assert_eq!(by_four(40.), 40.);
+        assert_eq!(by_four(93.2), 96.);
+        assert_eq!(by_four(0.1), 4.);
+    }
 }
