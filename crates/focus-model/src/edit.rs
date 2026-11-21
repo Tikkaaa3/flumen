@@ -104,6 +104,14 @@ pub enum Edit {
         block: BlockId,
         width: f32,
     },
+    /// A Pages image moved to another place in the flow: right before
+    /// block `before`, or after the last block when it is `None`. The image
+    /// keeps its id, so the ink, shapes, and lines on it go with it, and no
+    /// other block changes. A move to where it already is, is refused.
+    MoveImage {
+        block: BlockId,
+        before: Option<BlockId>,
+    },
     /// The eraser or a lasso's `Delete`.
     RemoveStrokes {
         ids: Vec<StrokeId>,
@@ -713,6 +721,28 @@ impl Edit {
                 });
                 (own && width.is_finite()).then_some(Edit::ResizeImage { block: b, width })?
             }
+            Edit::MoveImage { block: b, before } => {
+                let from = doc.index_of(b)?;
+                let image = doc.get(from)?;
+                let own = matches!(
+                    image.kind(),
+                    BlockKind::Image {
+                        fit: ImageFit::Own(_),
+                        ..
+                    }
+                );
+                let to = match before {
+                    Some(before) => doc.index_of(before)?,
+                    None => doc.iter().len(),
+                };
+                let flows = doc.layout() == Layout::Pages
+                    && image.textbox().is_none()
+                    && before.is_none_or(|before| {
+                        doc.block(before).is_some_and(|b| b.textbox().is_none())
+                    });
+                (own && flows && to != from && to != from + 1)
+                    .then_some(Edit::MoveImage { block: b, before })?
+            }
             Edit::RemoveObjects {
                 boxes,
                 strokes,
@@ -1028,6 +1058,13 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         Edit::ResizeImage { block, width } => {
             let ix = tx.ix(*block);
             tx.resize_image(ix, ImageWidth::clamped(*width).expect(FINITE));
+            standalone(caret(Point {
+                block: *block,
+                offset: 0,
+            }))
+        }
+        Edit::MoveImage { block, before } => {
+            tx.move_block(*block, *before);
             standalone(caret(Point {
                 block: *block,
                 offset: 0,

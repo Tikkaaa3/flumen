@@ -1124,3 +1124,94 @@ fn a_box_holding_an_image_is_not_empty() {
         vec![bx(1)]
     );
 }
+
+/// The blocks' ids, in document order.
+fn order_of(lib: &Lib) -> Vec<BlockId> {
+    doc(lib).iter().map(|(block, _)| block.id()).collect()
+}
+
+#[test]
+fn moving_a_pages_image_keeps_its_ink_and_every_other_block_as_it_was() {
+    let anchors = [
+        text_ink(id(2), 0),
+        margin_ink(id(2), 0),
+        text_ink(id(3), 1),
+        margin_ink(id(1), 0),
+    ];
+    let mut lib = lib_with_ink(
+        &[(P, "one"), (picture(), ""), (P, "two"), (P, "three")],
+        &anchors,
+    );
+    let before = state(&lib);
+    let ink_before = ink(&lib);
+    let move_to = |lib: &mut Lib, block, before| {
+        apply_at(lib, caret(at(2, 0)), Edit::MoveImage { block, before })
+    };
+
+    assert_eq!(
+        move_to(&mut lib, id(2), Some(id(4))),
+        Some(caret(at(2, 0))),
+        "the moved image stays picked"
+    );
+    assert_eq!(order_of(&lib), vec![id(1), id(3), id(2), id(4)]);
+    assert_eq!(
+        recorded(&mut lib),
+        vec![vec![changed(id(2), &[0x31], picture(), ""), touched()]],
+        "only the image is written, with a key between its new neighbours"
+    );
+    assert_eq!(
+        ink(&lib),
+        ink_before,
+        "every stroke keeps its anchor: the image's ink goes with it, the rest stays with its text"
+    );
+    let moved = state(&lib);
+    one_step(&mut lib, &before, caret(at(2, 0)), &moved, caret(at(2, 0)));
+
+    move_to(&mut lib, id(2), None).expect("to the end");
+    assert_eq!(order_of(&lib), vec![id(1), id(3), id(4), id(2)]);
+    move_to(&mut lib, id(2), Some(id(1))).expect("to the start");
+    assert_eq!(order_of(&lib), vec![id(2), id(1), id(3), id(4)]);
+    assert_eq!(ink(&lib), ink_before, "and still no stroke moved");
+    let t = Timestamp::from_millis;
+    lib.undo(space_id(), t(20_000));
+    lib.undo(space_id(), t(20_100));
+    assert_eq!(order_of(&lib), vec![id(1), id(3), id(2), id(4)]);
+    recorded(&mut lib);
+
+    for (block, to, why) in [
+        (id(2), Some(id(4)), "where it is already, before block 4"),
+        (id(2), Some(id(2)), "before itself"),
+        (id(3), Some(id(1)), "a paragraph"),
+        (id(9), None, "a block that isn't there"),
+        (id(2), Some(id(9)), "before a block that isn't there"),
+    ] {
+        assert_eq!(move_to(&mut lib, block, to), None, "{why}");
+    }
+    let mut last = lib_with(&[(P, "one"), (picture(), "")]);
+    assert_eq!(
+        apply_at(
+            &mut last,
+            caret(at(1, 0)),
+            Edit::MoveImage {
+                block: id(2),
+                before: None
+            }
+        ),
+        None,
+        "the last block, to the end"
+    );
+    let mut canvas = canvas_with(&[&[(boxed_image(1), "")], &[(P, "x")]]);
+    let edit = Edit::MoveImage {
+        block: id(1),
+        before: Some(id(2)),
+    };
+    assert_eq!(
+        apply_at(&mut canvas, Selected::Nothing, edit),
+        None,
+        "an image box moves as a box"
+    );
+    assert_eq!(
+        (recorded(&mut lib), recorded(&mut canvas)),
+        (vec![], vec![])
+    );
+}

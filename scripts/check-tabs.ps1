@@ -220,8 +220,18 @@ $paintedNames = if ($painted) { ($painted[0] -replace '^probes-painted names=', 
 $missing = @(@('tab-drop-line', 'drop-here', 'drop-beside', 'drop-left', 'drop-right', 'drop-lit', 'tab-shown', 'pane-keyed', 'pane-divider') | Where-Object { $paintedNames -notcontains $_ })
 Check ($missing.Count -eq 0) "the drop line, the drop zones lit under the pointer, the filled tab of the other pane, the accent line, and the divider showed (missing: $($missing -join ', '))"
 # Each pane's last note page layout before the quit: the wider left pane
-# at the zoom the note opened at, the right one zoomed in.
-function Layouts($lines) { @($lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=(\d+)x\d+ zoom=([\d.]+)$' } | ForEach-Object { $null = $_ -match 'pane=(\d+)x\d+ zoom=([\d.]+)$'; [pscustomobject]@{ Width = [int]$Matches[1]; Zoom = $Matches[2] } }) }
+# at the zoom the note opened at, the right one zoomed in. Zoom is the one
+# shown and Own the note's, which a pane narrower than the sheet shows at
+# fit width.
+function Layouts($lines) { @($lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=(\d+)x\d+ zoom=([\d.]+) own=([\d.]+) fit=(yes|no)$' } | ForEach-Object { $null = $_ -match 'pane=(\d+)x\d+ zoom=([\d.]+) own=([\d.]+) fit=(yes|no)$'; [pscustomobject]@{ Width = [int]$Matches[1]; Zoom = $Matches[2]; Own = $Matches[3]; Fit = $Matches[4] -eq 'yes' } }) }
+# Whether a layout shows its note at its own zoom, or narrower than the
+# sheet at it, at fit width: the sheet's 794 units and 16 px either side
+# fill the pane, to within a 1/40 step.
+function Fits($layout) {
+    $own = [double]$layout.Own; $zoom = [double]$layout.Zoom
+    if (-not $layout.Fit) { return $zoom -eq $own }
+    $zoom -lt $own -and 794 * $zoom + 32 -le $layout.Width + 0.5 -and 794 * ($zoom + 0.025) + 32 -gt $layout.Width
+}
 $wide = @(Layouts $run.Lines | Select-Object -Last 2)
 $tabsFile = Get-Content -Raw (Join-Path $dir 'tabs.json') | ConvertFrom-Json
 Check ($tabsFile.share -gt 0.6 -and $tabsFile.share -lt 0.9) "dragging the divider sets the panes' widths, which the tabs file keeps (share $($tabsFile.share))"
@@ -237,9 +247,16 @@ Check ($first -and (State $first) -ceq (State $last) -and $first.View -eq 'note'
 $back = @(Layouts $restart.Lines | Select-Object -Last 2)
 # The restart opens with the notes bar, as every launch here does, so the
 # panes are narrower; the narrower is still the right one.
-$zoomsBefore = @($wide | Sort-Object Width | ForEach-Object Zoom)
-$zoomsAfter = @($back | Sort-Object Width | ForEach-Object Zoom)
-Check ($zoomsBefore.Count -eq 2 -and ($zoomsAfter -join " ") -ceq ($zoomsBefore -join " ") -and $zoomsBefore[0] -eq "1.000" -and $zoomsBefore[1] -eq "0.900") "each pane's note comes back at its own zoom (before: $($zoomsBefore -join ' '); after: $($zoomsAfter -join ' '))"
+# Since fit width, the zoom kept and brought back is the note's own, and
+# each pane shows it at that zoom or, narrower than the sheet, at fit width.
+$zoomsBefore = @($wide | Sort-Object Width | ForEach-Object Own)
+$zoomsAfter = @($back | Sort-Object Width | ForEach-Object Own)
+$shown = { param($all) @($all | Sort-Object Width | ForEach-Object { "$($_.Zoom)$(if ($_.Fit) { ' fit' }) in $($_.Width)" }) -join ', ' }
+# The right pane's Ctrl+= steps from the zoom it shows, its fit width at
+# half the window, so its note's own zoom becomes the step above that,
+# 0.67, where before fit width it stepped from the note's 0.9 to 1.
+Check ($zoomsBefore.Count -eq 2 -and ($zoomsAfter -join " ") -ceq ($zoomsBefore -join " ") -and $zoomsBefore[0] -eq "0.670" -and $zoomsBefore[1] -eq "0.900") "each pane's note comes back at its own zoom (before: $($zoomsBefore -join ' '); after: $($zoomsAfter -join ' '))"
+Check ($back.Count -eq 2 -and @($wide + $back | Where-Object { -not (Fits $_) }).Count -eq 0) "each pane shows its note at its own zoom, or narrower than the sheet at fit width (before: $(& $shown $wide); after: $(& $shown $back))"
 
 # 10. M19a, room to work: a fresh 1280 x 800 window on a note page.
 $room = Join-Path $Data 'room'
@@ -281,7 +298,7 @@ $layout = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=
 $unnamed = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Select-Object -First 1)
 $withBar = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Where-Object { $_ -match 'pane=996x' })
 $ok = $false
-if ($layout -and $layout[0] -match '^pages-layout first-line=(\d+) pane=(\d+)x(\d+) zoom=([\d.]+)$') {
+if ($layout -and $layout[0] -match '^pages-layout first-line=(\d+) pane=(\d+)x(\d+) zoom=([\d.]+) ') {
     $ok = [math]::Abs([int]$Matches[1] - 150) -le 6 -and [math]::Abs([int]$Matches[2] - 1228) -le 4 -and [math]::Abs([int]$Matches[3] - 764) -le 4
 }
 Check $ok "a named note page's first line starts about 150 px down in a pane of about 1228 x 764 ($layout; first frame: $unnamed)"
@@ -290,12 +307,12 @@ $opened = [array]::IndexOf(@($rt | ForEach-Object Bar), 'open')
 $folds = if ($opened -ge 0) { @($rt[$opened..($rt.Count - 1)] | Where-Object Bar -eq 'closed').Count } else { 0 }
 Check ($opened -gt 0 -and $folds -gt 0 -and $rt[-1].Bar -eq 'closed' -and $rt[-1].View -eq 'focus') "Ctrl+2 opens the bar, and Scratch and Focus fold it away ($(@($rt | ForEach-Object { "$($_.View):$($_.Bar)" }) -join ' '))"
 # M19b: a note page's own zoom, and Split three times on it.
-$roomLayouts = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=\d+x\d+ zoom=[\d.]+$' })
-$at125 = @($roomLayouts | Where-Object { $_ -match 'pane=1228x\d+ zoom=1\.250$' })
-$full = @($roomLayouts | Where-Object { $_ -match 'pane=1228x\d+ zoom=1\.100$' } | Select-Object -Last 1)
+$roomLayouts = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=\d+x\d+ zoom=[\d.]+ ' })
+$at125 = @($roomLayouts | Where-Object { $_ -match 'pane=1228x\d+ zoom=1\.250 ' })
+$full = @($roomLayouts | Where-Object { $_ -match 'pane=1228x\d+ zoom=1\.100 ' } | Select-Object -Last 1)
 $half = @($roomLayouts | Where-Object { $_ -match 'pane=61\dx' } | Select-Object -First 1)
 Check ($at125.Count -ge 1 -and $full.Count -eq 1) "a note page zooms by Ctrl+=, the pill's zoom in, and Ctrl+- ($($at125 | Select-Object -First 1); $full)"
-$line = { param($l) if ($l -match 'first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+)$') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = $Matches[3] } } }
+$line = { param($l) if ($l -match 'first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+) ') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = $Matches[3] } } }
 $f, $h = (& $line $full[0]), (& $line $half[0])
 Check ($f -and $h -and $f.Y -lt 0 -and $h.Y -eq $f.Y -and $h.Zoom -eq $f.Zoom) "split, the note keeps its zoom and scroll, only narrower: first line at $($f.Y) and $($f.Zoom) in $($f.W) px, then at $($h.Y) and $($h.Zoom) in $($h.W) px"
 $roomStates = [Collections.Generic.List[string]]::new()
@@ -364,7 +381,13 @@ Check (Ran $splitRun $splitSteps) "the split replay ran all its steps and quit (
 function Line($run, [string]$pattern) { [string]($run.Lines | Where-Object { $_ -match $pattern } | Select-Object -Last 1) }
 $live = Line $splitRun '^split-live presses=\d+ values='
 $counts = if ($live -match 'presses=(\d+) values=(.*)$') { [pscustomobject]@{ Presses = [int]$Matches[1]; Values = @($Matches[2] -split ',') } }
-Check ($counts -and $counts.Presses -eq 21 -and $counts.Values.Count -eq 21 -and @($counts.Values | Select-Object -Unique).Count -eq 1) "21 presses of Split leave the same editors, PDF panes, and renders in flight as the first did (editors/PDFs/renders after each: $(if ($counts) { $counts.Values -join ' ' }))"
+# Since fit width a press that narrows or widens the PDF changes the zoom
+# it shows, so it asks for renders at the new scale: the editors and PDF
+# panes stay the same, and renders in flight never pile up past the few
+# pages near one pane's view.
+$alive = @($counts.Values | ForEach-Object { ($_ -split '/')[0..1] -join '/' })
+$inFlight = @($counts.Values | ForEach-Object { [int]($_ -split '/')[2] })
+Check ($counts -and $counts.Presses -eq 21 -and $counts.Values.Count -eq 21 -and @($alive | Select-Object -Unique).Count -eq 1 -and @($inFlight | Where-Object { $_ -gt 4 }).Count -eq 0) "21 presses of Split leave the same editors and PDF panes as the first did, and never more than 4 renders in flight (editors/PDFs/renders after each: $(if ($counts) { $counts.Values -join ' ' }))"
 $head = Line $splitRun '^split-heading '
 Check ($head -match 'frames=([1-9]\d*) stale=0 ') "a note page's name is on its sheet's head in every frame, the first after each press too ($head)"
 $pdfLine = Line $splitRun '^split-pdf '
@@ -390,6 +413,123 @@ $lit = @($splitRun.Lines | Where-Object { $_ -match '^caption-lit ' } | ForEach-
 $order = @($lit | ForEach-Object Lit) -join ' '
 Check ($order -match '(^| )min max close -$') "the pointer over minimize, maximize, and close lights each in turn and only it, and none once it leaves for a tab ($order)"
 "INFO caption button lit after the pointer's move, ms: $(@($lit | Select-Object -Last 4 | ForEach-Object { "$($_.Lit) $($_.Ms)" }) -join ', ')"
+
+# 16. Fit width: a note page or a PDF in a pane narrower than its sheet at
+# the note's zoom shows at fit width, uniformly scaled, with the same part
+# at the top, and the note keeps its own zoom for a wider pane. A zoom by
+# hand leaves fit width, and Ctrl+0 goes back to it.
+$fitDir = Join-Path $Data 'fit'
+& "$examples\seed.exe" $fitDir --document 20 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$fitSteps = @(
+    Wait 'note-name'; Pause 600
+    Key 'ctrl-\'; Wait 'recent-notes'; Pause 400; Key 'ctrl-\'; Pause 400
+    @{ wheel = 5 }; Pause 500
+    Key 'ctrl-\'; Wait 'recent-notes'; Pause 400
+    Key 'ctrl-='; Pause 300; Key 'ctrl-0'; Pause 300
+    Key 'ctrl-\'; Pause 400
+)
+$fitRun = Invoke-Focus $fitDir (Save-Replay 'fit' $fitSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
+Check (Ran $fitRun $fitSteps) "the fit width replay ran all its steps and quit ($($fitRun.Steps.Count) step lines)"
+$fl = @($fitRun.Lines | ForEach-Object { if ($_ -match '^pages-layout first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+) own=([\d.]+) fit=(yes|no)$') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = [double]$Matches[3]; Own = [double]$Matches[4]; Fit = $Matches[5] -eq 'yes'; Line = $_ } } })
+function Next-At([int]$from, [scriptblock]$test) { for ($k = $from; $k -lt $fl.Count; $k++) { if (& $test $fl[$k]) { return $k } }; -1 }
+$i1 = Next-At 0 { param($l) $l.Fit }
+$i2 = if ($i1 -ge 0) { Next-At $i1 { param($l) -not $l.Fit -and $l.W -eq 1228 } } else { -1 }
+$i3 = if ($i2 -ge 0) { Next-At $i2 { param($l) $l.Fit } } else { -1 }
+$i4 = if ($i3 -ge 0) { Next-At $i3 { param($l) -not $l.Fit -and $l.W -lt 1228 } } else { -1 }
+$i5 = if ($i4 -ge 0) { Next-At $i4 { param($l) $l.Fit } } else { -1 }
+$fitted = { param($w) [math]::Floor(($w - 32) / 794 * 40) / 40 }
+if ($i1 -gt 0 -and $i5 -gt 0) {
+    $a = $fl[$i1 - 1]; $b = $fl[$i1]; $c = $fl[$i3 - 1]; $d = $fl[$i3]; $e = $fl[$i4]; $f = $fl[$i5]; $g = $fl[-1]
+    Check ($a.W -eq 1228 -and $a.Zoom -eq 1 -and $b.W -lt 794 -and $b.Zoom -eq (& $fitted $b.W) -and $b.Own -eq 1 -and $g.W -eq 1228 -and $g.Zoom -eq 1 -and -not $g.Fit) "split, a note page narrower than its sheet shows at fit width and keeps its own zoom, which a wide pane shows again ($($a.Line); $($b.Line); last $($g.Line))"
+    # The pane's top in the window, from the unscrolled frames at both zooms;
+    # then the first line, scrolled, must sit where the same page point at
+    # the pane's top puts it.
+    $top = ($a.Y * $b.Zoom - $b.Y * $a.Zoom) / ($b.Zoom - $a.Zoom)
+    $want = $top + ($c.Y - $top) * $d.Zoom / $c.Zoom
+    Check ($c.Y -lt 0 -and [math]::Abs($d.Y - $want) -le 2) "fitting keeps the same part of the note at the pane's top: scrolled, the first line goes from $($c.Y) at $($c.Zoom) to $($d.Y) at $($d.Zoom), where $([math]::Round($want, 1)) was due"
+    Check ($e.Zoom -eq 0.75 -and $e.Own -eq 0.75 -and 794 * $e.Zoom + 32 -gt $e.W) "Ctrl+= in the narrow pane leaves fit width and steps from the zoom shown, wider than the pane, which scrolls sideways ($($e.Line))"
+    Check ($f.Own -eq 1 -and $f.Zoom -eq (& $fitted $f.W)) "Ctrl+0 goes back to 100% at fit width ($($f.Line))"
+} else {
+    Check $false "the fit width replay showed fit width, a wide pane, fit width again, a zoom by hand, and Ctrl+0 ($($fl.Line -join '; '))"
+}
+$fitTabs = Get-Content -Raw (Join-Path $fitDir 'tabs.json') | ConvertFrom-Json
+$kept = @($fitTabs.zooms.PSObject.Properties | ForEach-Object { $_.Value })
+Check ($kept.Count -eq 1 -and $kept[0] -eq 1) "fit width never overwrites the zoom the tabs file keeps for the note ($($kept -join ', '))"
+
+# A PDF split into a narrow pane fits there too, and comes back at its own
+# zoom once Split is off, after a restart.
+$fitPdf = Join-Path $Data 'fit.pdf'
+& "$examples\make_pdf.exe" $fitPdf 4 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
+$pdfDir = Join-Path $Data 'fit-pdf'
+& "$examples\seed.exe" $pdfDir --document 1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$pdfSteps = @(Wait 'note-name'; Pause 400; @{ pdf = 'open'; path = $fitPdf }; Wait 'pdf-ready'; Pause 500; Key 'ctrl-\'; Pause 800)
+$pdfOn = Invoke-Focus $pdfDir (Save-Replay 'fit-pdf' $pdfSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
+$offSteps = @(Wait 'pdf-ready'; Pause 500; Key 'ctrl-\'; Pause 800)
+$pdfOff = Invoke-Focus $pdfDir (Save-Replay 'fit-pdf-off' $offSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
+function Pdf-View($run) {
+    $line = [string]($run.Lines | Where-Object { $_ -like 'pdf-view space="fit"*' } | Select-Object -Last 1)
+    if ($line -match ' zoom=([\d.]+) fit=(\w+) own=([\d.]+) fitted=(\w+) ') { [pscustomobject]@{ Zoom = [double]$Matches[1]; Own = [double]$Matches[3]; Fitted = $Matches[4] -eq 'true'; Line = $line } }
+}
+$on, $off = (Pdf-View $pdfOn), (Pdf-View $pdfOff)
+Check ($on -and $on.Fitted -and $on.Zoom -lt $on.Own) "split, a PDF narrower than its pages at its zoom shows at fit width ($(if ($on) { $on.Line.Substring(0, 90) }))"
+Check ($on -and $off -and -not $off.Fitted -and $off.Zoom -eq $on.Own -and $off.Own -eq $on.Own) "with Split off after a restart, the PDF shows at its own zoom again ($(if ($off) { $off.Line.Substring(0, 90) }))"
+
+# 17. Sideways: zoomed by hand past fit width in a split pane, a note page
+# and a PDF show a scrollbar along the bottom, and its thumb dragged to the
+# end, or Shift+wheel, reaches the sheet's right edge, and back.
+function Across-Lines($run) { @($run.Lines | ForEach-Object { if ($_ -match '^pages-across left=(-?[\d.]+) most=(-?[\d.]+) from=(-?[\d.]+) to=(-?[\d.]+)$') { [pscustomobject]@{ Left = [double]$Matches[1]; Most = [double]$Matches[2]; From = [double]$Matches[3]; Line = $_ } } }) }
+function Painted-Probes($run) { $p = @($run.Lines | Where-Object { $_ -like 'probes-painted *' } | Select-Object -Last 1); if ($p) { ($p[0] -replace '^probes-painted names=', '') -split ',' } else { @() } }
+$wideDir = Join-Path $Data 'wide'
+& "$examples\seed.exe" $wideDir --document 3 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$wideSteps = @(
+    Wait 'note-name'; Pause 500
+    Key 'ctrl-\'; Wait 'recent-notes'; Pause 400
+    Key 'ctrl-='; Pause 200; Key 'ctrl-='; Pause 200; Key 'ctrl-='; Pause 400
+    Wait 'hscroll-thumb'
+    @{ drag = 'hscroll-thumb'; nth = 0; to = 'hscroll-end'; to_nth = 0; dx = 40 }; Pause 400
+    @{ wheel = -40; shift = $true }; Pause 400
+    @{ wheel = 40; shift = $true }; Pause 400
+)
+$wide = Invoke-Focus $wideDir (Save-Replay 'wide' $wideSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
+Check (Ran $wide $wideSteps) "the sideways replay on a note page ran all its steps and quit ($($wide.Steps.Count) step lines)"
+$across = @(Across-Lines $wide)
+$atEnd = @($across | Where-Object { $_.Most -gt $_.From -and [math]::Abs($_.Left - $_.Most) -lt 0.05 })
+$atStart = @($across | Where-Object { $_.Most -gt $_.From -and [math]::Abs($_.Left - $_.From) -lt 0.05 })
+$probes = Painted-Probes $wide
+Check (($probes -contains 'hscroll') -and ($probes -contains 'hscroll-thumb')) "zoomed past the narrow pane, a note page shows a scrollbar along its bottom"
+$dragged = @($across | Where-Object { $_.Most -gt 0 -and [math]::Abs($_.Left - $_.Most) -lt 0.05 })
+Check ($dragged.Count -ge 2 -and $atStart.Count -ge 1 -and $across[-1].Left -eq $across[-1].Most -and $across[-1].Most -gt 0) "the thumb dragged to the end reaches the sheet's right edge, Shift+wheel goes back to its left edge and then to its right edge again ($(@($across | ForEach-Object { "$($_.Left)/$($_.Most)" }) -join ' '))"
+
+$sidePdf = Join-Path $Data 'side.pdf'
+& "$examples\make_pdf.exe" $sidePdf 3 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
+function Pdf-Across($run) {
+    $line = [string]($run.Lines | Where-Object { $_ -like 'pdf-view space="side"*' } | Select-Object -Last 1)
+    if ($line -match ' scroll-x=(\d+) most-x=(\d+) ') { [pscustomobject]@{ X = [int]$Matches[1]; Most = [int]$Matches[2] } }
+}
+$pdfWays = [ordered]@{
+    'thumb' = @{ drag = 'hscroll-thumb'; nth = 0; to = 'hscroll-end'; to_nth = 0; dx = 40 }
+    'shift-wheel' = @{ scroll = 'pdf-view'; nth = 0; notches = 60; shift = $true }
+}
+foreach ($way in $pdfWays.Keys) {
+    $sideDir = Join-Path $Data "side-$way"
+    & "$examples\seed.exe" $sideDir --document 1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+    $sideSteps = @(
+        Wait 'note-name'; Pause 400; @{ pdf = 'open'; path = $sidePdf }; Wait 'pdf-ready'; Pause 400
+        Key 'ctrl-\'; Pause 600; Click 'pdf-view'; Pause 200
+        Key 'ctrl-='; Pause 200; Key 'ctrl-='; Pause 200; Key 'ctrl-='; Pause 500
+        Wait 'hscroll-thumb'; $pdfWays[$way]; Pause 500
+    )
+    $side = Invoke-Focus $sideDir (Save-Replay "side-$way" $sideSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
+    $at = Pdf-Across $side
+    $probes = Painted-Probes $side
+    Check ((Ran $side $sideSteps) -and ($probes -contains 'hscroll-thumb') -and $at -and $at.Most -gt 0 -and $at.X -eq $at.Most) "zoomed past the narrow pane, a PDF shows a scrollbar, and $way reaches the pages' right edge (scroll $(if ($at) { "$($at.X) of $($at.Most)" }))"
+}
 
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"

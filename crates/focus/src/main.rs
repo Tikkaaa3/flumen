@@ -22,6 +22,7 @@ mod search;
 mod session;
 mod settings;
 mod shell;
+mod sideways;
 mod spaces;
 mod tabs;
 mod tasks;

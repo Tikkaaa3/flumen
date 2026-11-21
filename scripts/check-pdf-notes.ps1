@@ -58,7 +58,7 @@ function Invoke-Focus([string]$dir, [string]$replay) {
         $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
         $saved['notes_bar'] = $true
         [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
-    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--window-size', '1280x900', '--replay', $replay, '--report-pdf')) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--window-size', '1280x900', '--replay', $replay, '--report-pdf', '--report-ink')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
@@ -162,6 +162,11 @@ $view = View $run
 Check ((Field $view 'strokes') -eq '2' -and (Field $view 'shapes') -eq '3' -and (Field $view 'lines') -eq '2') "the pen and the highlighter, three shapes, a line and an arrow draw on the page, and the erased stroke is gone ($view)"
 Check ((Lines $run 'pdf-marked kind=highlight count=1').Count -eq 1 -and (Lines $run 'pdf-marked kind=underline count=1').Count -eq 1 -and (Lines $run 'pdf-marked kind=strike count=1').Count -eq 1 -and (Field $view 'markups') -eq '3') 'selected text is highlighted, underlined, and struck out'
 Check ((Field $view 'notes') -eq '1') 'the text tool types a note on the page'
+# A new PDF's marks hold no blocks, which once kept the ink it opened with
+# until a second stroke changed it: the first stroke showed only after the
+# second. Each stroke paints in its editor's next frame, before the next press.
+$landed = Lines $run 'ink-landed *'
+Check ($landed.Count -eq 3 -and @($landed | Where-Object { $_ -match ' frames=1 ms=[\d.]+ late=no$' }).Count -eq 3) "on a PDF every stroke, the first one included, paints in the frame after pen-up ($($landed -join '; '))"
 Check ((Field $view 'behind') -eq 'true') 'the tab, the row, and the bar show the dot'
 Check ((Hash $paper) -eq $original) 'until Save, the file on disk is byte for byte unchanged'
 $drawn = Count-Marks $view

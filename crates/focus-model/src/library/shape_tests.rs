@@ -606,3 +606,46 @@ fn colour_keys_round_trip_and_the_old_words_keep_their_meaning() {
     assert_eq!(crate::ink::parse_hex("abcdef"), Some([0xab, 0xcd, 0xef]));
     assert_eq!(crate::ink::parse_hex("#abc"), None);
 }
+
+/// A view keeps what it derives from the ink and the note until their
+/// revisions change, so the first change to a note with no blocks, as a
+/// new PDF's marks and an empty note space are, must change them too. It
+/// once got the value the note opened with, and the first stroke showed
+/// only once a second was drawn.
+#[test]
+fn the_first_mark_on_an_empty_note_changes_its_revisions() {
+    let on_canvas = InkAnchor::Canvas { origin: [0., 0.] };
+    let stroke = || Edit::AddStroke {
+        anchor: on_canvas,
+        width: InkWidth::Fine,
+        color: InkColor::Ink,
+        points: vec![[0., 0.], [40., 10.]],
+    };
+    let mut lib = canvas_with(&[]);
+    let (ink, rev) = (doc(&lib).ink_rev(), doc(&lib).rev());
+    apply_at(&mut lib, Selected::Nothing, stroke()).expect("the stroke applies");
+    assert_ne!(doc(&lib).ink_rev(), ink, "the first stroke changes the ink");
+    assert_ne!(doc(&lib).rev(), rev, "and the note");
+
+    let mut lib = canvas_with(&[]);
+    let rev = doc(&lib).rev();
+    apply_at(
+        &mut lib,
+        Selected::Nothing,
+        Edit::AddShape(new_shape(on_canvas)),
+    )
+    .expect("the shape applies");
+    assert_ne!(doc(&lib).rev(), rev, "the first shape changes the note");
+
+    let mut lib = canvas_with(&[]);
+    let rev = doc(&lib).rev();
+    let line = NewLine {
+        anchor: on_canvas,
+        from: free([0., 0.], Head::None),
+        to: free([50., 0.], Head::Arrow),
+        line: LineStyle::Straight,
+        look: Look::default(),
+    };
+    apply_at(&mut lib, Selected::Nothing, Edit::AddLine(line)).expect("the line applies");
+    assert_ne!(doc(&lib).rev(), rev, "the first line changes the note");
+}

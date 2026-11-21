@@ -106,6 +106,40 @@ pub const LINES_PER_NOTCH: f32 = 3.;
 /// per frame.
 const DRAG_SCROLL: f32 = 0.25;
 
+/// How far a wheel turn or a touchpad pan scrolls a note page sideways and
+/// down. `Shift`+wheel, or a touchpad's sideways part, goes sideways. GPUI's
+/// Windows backend already reports `Shift`+wheel as a sideways turn, so it
+/// is read as one; only a `Shift`ed turn that came in upright is turned.
+fn wheel_across(shift: bool, wheel: Point<Pixels>) -> (Pixels, Pixels) {
+    match shift {
+        true if wheel.x == px(0.) => (wheel.y, px(0.)),
+        true => (wheel.x, px(0.)),
+        false => (wheel.x, wheel.y),
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    #[test]
+    fn shift_and_the_wheel_scroll_a_note_page_sideways_as_windows_reports_them() {
+        let turn = |x: f32, y: f32| point(px(x), px(y));
+        assert_eq!(
+            wheel_across(true, turn(-60., 0.)),
+            (px(-60.), px(0.)),
+            "Windows reports Shift+wheel sideways, and it scrolls sideways"
+        );
+        assert_eq!(wheel_across(true, turn(0., -60.)), (px(-60.), px(0.)));
+        assert_eq!(wheel_across(false, turn(0., -60.)), (px(0.), px(-60.)));
+        assert_eq!(
+            wheel_across(false, turn(25., -10.)),
+            (px(25.), px(-10.)),
+            "a touchpad pans both ways at once"
+        );
+    }
+}
+
 /// What the first frame shaped and how long that took, for
 /// `--exit-after-first-frame`.
 pub static FIRST_FRAME_SHAPING: OnceLock<(usize, Duration)> = OnceLock::new();
@@ -197,6 +231,11 @@ actions!(
 #[action(namespace = editor, no_json)]
 pub struct Resize(f32);
 
+/// Moves a picked Pages image one block down, or up when false.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = editor, no_json)]
+pub struct MoveImage(bool);
+
 pub fn bind_keys(cx: &mut App) {
     let context = Some(CONTEXT);
     cx.bind_keys([
@@ -249,6 +288,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", Resize(RESIZE_STEP), context),
         KeyBinding::new("alt-shift-left", Resize(-RESIZE_FAR), context),
         KeyBinding::new("alt-shift-right", Resize(RESIZE_FAR), context),
+        KeyBinding::new("alt-up", MoveImage(false), context),
+        KeyBinding::new("alt-down", MoveImage(true), context),
         KeyBinding::new("ctrl-=", ZoomIn, context),
         KeyBinding::new("ctrl--", ZoomOut, context),
         KeyBinding::new("ctrl-0", ZoomReset, context),
@@ -341,6 +382,8 @@ pub struct DocumentEditor {
     typing_marks: Option<MarkSet>,
     drag: Option<Drag>,
     resizing: Option<pick::ImageResize>,
+    /// A Pages image pressed on, which a drag moves in the flow.
+    image_move: Option<pick::ImageMove>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
     /// Whether the toolbar shows its text row. Draw mode shows the draw
@@ -394,6 +437,15 @@ pub struct DocumentEditor {
     /// The page x at a note page's left edge while its sheet is wider than
     /// the pane, which scrolls sideways.
     page_left: Pixels,
+    /// Whether a pane narrower than the sheet at the note's zoom shows it at
+    /// fit width. On when the note opens, off once it is zoomed by hand, and
+    /// on again with `Ctrl+0` or the pill's Fit. It is never saved, and fit
+    /// width never changes `page_zoom`.
+    page_fit: bool,
+    /// Whether the last frame showed the note page at fit width.
+    page_fitted: bool,
+    /// Where on its thumb a drag holds the sideways scrollbar.
+    sideways_grab: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     /// Set by edits and caret moves: the next frame scrolls the caret into
     /// view.
     reveal: bool,
@@ -486,6 +538,7 @@ impl DocumentEditor {
             typing_marks: None,
             drag: None,
             resizing: None,
+            image_move: None,
             draw: None,
             text_row: false,
             hand: false,
@@ -512,6 +565,9 @@ impl DocumentEditor {
             scroll: ScrollAnchor::Start,
             page_zoom: 1.,
             page_left: px(0.),
+            page_fit: true,
+            page_fitted: false,
+            sideways_grab: Default::default(),
             reveal: false,
             centre: false,
             measuring: Some(Measuring {
@@ -565,6 +621,32 @@ impl DocumentEditor {
     /// a note space, whose view the library keeps, and on a PDF's marks.
     pub fn page_zoom(&self) -> Option<f32> {
         self.canvas.is_none().then_some(self.page_zoom)
+    }
+
+    /// The scrollbar along a note page's bottom, while its sheet is wider
+    /// than the pane. It reads the view this frame's layout made, since it
+    /// is laid out after the page, and moves the sheet's left edge in view.
+    fn sideways_bar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.canvas.is_some() {
+            return None;
+        }
+        let (read, write) = (cx.entity().downgrade(), cx.entity().downgrade());
+        Some(crate::sideways::bar(
+            move |cx| {
+                let editor = read.upgrade()?;
+                let editor = editor.read(cx);
+                editor.surface.across(&editor.view)
+            },
+            move |left, cx| {
+                if let Some(editor) = write.upgrade() {
+                    editor.update(cx, |editor, cx| {
+                        editor.page_left = px(left);
+                        cx.notify();
+                    });
+                }
+            },
+            self.sideways_grab.clone(),
+        ))
     }
 
     /// Sets a note page's zoom, keeping the caret in view.
@@ -795,9 +877,13 @@ impl DocumentEditor {
             .space(self.space)
             .is_some_and(|space| !space.auto_title() && space.title().is_some());
         self.surface = Surface::a4_named(named);
-        let fit = self
-            .surface
-            .view_at(viewport, self.page_zoom, self.page_left);
+        // A pane narrower than the sheet shows it at fit width, from the
+        // pane's width in this frame, so a split or a divider drag fits it
+        // in the frame that gets the new size.
+        let (zoom, fitted) =
+            surface::shown_page_zoom(self.page_zoom, self.page_fit, viewport.size.width);
+        self.page_fitted = fitted;
+        let fit = self.surface.view_at(viewport, zoom, self.page_left);
         let library = self.library.clone();
         let document = library
             .read(cx)
@@ -952,7 +1038,7 @@ impl DocumentEditor {
             None => fit.left_edge(),
         };
         let fit = match left {
-            Some(left) => self.surface.view_at(viewport, self.page_zoom, left),
+            Some(left) => self.surface.view_at(viewport, zoom, left),
             None => fit,
         };
         self.page_left = fit.left_edge().unwrap_or(self.page_left);
@@ -977,7 +1063,9 @@ impl DocumentEditor {
                     f32::from(view.to_window(at).y),
                     (f32::from(pane.width), f32::from(pane.height)),
                     view.zoom(),
+                    (self.page_zoom, self.page_fitted),
                 );
+                PageReport::observe_across(cx, self.surface.across(&self.view));
             }
             self.observe_pick(&frame, cx);
             self.observe_faces(&frame, cx);
@@ -1259,6 +1347,13 @@ impl DocumentEditor {
             .collect();
         let selection = picked.and_then(|picked| screen.selection_box(picked, shift));
         let deferred = screen.deferred();
+        let painted_ids: Option<HashSet<StrokeId>> = cx.has_global::<InkReport>().then(|| {
+            screen
+                .shown()
+                .iter()
+                .map(|shown| shown.stroke.id())
+                .collect()
+        });
         let (drawing, painted) = (screen.drawing(), screen.painted());
         let canvas_paint = self.canvas.is_some().then(|| CanvasPaint {
             zoom: self.view.zoom(),
@@ -1291,6 +1386,10 @@ impl DocumentEditor {
         }
         let mut ink: Vec<PlacedInk> = ink.into_iter().map(|(_, ink)| ink).collect();
         InkReport::painted(cx, ink.len(), deferred);
+        if let Some(painted) = painted_ids {
+            let editor = cx.entity_id();
+            InkReport::painted_strokes(cx, editor, |id| painted.contains(&id));
+        }
         if let Some(paint) = canvas_paint {
             InkReport::canvas_painted(cx, paint);
             let filled = !deferred && painted.painted == painted.in_view;
@@ -2040,6 +2139,7 @@ impl DocumentEditor {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        InkReport::pressed(cx);
         window.focus(&self.focus, cx);
         if let Some(canvas) = &self.canvas {
             let panning = matches!(canvas.pointer, Pointer::Panning { .. });
@@ -2086,6 +2186,12 @@ impl DocumentEditor {
             return;
         }
         if self.press_card_face(frame, at, event, cx) {
+            return;
+        }
+        if event.click_count <= 1
+            && !event.modifiers.shift
+            && self.press_image(frame, at, event.position, cx)
+        {
             return;
         }
         let Some((spot, affinity)) = frame.hit(at) else {
@@ -2173,7 +2279,10 @@ impl DocumentEditor {
         if self.drag_grip(event, window, cx) {
             return;
         }
-        if self.canvas_move(event, window, cx) || self.drag_image_handle(event, cx) {
+        if self.canvas_move(event, window, cx)
+            || self.drag_image_handle(event, cx)
+            || self.drag_image(event, cx)
+        {
             return;
         }
         if self.draw.is_some() {
@@ -2196,6 +2305,7 @@ impl DocumentEditor {
     pub fn end_drag(&mut self) {
         self.drag = None;
         self.resizing = None;
+        self.image_move = None;
         self.pick_drag = None;
         if let Some(draw) = &mut self.draw {
             draw.gesture.cancel();
@@ -2218,7 +2328,7 @@ impl DocumentEditor {
             }
             return;
         }
-        if self.release_image_handle(window, cx) {
+        if self.release_image_handle(window, cx) || self.release_image(window, cx) {
             return;
         }
         if self.draw.is_some() {
@@ -2637,7 +2747,13 @@ impl DocumentEditor {
             points,
             look,
         };
+        let newest = |doc: &Document| doc.strokes().map(|s| (s.seq(), s.id())).max();
+        let before = newest(self.document(cx));
         self.edit_ink(edit, window, cx);
+        if let Some((seq, id)) = newest(self.document(cx)).filter(|after| Some(*after) != before) {
+            let editor = cx.entity_id();
+            InkReport::committed(cx, editor, id, seq);
+        }
     }
 
     /// Applies a stroke edit as one undo step, at the caret on Pages and at
@@ -2758,12 +2874,7 @@ impl DocumentEditor {
         };
         let top = frame.resolve(self.scroll).unwrap_or_default();
         let wheel = event.delta.pixel_delta(WHEEL_LINE);
-        // `Shift`+wheel, or a touchpad's sideways part, scrolls a sheet
-        // wider than its pane sideways.
-        let (dx, dy) = match event.modifiers.shift {
-            true => (wheel.y, px(0.)),
-            false => (wheel.x, wheel.y),
-        };
+        let (dx, dy) = wheel_across(event.modifiers.shift, wheel);
         if self.view.left_edge().is_some() {
             self.page_left -= self.view.page_length(dx);
         }
@@ -2948,6 +3059,11 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_action(cx.listener(|e, _: &LineMenu, window, cx| e.press_caret_control(window, cx)))
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
+            .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
+                if !e.move_image_by(*down, w, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|e, _: &ZoomIn, _, cx| match e.pdf {
                 true => cx.propagate(),
                 false => e.zoom_by_keys(Some(1), cx),
@@ -3006,6 +3122,7 @@ impl Render for DocumentEditor {
                         editor: cx.entity(),
                     }),
             )
+            .children(self.sideways_bar(cx))
             .children(column);
         // The popups place themselves from the document area's corner. The
         // foot's link sits there too, so `Enter` on it is not a new line.

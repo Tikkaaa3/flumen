@@ -50,6 +50,8 @@ actions!(
         PdfPageUp,
         PdfLineDown,
         PdfLineUp,
+        PdfLineLeft,
+        PdfLineRight,
         PdfTop,
         PdfBottom,
         PdfEscape,
@@ -84,6 +86,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-space", PdfPageUp, pane),
         KeyBinding::new("down", PdfLineDown, pane),
         KeyBinding::new("up", PdfLineUp, pane),
+        KeyBinding::new("left", PdfLineLeft, pane),
+        KeyBinding::new("right", PdfLineRight, pane),
         KeyBinding::new("ctrl-home", PdfTop, pane),
         KeyBinding::new("home", PdfTop, pane),
         KeyBinding::new("ctrl-end", PdfBottom, pane),
@@ -184,9 +188,15 @@ pub struct PdfView {
     space: SpaceId,
     focus: FocusHandle,
     state: State,
-    /// The pane's zoom, 1 at 100%.
+    /// The zoom the pane shows, 1 at 100%, which everything is laid out at.
     zoom: f32,
-    /// Whether the zoom follows the pane's width.
+    /// The note's own zoom, which the tabs file keeps. `None` until the PDF
+    /// first lays out without a kept one, when it takes the zoom that fits.
+    own: Option<f32>,
+    /// Whether a pane narrower than the widest page at the note's zoom
+    /// shows the pages at fit width. On when the PDF opens, off once it is
+    /// zoomed by hand, and on again with Fit or `Ctrl+0`. Fit width never
+    /// changes `own`.
     fit: bool,
     /// The top-left of the view in the stacked pages, in logical pixels.
     scroll: Point<f32>,
@@ -219,6 +229,8 @@ pub struct PdfView {
     pushed: Option<([f32; 2], f32)>,
     /// Whether the editor took the press now down.
     editor_pressed: bool,
+    /// Where on its thumb a drag holds the sideways scrollbar.
+    sideways_grab: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     /// The other apps' annotations on the pages in view, by page.
     foreign: HashMap<u32, Vec<Foreign>>,
     foreign_asked: HashSet<u32>,
@@ -261,6 +273,7 @@ impl PdfView {
             focus: cx.focus_handle(),
             state: State::Reading,
             zoom: 1.,
+            own: None,
             fit: true,
             scroll: point(0., 0.),
             bounds: None,
@@ -282,6 +295,7 @@ impl PdfView {
             editor: None,
             pushed: None,
             editor_pressed: false,
+            sideways_grab: Default::default(),
             foreign: HashMap::new(),
             foreign_asked: HashSet::new(),
             picked: None,
@@ -444,15 +458,17 @@ impl PdfView {
                         view.file_marks = Some((seen_hash, found));
                         view.take_file_marks(cx);
                         view.scroll = point(0., 0.);
-                        if view.bounds.is_some() && view.fit {
-                            view.zoom = view.fit_zoom();
+                        if view.bounds.is_some() {
+                            view.own = view.own.or(Some(view.fit_zoom()));
+                            view.zoom = view.shown_zoom();
                         }
                         if let Some(page) = view.pending_page.take() {
                             view.show_page(page as usize, 0., cx);
                         }
                         if let Some((scroll, zoom, fit)) = view.restore.take() {
-                            view.zoom = zoom;
+                            view.own = Some(zoom);
                             view.fit = fit;
+                            view.zoom = view.shown_zoom();
                             view.scroll = scroll;
                             view.clamp_scroll();
                         }
@@ -628,10 +644,52 @@ impl PdfView {
         Some((ix, ((y - tops[ix]) / height).clamp(0., 1.)))
     }
 
+    /// The zoom the pane shows: the note's own, or fit width when `fit` is
+    /// on and the widest page at the note's zoom is wider than the pane.
+    /// Fitting scales the pages, so every mark keeps its place on its page.
+    fn shown_zoom(&self) -> f32 {
+        let fits = self.fit_zoom();
+        let own = self.own.unwrap_or(fits);
+        match self.fit && own > fits {
+            true => fits,
+            false => own,
+        }
+    }
+
+    /// Whether the pane shows the pages at fit width, below the note's own
+    /// zoom.
+    fn fitted(&self) -> bool {
+        self.own.is_some_and(|own| self.zoom < own - 1e-4)
+    }
+
+    /// Takes the zoom the pane's width now calls for, keeping the same part
+    /// of the pages at the top of the pane.
+    fn refit(&mut self) {
+        let zoom = self.shown_zoom();
+        if (zoom - self.zoom).abs() < 1e-6 {
+            return;
+        }
+        let (tops, _) = self.tops();
+        let top = self.scroll.y;
+        let at = tops.partition_point(|&t| t <= top).saturating_sub(1);
+        let along = tops
+            .get(at)
+            .zip(self.doc().and_then(|d| d.pages.get(at)))
+            .map(|(t, page)| (top - t) / (page.height * self.scale()));
+        self.zoom = zoom;
+        if let Some(along) = along {
+            let (tops, _) = self.tops();
+            if let Some(page) = self.doc().and_then(|d| d.pages.get(at)) {
+                self.scroll.y = tops[at] + along * page.height * self.scale();
+            }
+        }
+    }
+
     fn set_zoom(&mut self, zoom: f32, fit: bool, cx: &mut Context<Self>) {
         let anchor = self.anchor();
-        self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        self.own = Some(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
         self.fit = fit;
+        self.zoom = self.shown_zoom();
         if let Some((ix, along)) = anchor {
             let (tops, _) = self.tops();
             let (_, view_h) = self.view_size();
@@ -649,22 +707,68 @@ impl PdfView {
         self.set_zoom(zoom, false, cx);
     }
 
-    /// The PDF's zoom once it has opened, which the tabs file keeps for it.
+    /// The PDF's own zoom once it has opened, which the tabs file keeps for
+    /// it. Fit width never changes it.
     pub fn note_zoom(&self) -> Option<f32> {
-        self.doc().map(|_| self.zoom)
+        self.doc().and(self.own)
     }
 
     /// Opens the PDF at the zoom it had, in place of the one that fits.
     pub fn keep_zoom(&mut self, zoom: f32) {
         if zoom.is_finite() && zoom > 0. {
-            self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
-            self.fit = false;
+            self.own = Some(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
+            self.zoom = self.own.unwrap_or(1.);
         }
     }
 
+    /// Fit and `Ctrl+0`: back to fit width. In a pane narrower than the
+    /// pages at the note's zoom that is all, so the note keeps its zoom for
+    /// a wider pane; in a wider one the widest page fits the pane, as before.
     pub fn fit_width(&mut self, cx: &mut Context<Self>) {
-        let zoom = self.fit_zoom();
-        self.set_zoom(zoom, true, cx);
+        let fits = self.fit_zoom();
+        let own = self.own.filter(|own| *own > fits).unwrap_or(fits);
+        self.set_zoom(own, true, cx);
+    }
+
+    /// The scrollbar along the pages' bottom while they are wider than the
+    /// pane. It is laid out after the pages, so it reads the bounds and the
+    /// zoom this frame placed them at.
+    fn sideways_bar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (read, write) = (cx.entity().downgrade(), cx.entity().downgrade());
+        crate::sideways::bar(
+            move |cx| read.upgrade()?.read(cx).across(),
+            move |left, cx| {
+                if let Some(view) = write.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.scroll.x = left;
+                        view.clamp_scroll();
+                        cx.notify();
+                    });
+                }
+            },
+            self.sideways_grab.clone(),
+        )
+    }
+
+    /// Scrolls sideways by `dx`, within pages wider than the pane.
+    fn scroll_across(&mut self, dx: f32, cx: &mut Context<Self>) {
+        self.scroll.x += dx;
+        self.clamp_scroll();
+        PdfReport::scrolled(cx);
+        cx.notify();
+    }
+
+    /// What the pane shows across, in logical pixels: the pages with their
+    /// margin either side, and the part in view.
+    fn across(&self) -> Option<crate::sideways::Across> {
+        self.doc()?;
+        let (view_w, _) = self.view_size();
+        Some(crate::sideways::Across {
+            from: 0.,
+            to: self.content_width().max(view_w),
+            left: self.scroll.x,
+            span: view_w,
+        })
     }
 
     fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
@@ -698,14 +802,17 @@ impl PdfView {
         }
         let first = self.bounds.is_none();
         self.bounds = Some(bounds);
-        // The zoom belongs to the note: it fits the pane the PDF opens in,
-        // and a pane that narrows later, as a split does, shows less of the
-        // page, never a smaller copy.
-        if self.fit && first {
-            self.zoom = self.fit_zoom();
-        }
+        // The zoom belongs to the note: it fits the pane the PDF opens in
+        // when it kept none. A pane narrower than the pages at that zoom, as
+        // a split can make, shows them at fit width from this frame, with
+        // the same part of them at the top, and a wider one at the note's
+        // zoom again.
         if first {
+            self.own = self.own.or(Some(self.fit_zoom()));
+            self.zoom = self.shown_zoom();
             self.scroll = point(0., 0.);
+        } else if self.doc().is_some() {
+            self.refit();
         }
         self.clamp_scroll();
         cx.notify();
@@ -1373,13 +1480,17 @@ impl PdfView {
             .and_then(|s| s.title().map(|t| t.as_str().to_owned()))
             .unwrap_or_default();
         format!(
-            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} scroll={:.0} shown={}..{} rendered={} held-mb={:.1} selection={:?} notice={:?}{find}{}",
+            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} own={:.3} fitted={} scroll={:.0} scroll-x={:.0} most-x={:.0} shown={}..{} rendered={} held-mb={:.1} selection={:?} notice={:?}{find}{}",
             name,
             self.state.name(),
             self.doc().map_or(0, |d| d.pages.len()),
             self.zoom,
             self.fit,
+            self.own.unwrap_or(self.zoom),
+            self.fitted(),
             self.scroll.y,
+            self.scroll.x,
+            (self.content_width() - self.view_size().0).max(0.),
             shown.start,
             shown.end,
             self.cache.len(),
@@ -1511,6 +1622,12 @@ impl Render for PdfView {
             }))
             .on_action(cx.listener(|v, _: &PdfLineDown, _, cx| v.scroll_by(WHEEL_LINE * 2., cx)))
             .on_action(cx.listener(|v, _: &PdfLineUp, _, cx| v.scroll_by(-WHEEL_LINE * 2., cx)))
+            .on_action(
+                cx.listener(|v, _: &PdfLineLeft, _, cx| v.scroll_across(-WHEEL_LINE * 2., cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &PdfLineRight, _, cx| v.scroll_across(WHEEL_LINE * 2., cx)),
+            )
             .on_action(cx.listener(|v, _: &PdfTop, _, cx| v.scroll_by(-f32::MAX / 4., cx)))
             .on_action(cx.listener(|v, _: &PdfBottom, _, cx| v.scroll_by(f32::MAX / 4., cx)))
             .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
@@ -1635,7 +1752,10 @@ impl PdfView {
             },
         )
         .size_full();
-        let zoom_label = format!("{:.0}%", self.zoom * 100.);
+        let zoom_label = match self.fitted() {
+            true => format!("Fit \u{b7} {:.0}%", self.zoom * 100.),
+            false => format!("{:.0}%", self.zoom * 100.),
+        };
         div()
             .id("pdf-pages")
             .relative()
@@ -1655,13 +1775,20 @@ impl PdfView {
                     }
                     return;
                 }
-                view.scroll.x -= f32::from(delta.x);
-                view.scroll_by(-f32::from(delta.y), cx);
+                // GPUI's Windows backend reports `Shift`+wheel as a sideways
+                // turn; a `Shift`ed turn that came in upright turns here.
+                let (dx, dy) = match event.modifiers.shift && delta.x == px(0.) {
+                    true => (delta.y, px(0.)),
+                    false => (delta.x, delta.y),
+                };
+                view.scroll.x -= f32::from(dx);
+                view.scroll_by(-f32::from(dy), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .child(surface)
             .child(self.follow_pointer(cx))
             .children(self.marks_layer())
+            .child(self.sideways_bar(cx))
             .child(probe("pdf-view", 0))
             .children(ready.then(|| probe("pdf-ready", 0)))
             .child(self.column(&theme, cx))

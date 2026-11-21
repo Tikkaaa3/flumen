@@ -573,10 +573,11 @@ impl Document {
                     rev: Rev(rev),
                 })
                 .collect();
+            let start = Rev(slots.len() as u64);
             Document {
                 space,
                 layout,
-                next_rev: slots.len() as u64,
+                next_rev: start.0 + 1,
                 slots,
                 unsaved: None,
                 boxes: BTreeMap::new(),
@@ -587,8 +588,8 @@ impl Document {
                 strokes: BTreeMap::new(),
                 anchored: HashMap::new(),
                 next_seq: 0,
-                ink_rev: Rev(0),
-                rev: Rev(0),
+                ink_rev: start,
+                rev: start,
             }
         };
         for textbox in boxes {
@@ -646,11 +647,17 @@ impl Document {
             }
             Layout::Canvas | Layout::Pdf => (None, vec![]),
         };
+        // The document's own revisions are taken from the same count as
+        // the ones that follow, so no later change can come back with the
+        // value a view kept for "as it opened". A note with no blocks, as a
+        // new PDF's marks are, once gave its first stroke `Rev(0)` again,
+        // and a view kept the ink from before it until the second.
+        let start = Rev(slots.len() as u64);
         Document {
             space,
             layout,
             unsaved,
-            next_rev: slots.len() as u64,
+            next_rev: start.0 + 1,
             slots,
             boxes: BTreeMap::new(),
             next_box_seq: 0,
@@ -660,8 +667,8 @@ impl Document {
             strokes: BTreeMap::new(),
             anchored: HashMap::new(),
             next_seq: 0,
-            ink_rev: Rev(0),
-            rev: Rev(0),
+            ink_rev: start,
+            rev: start,
         }
     }
 

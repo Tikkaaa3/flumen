@@ -168,7 +168,7 @@ impl PdfView {
                     .into(),
             );
             PdfReport::with(cx, |r| r.lines.push("pdf-marks-kept".into()));
-            let keep = (self.scroll, self.zoom, self.fit);
+            let keep = (self.scroll, self.own.unwrap_or(self.zoom), self.fit);
             self.reopen(keep, cx);
         }
     }
@@ -187,7 +187,9 @@ impl PdfView {
             && (corner, zoom) != pushed
         {
             if (zoom - pushed.1).abs() > 1e-4 {
+                // A zoom on the marks is a zoom by hand.
                 self.zoom = zoom.clamp(super::ZOOM_MIN, super::ZOOM_MAX);
+                self.own = Some(self.zoom);
                 self.fit = false;
             }
             let (left, top) = self.content_origin();
@@ -325,7 +327,7 @@ impl PdfView {
                     .update(cx, |library, _| library.drop_foreign(space, key.clone()));
                 PdfReport::with(cx, |r| r.lines.push(format!("pdf-foreign-deleted {key:?}")));
                 // The file opens again without it.
-                let keep = (self.scroll, self.zoom, self.fit);
+                let keep = (self.scroll, self.own.unwrap_or(self.zoom), self.fit);
                 self.reopen(keep, cx);
             }
             None => {}

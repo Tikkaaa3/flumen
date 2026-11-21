@@ -91,6 +91,8 @@ function Read-Report([string[]]$lines) {
         Picks = $picks
         Copies = @($lines | ForEach-Object { if ($_ -match '^image-copied hash=(\w+) format=(\w+) bytes=(\d+)$') { [pscustomobject]@{ Hash = $Matches[1]; Format = $Matches[2]; Bytes = [long]$Matches[3] } } })
         Ink = @(foreach ($s in $ink) { , $s.ToArray() })
+        # Each gap a dragged image's drop line went to, by the block after it.
+        Drops = @($lines | ForEach-Object { if ($_ -match '^image-drops before=([\d,]+)$') { $Matches[1] -split ',' | ForEach-Object { [int]$_ } } })
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
     }
 }
@@ -247,6 +249,41 @@ $scaled = $drawn[-1][0]
 Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and (Near $on.X 76) -and (Near $on.Y 136)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line))"
 Check ($null -ne $moved -and (Near $moved.X 76) -and (Near $moved.Y 76) -and (@(0..3 | Where-Object { -not (Near $moved.Rel[$_] $on.Rel[$_]) }).Count -eq 0)) "pushed to the next sheet, the image takes its stroke along at the same offset ($($moved.Line))"
 Check ($scaled.Block -eq 17 -and (Near $scaled.Centre[0] ($on.Centre[0] / 2) 0.1) -and (Near $scaled.Centre[1] ($on.Centre[1] / 2) 0.1)) "halving the image's width halves the stroke's offsets on it ($($on.Centre -join ',') to $($scaled.Centre -join ','), $($scaled.Line))"
+
+# A drag moves an image to the gap the drop line shows, and Alt+Down moves
+# it one block further. Its ink goes with it, and every other block stays
+# as it was. Paragraph k is block 2k - 2 and image k block 2k - 1.
+function Send-Move {
+    Add-Step @{ down = (At-Char 1 0 100 100); clicks = 1 } 40
+    foreach ($to in (At-Char 1 0 104 106), (At-Char 2 0 40 8), (At-Char 3 0 40 60), (At-Char 4 0 40 3)) { Add-Step @{ move = $to } 60 }
+    Add-Step @{ up = (At-Char 4 0 40 3) } 300
+    Send-Key 'alt-down' 300
+}
+New-Replay
+Send-Key 'ctrl-d'
+Send-Stroke @(foreach ($k in 0..8) { At-Char 1 0 (120 + 30 * $k) (100 + 10 * $k) })
+Send-Key 'ctrl-d'
+Send-Move
+$moved = Invoke-Run 'move' @('--report-ink')
+Ran $moved
+$movedLines = @(Space-Lines $moved.Dump | Where-Object { $_ -notlike 'stroke *' })
+$storedStroke = @(Space-Lines $moved.Dump | Where-Object { $_ -like 'stroke *' })
+Check ($storedStroke.Count -eq 1 -and $storedStroke[0] -like 'stroke 0 text 4 0 *') "the file keeps the stroke on the moved image, now block 4 ($storedStroke)"
+$want = @($seedLines[0], $seedLines[2], $seedLines[3], $seedLines[4], $seedLines[1]) + @($seedLines[5..16])
+$sameText = { param($a, $b) (@($a) -join "`n") -ceq (@($b) -join "`n") }
+Check (& $sameText $movedLines $want) "a drag puts image 1 before paragraph 3, Alt+Down one block further, and every other block stays as it was ($(@($movedLines[0..5] | ForEach-Object { $_.Substring(0, [Math]::Min(18, $_.Length)) }) -join ' / '))"
+Check ($moved.Drops.Count -ge 2 -and $moved.Drops[-1] -eq 4) "the drop line follows the pointer from gap to gap and ends before paragraph 3 ($($moved.Drops -join ','))"
+$was = @($moved.Ink | Where-Object { $_.Count -eq 1 })[0][0]
+$now = $moved.Ink[-1][0]
+Check ($moved.Ink[-1].Count -eq 1 -and $now.Anchor -eq 'text' -and $now.Block -eq 4 -and $now.At -eq 0 -and (@(0..3 | Where-Object { -not (Near $now.Rel[$_] $was.Rel[$_]) }).Count -eq 0)) "the stroke on the image goes with it, at the same offset ($($was.Line) to $($now.Line))"
+Check ($moved.Picks[-1].Block -eq 4) "the moved image stays picked ($(Picks-Text $moved))"
+New-Replay
+Send-Move
+Send-Key 'ctrl-z' 300
+Send-Key 'ctrl-z' 300
+$unmoved = Invoke-Run 'move-undo'
+Ran $unmoved
+Check ($null -eq (Compare-Object $seedDump $unmoved.Dump)) "each move is one undo step, and two undos bring back an identical dump"
 
 New-Replay
 Send-Pick 3

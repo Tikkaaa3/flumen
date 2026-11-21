@@ -212,6 +212,17 @@ impl Element for DocumentElement {
             window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
         }
         let painted = started.elapsed();
+        if let Some(line) = self.editor.read(cx).image_drop_line() {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: sheets_of(bounds, pdf),
+                }),
+                |window| {
+                    let line = view.to_screen(line);
+                    window.paint_quad(fill(line, theme.accent).corner_radii(line.size.height / 2.));
+                },
+            );
+        }
         let pick_frame = self.editor.read(cx).pick_frame(frame, cx);
         if let Some(rect) = selection.filter(|_| pick_frame.is_none()) {
             window.with_content_mask(
@@ -229,9 +240,14 @@ impl Element for DocumentElement {
                 |window| paint_pick_frame(shown, view, &theme, window),
             );
         }
+        // At fit width the zoom says so, since it isn't the note's own.
+        let zoom = match self.editor.read(cx).page_fitted {
+            true => format!("Fit \u{b7} {:.0}%", view.zoom() * 100.),
+            false => format!("{:.0}%", view.zoom() * 100.),
+        };
         let label = match frame.page_number(view) {
-            Some(page) => format!("{page} \u{b7} {:.0}%", view.zoom() * 100.),
-            None => format!("{:.0}%", view.zoom() * 100.),
+            Some(page) => format!("{page} \u{b7} {zoom}"),
+            None => zoom,
         };
         window.with_content_mask(
             Some(ContentMask {

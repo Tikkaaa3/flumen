@@ -43,7 +43,9 @@
 //! does, of the left button or of the one `button` names, `left` or
 //! `right`. `hover` sends only the move. `scroll` sends the move, then a
 //! wheel turn of `notches` notches of three lines there, down when
-//! positive, to whatever scrolls under it. `drag` presses at a probe, moves
+//! positive, to whatever scrolls under it, or with `"shift": true`
+//! sideways, right when positive, as Windows reports `Shift`+wheel. `drag`
+//! presses at a probe, moves
 //! past the drag threshold, waits for probe `to` (number `to_nth`) to paint,
 //! moves there `dx` pixels right of its centre, and lets go a frame later. `wait` waits until the probe has
 //! painted, up to 2 seconds. `nth` defaults to 0. A step naming a probe
@@ -243,7 +245,8 @@ enum Event {
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
     Hover(ProbeAt),
-    Scroll(ProbeAt, f32),
+    /// A probe, the notches, and whether `Shift` is held.
+    Scroll(ProbeAt, f32, bool),
     /// Drags from one probe to another, `dx` pixels right of its centre.
     Drag(ProbeAt, ProbeAt, f32),
     Wait(ProbeAt),
@@ -334,7 +337,7 @@ impl Event {
             Event::Export(_) | Event::Answer(_) => &[],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
-            Event::Scroll(..) => &["nth", "notches", "window"],
+            Event::Scroll(..) => &["nth", "notches", "shift", "window"],
             Event::Drag(..) => &["nth", "to", "to_nth", "dx"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
             Event::Os(OsEvent::DragIcon { .. }, _) => &["expect", "by"],
@@ -441,7 +444,11 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Hover(probe("hover")?)
     } else if step.get("scroll").is_some() {
         let notches = step["notches"].as_f64().ok_or("notches must be a number")?;
-        Event::Scroll(probe("scroll")?, notches as f32)
+        let shift = match step.get("shift") {
+            None => false,
+            Some(shift) => shift.as_bool().ok_or("shift must be true or false")?,
+        };
+        Event::Scroll(probe("scroll")?, notches as f32, shift)
     } else if step.get("drag").is_some() {
         let to = ProbeAt {
             name: step["to"]
@@ -1027,14 +1034,23 @@ async fn one_step(
             pointer(at, 0, MouseButton::Left, window, cx);
             Ok(())
         }),
-        Event::Scroll(probe, notches) => on(target, cx, |window, cx| {
+        Event::Scroll(probe, notches, shift) => on(target, cx, |window, cx| {
             let at = probe_centre(&probe, window, cx)?;
             pointer(at, 0, MouseButton::Left, window, cx);
             INJECTING.with(|injecting| injecting.set(true));
             window.dispatch_event(
                 PlatformInput::Scroll(ScrollEvent {
                     position: at,
-                    delta: ScrollDelta::Lines(point(0., -notches * editor::LINES_PER_NOTCH)),
+                    // `Shift` turns the wheel sideways, as the Windows
+                    // backend reports it.
+                    delta: ScrollDelta::Lines(match shift {
+                        true => point(-notches * editor::LINES_PER_NOTCH, 0.),
+                        false => point(0., -notches * editor::LINES_PER_NOTCH),
+                    }),
+                    modifiers: Modifiers {
+                        shift,
+                        ..Modifiers::default()
+                    },
                     ..ScrollEvent::default()
                 }),
                 cx,
@@ -1716,7 +1732,10 @@ mod tests {
                     Some(Event::Click(probe("task-title", 1), 2, MouseButton::Right))
                 ),
                 (23, Some(Event::Hover(probe("task-row", 0)))),
-                (23, Some(Event::Scroll(probe("linked-task", 2), -1.5))),
+                (
+                    23,
+                    Some(Event::Scroll(probe("linked-task", 2), -1.5, false))
+                ),
                 (24, Some(Event::Advance(1_500_000))),
                 (24, Some(Event::Advance(-300_000))),
                 (24, Some(Event::Stray(Stray::Exit))),

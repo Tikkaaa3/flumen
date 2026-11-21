@@ -670,6 +670,26 @@ impl<'d> Tx<'d> {
         self.scale_ink(id, from.get(), width.get());
     }
 
+    /// Moves block `id` right before block `before`, or after the last
+    /// block when it is `None`, by giving it a key between its new
+    /// neighbours. Its id, text, and time stay, so everything anchored in
+    /// it moves with it, and no other block is touched.
+    pub(crate) fn move_block(&mut self, id: BlockId, before: Option<BlockId>) {
+        self.touch_block(id);
+        let ix = self.ix(id);
+        let mut block = self.doc.remove_slot(ix);
+        let hi = before.map(|before| self.ix(before));
+        let lo = match hi {
+            Some(hi) => hi.checked_sub(1),
+            None => self.doc.slots.len().checked_sub(1),
+        };
+        block.order = OrderKey::between(
+            lo.map(|lo| self.block(lo).order()),
+            hi.map(|hi| self.block(hi).order()),
+        );
+        self.doc.insert_slot(block);
+    }
+
     /// Ink drawn over an image grows and shrinks with it about its top-left
     /// corner, where a `Text` anchor on it resolves. The pen's width stays,
     /// and margin ink keeps its size.

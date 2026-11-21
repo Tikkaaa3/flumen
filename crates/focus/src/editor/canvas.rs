@@ -572,11 +572,16 @@ impl DocumentEditor {
     /// centre, and `Ctrl+0`, as `None`, goes back to 100%.
     pub(super) fn zoom_by_keys(&mut self, steps: Option<i32>, cx: &mut Context<Self>) {
         if self.canvas.is_none() {
+            // A step goes from the zoom the pane shows, fit width or not,
+            // and leaves fit width for this note. `Ctrl+0` goes back to
+            // 100%, at fit width when the pane is narrower.
             let zoom = match steps {
-                Some(steps) => super::surface::step_page_zoom(self.page_zoom, steps),
+                Some(steps) => super::surface::step_page_zoom(self.view.zoom(), steps),
                 None => 1.,
             };
+            self.page_fit = steps.is_none();
             self.set_page_zoom(zoom, cx);
+            cx.notify();
             return;
         }
         self.on_canvas(cx, |canvas, viewport| match steps {
@@ -589,9 +594,17 @@ impl DocumentEditor {
     /// holds them all, never above 100%. An empty canvas goes to 100%.
     pub(super) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
         if self.canvas.is_none() {
-            // A note page fits its sheet's width to the pane, up to 100%.
-            let zoom = super::surface::fit_zoom(self.view.viewport().size.width);
-            self.set_page_zoom(zoom, cx);
+            // A note page goes back to fit width. In a pane narrower than
+            // the sheet at its zoom that is all, so the note keeps its zoom
+            // for a wider pane; in a wider one the sheet's width fits the
+            // pane, up to 100%, as before.
+            let width = self.view.viewport().size.width;
+            let (_, narrower) = super::surface::shown_page_zoom(self.page_zoom, true, width);
+            self.page_fit = true;
+            if !narrower {
+                self.set_page_zoom(super::surface::fit_zoom(width), cx);
+            }
+            cx.notify();
             return;
         }
         let bounds = self.frame.as_ref().and_then(|frame| {

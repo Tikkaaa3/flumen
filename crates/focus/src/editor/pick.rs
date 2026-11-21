@@ -1,15 +1,16 @@
 use std::io::Cursor;
 
 use ::image::ImageFormat as FileFormat;
-use focus_model::{BlockId, BlockKind, Edit, Image, ImageWidth};
+use focus_model::{BlockId, BlockKind, Edit, Image, ImageWidth, Point as Caret};
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, ImageFormat, MouseButton, MouseMoveEvent, Pixels,
-    Window, px,
+    Point, Window, px,
 };
 
 use super::DocumentEditor;
 use super::image::upright;
-use super::surface::{Frame, PagePoint, Spot, ViewMap};
+use super::layout::Affinity;
+use super::surface::{Frame, PagePoint, PageRect, Spot, ViewMap};
 use crate::images::Images;
 use crate::replay;
 use crate::report::{ImageCopiedLine, ImagePickLine, PageReport};
@@ -25,7 +26,127 @@ pub struct ImageResize {
     pub width: Pixels,
 }
 
+/// How far the pointer goes from a press on a Pages image before the press
+/// becomes a move of it, in window pixels.
+const IMAGE_MOVE_AFTER: f32 = 4.;
+
+/// A Pages image pressed on, which a drag moves to another place in the
+/// flow. `to` is where it lands, by the block it goes before or `None` for
+/// the end, with the line that shows it, once the drag has begun.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ImageMove {
+    pub block: BlockId,
+    from: Point<Pixels>,
+    pub to: Option<(Option<BlockId>, PageRect)>,
+}
+
 impl DocumentEditor {
+    /// A press on a Pages image's picture picks it and may start moving it.
+    /// True when it did.
+    pub(super) fn press_image(
+        &mut self,
+        frame: &Frame,
+        at: PagePoint,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = frame.image_at(at) else {
+            return false;
+        };
+        let block = frame.id(ix);
+        self.move_head(Caret { block, offset: 0 }, false, Affinity::Downstream, cx);
+        self.image_move = Some(ImageMove {
+            block,
+            from: position,
+            to: None,
+        });
+        cx.notify();
+        true
+    }
+
+    /// While a pressed image is dragged, the drop line follows the pointer
+    /// from block gap to block gap.
+    pub(super) fn drag_image(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let Some(moving) = self.image_move else {
+            return false;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.image_move = None;
+            cx.notify();
+            return true;
+        }
+        let gone = event.position - moving.from;
+        let far = f32::from(gone.x).hypot(f32::from(gone.y)) > IMAGE_MOVE_AFTER;
+        if moving.to.is_none() && !far {
+            return true;
+        }
+        let Some(frame) = self.frame.clone() else {
+            return true;
+        };
+        let at = self.view.to_page(event.position);
+        let Some((before, line)) = frame.image_drop(at) else {
+            return true;
+        };
+        let to = Some((before.map(|ix| frame.id(ix)), line));
+        if to != moving.to {
+            PageReport::image_drop(cx, before.unwrap_or(frame.len()));
+        }
+        self.image_move = Some(ImageMove { to, ..moving });
+        cx.notify();
+        true
+    }
+
+    /// The release of a moved image puts it where the line was, as one
+    /// undo step. A release where it already was changes nothing.
+    pub(super) fn release_image(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(moving) = self.image_move.take() else {
+            return false;
+        };
+        cx.notify();
+        if let Some((before, _)) = moving.to {
+            self.begin_input();
+            let edit = Edit::MoveImage {
+                block: moving.block,
+                before,
+            };
+            self.apply(|_, _| Some(edit), window, cx);
+        }
+        true
+    }
+
+    /// The line that shows where the image being moved lands.
+    pub(super) fn image_drop_line(&self) -> Option<PageRect> {
+        self.image_move?.to.map(|(_, line)| line)
+    }
+
+    /// `Alt+Up` and `Alt+Down` move a picked Pages image one block up or
+    /// down, as a drag of it does. True when an image was picked.
+    pub(super) fn move_image_by(
+        &mut self,
+        down: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let frame = self.fresh_frame(window, cx);
+        let Some(at) = self.picked_spot(&frame) else {
+            return false;
+        };
+        let ix = at.block;
+        let before = match down {
+            true if ix + 1 >= frame.len() => return true,
+            true => (ix + 2 < frame.len()).then(|| frame.id(ix + 2)),
+            false if ix == 0 => return true,
+            false => Some(frame.id(ix - 1)),
+        };
+        self.begin_input();
+        let edit = Edit::MoveImage {
+            block: frame.id(ix),
+            before,
+        };
+        self.apply(|_, _| Some(edit), window, cx);
+        true
+    }
+
     fn picked_spot(&self, frame: &Frame) -> Option<Spot> {
         let selection = self
             .selection
@@ -187,8 +308,18 @@ impl DocumentEditor {
                 .image_handle_at(view.to_page(window.mouse_position()), picked, view)
                 .then_some(())
         };
-        (self.resizing.is_some() || (self.draw.is_none() && over().is_some()))
-            .then_some(CursorStyle::ResizeUpLeftDownRight)
+        if self.resizing.is_some() || (self.draw.is_none() && over().is_some()) {
+            return Some(CursorStyle::ResizeUpLeftDownRight);
+        }
+        if self.image_move.is_some_and(|moving| moving.to.is_some()) {
+            return Some(CursorStyle::ClosedHand);
+        }
+        let on_image = self.draw.is_none()
+            && self.canvas.is_none()
+            && frame
+                .image_at(view.to_page(window.mouse_position()))
+                .is_some();
+        on_image.then_some(CursorStyle::OpenHand)
     }
 
     pub(super) fn observe_pick(&self, frame: &Frame, cx: &mut Context<Self>) {

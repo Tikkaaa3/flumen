@@ -169,7 +169,18 @@ function Read-Report([string[]]$lines) {
         Ink = @(foreach ($s in $snapshots) { , $s.ToArray() })
         Pages = @($lines | Where-Object { $_ -like 'pages *' } | ForEach-Object { Read-Placement $_ })
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
+        # Each stroke drawn, and the first frame of its editor that painted
+        # it: 1 is the frame after pen-up, and late=yes says the next press
+        # came first.
+        Landed = @($lines | Where-Object { $_ -like 'ink-landed *' })
     }
+}
+
+# Whether every one of `count` strokes painted in its editor's next frame,
+# before the next press.
+function Test-Landed($report, [int]$count) {
+    $prompt = @($report.Landed | Where-Object { $_ -match ' frames=1 ms=[\d.]+ late=no$' })
+    $report.Landed.Count -eq $count -and $prompt.Count -eq $count
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
@@ -247,6 +258,7 @@ for ($i = 0; $i -lt 5; $i++) {
 }
 Check ($after[4].X -eq 76 -and $after[4].Right -le 76) "the arrow stays in the left margin (origin x $($after[4].X), right edge $($after[4].Right))"
 Check ($after[4].Y -eq $after[1].Y) "the arrow stays beside block 7's first row, where loop 2 sits (y $($after[4].Y))"
+Check (Test-Landed $roadmap 5) "on a note page every stroke, the first one included, paints in the frame after pen-up ($($roadmap.Landed -join '; '))"
 
 $reopen = Invoke-Focus (Join-Path $Data 'roadmap') (& { New-Replay; Save-Replay 'reopen' -Quit })
 $same = ($reopen.Ink[0].Line -join "`n") -ceq ($after.Line -join "`n")
@@ -508,6 +520,34 @@ Check ($kinds -eq 'fine red, bold blue') "the strokes store the chosen width and
 $stylesReopen = Invoke-Focus (Join-Path $Data 'styles') (& { New-Replay; Save-Replay 'styles-reopen' -Quit })
 $reopenDump = Read-DumpStrokes (Get-Dump (Join-Path $Data 'styles'))
 Check (($stylesReopen.Ink[0].Line -join "`n") -ceq ($styles.Ink[-1].Line -join "`n") -and ($reopenDump.Line -join "`n") -ceq ($stylesDump.Line -join "`n")) 'they survive a reopen: the same ink snapshot and the same stored lines'
+
+# A note with no blocks, as an empty note space and a new PDF's marks are,
+# once kept the ink it opened with until a second stroke changed it, so the
+# first stroke showed only after the second. Three strokes on an empty note
+# space, each well before the next press.
+$empty = Join-Path $Data 'empty-space'
+& "$examples\seed.exe" $empty --canvas 0 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seeding the empty note space failed' }
+New-Replay
+Add-Step @{ wait = 'bar-draw' } 400
+Send-Key 'ctrl-d'
+foreach ($y in 300, 400, 500) {
+    Send-Stroke @([ordered]@{ x = 300; y = $y }, [ordered]@{ x = 340; y = $y + 12 }, [ordered]@{ x = 380; y = $y + 4 }, [ordered]@{ x = 420; y = $y + 20 }) 8 400
+}
+$emptyRun = Invoke-Focus $empty (Save-Replay 'empty-space' -Quit)
+Check (Test-Landed $emptyRun 3) "on an empty note space every stroke, the first one included, paints in the frame after pen-up ($($emptyRun.Landed -join '; '))"
+
+# The same on a note page after zooming in and after Split went on and off.
+New-Replay
+Send-Key 'ctrl-='; Send-Key 'ctrl-='
+Send-Key 'ctrl-d'
+Send-Stroke (Get-Vee 1 13) 8 400
+Add-Step @{ key = 'ctrl-\' } 400; Add-Step @{ key = 'ctrl-\' } 400
+Send-Stroke (Get-Vee 2 13) 8 400
+Add-Step @{ key = 'ctrl-\' } 400
+Send-Stroke (Get-Vee 3 13) 8 400
+$zoomed = Invoke-Focus (New-Data 'zoomed') (Save-Replay 'zoomed' -Quit)
+Check (Test-Landed $zoomed 3) "on a note page zoomed in, after Split went on and off, and in a split pane, each stroke paints in the frame after pen-up ($($zoomed.Landed -join '; '))"
 
 New-Replay
 Send-Key 'ctrl-d'

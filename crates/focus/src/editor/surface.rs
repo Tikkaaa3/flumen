@@ -40,6 +40,9 @@ pub(super) const CARD_LETTER_SIZE: Pixels = px(12.);
 pub(super) const CARD_LETTER_X: Pixels = px(12.);
 /// The least desk that shows left and right of the sheet, in screen pixels.
 const DESK_SIDE: Pixels = px(16.);
+/// How thick the line is that shows where a dragged image lands, in page
+/// units.
+const IMAGE_DROP_LINE: Pixels = px(3.);
 /// The row the note's name takes on the first sheet, and the room under it
 /// above the text, in page units.
 pub const HEAD_ROW: Pixels = px(32.);
@@ -214,6 +217,20 @@ impl Surface {
             across,
             top: px(0.),
         }
+    }
+
+    /// What `view` shows across, in page units, while its sheet is wider
+    /// than its pane: the sheet with `DESK_SIDE` either side, and the part
+    /// in view, as `view_at` holds it. `None` while the sheet is centred.
+    pub fn across(&self, view: &ViewMap) -> Option<crate::sideways::Across> {
+        let left = view.left_edge()?;
+        let side = DESK_SIDE / view.zoom;
+        Some(crate::sideways::Across {
+            from: f32::from(-side),
+            to: f32::from(self.paper.size.width + side),
+            left: f32::from(left),
+            span: f32::from(view.viewport.size.width / view.zoom),
+        })
     }
 
     /// Breaks every block's rows onto sheets, line by line. A row fits when
@@ -1572,6 +1589,61 @@ impl Frame {
 
     pub fn picked_image(&self, at: Spot) -> Option<PageRect> {
         self.image_bounds(at).map(PageRect)
+    }
+
+    /// The Pages image block whose picture is under `at`, if any.
+    pub fn image_at(&self, at: PagePoint) -> Option<usize> {
+        let (spot, _) = self.hit(at)?;
+        let picked = Spot {
+            block: spot.block,
+            offset: 0,
+        };
+        self.image_bounds(picked)
+            .filter(|bounds| bounds.contains(&at.0))
+            .map(|_| spot.block)
+    }
+
+    /// Where an image dragged to `at` on Pages lands: right before block
+    /// `before`, or after the last block when it is `None`, and the line
+    /// across the text column that shows it, in the gap above `before` or
+    /// below the last block. A point above the middle of a block's first
+    /// row lands before it, and one lower down in it lands after it.
+    pub fn image_drop(&self, at: PagePoint) -> Option<(Option<usize>, PageRect)> {
+        let Ground::Sheets(sheets) = &self.ground else {
+            return None;
+        };
+        let y = at.0.y;
+        let before = self.pieces.iter().find_map(|piece| {
+            let height = self.piece_height(piece);
+            if y >= piece.origin.y + height {
+                return None;
+            }
+            let first_half = piece.rows.start == 0 && y < piece.origin.y + height / 2.;
+            Some(if first_half {
+                piece.block
+            } else {
+                piece.block + 1
+            })
+        });
+        let before = before.filter(|block| *block < self.blocks.len());
+        let line_y = match before {
+            Some(block) => {
+                let piece = self.pieces_of(block).next()?;
+                let style = self.blocks[block].style();
+                piece.origin.y - style.pad - style.before / 2.
+            }
+            None => {
+                let last = self.pieces.last()?;
+                let style = self.blocks[last.block].style();
+                last.origin.y + self.piece_height(last) + style.pad + IMAGE_DROP_LINE
+            }
+        };
+        let paper = sheets.paper;
+        let line = Bounds::new(
+            point(paper.margin, line_y - IMAGE_DROP_LINE / 2.),
+            size(paper.text_width(), IMAGE_DROP_LINE),
+        );
+        Some((before, PageRect(line)))
     }
 
     /// Whether `at` is on the corner handle of the image the caret at
@@ -3263,6 +3335,21 @@ pub fn fit_zoom(width: Pixels) -> f32 {
     ((fit.min(1.) * ZOOM_STEPS).floor() / ZOOM_STEPS).max(1. / ZOOM_STEPS)
 }
 
+/// The zoom a note page shows at in a pane `width` wide, and whether that
+/// is fit width: its own `zoom`, or, with `fit` on and the sheet at that
+/// zoom wider than the pane, the zoom that fits the sheet's width with
+/// `DESK_SIDE` either side, in 1/40 steps. Fitting scales the sheet and
+/// never reflows it, and the note keeps its own zoom for a wider pane.
+pub fn shown_page_zoom(zoom: f32, fit: bool, width: Pixels) -> (f32, bool) {
+    let zoom = clamp_page_zoom(zoom);
+    let room = width - DESK_SIDE * 2.;
+    if !fit || A4.size.width * zoom <= room {
+        return (zoom, false);
+    }
+    let fitted = ((room / A4.size.width) * ZOOM_STEPS).floor() / ZOOM_STEPS;
+    (clamp_page_zoom(fitted.max(1. / ZOOM_STEPS)), true)
+}
+
 /// A note page's zoom held to its range, with anything unreadable at 1.
 pub fn clamp_page_zoom(zoom: f32) -> f32 {
     match zoom.is_finite() && zoom > 0. {
@@ -4767,6 +4854,45 @@ mod tests {
             fit_zoom(px(806.)),
             0.95,
             "774 / 794 is 0.975, down to 38/40"
+        );
+    }
+
+    #[test]
+    fn a_narrow_pane_shows_a_note_page_at_fit_width_and_keeps_its_own_zoom() {
+        // 614 - 32 is 582, and 582 / 794 is 0.733, down to 29/40.
+        assert_eq!(shown_page_zoom(1.1, true, px(614.)), (0.725, true));
+        assert_eq!(
+            shown_page_zoom(1.1, true, px(1228.)),
+            (1.1, false),
+            "a sheet that fits keeps the note's zoom"
+        );
+        assert_eq!(
+            shown_page_zoom(1.1, false, px(614.)),
+            (1.1, false),
+            "zoomed by hand, it scrolls sideways"
+        );
+        assert_eq!(
+            shown_page_zoom(0.5, true, px(614.)),
+            (0.5, false),
+            "fit width never zooms in"
+        );
+        // 397 + 32 is exactly 429: the sheet fits with its desk.
+        assert_eq!(shown_page_zoom(0.5, true, px(429.)), (0.5, false));
+        assert_eq!(shown_page_zoom(0.5, true, px(428.)), (0.475, true));
+        assert_eq!(
+            shown_page_zoom(1., true, px(10.)),
+            (1. / ZOOM_STEPS, true),
+            "a sliver of a pane stops at the least zoom"
+        );
+        let (zoom, _) = shown_page_zoom(2.5, true, px(900.));
+        let view = Surface::a4().view_at(
+            Bounds::new(point(px(0.), px(0.)), size(px(900.), px(600.))),
+            zoom,
+            px(0.),
+        );
+        assert!(
+            view.left_edge().is_none(),
+            "at fit width the whole sheet shows, centred, with no sideways scroll"
         );
     }
 

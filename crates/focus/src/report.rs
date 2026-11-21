@@ -5,8 +5,10 @@
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use focus_model::{BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, SpaceId, TasksView};
-use gpui::{App, Global};
+use focus_model::{
+    BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, SpaceId, StrokeId, TasksView,
+};
+use gpui::{App, EntityId, Global};
 
 use crate::highlight::Token;
 use crate::ticker::Ring;
@@ -351,6 +353,9 @@ pub struct PageReport {
     /// the first pick on.
     pub picks: Vec<Option<ImagePickLine>>,
     pub copies: Vec<ImageCopiedLine>,
+    /// Each place a dragged Pages image would land, as the index of the
+    /// block it would go before, the block count for the end, in order.
+    pub drops: Vec<usize>,
     /// Where frames put a note page's first line in the window, and how big
     /// its pane is, as `pages-layout first-line=<y> pane=<w>x<h>`, each
     /// that differs from the one before it.
@@ -483,6 +488,38 @@ impl PageReport {
         }
     }
 
+    /// Where a note page's sheet is across its pane, in page units, as
+    /// `pages-across left=<x> most=<x> from=<x> to=<x>` while it is wider
+    /// than the pane, `most` being the furthest right the left edge goes,
+    /// or `pages-across centred`, each that differs from the one before.
+    pub fn observe_across(cx: &mut App, across: Option<crate::sideways::Across>) {
+        if !cx.has_global::<PageReport>() {
+            return;
+        }
+        let line = match across {
+            Some(a) => format!(
+                "pages-across left={:.1} most={:.1} from={:.1} to={:.1}",
+                a.left,
+                a.to - a.span,
+                a.from,
+                a.to
+            ),
+            None => "pages-across centred".to_owned(),
+        };
+        let layout = &mut cx.global_mut::<PageReport>().layout;
+        if layout.iter().rev().find(|l| l.starts_with("pages-across")) != Some(&line) {
+            layout.push(line);
+        }
+    }
+
+    /// A dragged Pages image's drop line moved to the gap before block
+    /// `before`.
+    pub fn image_drop(cx: &mut App, before: usize) {
+        if cx.has_global::<PageReport>() {
+            cx.global_mut::<PageReport>().drops.push(before);
+        }
+    }
+
     pub fn observe_pick(cx: &mut App, pick: Option<ImagePickLine>) {
         if !cx.has_global::<PageReport>() {
             return;
@@ -496,16 +533,26 @@ impl PageReport {
 
     /// Where a note page's first line is in the window and how big its
     /// pane is, in logical pixels.
-    pub fn observe_layout(cx: &mut App, first_line: f32, pane: (f32, f32), zoom: f32) {
+    /// `zoom` is the zoom shown, `own` the note's, and `fitted` whether the
+    /// pane shows it at fit width.
+    pub fn observe_layout(
+        cx: &mut App,
+        first_line: f32,
+        pane: (f32, f32),
+        zoom: f32,
+        (own, fitted): (f32, bool),
+    ) {
         if !cx.has_global::<PageReport>() {
             return;
         }
         let line = format!(
-            "pages-layout first-line={first_line:.0} pane={:.0}x{:.0} zoom={zoom:.3}",
-            pane.0, pane.1
+            "pages-layout first-line={first_line:.0} pane={:.0}x{:.0} zoom={zoom:.3} own={own:.3} fit={}",
+            pane.0,
+            pane.1,
+            if fitted { "yes" } else { "no" }
         );
         let layout = &mut cx.global_mut::<PageReport>().layout;
-        if layout.last() != Some(&line) {
+        if layout.iter().rev().find(|l| l.starts_with("pages-layout")) != Some(&line) {
             layout.push(line);
         }
     }
@@ -613,6 +660,10 @@ impl PageReport {
                 ),
                 None => format!("image-pick snapshot={k} block=-"),
             });
+        }
+        if !self.drops.is_empty() {
+            let drops: Vec<String> = self.drops.iter().map(usize::to_string).collect();
+            lines.push(format!("image-drops before={}", drops.join(",")));
         }
         for copied in &self.copies {
             lines.push(format!(
@@ -834,6 +885,34 @@ pub struct InkReport {
     pub paints: Vec<(usize, bool)>,
     /// Per canvas frame, how it drew what was in view.
     pub canvas: Vec<CanvasPaint>,
+    /// Each stroke drawn and committed, until an editor frame paints it.
+    pub waiting: Vec<Waiting>,
+    /// Each committed stroke once a frame painted it, in order.
+    pub landed: Vec<Landed>,
+}
+
+/// A stroke committed at pen-up that no editor frame has painted yet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Waiting {
+    pub editor: EntityId,
+    pub id: StrokeId,
+    pub seq: u64,
+    pub at: Instant,
+    /// Editor frames painted since the commit.
+    pub frames: u32,
+    /// Whether a press came before a frame painted it.
+    pub late: bool,
+}
+
+/// A committed stroke and the first editor frame that painted it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Landed {
+    pub seq: u64,
+    /// 1 when the first editor frame after the commit painted it, `None`
+    /// when none did before the app quit.
+    pub frames: Option<u32>,
+    pub ms: f32,
+    pub late: bool,
 }
 
 /// How one canvas frame drew the ink and the text in view.
@@ -901,6 +980,61 @@ impl InkReport {
         }
     }
 
+    /// A stroke drawn by hand was committed at pen-up.
+    pub fn committed(cx: &mut App, editor: EntityId, id: StrokeId, seq: u64) {
+        if !cx.has_global::<InkReport>() {
+            return;
+        }
+        cx.global_mut::<InkReport>().waiting.push(Waiting {
+            editor,
+            id,
+            seq,
+            at: Instant::now(),
+            frames: 0,
+            late: false,
+        });
+    }
+
+    /// A frame of `editor` painted the strokes `painted` says it did.
+    pub fn painted_strokes(cx: &mut App, editor: EntityId, painted: impl Fn(StrokeId) -> bool) {
+        if cx.has_global::<InkReport>() {
+            cx.global_mut::<InkReport>().frame_of(editor, painted);
+        }
+    }
+
+    /// Counts a frame of `editor` for each stroke it waits on, and lands
+    /// those the frame painted. Other editors' strokes wait on.
+    fn frame_of(&mut self, editor: EntityId, painted: impl Fn(StrokeId) -> bool) {
+        let mut landed = vec![];
+        self.waiting.retain_mut(|waiting| {
+            if waiting.editor != editor {
+                return true;
+            }
+            waiting.frames += 1;
+            if !painted(waiting.id) {
+                return true;
+            }
+            landed.push(Landed {
+                seq: waiting.seq,
+                frames: Some(waiting.frames),
+                ms: waiting.at.elapsed().as_secs_f32() * 1000.,
+                late: waiting.late,
+            });
+            false
+        });
+        self.landed.extend(landed);
+    }
+
+    /// A press reached an editor: every stroke still waiting is late.
+    pub fn pressed(cx: &mut App) {
+        if !cx.has_global::<InkReport>() {
+            return;
+        }
+        for waiting in &mut cx.global_mut::<InkReport>().waiting {
+            waiting.late = true;
+        }
+    }
+
     /// A header line per snapshot, counted from 1, then one line per
     /// stroke in paint order, sheets counted from 1, then what the frames
     /// painted: the first frame, the last, and how many left strokes for
@@ -932,6 +1066,21 @@ impl InkReport {
                 self.paints.iter().filter(|(_, deferred)| *deferred).count(),
                 first.0,
                 last.0,
+            ));
+        }
+        let never = self.waiting.iter().map(|waiting| Landed {
+            seq: waiting.seq,
+            frames: None,
+            ms: waiting.at.elapsed().as_secs_f32() * 1000.,
+            late: waiting.late,
+        });
+        for landed in self.landed.iter().copied().chain(never) {
+            lines.push(format!(
+                "ink-landed seq={} frames={} ms={:.1} late={}",
+                landed.seq,
+                landed.frames.map_or("never".to_owned(), |n| n.to_string()),
+                landed.ms,
+                if landed.late { "yes" } else { "no" },
             ));
         }
         let same = |a: &CanvasPaint, b: &CanvasPaint| {
@@ -2785,6 +2934,7 @@ mod tests {
             snapshots: vec![vec![], vec![line(0, false), line(4, true)]],
             paints: vec![(1, true), (2, false), (2, false)],
             canvas: vec![],
+            ..InkReport::default()
         };
         assert_eq!(
             report.lines(),
@@ -2980,6 +3130,53 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_lands_in_the_frames_of_its_own_editor_and_says_when() {
+        let (one, two) = (EntityId::from(1u64), EntityId::from(2u64));
+        let mut report = InkReport::default();
+        let wait = |editor, seq| Waiting {
+            editor,
+            id: StrokeId::from_bytes(&[seq as u8 + 1; 16]).unwrap(),
+            seq,
+            at: Instant::now(),
+            frames: 0,
+            late: false,
+        };
+        let (first, second) = (wait(one, 0), wait(one, 1));
+        report.waiting = vec![first, second, wait(two, 2)];
+        report.frame_of(one, |id| id == first.id);
+        report.waiting.iter_mut().for_each(|w| w.late = true);
+        report.frame_of(two, |_| false);
+        report.frame_of(one, |id| id == second.id);
+        let landed: Vec<(u64, Option<u32>, bool)> = report
+            .landed
+            .iter()
+            .map(|l| (l.seq, l.frames, l.late))
+            .collect();
+        assert_eq!(
+            landed,
+            [(0, Some(1), false), (1, Some(2), true)],
+            "each counts only its own editor's frames"
+        );
+        let lines: Vec<String> = report
+            .lines()
+            .into_iter()
+            .filter(|line| line.starts_with("ink-landed"))
+            .map(|line| {
+                line.split(" ms=").next().unwrap().to_owned() + line.rsplit(' ').next().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "ink-landed seq=0 frames=1late=no",
+                "ink-landed seq=1 frames=2late=yes",
+                "ink-landed seq=2 frames=neverlate=yes",
+            ],
+            "and the one no frame painted says so"
+        );
+    }
+
+    #[test]
     fn canvas_paint_lines_follow_runs_of_frames_drawn_alike() {
         let paint = |zoom, coarse, deferred, painted| CanvasPaint {
             view: [0., 0., 800., 600.],
@@ -3002,6 +3199,7 @@ mod tests {
                 paint(0.25, Some(1.6), false, 10),
                 paint(0.105112, Some(3.81), true, 9),
             ],
+            ..InkReport::default()
         };
         assert_eq!(
             report.lines(),
