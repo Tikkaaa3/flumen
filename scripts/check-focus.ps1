@@ -131,6 +131,11 @@ function Read-Report([string[]]$lines) {
         Faces = $faces.ToArray()
         Toasts = $toasts.ToArray()
         Linked = $linked.ToArray()
+        Layout = @($lines | Where-Object { $_ -match '^focus-layout ' } | ForEach-Object {
+                if ($_ -match '^focus-layout page=(\d+)x(\d+) card=(\d+)x(\d+) line-top=(-?\d+) line-bottom=(-?\d+) unix-ms=(\d+)$') {
+                    [pscustomobject]@{ PageW = [int]$Matches[1]; PageH = [int]$Matches[2]; CardW = [int]$Matches[3]; CardH = [int]$Matches[4]
+                        LineTop = [int]$Matches[5]; LineBottom = [int]$Matches[6]; Time = [long]$Matches[7]; Line = $_ }
+                } })
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
         StepTimes = $times
         Offset = [long](@($lines | Where-Object { $_ -like 'clock-offset=*' }) -join '' -replace 'clock-offset=', '')
@@ -262,6 +267,9 @@ function Step-Start($run, [object[]]$steps, [string]$mark) {
 # Clicks a probe n times.
 function Clicks([string]$probe, [int]$n) { @(1..$n | ForEach-Object { Click $probe }) }
 function Open-Focus { (Key 'ctrl-3'), (Wait 'focus-gear') }
+# The history sits under the card, below the window's foot, until the page
+# scrolls: a click on the History line brings it up under that line.
+function To-History { (Wait 'focus-history'), (Click 'focus-history'), (Pause 200) }
 function Add([string]$title) { (Click 'tasks-add'), (Text $title), (Key 'enter') }
 # The snapshots taken between two step marks.
 function Between($run, [object[]]$steps, [string]$from, [string]$to) {
@@ -394,20 +402,55 @@ $h = $run.History[-1]
 Check ($h.Days.Count -eq 1 -and $h.Days[0].Heading -eq 'Today' -and $h.Days[0].Total -eq '7 min' -and $h.Days[0].TotalMs -eq 420000 -and $h.Rows.Count -eq 7) "the history shows the 7 sessions under Today with a total of 7 min ($($h.Line))"
 Check ((Get-Db $cycle) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $cycle))"
 
+# M19c: in a 1280 x 800 window the timer's card fills the Focus page, with
+# History one line at its foot and nothing of the sessions in sight until
+# the page scrolls, which a click on the line does. Then the gear and
+# Settings' Focus timer change the same values: the gear lengthens focus to
+# 30 min, the page reads that and shortens it twice to 20 and lengthens the
+# short break to 6, and the gear reads that and takes the break back to 5.
+$fill = New-Data 'fill' 'spaces'
+$steps = @(
+    Open-Focus; Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'focus-start'; Pause 300
+    (Mark 'scroll' (Click 'focus-history')); Wait 'history-row' 0; Hover 'history-row' 0; Pause 300
+    Key 'ctrl-4'; Wait 'tasks-add'; Open-Focus; Pause 200
+    Click 'focus-gear'; Wait 'pref-focus-more'; (Mark 'gear' (Click 'pref-focus-more')); Key 'escape'; Pause 200
+    Key 'ctrl-,'; Wait 'settings-section' 1; Click 'settings-section' 1; Wait 'pref-focus-less'
+    Click 'pref-focus-less'; Click 'pref-focus-less'; Click 'pref-short-more'; Pause 200
+    Key 'escape'; Wait 'focus-gear'; Click 'focus-gear'; Wait 'pref-short-less'; Click 'pref-short-less'; Key 'escape'; Pause 200
+)
+$run = Invoke-Focus $fill (Save-Replay 'fill' $steps) @('--window-size', '1280x800')
+Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the fill replay ran all its steps and quit ($($run.Steps.Count) step lines)"
+# The page keeps its scroll, so every layout with the line below the top
+# came before the click, and the last of them is the settled one.
+$before = @($run.Layout | Where-Object { $_.LineTop -gt 0 }) | Select-Object -Last 1
+# One session's lines are shorter than the window, so the line rises by
+# what they take, as far as the page can scroll.
+$after = @($run.Layout | Where-Object { $_.Time -ge (Step-Start $run $steps 'scroll') -and $_.LineBottom -lt $_.PageH }) | Select-Object -First 1
+# The card is measured inside its 1 px border, 16 px in from each side and
+# 12 px down from the page's top.
+$fills = $before -and [math]::Abs($before.PageH - 764) -le 2 -and $before.LineBottom -eq $before.PageH -and
+    ($before.LineBottom - $before.LineTop) -eq 52 -and $before.CardW -eq ($before.PageW - 32 - 2) -and $before.CardH -eq ($before.PageH - 52 - 12 - 2)
+Check $fills "the card fills a 1280 x 800 window's Focus page, above a 52 px History line that ends at the page's foot ($(if ($before) { $before.Line } else { 'no layout line' }))"
+Check ($after -and $before -and $after.LineTop -lt $before.LineTop) "a click on the History line scrolls the page up to show the sessions under it, whose first row then paints and takes the pointer ($(if ($after) { $after.Line } else { 'no layout line after the click' }))"
+$shown = @($run.Faces | ForEach-Object { $_.Shown } | Where-Object { $_ -match '^\d\d:00$' } | Select-Object -Unique)
+Check (($shown -join ',') -eq '25:00,30:00,20:00') "the gear lengthens focus to 30 min, Settings' Focus timer reads that and shortens it to 20, and the Focus page shows each ($($shown -join ', '))"
+$fillPrefs = @(Get-Dump $fill | Where-Object { $_ -like 'prefs *' })
+Check ($fillPrefs.Count -eq 1 -and $fillPrefs[0] -match '^prefs 20/5/15 ') "the gear takes back the short break the page lengthened, so both change the one record ($fillPrefs)"
+
 # What a session works on: picks from Working on, then a task's Focus
 # button, clicked twice, and the history's chips.
 $links = New-Data 'links' 'spaces'
 $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Add 'Write the report'; Add 'Plan the trip'
-    Hover 'task-row' 0; Wait 'task-link' 0; Click 'task-link' 0; Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'
+    Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'
     Open-Focus; Click 'focus-task'; Wait 'task-picker-field'; Text 'plan'; Key 'enter'
     Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'escape'
     (Mark 'picked-start' (Click 'focus-start')); Pause 1500; Open-Focus; Click 'focus-stop'
     Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus1' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
     Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus2' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
     (Mark 'done' (Advance '25m')); Wait 'focus-next'; Pause 300
-    Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0
-    Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Open-Focus; Wait 'history-restore' 0; Pause 200
+    To-History; Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0
+    Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Open-Focus; To-History; Wait 'history-restore' 0; Pause 200
     (Mark 'restore' (Click 'history-restore' 0)); Wait 'history-chip' 0; Pause 200
 )
 $run = Invoke-Focus $links (Save-Replay 'links' $steps)
@@ -438,10 +481,10 @@ $chips = New-Data 'chips' 'spaces'
 $steps = @(
     Open-Focus; Click 'focus-spaces'; Wait 'picker-field'
     Text 'space 1'; Key 'enter'; Key 'ctrl-a'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'
-    Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; Wait 'history-more' 0
+    Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; To-History; Wait 'history-more' 0
     Click 'history-more' 0; Wait 'history-more-chip' 2; Click 'history-more-chip' 2; Wait 'note-name'
     Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'
-    Open-Focus; Click 'history-more' 0; Wait 'history-more-restore' 2; (Mark 'restore' (Click 'history-more-restore' 2)); Pause 200
+    Open-Focus; To-History; Click 'history-more' 0; Wait 'history-more-restore' 2; (Mark 'restore' (Click 'history-more-restore' 2)); Pause 200
 )
 $run = Invoke-Focus $chips (Save-Replay 'chips' $steps)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the chips replay ran all its steps and quit: +2 opened a popup whose third chip opened its Space, and after a trip away and back +2 opened it again with that chip's Restore ($($run.Steps.Count) step lines)"
@@ -554,9 +597,9 @@ if ($Shots) {
                 , @('waiting', @(Wait 'focus-next'; Hover 'focus-gear'))
                 , @('settings', @(Click 'focus-gear'; Wait 'pref-sound'))
                 , @('task-picker', @(Click 'focus-task'; Wait 'task-picker-field'))
-                , @('space-linked-sessions', @(Wait 'history-chip' 0; Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0))
-                , @('history-chips', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'; Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; Wait 'history-more' 0; Click 'history-more' 0; Wait 'history-more-chip' 2))
-                , @('history', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-mode' 2; Click 'focus-start'; Advance '10m'; Wait 'focus-stop'; Click 'focus-stop'; Wait 'focus-start'; Click 'focus-mode' 1; Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'history-row' 3; Hover 'history-row' 0))
+                , @('space-linked-sessions', @(To-History; Wait 'history-chip' 0; Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0))
+                , @('history-chips', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'; Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; To-History; Wait 'history-more' 0; Click 'history-more' 0; Wait 'history-more-chip' 2))
+                , @('history', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-mode' 2; Click 'focus-start'; Advance '10m'; Wait 'focus-stop'; Click 'focus-stop'; Wait 'focus-start'; Click 'focus-mode' 1; Click 'focus-start'; Pause 1500; Click 'focus-stop'; To-History; Wait 'history-row' 3; Hover 'history-row' 0))
             )) {
             Save-Shot 'links' "focus-$($shot[0])" $theme (@(Open-Focus) + $shot[1])
         }

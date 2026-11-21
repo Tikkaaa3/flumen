@@ -4,9 +4,8 @@ use std::time::{Duration, Instant};
 use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
 use focus_store::{HitAt, StoreEvent, Writer};
 use gpui::{
-    Action, Anchor, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    Pixels, Point, Role, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, size,
+    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
 
 use crate::clock::Clock;
@@ -14,13 +13,13 @@ use crate::editor::DocumentEditor;
 use crate::float::{Float, Launch};
 use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
 use crate::keys;
-use crate::picker::{Dismissed, popup_frame};
+use crate::picker::Dismissed;
 use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
 use crate::session::SessionOverlay;
-use crate::settings::{SettingsJobs, SettingsPanel};
+use crate::settings::{Section, SettingsJobs, SettingsPage};
 use crate::spaces::{Landing, NoteMenu, SpacesPage};
 use crate::tabs::{self, Pane, Shows, Tab, View, Workspace};
 use crate::tasks::TasksPage;
@@ -220,24 +219,26 @@ pub struct Shell {
     session: Entity<SessionOverlay>,
     _ticker: Entity<Ticker>,
     float: Entity<Float>,
-    /// The popover behind the rail's gear, while it is open.
-    settings: Option<Entity<SettingsPanel>>,
-    /// The backup and restore jobs, which outlive the popover so a reopened
+    /// The Settings page, while it shows in the content area in place of
+    /// the page or note there.
+    settings: Option<Entity<SettingsPage>>,
+    /// The backup and restore jobs, which outlive the page so a reopened
     /// one still shows a running job and its result.
     settings_jobs: Entity<SettingsJobs>,
-    /// Where the press that last closed the popover from outside it went
-    /// down. When that press was on the gear, its click must not open the
-    /// popover again.
-    settings_closed_at: Option<Point<Pixels>>,
-    /// What had the keys when `Ctrl+,` opened the popover, which gets them
-    /// back when it closes.
+    /// What had the keys when Settings opened, which gets them back when it
+    /// closes the way it opened.
     settings_keys_from: Option<FocusHandle>,
+    /// The workspace's switches when Settings opened: a tab shown since,
+    /// even the one already shown, goes back to the tabs.
+    settings_switches: u64,
     /// The `Ctrl+K` search, while it is open.
     search: Option<Entity<SearchOverlay>>,
     store: Writer,
     save: SaveHealth,
     /// The page shown when the library last changed.
     page: Page,
+    /// The note open when the library last changed.
+    note: Option<SpaceId>,
 }
 
 impl Shell {
@@ -251,9 +252,18 @@ impl Shell {
     ) -> Self {
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&library, window, |shell, library, window, cx| {
-            let page = library.read(cx).ui().page();
+            let ui = library.read(cx).ui();
+            let (page, note) = (ui.page(), ui.open_space());
+            if note != shell.note {
+                shell.note = note;
+                // A note opened from elsewhere, such as the search or the
+                // companion, leaves Settings for it.
+                shell.close_settings_for_view(cx);
+            }
             if page != shell.page {
                 shell.page = page;
+                // Going to another page leaves Settings.
+                shell.close_settings_for_view(cx);
                 // Once the page has painted, after its own observers, which may
                 // give it the keys. A next-frame callback runs before that
                 // frame draws, so the check waits one frame more.
@@ -388,6 +398,7 @@ impl Shell {
         .detach();
         replay::start(window, cx);
         let page = library.read(cx).ui().page();
+        let note = library.read(cx).ui().open_space();
         Shell {
             library,
             workspace,
@@ -399,12 +410,13 @@ impl Shell {
             float,
             settings: None,
             settings_jobs,
-            settings_closed_at: None,
             settings_keys_from: None,
+            settings_switches: 0,
             search: None,
             store,
             save: SaveHealth::Saving,
             page,
+            note,
         }
     }
 
@@ -420,6 +432,9 @@ impl Shell {
     }
 
     fn page_keys(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some(settings) = &self.settings {
+            return Some(settings.focus_handle(cx));
+        }
         match self.workspace.read(cx).view(cx) {
             View::Page(Page::Tasks) => Some(self.tasks.focus_handle(cx)),
             View::Page(Page::Focus) => Some(self.focus.focus_handle(cx)),
@@ -457,6 +472,11 @@ impl Shell {
         }
         self.search = None;
         cx.notify();
+        // A task or a note opened from the search takes the content area,
+        // even the note Settings covered.
+        if !matches!(event, SearchEvent::Dismissed) {
+            self.close_settings_for_view(cx);
+        }
         match event {
             SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
             SearchEvent::Open(Target::Task(task), _) => {
@@ -519,69 +539,70 @@ impl Shell {
         self.spaces.update(cx, |page, _| page.answer_export(picked));
     }
 
-    fn gear_clicked(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A restore is preparing; until the restart is decided the popover
-        // stays so the prepared restore is not left behind.
-        if self.settings_jobs.read(cx).restoring() {
-            return;
-        }
-        let pressed = match click {
-            ClickEvent::Mouse(click) => Some(click.down.position),
-            _ => None,
-        };
-        let closed_by_this_press = pressed.is_some() && pressed == self.settings_closed_at.take();
-        if self.settings.take().is_none() && !closed_by_this_press {
-            self.fold_notes(cx);
-            self.open_settings(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// The gear's keyboard way, `Ctrl+,`.
+    /// The gear and `Ctrl+,`: Settings opens in the content area with the
+    /// keys, or, open already, closes and gives them back to what had them.
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_jobs.read(cx).restoring() {
-            return;
-        }
-        match self.settings.take() {
-            Some(_) => {
-                if let Some(from) = self.settings_keys_from.take() {
-                    window.focus(&from, cx);
-                }
-            }
-            None => {
+        match self.settings.is_some() {
+            true => self.close_settings(window, cx),
+            false => {
                 let from = window.focused(cx);
                 self.fold_notes(cx);
-                self.open_settings(window, cx);
+                self.open_settings(Section::General, window, cx);
                 self.settings_keys_from = from;
-                if let Some(panel) = &self.settings {
-                    window.focus(&panel.focus_handle(cx), cx);
+                if let Some(page) = &self.settings {
+                    window.focus(&page.focus_handle(cx), cx);
                 }
+                cx.notify();
             }
+        }
+    }
+
+    /// Closes Settings the way it opened, by the gear, `Ctrl+,`, or
+    /// `Escape`: the page or note it covered shows again, with the keys
+    /// back where they were.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A restore is preparing; until the restart is decided the page
+        // stays so the prepared restore is not left behind.
+        if self.settings_jobs.read(cx).restoring() || self.settings.take().is_none() {
+            return;
+        }
+        match self.settings_keys_from.take() {
+            Some(from) => window.focus(&from, cx),
+            None => cx.defer_in(window, Self::keys_to_page),
         }
         cx.notify();
     }
 
-    /// The popover behind the rail's gear, open or already open.
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+    /// Closes Settings for another page, note, or tab, which takes the
+    /// content area and the keys.
+    fn close_settings_for_view(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_none() || self.settings_jobs.read(cx).restoring() {
+            return;
+        }
+        self.settings = None;
+        self.settings_keys_from = None;
+        cx.notify();
+    }
+
+    /// Settings in the content area, open already or opening on `section`.
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            page.update(cx, |page, cx| page.show(section, cx));
             return;
         }
         self.settings_keys_from = None;
+        self.settings_switches = self.workspace.read(cx).switches();
         let (library, float, jobs) = (
             self.library.clone(),
             self.float.clone(),
             self.settings_jobs.clone(),
         );
-        let panel = cx.new(|cx| SettingsPanel::new(library, float, jobs, window, cx));
-        cx.subscribe_in(&panel, window, |shell, _, _: &Dismissed, window, cx| {
-            shell.settings = None;
-            if let Some(from) = shell.settings_keys_from.take() {
-                window.focus(&from, cx);
-            }
-            cx.notify();
+        let page = cx.new(|cx| SettingsPage::new(library, float, jobs, section, window, cx));
+        cx.subscribe_in(&page, window, |shell, _, _: &Dismissed, window, cx| {
+            shell.close_settings(window, cx)
         })
         .detach();
-        self.settings = Some(panel);
+        self.settings = Some(page);
         cx.notify();
     }
 
@@ -598,31 +619,10 @@ impl Shell {
             .update(cx, |workspace, cx| workspace.set_bar_open(false, cx));
     }
 
-    /// The gear at the rail's foot, and the settings popover above it.
+    /// The gear at the rail's foot, lit while Settings shows.
     fn rail_foot(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = theme.hover;
         let open = self.settings.is_some();
-        let popover = self.settings.clone().map(|panel| {
-            let frame = popup_frame(
-                panel.into_any_element(),
-                Anchor::BottomLeft,
-                theme,
-                cx,
-                |shell, window, cx| {
-                    if shell.settings_jobs.read(cx).restoring() {
-                        return;
-                    }
-                    // A popover that is already closed left this press for the
-                    // gear, so it must not count as this press closing it.
-                    if shell.settings.take().is_none() {
-                        return;
-                    }
-                    shell.settings_closed_at = Some(window.mouse_position());
-                    cx.notify();
-                },
-            );
-            div().absolute().bottom_full().left_0().child(frame)
-        });
         div()
             .relative()
             .children((!open).then(|| replay::probe("settings-closed", 0)))
@@ -647,15 +647,15 @@ impl Shell {
                     .when(!open, |gear| {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
-                    .on_click(cx.listener(Self::gear_clicked))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
                     .child(GLYPH_SETTINGS),
             )
-            .children(popover)
     }
 
     /// `Ctrl+1` and `Ctrl+N`: a new note page tagged scratch, in a new tab,
     /// with the caret in it, every time.
     fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings_for_view(cx);
         self.fold_notes(cx);
         let now = Clock::now(cx);
         self.library.update(cx, |library, cx| {
@@ -676,6 +676,7 @@ impl Shell {
     /// bar open, so the keyboard has a way back to the notes. A bar `Ctrl+2`
     /// opens takes the keys; a click on Notes leaves them where they are.
     fn toggle_notes(&mut self, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings_for_view(cx);
         let was_open = self.workspace.read(cx).bar_open();
         let on_page = matches!(
             self.workspace.read(cx).view(cx),
@@ -701,9 +702,10 @@ impl Shell {
 
     /// The rail, under the app mark. Where you are is in the accent colour:
     /// Notes while a note or the new tab page shows, else the page's entry.
+    /// While Settings shows, only the gear is lit.
     fn rail(
         &self,
-        current: Option<Page>,
+        current: Option<Option<Page>>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -730,8 +732,8 @@ impl Shell {
                     .map(|(ix, (entry, id, label, hint, glyph))| {
                         let selected = match entry {
                             Rail::Scratch => false,
-                            Rail::Notes => current.is_none(),
-                            Rail::Page(page) => Some(page) == current,
+                            Rail::Notes => current == Some(None),
+                            Rail::Page(page) => current == Some(Some(page)),
                         };
                         div()
                             .id(id)
@@ -846,22 +848,31 @@ impl Render for Shell {
             FocusReport::observe_search(cx, SearchSnapshot::default());
         }
         let view = self.workspace.read(cx).view(cx);
+        // A tab shown since Settings opened, even the one that showed, goes
+        // back to the tabs.
+        if self.settings.is_some() && self.workspace.read(cx).switches() != self.settings_switches {
+            self.close_settings_for_view(cx);
+        }
         let bar = self
             .workspace
             .read(cx)
             .bar_open()
             .then(|| self.spaces.update(cx, |page, cx| page.bar(window, cx)));
-        let content = match view {
-            View::Page(Page::Focus) => self.focus.clone().into_any_element(),
-            View::Page(Page::Tasks) => self.tasks.clone().into_any_element(),
-            View::Note(_) | View::NewTab | View::Page(Page::Spaces) => self.panes(window, cx),
+        let content = match (&self.settings, view) {
+            (Some(settings), _) => settings.clone().into_any_element(),
+            (None, View::Page(Page::Focus)) => self.focus.clone().into_any_element(),
+            (None, View::Page(Page::Tasks)) => self.tasks.clone().into_any_element(),
+            (None, View::Note(_) | View::NewTab | View::Page(Page::Spaces)) => {
+                self.panes(window, cx)
+            }
         };
         let title_bar = self
             .workspace
             .update(cx, |workspace, cx| workspace.title_bar(window, cx));
         let current = match view {
-            View::Page(page) => Some(page),
-            View::Note(_) | View::NewTab => None,
+            _ if self.settings.is_some() => None,
+            View::Page(page) => Some(Some(page)),
+            View::Note(_) | View::NewTab => Some(None),
         };
         keys::walk(div())
             .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
@@ -887,6 +898,7 @@ impl Render for Shell {
             // A page chosen from the rail or its keys takes the content
             // area from the tabs, then the app-level handler goes there.
             .on_action(cx.listener(|shell, _: &Navigate, _, cx| {
+                shell.close_settings_for_view(cx);
                 shell.workspace.update(cx, |workspace, cx| {
                     workspace.page_chosen(cx);
                     workspace.set_bar_open(false, cx);

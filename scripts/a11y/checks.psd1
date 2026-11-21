@@ -18,15 +18,20 @@
             'ListItem "Seeded Space 1, Note page"', 'TabItem "Seeded Space 2" selected',
             'Button "Link this note to a task" collapsed'
             Focus = 'Edit "Page"' }
-        @{ Name = 'Tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter', 'escape')
+        @{ Name = 'Tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter', 'escape')
             Has = 'Group "Tasks"', 'TabItem "Today" unselected', 'TabItem "Upcoming" unselected', 'TabItem "All" selected',
-            'Edit "Add a task"', 'CheckBox "Call mom" off', 'ListItem "Call mom"', 'Button "Set a due date"',
-            'Button "Focus on this task"', 'Button "Link a Space"', 'Button "Delete the task"' }
+            'Button "Find a task (Ctrl+K)"', 'Edit "Add a task"', 'CheckBox "Call mom" off', 'ListItem "Call mom"',
+            'Button "Focus on this task"', 'Button "More for this task"' }
         @{ Name = 'Tasks, Tab to the tabs'; Keys = @('tab')
             Focus = 'TabItem "Today" unselected' }
-        @{ Name = 'Tasks, check a task'; Keys = @('tab', 'tab', 'tab', 'space')
+        @{ Name = 'Tasks, check a task'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'space')
             Focus = 'CheckBox "Call mom" on' }
-        @{ Name = 'Tasks, due date menu'; Keys = @('space', 'tab', 'tab', 'enter', 'wait:date-tomorrow')
+        # Since M19c a row shows Focus on this task and its menu, which holds
+        # what the row's other buttons did.
+        @{ Name = 'Tasks, row menu'; Keys = @('space', 'tab', 'tab', 'tab', 'enter', 'wait:task-menu-due')
+            Has = 'Menu "Task actions"', 'MenuItem "Due date"', 'MenuItem "Link a note"', 'MenuItem "Estimate"',
+            'MenuItem "Delete the task"' }
+        @{ Name = 'Tasks, due date menu'; Keys = @('down', 'enter', 'wait:date-tomorrow')
             Has = 'Menu "Due date"', 'MenuItem "Today"', 'MenuItem "Tomorrow"', 'MenuItem "Next Monday"',
             'Button "Last month"', 'Button "Next month"', 'MenuItem "Clear"' }
         @{ Name = 'Tasks, due date menu item'; Keys = @('down')
@@ -41,15 +46,21 @@
             Focus = 'Window "Timer settings"' }
         @{ Name = 'Focus, a stepper'; Keys = @('down')
             Focus = 'Button "Decrease Focus"' }
+        # Since M19c Settings is a page, opening on General, with its
+        # sections down its left side.
         @{ Name = 'Settings'; Keys = @('escape', 'ctrl-,', 'wait:settings-keys')
-            Has = 'Button "Settings" expanded', 'Button "Floating companion" on', 'Button "Shortcut, Ctrl+Alt+N"',
-            'Button "Back up now…"', 'Button "Restore from backup…"'
-            Focus = 'Window "Settings"' }
-        @{ Name = 'Settings, Tab'; Keys = @('tab')
+            Has = 'Button "Settings" expanded', 'Tab "Settings sections"', 'TabItem "General" selected', 'TabItem "Focus timer" unselected',
+            'TabItem "Calendars" unselected', 'TabItem "Backup" unselected', 'TabItem "Storage" unselected',
+            'Button "Floating companion" on', 'Button "Shortcut, Ctrl+Alt+N"'
+            Focus = 'Group "Settings"' }
+        @{ Name = 'Settings, Tab'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
             Focus = 'Button "Floating companion" on' }
         @{ Name = 'Settings, the companion off'; Keys = @('enter')
             Has = 'Button "Shortcut, Ctrl+Alt+N" disabled'
             Focus = 'Button "Floating companion" off' }
+        @{ Name = 'Settings, Backup'; Keys = @('shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:settings-backup')
+            Has = 'TabItem "Backup" selected', 'Button "Back up now…"', 'Button "Restore from backup…"'
+            Focus = 'TabItem "Backup" selected' }
         @{ Name = 'A note'; Keys = @('escape', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
             Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
             'Button "Link this note to a task" collapsed', 'Button "Note menu" collapsed', 'Button "Select" on',

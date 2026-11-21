@@ -14,8 +14,10 @@
             Actions = @(
                 @{ Page = 'Settings'; Action = 'Open the settings'; Pointer = 'rail-gear'
                     Keys = 'wait:note-name', 'ctrl-,', 'wait:settings-keys' }
+                # Settings opens on General: past the five sections and the three
+                # appearances are the companion's switch and its shortcut's Change.
                 @{ Page = 'Settings'; Action = 'Record a hotkey'; Pointer = 'settings-hotkey'
-                    Keys = 'tab', 'tab', 'enter', 'ctrl-alt-k'
+                    Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'ctrl-alt-k'
                     Expect = '^float-event kind=companion-changed '; Dump = '^companion \w+ icon \w+ hotkey Ctrl\+Alt\+K$' }
                 @{ Page = 'Settings'; Action = 'Turn the companion off'; Pointer = 'settings-companion'
                     Keys = 'shift-tab', 'enter'
@@ -29,49 +31,50 @@
             Seed = '2'
             Actions = @(
                 @{ Page = 'Tasks'; Action = 'Add a task'; Pointer = 'tasks-add'
-                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter'
+                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=-' }
                 @{ Page = 'Tasks'; Action = 'Check a task'; Pointer = 'task-check'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'space'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'space'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=true' }
-                @{ Page = 'Tasks'; Action = 'Set a due date'; Pointer = 'task-due', 'date-tomorrow'
-                    Keys = 'space', 'tab', 'tab', 'enter', 'wait:date-tomorrow', 'down', 'down', 'enter'
+                # A row's buttons are Focus on this task and its menu, which holds Due date.
+                @{ Page = 'Tasks'; Action = 'Set a due date'; Pointer = 'task-menu-due', 'date-tomorrow'
+                    Keys = 'space', 'tab', 'tab', 'tab', 'enter', 'wait:task-menu-due', 'down', 'enter', 'wait:date-tomorrow', 'down', 'down', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due={tomorrow} ' }
-                @{ Page = 'Tasks'; Action = 'Pick a day of next month'; Pointer = 'date-next', 'date-day'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-next', 'down', 'down', 'down', 'down', 'down', 'enter', 'down', 'enter'
+                @{ Page = 'Tasks'; Action = 'Pick a day of next month'; Pointer = 'task-due', 'date-next', 'date-day'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-next', 'down', 'down', 'down', 'down', 'down', 'enter', 'down', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=\d{4}-\d\d-01 ' }
                 @{ Page = 'Tasks'; Action = 'Pick today'; Pointer = 'date-today'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-today', 'down', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-today', 'down', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due={today} overdue=false ' }
                 @{ Page = 'Tasks'; Action = 'Pick next Monday'; Pointer = 'date-monday'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-monday', 'down', 'down', 'down', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-monday', 'down', 'down', 'down', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due={monday} overdue=false ' }
                 @{ Page = 'Tasks'; Action = 'Pick a day of last month'; Pointer = 'date-prev'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-prev', 'down', 'down', 'down', 'down', 'enter', 'down', 'down', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-prev', 'down', 'down', 'down', 'down', 'enter', 'down', 'down', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=\d{4}-\d\d-01 overdue=true ' }
                 @{ Page = 'Tasks'; Action = 'Clear the due date'; Pointer = 'date-clear'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'delete'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'delete'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=- ' }
                 @{ Page = 'Tasks'; Action = 'Rename a task'; Pointer = 'task-title', 'task-rename'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'f2', 'wait:task-rename', 'ctrl-a', 'type:Call dad', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'f2', 'wait:task-rename', 'ctrl-a', 'type:Call dad', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call dad" ' }
-                @{ Page = 'Tasks'; Action = 'Link a Space'; Pointer = 'task-link', 'picker-field', 'picker-item'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'down', 'enter', 'escape'
+                @{ Page = 'Tasks'; Action = 'Link a Space'; Pointer = 'task-menu-link', 'picker-field', 'picker-item'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:task-menu-link', 'down', 'down', 'enter', 'wait:picker-field', 'down', 'enter', 'escape'
                     Expect = '^task-row ix=0 heading=\S+ title="Call dad" .* links=1$' }
                 @{ Page = 'Tasks'; Action = 'Open a linked Space'; Pointer = 'task-chip'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="' }
-                @{ Page = 'Tasks'; Action = 'Delete a task'; Pointer = 'task-delete'
-                    Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                @{ Page = 'Tasks'; Action = 'Delete a task'; Pointer = 'task-menu-delete'
+                    Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:task-menu-delete', 'down', 'down', 'down', 'down', 'down', 'enter'
                     Expect = '^tasks snapshot=\d+ view=all rows=0 .* undo="Call dad" ' }
                 @{ Page = 'Tasks'; Action = 'Undo the delete'; Pointer = 'tasks-undo'
                     Keys = 'shift-tab', 'enter'
                     Expect = '^tasks snapshot=\d+ view=all rows=1 .* undo=- ' }
                 @{ Page = 'Tasks'; Action = 'Focus on a task'; Pointer = 'task-focus', 'task-row'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=running .* task="Call dad"' }
                 @{ Page = 'Tasks'; Action = 'Show the done tasks'; Pointer = 'tasks-done'
-                    Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'space', 'pause:3500', 'escape', 'shift-tab', 'enter'
+                    Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'space', 'pause:3500', 'escape', 'shift-tab', 'enter'
                     Expect = '^tasks snapshot=\d+ view=all .* done-group=open:1 ' }
                 @{ Page = 'Tasks'; Action = 'Switch the view'; Pointer = 'tasks-view'
                     Keys = 'escape', 'tab', 'enter'
@@ -310,12 +313,16 @@
             Name = 'backup'
             Seed = '1'
             Actions = @(
+                # Backup is the fourth section down Settings' left side.
+                @{ Page = 'Settings'; Action = 'Show a section of Settings'; Pointer = 'settings-section'
+                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-,', 'wait:settings-hotkey', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:settings-backup' }
+                # Past Storage, the section's first control.
                 @{ Page = 'Settings'; Action = 'Back up'; Pointer = 'settings-backup'
-                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-,', 'wait:settings-hotkey', 'answer:backup.zip', 'tab', 'tab', 'tab', 'enter', 'wait:settings-backup-done' }
+                    Keys = 'answer:backup.zip', 'tab', 'tab', 'enter', 'wait:settings-backup-done' }
                 @{ Page = 'Settings'; Action = 'Restore from a backup'; Pointer = 'settings-restore', 'settings-restore-confirm'
                     Keys = 'answer:backup.zip', 'tab', 'enter', 'wait:settings-restore-confirm' }
                 @{ Page = 'Settings'; Action = 'Cancel a restore'; Pointer = 'settings-restore-cancel'
-                    Keys = 'tab', 'enter', 'wait:settings-hotkey' }
+                    Keys = 'tab', 'enter', 'wait:settings-restore' }
             )
         }
         @{
@@ -427,6 +434,12 @@
     Reached = @(
         @{ Page = 'Tasks'; Action = 'Open a task''s row menu'; Pointer = 'task-more'
             Reason = 'The row shows it while the keys are in the row. check-repeats.ps1 presses it, and M19 adds 2.0''s new controls to these walks.' }
+        @{ Page = 'Tasks'; Action = 'A task''s estimate and repeat from its row menu, and the search behind the icon'; Pointer = 'task-menu-estimate', 'task-menu-repeat', 'task-menu-repeat-off', 'tasks-search'
+            Reason = 'The walks pass them in the row menu and the header; check-repeats.ps1 presses Estimate and Repeat, and the search walk drives Ctrl+K, which the icon opens.' }
+        @{ Page = 'Focus'; Action = 'Show the history under the card'; Pointer = 'focus-history'
+            Reason = 'A tab stop the walks pass, and the keys scroll the page to a session they reach; check-focus.ps1 presses it.' }
+        @{ Page = 'Settings'; Action = 'Choose the appearance'; Pointer = 'settings-appearance'
+            Reason = 'Tab stops on General the walks pass; their effect is the theme, which no report shows. M20 adds them to the walks.' }
         @{ Page = 'Settings'; Action = 'Restore and restart'; Pointer = 'settings-restore-yes'
             Reason = 'The walk to Cancel passes it; pressing it restarts Focus, which check-backup.ps1 covers.' }
         @{ Page = 'Floating mode'; Action = 'The popup''s tabs, Open Focus, and timer buttons'; Pointer = 'float-tab-capture', 'float-tab-timer', 'float-open', 'float-start'
@@ -470,7 +483,7 @@
     )
     # Probes that mark a place or a state, which no pointer acts on.
     Shown = @(
-        'settings-closed', 'settings-busy', 'history-row', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked', 'tab-name',
+        'settings-closed', 'settings-busy', 'history-row', 'focus-card', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked', 'tab-name',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
         'settings-backup-done', 'picker-more', 'settings-keys', 'pane-keyed', 'tab-shown', 'tab-drop-line', 'drop-lit', 'recent-notes', 'focus-task-chip', 'session-blocked', 'pane-mark',

@@ -177,14 +177,17 @@ $beforeDump = Get-Dump $dir
 $beforeDb = Get-DbCheck $dir
 Check ($images.Count -ge 4 -and @(Space-Heads $beforeDump | Where-Object { $_ -cmatch 'canvas' }).Count -ge 1 -and @(Task-Lines $beforeDump).Count -ge 10 -and @(Session-Lines $beforeDump).Count -ge 1 -and $beforeDb -like 'integrity=ok*') "the seed holds both layouts, tasks, sessions, and images ($($images.Count) images, $(@(Space-Heads $beforeDump).Count) Spaces, $(@(Task-Lines $beforeDump).Count) tasks, $(@(Session-Lines $beforeDump).Count) sessions)"
 
-# Back up through Settings. Escape closes the popover mid-backup, a fresh
-# popover must show the running job, and a second press must start nothing.
+# Back up through Settings. Escape closes the page mid-backup, a fresh page
+# must show the running job in its Backup section, and a second press must
+# start nothing.
 $zip = Join-Path $Data 'Focus backup test.zip'
 $steps = @(
     @{ backup = $zip; nowait = $true }
     @{ key = 'escape' }
     @{ wait = 'settings-closed' }
     @{ click = 'rail-gear' }
+    @{ wait = 'settings-section'; nth = 3 }
+    @{ click = 'settings-section'; nth = 3 }
     @{ wait = 'settings-busy' }
     @{ click = 'settings-backup' }
     @{ wait = 'settings-backup-done' }

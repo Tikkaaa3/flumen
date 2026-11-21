@@ -131,7 +131,7 @@ $steps = @(
     # 7. The second PDF, kept as a copy in Focus.
     @{ pdf = 'open'; path = $kept; keep = $true }; Pause 400; Wait 'pdf-ready'; Pause 300
     # 8. Storage lists the copy.
-    Click 'rail-gear'; Wait 'storage-copy' 0; Pause 300; Key 'escape'; Pause 200
+    Click 'rail-gear'; Wait 'settings-section' 4; Click 'settings-section' 4; Wait 'storage-copy' 0; Pause 300; Key 'escape'; Pause 200
 )
 $run = Invoke-Focus $dir (Save-Replay 'first' $steps)
 Check (Ran $run $steps) "the first replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"

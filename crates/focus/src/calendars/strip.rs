@@ -54,29 +54,38 @@ pub fn report_line(day: Day, event: &StripEvent) -> String {
     )
 }
 
-/// The strip, with a `calendar-event` probe per event numbered from
+/// The strip: each event as a small tag with its time and title, above the
+/// day's tasks, with a `calendar-event` probe per event numbered from
 /// `first`.
 pub fn strip(events: &[StripEvent], first: usize, theme: &Theme) -> AnyElement {
     div()
         .flex()
         .flex_wrap()
-        .gap_x(px(12.))
-        .gap_y(px(2.))
-        .mx(px(12.))
-        .mb(px(4.))
-        .pl(px(8.))
-        .border_l_2()
-        .border_color(theme.accent)
-        .text_size(px(12.))
-        .text_color(theme.muted)
+        .gap(px(6.))
+        .mx(px(8.))
+        .mt(px(2.))
+        .mb(px(8.))
+        .text_size(px(12.5))
         .children(events.iter().enumerate().map(|(k, event)| {
             div()
                 .relative()
                 .flex()
-                .gap(px(4.))
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .pl(px(8.))
+                .pr(px(10.))
+                .rounded(px(7.))
+                .bg(theme.selected)
+                .border_l_2()
+                .border_color(theme.accent)
                 .child(probe("calendar-event", first + k))
-                .child(div().text_color(theme.text).child(event.time.clone()))
-                .child(event.title.clone())
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(event.time.clone()),
+                )
+                .child(div().text_color(theme.muted).child(event.title.clone()))
         }))
         .into_any_element()
 }

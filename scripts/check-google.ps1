@@ -59,6 +59,8 @@ try {
         @{ at = 400; click = 'tasks-view'; nth = 0; clicks = 1 }, @{ at = 700; click = 'tasks-add'; nth = 0; clicks = 1 },
         @{ at = 900; text = $title }, @{ at = 2500; key = 'enter' },
         @{ at = 16000; wait = 'rail-gear'; nth = 0 }, @{ at = 16200; click = 'rail-gear'; nth = 0; clicks = 1 },
+        # Settings' Calendars section, where Google's status shows.
+        @{ at = 16400; wait = 'settings-section'; nth = 2 }, @{ at = 16500; click = 'settings-section'; nth = 2; clicks = 1 },
         @{ at = 17000; quit = $true }
     )
     $replay = Join-Path $Data 'app.json'

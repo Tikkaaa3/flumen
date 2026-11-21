@@ -212,6 +212,9 @@ pub struct TextField {
     is_selecting: bool,
     /// Body-sized text, for fields inside a list.
     compact: bool,
+    /// No frame of its own, for a field drawn inside one, such as the
+    /// Tasks page's add box.
+    bare: bool,
     /// The most rows a multi-line field shows before it scrolls. `None`
     /// for a single line.
     max_rows: Option<usize>,
@@ -258,6 +261,7 @@ impl TextField {
             laid: None,
             is_selecting: false,
             compact: false,
+            bare: false,
             max_rows: None,
             first_row: 0,
             affinity: Affinity::Downstream,
@@ -288,6 +292,11 @@ impl TextField {
             compact: true,
             ..self
         }
+    }
+
+    /// No frame or fill, for a field inside a box that draws them.
+    pub fn bare(self) -> Self {
+        TextField { bare: true, ..self }
     }
 
     /// How many rows tall the last frame drew the field.
@@ -1036,9 +1045,13 @@ impl Render for TextField {
                 (false, true) => 10.,
             }))
             .rounded(px(6.))
-            .border_1()
-            .border_color(if focused { theme.accent } else { theme.border })
-            .bg(theme.surface)
+            .when(!self.bare, |field| {
+                field
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+                    .bg(theme.surface)
+            })
+            .when(self.bare, |field| field.px_0())
             .text_size(px(if self.compact { 14. } else { 20. }))
             .line_height(px(if self.compact { 20. } else { 28. }))
             .child(TextElement { field: cx.entity() })

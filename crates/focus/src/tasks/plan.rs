@@ -320,6 +320,27 @@ impl TasksPage {
         };
         let repeating = record.repeat().is_some();
         let refused = record.repeat_refused().map(refusal_text);
+        // The row shows only Focus on this task and this menu, so the menu
+        // holds what the row's other buttons did.
+        let due = menu_item("task-menu-due", "Due date", theme)
+            .child(probe("task-menu-due", 0))
+            .child("Due date\u{2026}")
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.open_date_menu(task, window, cx);
+            }));
+        let link = menu_item("task-menu-link", "Link a note", theme)
+            .child(probe("task-menu-link", 0))
+            .child("Link a note\u{2026}")
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.open_picker(task, window, cx);
+            }));
+        let delete = menu_item("task-menu-delete", "Delete the task", theme)
+            .child(probe("task-menu-delete", 0))
+            .child("Delete")
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.delete(task, cx);
+                window.focus(&page.focus, cx);
+            }));
         let estimate = menu_item("task-menu-estimate", "Estimate", theme)
             .child(probe("task-menu-estimate", 0))
             .child("Estimate\u{2026}")
@@ -383,9 +404,13 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(2.))
+            .child(due)
+            .child(link)
             .child(estimate)
             .child(repeat)
             .children(verbs.into_iter().flatten())
+            .child(super::separator(theme))
+            .child(delete)
             .into_any_element()
     }
 

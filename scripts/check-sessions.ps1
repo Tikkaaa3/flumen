@@ -134,7 +134,7 @@ $steps = @(
     Estimate 0 '25m'; Estimate 1 '15m'
     Hover 'task-row' 0; Wait 'task-focus' 0; Click 'task-focus' 0; Wait 'focus-stop'
     Advance '10m'; Click 'focus-stop'; Wait 'focus-start'
-    Key 'ctrl-4'; Wait 'task-row' 0; Hover 'task-row' 0; Wait 'task-link' 0; Click 'task-link' 0
+    Key 'ctrl-4'; Wait 'task-row' 0; Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'
     Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'; Pause 300
 
     # 1. Countdown starts from the time left on the two picked tasks. The

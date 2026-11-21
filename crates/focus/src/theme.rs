@@ -1,4 +1,6 @@
+use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use focus_model::{InkColor, TagColor, Tint};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
@@ -7,6 +9,104 @@ use crate::highlight::Token;
 
 /// Set by `--theme`. It wins over the Windows setting for the app's life.
 static FORCED: OnceLock<WindowAppearance> = OnceLock::new();
+/// The Appearance setting, as `Appearance::key`'s index. It wins over the
+/// Windows setting, and `--theme` wins over it.
+static CHOSEN: AtomicU8 = AtomicU8::new(0);
+/// Where the Appearance setting is saved, `appearance.json` beside the
+/// database.
+static SAVED_AT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Settings' Appearance: follow Windows, or always light or dark.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    /// The name saved in `appearance.json`.
+    fn key(self) -> &'static str {
+        match self {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Appearance> {
+        Appearance::ALL.into_iter().find(|each| each.key() == key)
+    }
+
+    /// The palette to draw with when Windows says `system`, and `--theme`
+    /// said `forced`.
+    fn resolve(
+        self,
+        forced: Option<WindowAppearance>,
+        system: WindowAppearance,
+    ) -> WindowAppearance {
+        match (forced, self) {
+            (Some(forced), _) => forced,
+            (None, Appearance::System) => system,
+            (None, Appearance::Light) => WindowAppearance::Light,
+            (None, Appearance::Dark) => WindowAppearance::Dark,
+        }
+    }
+
+    /// The setting `appearance.json`'s text holds, System when it holds
+    /// none or the file is unreadable: a lost file costs only the setting.
+    fn read(text: Option<&[u8]>) -> Appearance {
+        text.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            .and_then(|value| {
+                value
+                    .get("appearance")
+                    .and_then(|v| v.as_str())
+                    .and_then(Appearance::from_key)
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// The Appearance setting now.
+pub fn appearance() -> Appearance {
+    Appearance::ALL
+        .get(usize::from(CHOSEN.load(Ordering::Relaxed)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Reads the Appearance setting saved at `path`, before `Theme::init`.
+pub fn load_appearance(path: PathBuf) {
+    let choice = Appearance::read(std::fs::read(&path).ok().as_deref());
+    CHOSEN.store(choice as u8, Ordering::Relaxed);
+    let _ = SAVED_AT.set(path);
+}
+
+/// Saves the Appearance setting and redraws every window in it.
+pub fn set_appearance(choice: Appearance, cx: &mut App) {
+    if choice == appearance() {
+        return;
+    }
+    CHOSEN.store(choice as u8, Ordering::Relaxed);
+    if let Some(path) = SAVED_AT.get() {
+        let text = serde_json::json!({ "appearance": choice.key() }).to_string();
+        // A failed save costs the setting at the next launch and nothing else.
+        let _ = std::fs::write(path, text);
+    }
+    cx.set_global(Theme::for_appearance(cx.window_appearance()));
+    cx.refresh_windows();
+}
 
 /// The palette for the current Windows light or dark setting.
 #[derive(Clone, Copy, PartialEq)]
@@ -72,8 +172,10 @@ pub struct Syntax {
 impl Global for Theme {}
 
 impl Theme {
+    /// The palette for `appearance`, what Windows says, unless the
+    /// Appearance setting or `--theme` says otherwise.
     pub fn for_appearance(appearance: WindowAppearance) -> Theme {
-        match FORCED.get().copied().unwrap_or(appearance) {
+        match self::appearance().resolve(FORCED.get().copied(), appearance) {
             WindowAppearance::Light | WindowAppearance::VibrantLight => Theme {
                 // The demo's neutral greys, agreed on 2026-11-20.
                 background: rgb(0xffffff).into(),
@@ -212,5 +314,44 @@ impl Theme {
             let _ = FORCED.set(forced);
         }
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_appearance_setting_wins_over_windows_and_the_theme_flag_over_it() {
+        let (light, dark) = (WindowAppearance::Light, WindowAppearance::Dark);
+        let picked: Vec<_> = Appearance::ALL
+            .into_iter()
+            .flat_map(|choice| {
+                [
+                    choice.resolve(None, light),
+                    choice.resolve(None, dark),
+                    choice.resolve(Some(light), dark),
+                ]
+            })
+            .collect();
+        assert_eq!(
+            picked,
+            vec![light, dark, light, light, light, light, dark, dark, light]
+        );
+    }
+
+    #[test]
+    fn the_saved_appearance_reads_back_and_anything_else_is_system() {
+        for choice in Appearance::ALL {
+            let text = serde_json::json!({ "appearance": choice.key() }).to_string();
+            assert_eq!(Appearance::read(Some(text.as_bytes())), choice);
+        }
+        for text in [
+            None,
+            Some(&b"not json"[..]),
+            Some(br#"{"appearance":"blue"}"#),
+        ] {
+            assert_eq!(Appearance::read(text), Appearance::System);
+        }
     }
 }

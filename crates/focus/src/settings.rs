@@ -1,8 +1,11 @@
-//! The popover behind the rail's gear: the floating companion's switch and
-//! its hotkey, and the backup and restore buttons. It writes only the
-//! `Companion` record; `Float` makes Windows match it. The shell makes one
-//! each time the popover opens, while the backup and restore jobs live on the
-//! shell so a reopened popover sees them.
+//! The Settings page, which the rail's gear and `Ctrl+,` open in the content
+//! area: General (the appearance, the floating companion's switch and its
+//! hotkey), Focus timer (what the Focus page's gear changes), Calendars,
+//! Backup, and Storage, down its left side. It writes the `Companion`
+//! record, the timer's `Prefs`, and the appearance; `Float` makes Windows
+//! match the companion. The shell makes one each time the page opens, while
+//! the backup and restore jobs live on the shell so a reopened page sees
+//! them.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,20 +17,21 @@ use focus_store::{
 };
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Keystroke, PathPromptOptions, Role, SharedString, Subscription, Window, div, prelude::*, px,
+    Keystroke, PathPromptOptions, Role, SharedString, Subscription, Toggled, Window, div,
+    prelude::*, px,
 };
 
 use crate::calendars::settings::CalendarSettings;
 use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
-use crate::focus_page::{primary, secondary, switch_row};
+use crate::focus_page::{primary, secondary};
 use crate::keys;
 use crate::picker::Dismissed;
 use crate::platform::{self, PathAnswer, Refusal};
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::tasks::dates;
-use crate::theme::Theme;
+use crate::theme::{self, Appearance, Theme};
 
 /// What a keystroke means to the hotkey recorder.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -371,77 +375,144 @@ impl SettingsJobs {
     }
 }
 
-pub struct SettingsPanel {
+/// The Settings page's sections, down its left side.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Section {
+    #[default]
+    General,
+    Timer,
+    Calendars,
+    Backup,
+    Storage,
+}
+
+impl Section {
+    pub const ALL: [Section; 5] = [
+        Section::General,
+        Section::Timer,
+        Section::Calendars,
+        Section::Backup,
+        Section::Storage,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Timer => "Focus timer",
+            Section::Calendars => "Calendars",
+            Section::Backup => "Backup",
+            Section::Storage => "Storage",
+        }
+    }
+
+    /// Its icon in Segoe Fluent Icons.
+    fn glyph(self) -> &'static str {
+        match self {
+            Section::General => crate::focus_page::GLYPH_SETTINGS,
+            Section::Timer => "\u{E916}",
+            Section::Calendars => platform::GLYPH_CALENDAR,
+            Section::Backup => "\u{E895}",
+            Section::Storage => "\u{EDA2}",
+        }
+    }
+}
+
+/// The Settings page, which the shell shows in the content area in place of
+/// the page or note there, from the rail's gear or `Ctrl+,`.
+pub struct SettingsPage {
     library: Entity<AppLibrary>,
     float: Entity<Float>,
     jobs: Entity<SettingsJobs>,
     recorder: Recorder,
+    section: Section,
     /// The Calendars section, M18's own block.
     calendars: Option<Entity<CalendarSettings>>,
     _keys: Subscription,
-    /// Around the panel, so `Ctrl+,` can give it the keys and `Tab` and the
-    /// arrows go on to its first control.
+    /// Around the page, so `Ctrl+,` can give it the keys and `Tab` goes on
+    /// to its first control.
     focus: FocusHandle,
+    /// Around a restore's confirm, which takes the keys as it shows, so
+    /// `Tab` goes on to Cancel.
+    confirm_keys: FocusHandle,
+    /// Whether the last frame showed the confirm.
+    confirming: bool,
     storage: Storage,
 }
 
-impl EventEmitter<Dismissed> for SettingsPanel {}
+impl EventEmitter<Dismissed> for SettingsPage {}
 
-impl Focusable for SettingsPanel {
+impl Focusable for SettingsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl SettingsPanel {
+impl SettingsPage {
     pub fn new(
         library: Entity<AppLibrary>,
         float: Entity<Float>,
         jobs: Entity<SettingsJobs>,
+        section: Section,
         window: &mut Window,
-        cx: &mut Context<SettingsPanel>,
-    ) -> SettingsPanel {
+        cx: &mut Context<SettingsPage>,
+    ) -> SettingsPage {
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         // The hotkey's status changes after the record does, once the
         // controller has tried to register it.
         cx.observe(&float, |_, _, cx| cx.notify()).detach();
-        // The jobs outlive this popover, so a reopened one draws their state.
+        // The jobs outlive this page, so a reopened one draws their state.
         cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
         let calendars = crate::calendars::get(cx).map(|calendars| {
             let library = library.clone();
             cx.new(|cx| CalendarSettings::new(calendars, library, window, cx))
         });
-        SettingsPanel {
+        SettingsPage {
             library,
             float,
             jobs,
             recorder: Recorder::Idle,
+            section,
             calendars,
             _keys: Self::watch_keys(window.window_handle(), cx),
             focus: cx.focus_handle(),
+            confirm_keys: cx.focus_handle(),
+            confirming: false,
             storage: Storage::measure(cx),
         }
     }
+
+    /// Shows `section`, as a click on its entry does.
+    pub fn show(&mut self, section: Section, cx: &mut Context<SettingsPage>) {
+        self.section = section;
+        self.recorder = Recorder::Idle;
+        cx.notify();
+    }
+
     /// Ahead of every key binding, so `Ctrl+1` while recording is a
-    /// hotkey and not a page change. `Escape` closes the popover when the
+    /// hotkey and not a page change. `Escape` closes the page when the
     /// recorder is idle, and cancels the restore confirm.
-    fn watch_keys(main: AnyWindowHandle, cx: &mut Context<SettingsPanel>) -> Subscription {
-        let panel = cx.entity().downgrade();
+    fn watch_keys(main: AnyWindowHandle, cx: &mut Context<SettingsPage>) -> Subscription {
+        let page = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != main {
                 return;
             }
-            let Some(panel) = panel.upgrade() else {
+            let Some(page) = page.upgrade() else {
                 return;
             };
-            if panel.update(cx, |panel, cx| panel.key(&event.keystroke, cx)) {
+            if page.update(cx, |page, cx| page.key(&event.keystroke, window, cx)) {
                 cx.stop_propagation();
             }
         })
     }
 
-    /// Whether the panel took the keystroke.
-    fn key(&mut self, keystroke: &Keystroke, cx: &mut Context<SettingsPanel>) -> bool {
+    /// Whether the page took the keystroke.
+    fn key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &Window,
+        cx: &mut Context<SettingsPage>,
+    ) -> bool {
         let escape = keystroke.key == "escape" && !keystroke.modifiers.modified();
         let (confirming, restoring) = {
             let jobs = self.jobs.read(cx);
@@ -457,11 +528,19 @@ impl SettingsPanel {
             return escape;
         }
         // The restore is about to restart Focus; until that is decided the
-        // panel stays so the user cannot leave a prepared restore behind.
+        // page stays so the user cannot leave a prepared restore behind.
         if restoring {
             return escape;
         }
         if self.recorder == Recorder::Idle {
+            // Only while the page has the keys: an overlay on top of it
+            // (search, a menu) and the Calendars link field keep their
+            // own `Escape`, so it never closes the page over them.
+            let typing = self
+                .calendars
+                .as_ref()
+                .is_some_and(|calendars| calendars.read(cx).typing(window, cx));
+            let escape = escape && self.focus.contains_focused(window, cx) && !typing;
             if escape {
                 cx.emit(Dismissed);
             }
@@ -483,7 +562,7 @@ impl SettingsPanel {
         true
     }
 
-    fn toggle_companion(&mut self, cx: &mut Context<SettingsPanel>) {
+    fn toggle_companion(&mut self, cx: &mut Context<SettingsPage>) {
         self.recorder = Recorder::Idle;
         self.library.update(cx, |library, cx| {
             let record = library.companion();
@@ -492,7 +571,7 @@ impl SettingsPanel {
         });
     }
 
-    fn toggle_recording(&mut self, cx: &mut Context<SettingsPanel>) {
+    fn toggle_recording(&mut self, cx: &mut Context<SettingsPage>) {
         self.recorder = match self.recorder {
             Recorder::Idle => Recorder::Listening,
             Recorder::Listening | Recorder::Refused => Recorder::Idle,
@@ -529,7 +608,72 @@ impl SettingsPanel {
         }
     }
 
-    fn normal(&self, keys: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The entries down the page's left side.
+    fn nav(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let entries = Section::ALL.into_iter().enumerate().map(|(k, each)| {
+            let on = each == self.section;
+            let hover = theme.hover;
+            keys::tab_stop(
+                div().id(("settings-section", k)),
+                Role::Tab,
+                each.label(),
+                theme,
+            )
+            .aria_selected(on)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .h(px(34.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .text_size(px(13.5))
+            .when(on, |entry| {
+                entry
+                    .bg(theme.selected)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .when(!on, |entry| {
+                entry.text_color(theme.muted).hover(move |s| s.bg(hover))
+            })
+            .child(probe("settings-section", k))
+            .child(
+                div()
+                    .font_family(platform::CAPTION_FONT)
+                    .text_size(px(14.))
+                    .child(each.glyph()),
+            )
+            .child(each.label())
+            .on_click(cx.listener(move |page, _, _, cx| page.show(each, cx)))
+        });
+        div()
+            .id("settings-nav")
+            .role(Role::TabList)
+            .aria_label("Settings sections")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(2.))
+            .w(px(210.))
+            .h_full()
+            .px(px(10.))
+            .py(px(18.))
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Settings"),
+            )
+            .children(entries)
+            .into_any_element()
+    }
+
+    fn general(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let companion = self.library.read(cx).companion();
         let enabled = companion.enabled();
         let listening = self.recorder != Recorder::Idle;
@@ -537,8 +681,62 @@ impl SettingsPanel {
             true => "Press keys".into(),
             false => companion.hotkey().to_string().into(),
         };
+        let chosen = theme::appearance();
+        let modes = Appearance::ALL.into_iter().enumerate().map(|(k, each)| {
+            let on = each == chosen;
+            let hover = theme.hover;
+            keys::tab_stop(
+                div().id(("settings-appearance", k)),
+                Role::RadioButton,
+                each.label(),
+                theme,
+            )
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .when(on, |mode| mode.bg(theme.selected))
+            .when(!on, |mode| {
+                mode.text_color(theme.muted).hover(move |s| s.bg(hover))
+            })
+            .child(probe("settings-appearance", k))
+            .child(each.label())
+            .on_click(move |_, _, cx| theme::set_appearance(each, cx))
+        });
+        let appearance = div()
+            .id("settings-appearance")
+            .role(Role::RadioGroup)
+            .aria_label("Appearance")
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(theme.border)
+            .children(modes);
+        let companion_switch = keys::tab_stop(
+            div().id("settings-companion"),
+            Role::Switch,
+            "Floating companion",
+            theme,
+        )
+        .aria_toggled(if enabled {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .relative()
+        .flex_none()
+        .child(probe("settings-companion", 0))
+        .child(crate::focus_page::switch(enabled, theme))
+        .on_click(cx.listener(|page, _, _, cx| page.toggle_companion(cx)));
         let hover = theme.hover;
-        let hotkey_row = keys::disabled(
+        let change = keys::disabled(
             keys::tab_stop(
                 div().id("settings-hotkey"),
                 Role::Button,
@@ -549,53 +747,90 @@ impl SettingsPanel {
         )
         .relative()
         .flex()
+        .flex_none()
         .items_center()
-        .justify_between()
-        .h(px(32.))
-        .px(px(8.))
-        .rounded(px(6.))
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if listening {
+            theme.accent
+        } else {
+            theme.border
+        })
+        .text_size(px(13.))
         .child(probe("settings-hotkey", 0))
-        .child("Shortcut")
-        .child(
-            div()
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if listening {
-                    theme.accent
-                } else {
-                    theme.border
-                })
-                .text_size(px(12.))
-                .child(hotkey),
-        )
-        .map(|row| match enabled {
-            true => row
+        .child(if listening { "Cancel" } else { "Change" })
+        .map(|button| match enabled {
+            true => button
                 .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(|panel, _, _, cx| panel.toggle_recording(cx))),
-            false => row.text_color(theme.muted),
+                .on_click(cx.listener(|page, _, _, cx| page.toggle_recording(cx))),
+            false => button.text_color(theme.muted),
         });
-        let status = self.status(enabled, cx).map(|(text, problem)| {
-            div()
+        let shortcut = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if listening {
+                        theme.accent
+                    } else {
+                        theme.border
+                    })
+                    .text_size(px(12.5))
+                    .when(!enabled, |key| key.text_color(theme.muted))
+                    .child(hotkey),
+            )
+            .child(change);
+        let status = self.status(enabled, cx);
+        let detail: AnyElement = match status {
+            Some((text, Some(name))) => div()
                 .relative()
-                .mx(px(8.))
-                .mb(px(4.))
+                .mt(px(4.))
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(4.))
                 .text_size(px(12.))
-                .map(|line| match problem {
-                    Some(name) => line
-                        .px(px(6.))
-                        .py(px(3.))
-                        .rounded(px(4.))
-                        .bg(theme.warning)
-                        .text_color(theme.warning_text)
-                        .child(probe(name, 0)),
-                    None => line.text_color(theme.muted),
-                })
+                .bg(theme.warning)
+                .text_color(theme.warning_text)
+                .child(probe(name, 0))
                 .child(text)
-        });
-        // Read the job state before building the element, so the listeners
-        // below can borrow `cx` again.
+                .into_any_element(),
+            Some((text, None)) => detail_text(text, theme).into_any_element(),
+            None => detail_text("Opens capture from any app.", theme).into_any_element(),
+        };
+        vec![
+            setting_row(
+                "Appearance",
+                Some(detail_text("System follows Windows.", theme).into_any_element()),
+                appearance,
+                theme,
+            ),
+            setting_row(
+                "Floating companion",
+                Some(
+                    detail_text(
+                        "A small timer that stays on top of other apps while a session runs.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                companion_switch,
+                theme,
+            ),
+            setting_row("Capture shortcut", Some(detail), shortcut, theme),
+        ]
+    }
+
+    fn backup(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (busy, busy_text, notice) = {
             let jobs = self.jobs.read(cx);
             let busy = jobs.busy();
@@ -606,87 +841,75 @@ impl SettingsPanel {
             let notice = jobs.notice().map(|notice| {
                 div()
                     .relative()
-                    .mx(px(8.))
-                    .mb(px(4.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .text_size(px(12.))
+                    .mt(px(10.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
                     .map(|line| match notice.problem {
                         true => line.bg(theme.warning).text_color(theme.warning_text),
                         false => line.text_color(theme.muted),
                     })
                     .child(probe(notice.probe, 0))
                     .child(notice.text.clone())
+                    .into_any_element()
             });
             (busy, busy_text, notice)
         };
-        div()
-            .id("settings")
-            .role(Role::Dialog)
-            .aria_label("Settings")
-            .track_focus(&self.focus)
-            .relative()
-            .when(keys, |panel| panel.child(probe("settings-keys", 0)))
-            .w(px(280.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                switch_row("settings-companion", "Floating companion", enabled, theme)
-                    .on_click(cx.listener(|panel, _, _, cx| panel.toggle_companion(cx))),
+        let job_button = |id: &'static str, label: &'static str| {
+            keys::disabled(secondary(id, label, theme), busy)
+                .flex_none()
+                .when(busy, |button| button.text_color(theme.muted))
+        };
+        let backup = job_button("settings-backup", "Back up now\u{2026}").when(!busy, |button| {
+            button.on_click(
+                cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))),
             )
-            .child(hotkey_row)
-            .children(status)
-            .child(div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(theme.border))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child("Backup"),
-            )
-            .child(
-                keys::disabled(
-                    secondary("settings-backup", "Back up now\u{2026}", theme),
-                    busy,
-                )
-                .w_full()
-                .when(!busy, |button| {
-                    button.on_click(cx.listener(|panel, _, _, cx| {
-                        panel.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))
-                    }))
-                })
-                .when(busy, |button| button.text_color(theme.muted)),
-            )
-            .child(
-                keys::disabled(
-                    secondary("settings-restore", "Restore from backup\u{2026}", theme),
-                    busy,
-                )
-                .w_full()
-                .when(!busy, |button| {
-                    button.on_click(cx.listener(|panel, _, _, cx| {
-                        panel.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
-                    }))
-                })
-                .when(busy, |button| button.text_color(theme.muted)),
-            )
-            .children(busy_text.map(|text| {
-                div()
-                    .relative()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child(probe("settings-busy", 0))
-                    .child(text)
-            }))
-            .children(notice)
-            .child(self.storage_section(theme, cx))
-            .children(self.calendars.clone())
-            .into_any_element()
+        });
+        let restore =
+            job_button("settings-restore", "Restore from backup\u{2026}").when(!busy, |button| {
+                button.on_click(cx.listener(|page, _, _, cx| {
+                    page.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
+                }))
+            });
+        let mut rows = vec![
+            setting_row(
+                "Back up now",
+                Some(
+                    detail_text(
+                        "Saves every note, task and image into one .zip file.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                backup,
+                theme,
+            ),
+            setting_row(
+                "Restore from backup",
+                Some(
+                    detail_text(
+                        "Replaces everything in Focus with a backup, then restarts. Focus asks first.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                restore,
+                theme,
+            ),
+        ];
+        rows.extend(busy_text.map(|text| {
+            div()
+                .relative()
+                .mt(px(10.))
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child(probe("settings-busy", 0))
+                .child(text)
+                .into_any_element()
+        }));
+        rows.extend(notice);
+        rows
     }
 
     fn confirm(&self, info: RestoreInfo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -703,17 +926,21 @@ impl SettingsPanel {
             .id("settings-confirm")
             .role(Role::AlertDialog)
             .aria_label("Restore this backup?")
-            .track_focus(&self.focus)
-            .w(px(300.))
+            .track_focus(&self.confirm_keys)
             .flex()
             .flex_col()
             .gap(px(8.))
+            .mt(px(8.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.border)
             .relative()
             .child(probe("settings-restore-confirm", 0))
             .child(div().text_size(px(14.)).child("Restore this backup?"))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(12.5))
                     .text_color(theme.muted)
                     .child(format!(
                         "{when} \u{b7} Spaces: {} \u{b7} Images: {}",
@@ -722,7 +949,7 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(12.5))
                     .text_color(theme.muted)
                     .child(format!(
                         "Your current data is kept on this PC in a folder beside Focus's data \
@@ -737,21 +964,58 @@ impl SettingsPanel {
                     .gap(px(6.))
                     .child(
                         secondary("settings-restore-cancel", "Cancel", theme).on_click(
-                            cx.listener(|panel, _, _, cx| {
-                                panel.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
+                            cx.listener(|page, _, _, cx| {
+                                page.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
                             }),
                         ),
                     )
                     .child(
                         primary("settings-restore-yes", "Restore and restart", theme).on_click(
-                            cx.listener(|panel, _, _, cx| {
-                                panel.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
+                            cx.listener(|page, _, _, cx| {
+                                page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
                             }),
                         ),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// A setting's row on the page: its name and what it does on the left, and
+/// its control on the right.
+fn setting_row(
+    title: &'static str,
+    detail: Option<AnyElement>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .min_h(px(64.))
+        .py(px(8.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(px(14.)).child(title))
+                .children(detail),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+fn detail_text(text: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .mt(px(2.))
+        .text_size(px(12.5))
+        .text_color(theme.faint)
+        .child(text)
 }
 
 fn bytes_text(bytes: u64) -> String {
@@ -809,7 +1073,7 @@ struct Storage {
 }
 
 impl Storage {
-    fn measure(cx: &mut Context<SettingsPanel>) -> Storage {
+    fn measure(cx: &mut Context<SettingsPage>) -> Storage {
         let images = cx.global::<crate::pdf::PdfDataDir>().0.join("images");
         let pdfs = cx.global::<crate::pdf::PdfFiles>().0.dir().to_owned();
         let sizes = cx.background_executor().spawn(async move {
@@ -835,7 +1099,7 @@ impl Storage {
     }
 }
 
-impl SettingsPanel {
+impl SettingsPage {
     /// Storage: what imported images and kept PDFs take, each kept copy with
     /// its size, when it was last opened, and a button that removes it after
     /// a second press. A copy no note has used in 90 days says so.
@@ -938,20 +1202,12 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(theme.border))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child("Storage"),
-            )
             .child(
                 div()
                     .relative()
-                    .px(px(8.))
-                    .text_size(px(12.))
+                    .py(px(4.))
+                    .text_size(px(13.5))
+                    .text_color(theme.muted)
                     .child(probe("storage-summary", 0))
                     .child(summary),
             )
@@ -961,8 +1217,8 @@ impl SettingsPanel {
                     .id("storage-copies")
                     .flex()
                     .flex_col()
-                    .max_h(px(180.))
-                    .overflow_y_scroll()
+                    .gap(px(4.))
+                    .mt(px(8.))
                     .children(rows),
             )
             .into_any_element()
@@ -1009,7 +1265,7 @@ impl SettingsPanel {
     }
 }
 
-impl Render for SettingsPanel {
+impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let keys = self.focus.contains_focused(window, cx);
@@ -1017,10 +1273,96 @@ impl Render for SettingsPanel {
             Mode::Confirm { info, .. } => Some(*info),
             _ => None,
         };
-        match confirm {
-            Some(info) => self.confirm(info, &theme, cx).into_any_element(),
-            None => self.normal(keys, &theme, cx).into_any_element(),
+        // A backup's confirm shows in Backup, wherever the page was, and
+        // takes the keys once it has drawn.
+        if confirm.is_some() {
+            self.section = Section::Backup;
         }
+        if confirm.is_some() != self.confirming {
+            self.confirming = confirm.is_some();
+            if self.confirming {
+                cx.defer_in(window, |page, window, cx| {
+                    window.focus(&page.confirm_keys, cx)
+                });
+            }
+        }
+        let section = self.section;
+        let body: Vec<AnyElement> = match (section, confirm) {
+            (_, Some(info)) => vec![self.confirm(info, &theme, cx)],
+            (Section::General, None) => self.general(&theme, cx),
+            (Section::Timer, None) => {
+                let mut rows = vec![
+                    detail_text(
+                        "The same settings as the gear on the Focus page. Lengths apply from the next interval.",
+                        &theme,
+                    )
+                    .mb(px(4.))
+                    .into_any_element(),
+                ];
+                rows.extend(crate::focus_page::timer_settings(
+                    &self.library,
+                    true,
+                    &theme,
+                    cx,
+                ));
+                rows
+            }
+            (Section::Calendars, None) => {
+                let mut rows = vec![
+                    detail_text(
+                        "Events show above each day's tasks on the Tasks page.",
+                        &theme,
+                    )
+                    .mb(px(10.))
+                    .into_any_element(),
+                ];
+                rows.extend(
+                    self.calendars
+                        .clone()
+                        .map(|calendars| calendars.into_any_element()),
+                );
+                rows
+            }
+            (Section::Backup, None) => self.backup(&theme, cx),
+            (Section::Storage, None) => vec![self.storage_section(&theme, cx)],
+        };
+        div()
+            .id("settings")
+            .role(Role::Main)
+            .aria_label("Settings")
+            .track_focus(&self.focus)
+            .relative()
+            .when(keys, |page| page.child(probe("settings-keys", 0)))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.nav(&theme, cx))
+            .child(
+                div()
+                    .id("settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .max_w(px(680.))
+                            .px(px(44.))
+                            .pt(px(22.))
+                            .pb(px(40.))
+                            .child(
+                                div()
+                                    .mb(px(8.))
+                                    .text_size(px(20.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(section.label()),
+                            )
+                            .children(body),
+                    ),
+            )
     }
 }
 

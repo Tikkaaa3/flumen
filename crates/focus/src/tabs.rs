@@ -283,6 +283,9 @@ pub struct Workspace {
     /// When a tab switch asked for the frame that draws the other note,
     /// for `--report-latency`.
     switched_at: Option<Instant>,
+    /// How many times a tab was shown by a click, a key, or a close, so
+    /// Settings knows to give the content area back.
+    switches: u64,
 }
 
 fn pane_ix(pane: Pane) -> usize {
@@ -377,6 +380,7 @@ impl Workspace {
             divider_keys: cx.focus_handle().tab_stop(true),
             pane_keys: [cx.focus_handle(), cx.focus_handle()],
             switched_at: None,
+            switches: 0,
         };
         if let Some(id) = reopen {
             let now = Clock::now(cx);
@@ -394,6 +398,11 @@ impl Workspace {
             workspace.write();
         }
         workspace
+    }
+
+    /// How many times a tab has been shown, by a click, a key, or a close.
+    pub fn switches(&self) -> u64 {
+        self.switches
     }
 
     /// What the content area shows. The tabs with no note open are the new
@@ -674,6 +683,7 @@ impl Workspace {
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.switched_at = Some(Instant::now());
+        self.switches += 1;
         self.strip_scroll.scroll_to_item(self.tabs.active_index());
         match self.tabs.shows(self.tabs.keyed()) {
             Shows::Tab(Tab::Note(id)) => {

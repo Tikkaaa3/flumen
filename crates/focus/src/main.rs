@@ -401,6 +401,7 @@ fn main() {
             }
         })
         .detach();
+        theme::load_appearance(args.data_dir.join("appearance.json"));
         Theme::init(args.appearance, cx);
         Clock::init(args.clock_offset_ms, cx);
         let files = images.clone();

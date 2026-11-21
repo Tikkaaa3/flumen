@@ -124,7 +124,9 @@ function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
 function Key([string]$key) { @{ key = $key } }
 function Text([string]$text) { @{ text = $text } }
 function Pause([int]$ms) { @{ pause = $ms } }
-function Settings { (Wait 'rail-gear'), (Click 'rail-gear'), (Wait 'calendar-row') }
+# Settings' Calendars section, the third down its left side.
+function Calendars { (Wait 'settings-section' 2), (Click 'settings-section' 2) }
+function Settings { (Wait 'rail-gear'), (Click 'rail-gear'), (Calendars), (Wait 'calendar-row') }
 function Today { (Key 'ctrl-4'), (Wait 'tasks-view' 0), (Click 'tasks-view' 0), (Pause 300) }
 function Upcoming { (Key 'ctrl-4'), (Wait 'tasks-view' 1), (Click 'tasks-view' 1), (Pause 300) }
 function Has($snapshot, [string]$day, [string]$time, [string]$title) {
@@ -151,7 +153,7 @@ try {
 
     # 1-3. Subscribe in Settings, then see the events in Today, Upcoming, and Focus.
     $r = Invoke-Focus (Save-Replay 'subscribe' @(
-            (Wait 'rail-gear'), (Click 'rail-gear'), (Wait 'calendar-link'), (Click 'calendar-link'),
+            (Wait 'rail-gear'), (Click 'rail-gear'), (Calendars), (Wait 'calendar-link'), (Click 'calendar-link'),
             (Text $url), (Key 'enter'), (Pause 1500), (Wait 'calendar-row'), (Key 'escape'),
             (Upcoming), (Wait 'calendar-event'), (Today), (Key 'ctrl-3'), (Wait 'focus-next-event')
         ))

@@ -150,7 +150,7 @@ $steps = @(
     Key 'escape'
     Press 0 4; Key 'ctrl-shift-enter'; Wait 'line-mark' 0
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-add'; Text 'Book the campsite'; Key 'enter'; Wait 'task-row' 1
-    Hover 'task-row' 1; Wait 'task-link' 1; Click 'task-link' 1; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
+    Hover 'task-row' 1; Wait 'task-more' 1; Click 'task-more' 1; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
     Hover 'task-row' 1; Wait 'task-focus' 1; Click 'task-focus' 1; Wait 'focus-pause'; Pause 1200
     @{ advance = '25m' }; Wait 'focus-next'; Pause 300
     # The task links Trip, so its session hides the other tabs and Trip is tab 0.
@@ -177,7 +177,8 @@ $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
     # The empty scratch note went as the first launch quit, so Trip is tab 0.
     Click 'tab' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0; Pause 200
-    Key 'ctrl-3'; Wait 'history-row' 0; Pause 300
+    # The history sits under the card until the History line scrolls to it.
+    Key 'ctrl-3'; Wait 'focus-history'; Click 'focus-history'; Wait 'history-row' 0; Pause 300
 )
 $again = Invoke-Focus $dir (Save-Replay 'again' $steps) @('--clock-offset', "$offset", '--report-ink')
 Check ($again.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the second launch, on the first one's timeline, ran all its steps and quit ($($again.Steps.Count) step lines)"

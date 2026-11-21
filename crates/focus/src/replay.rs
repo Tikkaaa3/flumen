@@ -96,7 +96,7 @@
 //! with that path, or with `{"fails": "<error>"}`, and presses nothing, so a
 //! key step can press the button.
 //!
-//! `backup` opens the rail's settings and presses **Back up now…** with the
+//! `backup` opens Settings on Backup and presses **Back up now…** with the
 //! save picker answered by its path, then waits for the backup to finish and
 //! fails the replay if it failed. With `"nowait": true` it returns once the
 //! press lands, so later steps run while the backup does. `restore` does the
@@ -1101,8 +1101,8 @@ async fn one_step(
     }
 }
 
-/// Opens Settings, answers the picker it is about to show, and presses
-/// `button`, which a replay never opens a real dialog for.
+/// Opens Settings on its Backup section, answers the picker it is about to
+/// show, and presses `button`, which a replay never opens a real dialog for.
 async fn settings_answer(
     shell: &WeakEntity<Shell>,
     path: PathAnswer,
@@ -1112,7 +1112,7 @@ async fn settings_answer(
     on(Target::Main, cx, |window, cx| {
         shell
             .update(cx, |shell, cx| {
-                shell.open_settings(window, cx);
+                shell.open_settings(crate::settings::Section::Backup, window, cx);
                 shell.answer_picker(path, cx);
             })
             .map_err(|_| "the main window is not open".to_owned())

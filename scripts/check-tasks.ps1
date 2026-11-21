@@ -264,8 +264,8 @@ $steps = @(
     Click 'tasks-view' 2; Wait 'task-check' 4
     (Mark 'checked' (Click 'task-check' 0)); @{ stray = 'move' }; @{ advance = '1ms' }; @{ stray = 'exit' }; Key 'shift'; @{ stray = 'bounds' }; Pause 3500
     (Mark 'left' (Hover 'task-row' 4)); Pause 3300
-    Hover 'task-row' 0; Wait 'task-due' 0; Click 'task-due' 0; Wait 'date-monday'; Click 'date-monday'
-    Hover 'task-row' 1; Wait 'task-due' 1; Click 'task-due' 1; Wait 'date-next'; Click 'date-next'; Click 'date-day' 14
+    Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-due'; Click 'task-menu-due'; Wait 'date-monday'; Click 'date-monday'
+    Hover 'task-row' 1; Wait 'task-more' 1; Click 'task-more' 1; Wait 'task-menu-due'; Click 'task-menu-due'; Wait 'date-next'; Click 'date-next'; Click 'date-day' 14
     Click 'task-due' 2; Wait 'date-clear'; Click 'date-clear'
     Click 'task-due' 3; Wait 'date-prev'; Click 'date-prev'; Click 'date-day' 0
     Click 'tasks-view' 0; Wait 'tasks-add'; Click 'tasks-view' 1; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-title' 3
@@ -273,12 +273,12 @@ $steps = @(
     Click 'task-title' 1; Key 'f2'; Wait 'task-rename'; Key 'ctrl-a'; Text 'Write the report'; Key 'enter'
     Click 'task-title' 2 2; Wait 'task-rename'; Key 'ctrl-a'; Text 'Nope'; Key 'escape'
     Click 'task-title' 2 2; Wait 'task-rename'; Key 'ctrl-a'; Text '   '; Key 'enter'
-    Hover 'task-row' 0; Wait 'task-link' 0; Click 'task-link' 0; Wait 'picker-field'
+    Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'
     Text 'space 1'; Key 'enter'; Key 'ctrl-a'; Text 'SPACE 3'; Wait 'picker-item' 0; Key 'enter'
     Key 'ctrl-a'; Text 'seeded'; Key 'down'; Key 'down'; Key 'up'; Key 'enter'
     Click 'picker-item' 1; Key 'escape'
-    Hover 'task-row' 2; Wait 'task-delete' 2; Click 'task-delete' 2; Wait 'tasks-undo'; Click 'tasks-undo'
-    Hover 'task-row' 3; Wait 'task-delete' 3; (Mark 'deleted' (Click 'task-delete' 3)); Wait 'tasks-undo'; Pause 8500
+    Hover 'task-row' 2; Wait 'task-more' 2; Click 'task-more' 2; Wait 'task-menu-delete'; Click 'task-menu-delete'; Wait 'tasks-undo'; Click 'tasks-undo'
+    Hover 'task-row' 3; Wait 'task-more' 3; Click 'task-more' 3; Wait 'task-menu-delete'; (Mark 'deleted' (Click 'task-menu-delete')); Wait 'tasks-undo'; Pause 8500
     Click 'tasks-done'; Wait 'task-check' 3; Click 'tasks-view' 1; Wait 'tasks-add'
 )
 $run = Invoke-Focus $work (Save-Replay 'work' $steps)
@@ -289,7 +289,7 @@ function Find-Snap([scriptblock]$where) { @($snaps | Where-Object $where)[0] }
 $added = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 3 }
 Check ((Show-Rows $added) -eq 'Buy milk {} - () | Call mum {} - () | Write report {} - ()') "Enter adds each typed task at the end of All with no date ($(Show-Rows $added))"
 $todayAdd = Find-Snap { $_.View -eq 'today' -and $_.Count -eq 1 }
-Check ((Show-Rows $todayAdd) -eq "Pay rent {} $(Day $today) ()") "a task typed in Today is due today ($(Show-Rows $todayAdd))"
+Check ((Show-Rows $todayAdd) -eq "[Today] Pay rent {} $(Day $today) ()") "a task typed in Today is due today, under a Today heading ($(Show-Rows $todayAdd))"
 $upAdd = Find-Snap { $_.View -eq 'upcoming' -and $_.Count -eq 1 }
 Check ((Show-Rows $upAdd) -eq "[Tomorrow] Plan trip {} $(Day $today.AddDays(1)) ()") "a task typed in Upcoming is due tomorrow, under a Tomorrow heading ($(Show-Rows $upAdd))"
 $allFive = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 5 -and -not $_.Rows[0].Done }
@@ -309,7 +309,7 @@ $dated = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 4 -and $_.Rows[3].Overd
 $expectDated = "Call mum {} $(Day $nextMonday) () | Write report {} $(Day $nextMonth15) () | Pay rent {} - () | Plan trip {overdue} $(Day $lastMonth1) ()"
 Check ((Show-Rows $dated) -eq $expectDated) "the date menu sets Next Monday, the 15th of next month from the grid, Clear, and the 1st of last month, which shows overdue ($(Show-Rows $dated))"
 $todayView = @($snaps | Where-Object { $_.View -eq 'today' })[-1]
-Check ((Show-Rows $todayView) -eq "Plan trip {overdue} $(Day $lastMonth1) ()") "Today lists what is due today or earlier ($(Show-Rows $todayView))"
+Check ((Show-Rows $todayView) -eq "[$(Heading $lastMonth1)] Plan trip {overdue} $(Day $lastMonth1) ()") "Today lists what is due today or earlier, under its day's heading ($(Show-Rows $todayView))"
 $upView = @($snaps | Where-Object { $_.View -eq 'upcoming' -and $_.Count -eq 2 })[0]
 $expectUp = "[$(Heading $nextMonday)] Call mum {} $(Day $nextMonday) () | [$(Heading $nextMonth15)] Write report {} $(Day $nextMonth15) ()"
 Check ((Show-Rows $upView) -eq $expectUp) "Upcoming lists later tasks by day under each day's heading ($(Show-Rows $upView))"
@@ -351,6 +351,47 @@ Check (($tasks -join "`n") -ceq (@(
             'task open "Pay rent" due - line - links []'
             "task deleted `"Plan trip`" due $(Day $lastMonth1) line - links []") -join "`n")) 'the file holds every change'
 Check ((Get-Db $work) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $work))"
+
+# M19c: a task added, checked, and unchecked in each view lands where
+# Appendix A says. Typed in Today it is due today and listed under Today,
+# in Upcoming due tomorrow under Tomorrow, and in All undated. Checked, it
+# keeps its place while the pointer is on it, then goes into the view's own
+# Done fold at the foot; unchecked there, it comes back to its place.
+$lands = New-Data 'lands' 'spaces'
+$steps = @(
+    Open-Tasks
+    Click 'tasks-view' 0; Wait 'tasks-add'; Add 'Land today'; Wait 'task-check' 0
+    Click 'task-check' 0; Hover 'tasks-add'; Pause 3500; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-check' 0
+    (Mark 'today-uncheck' (Click 'task-check' 0)); Pause 300
+    Click 'tasks-view' 1; Wait 'tasks-add'; Add 'Land upcoming'; Wait 'task-check' 0
+    Click 'task-check' 0; Hover 'tasks-add'; Pause 3500; Wait 'task-check' 0
+    (Mark 'upcoming-uncheck' (Click 'task-check' 0)); Pause 300
+    Click 'tasks-view' 2; Wait 'tasks-add'; Add 'Land all'; Wait 'task-check' 2
+    Click 'task-check' 2; Hover 'tasks-add'; Pause 3500; Wait 'task-check' 2
+    (Mark 'all-uncheck' (Click 'task-check' 2)); Pause 300
+)
+$landRun = Invoke-Focus $lands (Save-Replay 'lands' $steps)
+Check ($landRun.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the lands replay ran all its steps and quit ($($landRun.Steps.Count) step lines)"
+$ls = $landRun.Snapshots
+function Land-Snaps([string]$view) { @($ls | Where-Object { $_.View -eq $view }) }
+function Show-Land($s) { "$(Show-Rows $s) / done $($s.Group)" }
+$tomorrowDay = Day $today.AddDays(1)
+foreach ($case in @(
+        @{ View = 'today'; Open = "[Today] Land today {} $(Day $today) ()"; Done = "[Done] Land today {done} $(Day $today) ()" }
+        @{ View = 'upcoming'; Open = "[Tomorrow] Land upcoming {} $tomorrowDay ()"; Done = "[Done] Land upcoming {done} $tomorrowDay ()" }
+        @{ View = 'all'; Open = "Land today {} $(Day $today) () | Land upcoming {} $tomorrowDay () | Land all {} - ()"
+            Done = "Land today {} $(Day $today) () | Land upcoming {} $tomorrowDay () | [Done] Land all {done} - ()" })) {
+    $snaps = Land-Snaps $case.View
+    $added = @($snaps | Where-Object { (Show-Rows $_) -ceq $case.Open }) | Select-Object -First 1
+    $folded = @($snaps | Where-Object { (Show-Rows $_) -ceq $case.Done -and $_.Group -eq 'open:1' }) | Select-Object -First 1
+    $back = if ($folded) { @($snaps | Where-Object { $_.Time -gt $folded.Time -and (Show-Rows $_) -ceq $case.Open -and $_.Group -like '*:0' }) | Select-Object -First 1 }
+    Check ($added -and $folded -and $back) "in $($case.View) a typed task lands at $($case.Open), checked it goes into the view's Done fold, and unchecked it comes back ($((@($snaps | ForEach-Object { Show-Land $_ }) | Select-Object -Unique) -join ' -> '))"
+}
+$landTasks = @(Get-Dump $lands | Where-Object { $_ -like 'task *' })
+Check (($landTasks -join "`n") -ceq (@(
+            "task open `"Land today`" due $(Day $today) line - links []"
+            "task open `"Land upcoming`" due $tomorrowDay line - links []"
+            'task open "Land all" due - line - links []') -join "`n")) "the file holds all three open, due today, tomorrow, and on no day ($($landTasks -join ' | '))"
 
 # A restart shows the same lists and remembers the view.
 $again = Invoke-Focus $work (Save-Replay 'again' @(
@@ -596,7 +637,7 @@ if ($Shots) {
                 , @('today', @(Click 'tasks-view' 0; Wait 'tasks-add'))
                 , @('upcoming', @(Click 'tasks-view' 1; Wait 'tasks-add'))
                 , @('date-menu', @(Click 'tasks-view' 2; Wait 'task-due' 0; Click 'task-due' 0; Wait 'date-today'))
-                , @('picker', @(Click 'tasks-view' 2; Hover 'task-row' 0; Wait 'task-link' 0; Click 'task-link' 0; Wait 'picker-field'; Text 'seeded'))
+                , @('picker', @(Click 'tasks-view' 2; Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'seeded'))
                 , @('trashed-chip', @(Click 'tasks-view' 2; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Hover 'tasks-add'))
             )) {
             Save-Shot 'shots' "tasks-$($shot[0])" $theme (@(Key 'ctrl-4'; Wait 'tasks-add') + $shot[1])

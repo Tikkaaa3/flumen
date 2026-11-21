@@ -1257,6 +1257,8 @@ pub struct FocusReport {
     pub space_tags: Vec<(u128, SpaceTagsSnapshot)>,
     pub timer: Vec<(u128, TimerSnapshot)>,
     pub faces: Vec<(u128, FaceSnapshot)>,
+    /// Where the Focus page put its card and its History line.
+    pub focus_layout: Vec<(u128, FocusLayout)>,
     pub history: Vec<(u128, HistorySnapshot)>,
     pub search: Vec<(u128, SearchSnapshot)>,
     pub tabs: Vec<(u128, TabsSnapshot)>,
@@ -1331,6 +1333,17 @@ pub struct TimerSnapshot {
 pub struct FaceSnapshot {
     pub state: &'static str,
     pub shown: String,
+}
+
+/// The Focus page's layout, in whole logical pixels: its size, its card's,
+/// and where the History line's top and bottom are, down from the page's
+/// top. The card fills the page when the line ends at the page's foot.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FocusLayout {
+    pub page: (i32, i32),
+    pub card: (i32, i32),
+    pub line_top: i32,
+    pub line_bottom: i32,
 }
 
 /// The Focus page's history, newest day first.
@@ -1665,6 +1678,12 @@ impl FocusReport {
     pub fn observe_face(cx: &mut App, snapshot: FaceSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().faces, snapshot);
+        }
+    }
+
+    pub fn observe_focus_layout(cx: &mut App, layout: FocusLayout) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().focus_layout, layout);
         }
     }
 
@@ -2059,6 +2078,12 @@ impl FocusReport {
                 n + 1,
                 s.state,
                 s.shown
+            ));
+        }
+        for (at, l) in &self.focus_layout {
+            lines.push(format!(
+                "focus-layout page={}x{} card={}x{} line-top={} line-bottom={} unix-ms={at}",
+                l.page.0, l.page.1, l.card.0, l.card.1, l.line_top, l.line_bottom
             ));
         }
         for (n, (at, s)) in self.history.iter().enumerate() {

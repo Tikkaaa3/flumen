@@ -24,11 +24,12 @@ use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
 use crate::platform::{
-    CAPTION_FONT, GLYPH_CALENDAR, GLYPH_CHECK, GLYPH_DELETE, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
-    GLYPH_LINK, GLYPH_MORE, GLYPH_PLAY, GLYPH_REPEAT, GLYPH_RIGHT,
+    CAPTION_FONT, GLYPH_ADD, GLYPH_CHECK, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE, GLYPH_LINK,
+    GLYPH_MORE, GLYPH_PLAY, GLYPH_REPEAT, GLYPH_RIGHT,
 };
 use crate::replay::probe;
 use crate::report::{CompletionLine, FadedLine, FocusReport, TaskLine, TasksSnapshot};
+use crate::search::ToggleSearch;
 use crate::shell::{AppLibrary, OpenLine};
 use crate::spaces::display_title;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -51,9 +52,11 @@ const CHIPS_PER_ROW: usize = 10;
 /// How many later times of a repeating task Upcoming shows.
 const FADED_TIMES: usize = 3;
 /// The width of a row's buttons, kept clear on rows that have none.
-const ACTIONS_WIDTH: f32 = 132.;
+const ACTIONS_WIDTH: f32 = 60.;
 /// How many days ahead Upcoming shows a day that has events and no tasks.
 const EVENT_DAYS: i32 = 14;
+/// The search icon's glyph in Segoe Fluent Icons.
+const GLYPH_SEARCH: &str = "\u{E721}";
 
 /// Pushes a day's strip of events once, noting the day as shown.
 type DayStrip<'a> = dyn FnMut(Day, &mut Vec<AnyElement>, &mut HashSet<Day>) + 'a;
@@ -89,8 +92,8 @@ fn due_on_add(view: TasksView, today: Day) -> Option<Day> {
 }
 
 /// The open tasks a view lists, with the lingering checked ones kept in
-/// the places they had, in the view's order: by day in Upcoming, and by
-/// creation everywhere.
+/// the places they had, in the view's order: by day in Today and Upcoming,
+/// each day under its heading, and by creation within a day and in All.
 pub fn listed<'a>(
     view: TasksView,
     today: Day,
@@ -105,11 +108,42 @@ pub fn listed<'a>(
     let mut tasks = open;
     tasks.extend(lingering.filter(|task| task.is_live() && task.is_done() && fits(task)));
     tasks.sort_by_key(|task| {
-        let day = (view == TasksView::Upcoming).then(|| task.due());
+        let day = (view != TasksView::All).then(|| task.due());
         (day, task.created_at(), task.id())
     });
     tasks.dedup_by_key(|task| task.id());
     tasks
+}
+
+/// The done tasks a view's Done section folds, the most recently done
+/// first: in Today those due today or earlier that were done today, in
+/// Upcoming those due later, and in All every one. `done_on` gives the
+/// local day a task was done.
+pub fn done_listed(
+    view: TasksView,
+    today: Day,
+    done: Vec<&Task>,
+    done_on: impl Fn(&Task) -> Option<Day>,
+) -> Vec<&Task> {
+    done.into_iter()
+        .filter(|task| match view {
+            TasksView::Today => {
+                task.due().is_some_and(|due| due <= today) && done_on(task) == Some(today)
+            }
+            TasksView::Upcoming => task.due().is_some_and(|due| due > today),
+            TasksView::All => true,
+        })
+        .collect()
+}
+
+/// The heading over a day's tasks in Today and Upcoming, which All, kept
+/// in the order the tasks were typed, has none of.
+fn day_heading(view: TasksView, due: Option<Day>, today: Day) -> Option<String> {
+    match (view, due) {
+        (TasksView::Today, Some(due)) => Some(dates::past_heading(due, today)),
+        (TasksView::Upcoming, Some(due)) => Some(dates::heading(due, today)),
+        _ => None,
+    }
 }
 
 /// A verb the page may have to call again once a document has loaded.
@@ -241,17 +275,25 @@ pub fn space_chip(
         true => format!("{}, in Trash", chip.title),
         false => chip.title.to_string(),
     };
+    // A note's link, in the link blue with no frame, as the sketch shows
+    // a task's note right after its name.
     let frame = chip_frame(format!("chip-{owner}-{space}"), Role::Link, name, theme)
+        .border_color(gpui::transparent_black())
+        .px(px(4.))
+        .text_size(px(13.))
+        .text_color(theme.link)
         .child(probe(chip_probe, nth))
-        .when(chip.line.is_some(), |frame| {
-            frame.child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.accent)
-                    .child(GLYPH_LINE),
-            )
-        })
+        .child(
+            div()
+                .font_family(CAPTION_FONT)
+                .text_size(px(11.))
+                .when(chip.line.is_some(), |glyph| glyph.text_color(theme.accent))
+                .child(if chip.line.is_some() {
+                    GLYPH_LINE
+                } else {
+                    GLYPH_LINK
+                }),
+        )
         .child(
             div()
                 .max_w(px(160.))
@@ -354,8 +396,8 @@ struct FadedRow {
 /// What the page lists, read out of the library before building it.
 struct Listing {
     rows: Vec<RowData>,
-    /// All's done tasks, and `None` in the other views.
-    done: Option<Vec<RowData>>,
+    /// The view's done tasks, which its Done section folds.
+    done: Vec<RowData>,
     completions: Vec<CompletionRow>,
     faded: Vec<FadedRow>,
 }
@@ -470,7 +512,7 @@ impl TasksPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let add = cx.new(|cx| TextField::new("Add a task", cx).compact());
+        let add = cx.new(|cx| TextField::new("Add a task", cx).compact().bare());
         cx.subscribe_in(&add, window, |page, field, _: &Submitted, window, cx| {
             let text = field.read(cx).text().to_owned();
             let today = Clock::today(cx);
@@ -939,24 +981,18 @@ impl TasksPage {
         let rows: Vec<RowData> = listed(view, today, open, lingering)
             .into_iter()
             .map(|task| {
-                let heading = match (view, task.due()) {
-                    (TasksView::Upcoming, Some(due)) if last_day != Some(due) => {
-                        last_day = Some(due);
-                        Some(dates::heading(due, today))
-                    }
-                    _ => None,
-                };
+                let heading = day_heading(view, task.due(), today)
+                    .filter(|_| last_day != Some(task.due()))
+                    .inspect(|_| last_day = Some(task.due()));
                 RowData::read(task, heading, library)
             })
             .collect();
-        let done = (view == TasksView::All).then(|| {
-            library
-                .tasks_done()
-                .into_iter()
-                .filter(|task| !self.lingering.contains_key(&task.id()))
-                .map(|task| RowData::read(task, None, library))
-                .collect()
-        });
+        let done_on = |task: &Task| task.done_at().map(crate::platform::local_day);
+        let done = done_listed(view, today, library.tasks_done(), done_on)
+            .into_iter()
+            .filter(|task| !self.lingering.contains_key(&task.id()))
+            .map(|task| RowData::read(task, None, library))
+            .collect();
         let completions = match view {
             TasksView::All => library
                 .completions_done()
@@ -1026,14 +1062,15 @@ impl TasksPage {
             keys::tab_stop(div().id(each.key()), Role::Tab, view_label(each), theme)
                 .aria_selected(selected)
                 .relative()
+                .flex()
+                .items_center()
+                .h(px(28.))
                 .px(px(14.))
-                .py(px(4.))
-                .rounded(px(6.))
+                .rounded(px(7.))
                 .text_size(px(13.))
-                .border_1()
-                .border_color(gpui::transparent_black())
                 .when(selected, |tab| {
-                    tab.bg(theme.surface).border_color(theme.border)
+                    tab.bg(theme.selected)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .when(!selected, |tab| {
                     tab.text_color(theme.muted).hover(move |s| s.bg(hover))
@@ -1042,23 +1079,74 @@ impl TasksPage {
                 .child(view_label(each))
                 .on_click(cx.listener(move |page, _, _, cx| page.set_view(each, cx)))
         });
-        div()
+        // The app's search, which finds tasks as well as notes.
+        let search = icon_button(
+            "tasks-search".to_owned(),
+            GLYPH_SEARCH,
+            "Find a task (Ctrl+K)",
+            theme,
+        )
+        .size(px(32.))
+        .rounded(px(8.))
+        .text_size(px(14.))
+        .child(probe("tasks-search", 0))
+        .on_click(|_, window, cx| window.dispatch_action(ToggleSearch.boxed_clone(), cx));
+        // The field where a task is typed, at the top of the list.
+        let add = div()
+            .relative()
             .flex()
             .items_center()
-            .justify_between()
-            .p(px(16.))
-            .child(div().text_size(px(20.)).child("Tasks"))
+            .gap(px(10.))
+            .h(px(42.))
+            .mt(px(14.))
+            .pl(px(12.))
+            .pr(px(10.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.raised)
+            .child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(13.))
+                    .text_color(theme.faint)
+                    .child(GLYPH_ADD),
+            )
+            .child(div().flex_1().min_w_0().child(self.add.clone()))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.faint)
+                    .child("Enter"),
+            )
+            .child(probe("tasks-add", 0));
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .px(px(40.))
+            .pt(px(18.))
+            .pb(px(6.))
             .child(
                 div()
                     .flex()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(px(8.))
-                    .bg(theme.chrome)
-                    .border_1()
-                    .border_color(theme.border)
-                    .children(tabs),
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(2.))
+                            .p(px(3.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .children(tabs),
+                    )
+                    .child(div().flex_1())
+                    .child(search),
             )
+            .child(add)
     }
 
     fn row(
@@ -1110,10 +1198,10 @@ impl TasksPage {
             )
             .aria_selected(self.selected == Some(id))
             .relative()
-            .flex_1()
+            .flex_initial()
             .min_w_0()
             .py(px(2.))
-            .text_size(px(14.))
+            .text_size(px(14.5))
             .truncate()
             .when(row.done, |title| {
                 title.line_through().text_color(theme.muted)
@@ -1132,7 +1220,11 @@ impl TasksPage {
             .into_any_element(),
         };
 
-        let due: Option<AnyElement> = match row.due {
+        // In Today and Upcoming the day's heading says when a task is due,
+        // so its row names the day only when it is overdue.
+        let view = self.library.read(cx).ui().tasks_view();
+        let show_due = view == TasksView::All || row.overdue(today);
+        let due: Option<AnyElement> = match row.due.filter(|_| show_due) {
             Some(due) => {
                 let overdue = row.overdue(today);
                 Some(
@@ -1155,14 +1247,6 @@ impl TasksPage {
                             .text_color(theme.warning_text)
                     })
                     .child(probe("task-due", ix))
-                    .when(row.repeat.is_some(), |chip| {
-                        chip.child(
-                            div()
-                                .font_family(CAPTION_FONT)
-                                .text_size(px(10.))
-                                .child(GLYPH_REPEAT),
-                        )
-                    })
                     .child(dates::chip(due, today))
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
@@ -1177,6 +1261,24 @@ impl TasksPage {
             None => None,
         };
 
+        // How the task repeats, after its links.
+        let repeat = row.repeat.as_ref().map(|text| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .text_color(theme.faint)
+                .child(
+                    div()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(10.))
+                        .child(GLYPH_REPEAT),
+                )
+                .child(text.clone())
+        });
+
         let estimate = row.estimate.as_ref().map(|text| {
             chip_frame(
                 format!("estimate-{id}"),
@@ -1184,11 +1286,14 @@ impl TasksPage {
                 format!("Estimate, {text}"),
                 theme,
             )
+            .border_color(gpui::transparent_black())
+            .text_color(theme.faint)
             .child(probe("task-estimate", ix))
             .child(text.clone())
             .on_click(cx.listener(move |page, _, window, cx| page.open_estimate(id, window, cx)))
         });
 
+        // The linked notes, as links right after the name.
         let chips: Vec<AnyElement> = row
             .chips
             .iter()
@@ -1204,18 +1309,17 @@ impl TasksPage {
             })
             .collect();
 
-        // The buttons are there while hidden, so the chips never shift under
-        // the pointer, and `Tab` reaches them in the same order whether or
-        // not their row has shown them yet.
+        // The buttons are there while hidden, so nothing shifts under the
+        // pointer, and `Tab` reaches them in the same order whether or not
+        // their row has shown them yet: a row shows them while the pointer
+        // or the keys are in it, from state, never a hover style.
         let button = |name: &str, glyph, label, probe_name| {
             icon_button(format!("{name}-{id}"), glyph, label, theme)
+                .size(px(28.))
+                .rounded(px(7.))
+                .text_size(px(13.))
                 .when(hovered, |button| button.child(probe(probe_name, ix)))
         };
-        let date_button = row.due.is_none().then(|| {
-            button("due", GLYPH_CALENDAR, "Set a due date", "task-due").on_click(
-                cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
-            )
-        });
         let actions = div()
             .flex()
             .flex_none()
@@ -1225,21 +1329,9 @@ impl TasksPage {
             .when(!hovered, |actions| actions.opacity(0.))
             .when(renaming.is_none(), |actions| {
                 actions
-                    .children(date_button)
                     .child(
                         button("focus", GLYPH_PLAY, "Focus on this task", "task-focus")
                             .on_click(cx.listener(move |page, _, _, cx| page.focus_on(id, cx))),
-                    )
-                    .child(
-                        button("link", GLYPH_LINK, "Link a Space", "task-link").on_click(
-                            cx.listener(move |page, _, window, cx| {
-                                page.open_picker(id, window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        button("delete", GLYPH_DELETE, "Delete the task", "task-delete")
-                            .on_click(cx.listener(move |page, _, _, cx| page.delete(id, cx))),
                     )
                     .child(
                         button("more", GLYPH_MORE, "More for this task", "task-more").on_click(
@@ -1270,10 +1362,11 @@ impl TasksPage {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .min_h(px(40.))
-            .px(px(12.))
-            .rounded(px(6.))
+            .gap(px(12.))
+            .min_h(px(44.))
+            .px(px(8.))
+            .border_b_1()
+            .border_color(theme.border)
             .when(selected, |row| row.bg(theme.selected))
             .when(!selected, |row| row.hover(move |s| s.bg(hover)))
             .when(highlighted, |row| row.bg(theme.selection))
@@ -1287,15 +1380,25 @@ impl TasksPage {
             .child(
                 div()
                     .flex()
+                    .flex_initial()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(10.))
+                    .max_w(px(360.))
+                    .overflow_hidden()
+                    .children(chips),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.))
-                    .max_w(px(420.))
-                    .overflow_hidden()
+                    .gap(px(8.))
                     .children(restore_space)
-                    .children(due)
+                    .children(repeat)
                     .children(estimate)
-                    .children(chips),
+                    .children(due),
             )
             .child(actions)
             .children(popup)
@@ -1770,8 +1873,8 @@ impl Render for TasksPage {
             completions,
             faded,
         } = self.listing(today, cx);
-        let done_count = done.as_ref().map(|done| done.len() + completions.len());
-        let shown_done = done.filter(|_| self.done_open).unwrap_or_default();
+        let done_count = done.len() + completions.len();
+        let shown_done = if self.done_open { done } else { vec![] };
         let shown_completions = if self.done_open { completions } else { vec![] };
         let ids: HashSet<TaskId> = rows.iter().chain(&shown_done).map(|row| row.id).collect();
         self.row_keys.retain(|id, _| ids.contains(id));
@@ -1812,7 +1915,7 @@ impl Render for TasksPage {
             cx,
             TasksSnapshot {
                 view,
-                done_group: done_count.map(|count| (self.done_open, count)),
+                done_group: Some((self.done_open, done_count)),
                 undo: self
                     .deleted
                     .as_ref()
@@ -1844,7 +1947,7 @@ impl Render for TasksPage {
             let note = match view {
                 TasksView::Today => "Nothing is due today.",
                 TasksView::Upcoming => "Nothing is due later.",
-                TasksView::All => "No tasks yet. Add one below.",
+                TasksView::All => "No tasks yet. Add one above.",
             };
             div()
                 .px(px(20.))
@@ -1858,24 +1961,28 @@ impl Render for TasksPage {
         let mut reveal = None;
         let day_heading = |heading: &String, first: bool| {
             div()
-                .px(px(12.))
-                .pt(px(if first { 0. } else { 12. }))
-                .pb(px(4.))
-                .text_size(px(12.))
-                .text_color(theme.muted)
+                .px(px(8.))
+                .pt(px(if first { 10. } else { 24. }))
+                .pb(px(6.))
+                .text_size(px(15.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(heading.clone())
                 .into_any_element()
         };
-        // Each day's events, in a strip under its heading, or at the top of
-        // Today. Upcoming also gives a day of the next two weeks that has
-        // events and no tasks a heading of its own.
+        // Each day's events, in a strip under its heading. A day with events
+        // and no tasks gets a heading of its own: today in Today, and a day
+        // of the next two weeks in Upcoming.
         let event_days = Self::event_days(view, today, &rows, cx);
         let mut shown_days: HashSet<Day> = HashSet::new();
         let mut events_shown = 0;
         let mut lone = event_days
             .keys()
             .copied()
-            .filter(|day| view == TasksView::Upcoming && *day <= today.plus(EVENT_DAYS))
+            .filter(|day| match view {
+                TasksView::Today => *day == today,
+                TasksView::Upcoming => *day <= today.plus(EVENT_DAYS),
+                TasksView::All => false,
+            })
             .collect::<Vec<Day>>()
             .into_iter()
             .peekable();
@@ -1898,9 +2005,6 @@ impl Render for TasksPage {
                 }
             }
         };
-        if view == TasksView::Today {
-            day_strip(today, &mut list, &mut shown_days);
-        }
         // A day's tasks come before its faded times.
         let mut later = faded.iter().enumerate().peekable();
         for (ix, row) in rows.iter().enumerate() {
@@ -1947,13 +2051,7 @@ impl Render for TasksPage {
             },
         );
         let before_list = usize::from(empty.is_some());
-        let add = div()
-            .relative()
-            .px(px(10.))
-            .py(px(6.))
-            .child(self.add.clone())
-            .child(probe("tasks-add", 0));
-        let done_group = done_count.filter(|count| *count > 0).map(|count| {
+        let done_group = (done_count > 0).then_some(done_count).map(|count| {
             let open = self.done_open;
             let hover = theme.hover;
             keys::tab_stop(
@@ -1967,12 +2065,11 @@ impl Render for TasksPage {
             .flex()
             .items_center()
             .gap(px(6.))
-            .mt(px(12.))
-            .mx(px(10.))
+            .mt(px(22.))
             .px(px(8.))
-            .h(px(28.))
-            .rounded(px(6.))
-            .text_size(px(12.))
+            .h(px(30.))
+            .rounded(px(7.))
+            .text_size(px(13.))
             .text_color(theme.muted)
             .hover(move |s| s.bg(hover))
             .child(probe("tasks-done", 0))
@@ -1989,7 +2086,7 @@ impl Render for TasksPage {
             }))
         });
         let first_done = rows.len();
-        let before_done = before_list + list.len() + 1 + usize::from(done_group.is_some());
+        let before_done = before_list + list.len() + usize::from(done_group.is_some());
         // Done tasks and checks of repeating tasks, the latest first.
         let mut done_rows: Vec<AnyElement> = vec![];
         let mut reveal_done = None;
@@ -2057,11 +2154,10 @@ impl Render for TasksPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.))
-                    .pb(px(16.))
+                    .px(px(40.))
+                    .pb(px(24.))
                     .children(empty)
                     .children(list)
-                    .child(add)
                     .children(done_group)
                     .children(done_rows),
             )
@@ -2136,6 +2232,112 @@ mod tests {
         assert_eq!(titles(TasksView::Today, &[a, b]), vec!["a"]);
         assert_eq!(titles(TasksView::Upcoming, &[a, b]), vec!["d", "b"]);
         assert_eq!(titles(TasksView::Upcoming, &[c, d]), vec!["d"]);
+    }
+
+    #[test]
+    fn today_lists_its_tasks_by_day_under_each_day_heading() {
+        let mut library = library();
+        let today = Day::from_civil(2026, 11, 21).unwrap();
+        let at = Timestamp::from_millis;
+        let late = library.add_task("late", Some(today), at(1)).unwrap();
+        let old = library
+            .add_task("old", Some(today.plus(-3)), at(2))
+            .unwrap();
+        library
+            .add_task("later", Some(today.plus(2)), at(3))
+            .unwrap();
+        library.add_task("undated", None, at(4)).unwrap();
+        library.add_task("early", Some(today), at(5)).unwrap();
+        library
+            .add_task("yesterday", Some(today.plus(-1)), at(6))
+            .unwrap();
+        type Shown = Vec<(Option<String>, String)>;
+        let shown = |library: &Library<Vec<Vec<Change>>>, view, lingering: &[TaskId]| -> Shown {
+            let open = match view {
+                TasksView::Today => library.tasks_today(today),
+                TasksView::Upcoming => library.tasks_upcoming(today),
+                TasksView::All => library.tasks_open(),
+            };
+            let lingering = lingering.iter().filter_map(|id| library.task(*id));
+            let mut last = None;
+            listed(view, today, open, lingering)
+                .into_iter()
+                .map(|task| {
+                    let heading = day_heading(view, task.due(), today)
+                        .filter(|_| last != Some(task.due()))
+                        .inspect(|_| last = Some(task.due()));
+                    (heading, task.title().to_owned())
+                })
+                .collect()
+        };
+        let heading = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            shown(&library, TasksView::Today, &[]),
+            vec![
+                (heading("Wednesday 18 November"), "old".into()),
+                (heading("Yesterday"), "yesterday".into()),
+                (heading("Today"), "late".into()),
+                (None, "early".into()),
+            ],
+            "oldest day first, and in a day in the order they were typed"
+        );
+        assert_eq!(
+            shown(&library, TasksView::All, &[]),
+            ["late", "old", "later", "undated", "early", "yesterday"]
+                .map(|t| (None, t.to_owned()))
+                .to_vec(),
+            "All keeps the order they were typed, with no headings"
+        );
+        // A task checked in Today keeps its place there while it lingers.
+        library.set_task_done(old, true, at(7)).unwrap();
+        library.set_task_done(late, true, at(7)).unwrap();
+        assert_eq!(
+            shown(&library, TasksView::Today, &[old, late])
+                .into_iter()
+                .map(|(_, title)| title)
+                .collect::<Vec<_>>(),
+            vec!["old", "yesterday", "late", "early"]
+        );
+    }
+
+    #[test]
+    fn each_view_folds_its_own_done_tasks() {
+        let mut library = library();
+        let today = Day::from_civil(2026, 11, 21).unwrap();
+        let at = Timestamp::from_millis;
+        let mut done_days = HashMap::new();
+        for (title, due, done_on) in [
+            ("due today, done today", Some(today), today),
+            ("overdue, done today", Some(today.plus(-2)), today),
+            (
+                "due yesterday, done yesterday",
+                Some(today.plus(-1)),
+                today.plus(-1),
+            ),
+            ("due later, done early", Some(today.plus(3)), today),
+            ("undated, done today", None, today),
+        ] {
+            let id = library.add_task(title, due, at(1)).unwrap();
+            library.set_task_done(id, true, at(2)).unwrap();
+            done_days.insert(id, done_on);
+        }
+        library.add_task("open", Some(today), at(3)).unwrap();
+        let done = |view| -> Vec<String> {
+            let mut titles: Vec<String> = done_listed(view, today, library.tasks_done(), |task| {
+                done_days.get(&task.id()).copied()
+            })
+            .into_iter()
+            .map(|task| task.title().to_owned())
+            .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(
+            done(TasksView::Today),
+            vec!["due today, done today", "overdue, done today"]
+        );
+        assert_eq!(done(TasksView::Upcoming), vec!["due later, done early"]);
+        assert_eq!(done(TasksView::All).len(), 5, "All folds every done task");
     }
 
     #[test]

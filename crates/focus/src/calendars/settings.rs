@@ -4,7 +4,8 @@
 
 use focus_model::CalendarId;
 use gpui::{
-    AnyElement, Context, Entity, Role, Stateful, Subscription, Toggled, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, Role, Stateful, Subscription, Toggled, Window,
+    div, prelude::*, px,
 };
 
 use super::Calendars;
@@ -48,6 +49,12 @@ impl CalendarSettings {
             refused: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Whether the keys are in the link field, where `Escape` belongs to
+    /// the field and must not close the page over a half-typed link.
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
     }
 
     fn subscribe(&mut self, cx: &mut Context<Self>) {
@@ -386,27 +393,18 @@ impl Render for CalendarSettings {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .max_h(px(300.))
-            .overflow_y_scroll()
-            .child(div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(theme.border))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child("Calendars"),
-            )
+            // Settings' Calendars section, whose page scrolls, so the
+            // block takes the room it needs.
+            .text_size(px(14.))
             .children(links)
             .child(add)
             .children(refused)
             .child(
                 div()
                     .px(px(8.))
-                    .pt(px(6.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
+                    .pt(px(18.))
+                    .pb(px(4.))
+                    .text_size(px(14.))
                     .child("Google Calendar"),
             )
             .children(rows)
