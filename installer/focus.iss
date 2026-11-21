@@ -26,6 +26,7 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\focus.exe
+SetupIconFile={#SourcePath}..\crates\focus\assets\focus.ico
 OutputBaseFilename=Focus-{#AppVersion}-setup
 SolidCompression=yes
 WizardStyle=modern

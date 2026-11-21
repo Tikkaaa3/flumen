@@ -184,28 +184,32 @@ impl Tray {
     }
 }
 
-/// The companion's mark: a dot inside a ring, as the disc shows it, drawn
-/// here so no image file ships. Windows scales it to 16 px at 100%. The
-/// ring is a mid grey, which shows on a light and a dark taskbar.
+/// The companion's mark: Focus's Editorial Slash (`/` in crimson + a mid-slate
+/// grounding dot), drawn analytically here so no raster file ships for the
+/// tray. Windows scales it to 16 px at 100%, and both tones read on a light
+/// and a dark taskbar.
 fn tray_image() -> Result<Icon, String> {
     let n = 32u32;
-    let unit = n as f32 / 20.;
-    let (ring_r, ring_w, dot_r) = (8. * unit, 2.2 * unit, 3.6 * unit);
+    let unit = n as f32 / 16.;
+    let (ax, ay) = (10.2 * unit, 2.6 * unit);
+    let (bx, by) = (5.2 * unit, 13.4 * unit);
+    let slash_r = 1.25 * unit;
+    let (dot_x, dot_y, dot_r) = (11.5 * unit, 12.0 * unit, 1.9 * unit);
+    let (bax, bay) = (bx - ax, by - ay);
+    let ba_len2 = bax * bax + bay * bay;
     let mut rgba = vec![0u8; (n * n * 4) as usize];
     for y in 0..n {
         for x in 0..n {
-            let (dx, dy) = (
-                x as f32 + 0.5 - n as f32 / 2.,
-                y as f32 + 0.5 - n as f32 / 2.,
-            );
-            let d = (dx * dx + dy * dy).sqrt();
-            // Coverage of the pixel by each shape, one pixel of soft edge.
-            let ring = (ring_w / 2. + 0.5 - (d - ring_r).abs()).clamp(0., 1.);
-            let dot = (dot_r + 0.5 - d).clamp(0., 1.);
-            let (rgb, a) = if dot > 0. {
-                ([226u8, 72, 72], dot)
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let h = (((px - ax) * bax + (py - ay) * bay) / ba_len2).clamp(0., 1.);
+            let d_slash = (px - ax - bax * h).hypot(py - ay - bay * h);
+            let slash = (slash_r + 0.5 - d_slash).clamp(0., 1.);
+            let d_dot = (px - dot_x).hypot(py - dot_y);
+            let dot = (dot_r + 0.5 - d_dot).clamp(0., 1.);
+            let (rgb, a) = if slash >= dot {
+                ([227u8, 59, 59], slash)
             } else {
-                ([150u8, 150, 160], ring)
+                ([154u8, 154, 166], dot)
             };
             let i = ((y * n + x) * 4) as usize;
             rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], (a * 255.).round() as u8]);

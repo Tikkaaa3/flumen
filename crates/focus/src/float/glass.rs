@@ -5,7 +5,7 @@
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
-use gpui::{Hsla, PathBuilder, Pixels, Window, canvas, point, prelude::*, px, rgb, rgba};
+use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, canvas, point, prelude::*, px, rgb, rgba};
 
 use crate::platform;
 use crate::theme::Theme;
@@ -162,15 +162,27 @@ pub fn pulse(since: Duration) -> f32 {
     (since.as_secs_f32() / BREATH.as_secs_f32()).fract()
 }
 
-/// The mark: a dot inside a ring, and the ring filled as far as `part`
-/// goes from the top, clockwise. `size` is the mark's side; the ring and
-/// the dot keep the demo's proportions, 8 and 3 of 20.
+/// The mark: Focus's Editorial Slash (`/` + ink dot) centered inside a
+/// perimeter progress rim that fills clockwise as far as `part` goes from
+/// the top. On the 40 px idle disc the rim sits along the disc's outer edge,
+/// giving the slash generous room; on the running pill and bar it wraps a
+/// compact badge concentrically.
 pub struct Mark {
     pub size: f32,
     pub part: f32,
     pub track: Hsla,
     pub ring: Hsla,
+    pub slash: Hsla,
     pub dot: Hsla,
+    /// Draws the perimeter track dashed (used while paused).
+    pub dashed: bool,
+    /// Size of the inner slash box as a share of `size`.
+    pub glyph_ratio: f32,
+    /// Inset from the outer edge of `size` to the center of the perimeter rim,
+    /// in logical pixels.
+    pub rim_inset: f32,
+    /// Stroke width of the perimeter rim, in logical pixels.
+    pub rim_width: f32,
 }
 
 impl Mark {
@@ -180,24 +192,28 @@ impl Mark {
             part,
             track,
             ring,
+            slash,
             dot,
+            dashed,
+            glyph_ratio,
+            rim_inset,
+            rim_width,
         } = self;
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let unit = size / 20.;
                 let c = bounds.center();
-                let r = px(8. * unit);
-                circle(window, c, r, px(1.6 * unit), track);
-                arc(window, c, r, px(1.8 * unit), part, ring);
-                let d = px(3. * unit);
-                window.paint_quad(
-                    gpui::fill(
-                        gpui::Bounds::new(point(c.x - d, c.y - d), gpui::size(d * 2., d * 2.)),
-                        dot,
-                    )
-                    .corner_radii(d),
+                let r = px((size / 2. - rim_inset).max(1.));
+                let track_w = px(rim_width);
+                let ring_w = px(rim_width + 0.2);
+                circle(window, c, r, track_w, track, dashed);
+                arc(window, c, r, ring_w, part, ring, false);
+                let glyph_side = px(size * glyph_ratio);
+                let glyph_bounds = Bounds::new(
+                    point(c.x - glyph_side / 2., c.y - glyph_side / 2.),
+                    gpui::size(glyph_side, glyph_side),
                 );
+                paint_slash(glyph_bounds, slash, dot, window);
             },
         )
         .size(px(size))
@@ -205,8 +221,75 @@ impl Mark {
     }
 }
 
-fn circle(window: &mut Window, c: gpui::Point<Pixels>, r: Pixels, width: Pixels, color: Hsla) {
-    arc(window, c, r, width, 1., color)
+/// Paints Focus's Editorial Slash (`/` + grounding ink dot) scaled cleanly to
+/// `bounds`. The slash is built as one seamless filled capsule with round ends
+/// so alpha breathing never shows darker overlaps at the tips.
+pub fn paint_slash(bounds: Bounds<Pixels>, slash: Hsla, dot: Hsla, window: &mut Window) {
+    let unit = bounds.size.width / 20.;
+    let at = |x: f32, y: f32| point(bounds.left() + unit * x, bounds.top() + unit * y);
+    if slash.a > 0. {
+        capsule(window, at(12.6, 4.2), at(7.2, 15.8), unit * 2.5, slash);
+    }
+    if dot.a > 0. {
+        let dc = at(13.8, 14.3);
+        let dr = unit * 2.0;
+        window.paint_quad(
+            gpui::fill(
+                Bounds::new(point(dc.x - dr, dc.y - dr), gpui::size(dr * 2., dr * 2.)),
+                dot,
+            )
+            .corner_radii(dr),
+        );
+    }
+}
+
+/// A single closed stadium/capsule from `a` to `b` of total width `width` with
+/// semicircular caps at both ends.
+fn capsule(
+    window: &mut Window,
+    a: gpui::Point<Pixels>,
+    b: gpui::Point<Pixels>,
+    width: Pixels,
+    color: Hsla,
+) {
+    let dx = f32::from(b.x - a.x);
+    let dy = f32::from(b.y - a.y);
+    let len = dx.hypot(dy);
+    if len <= 1e-4 {
+        return;
+    }
+    let r = width / 2.;
+    let (ux, uy) = (dx / len, dy / len);
+    // Counter-clockwise normal in y-down screen coordinates so both end arcs
+    // sweep clockwise around the outside of the capsule.
+    let (nx, ny) = (uy, -ux);
+    let off = |p: gpui::Point<Pixels>, s: f32| point(p.x + r * (nx * s), p.y + r * (ny * s));
+    let a1 = off(a, 1.);
+    let b1 = off(b, 1.);
+    let b2 = off(b, -1.);
+    let a2 = off(a, -1.);
+    let radii = point(r, r);
+    let mut path = PathBuilder::fill();
+    path.move_to(a1);
+    path.line_to(b1);
+    path.arc_to(radii, px(0.), false, true, b2);
+    path.line_to(a2);
+    path.arc_to(radii, px(0.), false, true, a1);
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn circle(
+    window: &mut Window,
+    c: gpui::Point<Pixels>,
+    r: Pixels,
+    width: Pixels,
+    color: Hsla,
+    dashed: bool,
+) {
+    arc(window, c, r, width, 1., color, dashed)
 }
 
 /// An arc from the top, clockwise, `part` of a turn long.
@@ -217,6 +300,7 @@ fn arc(
     width: Pixels,
     part: f32,
     color: Hsla,
+    dashed: bool,
 ) {
     if part <= 0. || color.a <= 0. {
         return;
@@ -227,6 +311,9 @@ fn arc(
     };
     let radii = point(r, r);
     let mut path = PathBuilder::stroke(width);
+    if dashed {
+        path = path.dash_array(&[px(3.), px(3.)]);
+    }
     path.move_to(at(0.));
     if part >= 1. {
         path.arc_to(radii, px(0.), false, true, at(0.5));

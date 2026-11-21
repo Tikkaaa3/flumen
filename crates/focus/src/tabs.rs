@@ -2290,10 +2290,10 @@ fn paint_tab(
     }
 }
 
-/// The app mark above the rail: a rounded square in the accent colour with
-/// an F cut from it.
+/// The app mark above the rail: Focus's Editorial Slash (`/` in the accent
+/// colour paired with a grounding ink dot).
 fn app_mark(theme: &Theme) -> AnyElement {
-    let (fill, ink) = (theme.accent, theme.on_accent);
+    let (slash, dot) = (theme.accent, theme.text);
     div()
         .flex()
         .flex_none()
@@ -2306,21 +2306,7 @@ fn app_mark(theme: &Theme) -> AnyElement {
             canvas(
                 |_, _, _| (),
                 move |bounds: Bounds<Pixels>, _, window, _| {
-                    // A 24 unit icon drawn at 20 px, as the demo's.
-                    let unit = bounds.size.width / 24.;
-                    let at =
-                        |x: f32, y: f32| point(bounds.left() + unit * x, bounds.top() + unit * y);
-                    let square = Bounds::new(at(3., 3.), gpui::size(unit * 18., unit * 18.));
-                    window.paint_quad(gpui::fill(square, fill).corner_radii(unit * 5.));
-                    let mut f = gpui::PathBuilder::stroke(unit * 2.2);
-                    f.move_to(at(9.5, 16.5));
-                    f.line_to(at(9.5, 7.5));
-                    f.line_to(at(15., 7.5));
-                    f.move_to(at(9.5, 12.));
-                    f.line_to(at(13.5, 12.));
-                    if let Ok(path) = f.build() {
-                        window.paint_path(path, ink);
-                    }
+                    crate::float::paint_slash(bounds, slash, dot, window);
                 },
             )
             .size(px(20.)),

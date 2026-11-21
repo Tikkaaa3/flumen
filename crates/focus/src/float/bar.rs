@@ -1103,11 +1103,16 @@ impl Bar {
                 if kind == Kind::Note {
                     slot.child(
                         Mark {
-                            size: 20.,
+                            size: 22.,
                             part: 0.,
                             track: g.track,
                             ring: g.accent,
-                            dot: g.accent,
+                            slash: g.accent,
+                            dot: g.text,
+                            dashed: false,
+                            glyph_ratio: 0.62,
+                            rim_inset: 1.4,
+                            rim_width: 1.6,
                         }
                         .element(),
                     )
@@ -1533,6 +1538,9 @@ impl Bar {
                 |bar, _, _| bar.events.send(FloatEvent::OpenMain),
             ));
         let active = matches!(face.state, FaceState::Running | FaceState::Paused);
+        let paused = face.state == FaceState::Paused;
+        let breaks = matches!(face.phase, Some(Phase::ShortBreak | Phase::LongBreak));
+        let ring_color = if breaks { g.muted } else { g.accent };
         div()
             .relative()
             .flex()
@@ -1549,15 +1557,16 @@ impl Bar {
                     .gap(px(12.))
                     .child(
                         Mark {
-                            size: 24.,
-                            part: if up { 1. } else { part },
+                            size: 26.,
+                            part: if up { 1. } else if paused { 0. } else { part },
                             track: g.track,
-                            ring: g.accent,
-                            dot: if face.state == FaceState::Paused {
-                                g.faint
-                            } else {
-                                g.accent
-                            },
+                            ring: ring_color,
+                            slash: if paused { g.faint } else { ring_color },
+                            dot: if paused { g.faint } else { g.text },
+                            dashed: paused,
+                            glyph_ratio: 0.58,
+                            rim_inset: 1.5,
+                            rim_width: 1.8,
                         }
                         .element(),
                     )

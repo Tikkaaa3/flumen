@@ -1,8 +1,8 @@
 //! The companion's disc: a small round window that stays on top and never
-//! takes the foreground. It shows the mark, a dot inside a ring that fills
-//! as a session runs; while a session runs it grows into a pill with the
-//! time. On hover a quiet label says what a click does. A click opens the
-//! bar, and a press that moves drags the window.
+//! takes the foreground. It shows the Editorial Slash inside a perimeter
+//! progress rim that fills as a session runs; while a session runs it grows
+//! into a pill with the time. On hover a quiet label says what a click does.
+//! A click opens the bar, and a press that moves drags the window.
 //!
 //! The window is as wide as what shows, growing away from the screen edge
 //! the disc rests on; its region is that shape, so the corners of the
@@ -336,17 +336,20 @@ impl Render for IconView {
             Ring::Part(part) => part,
         };
         let ring_color = if breaks { g.muted } else { g.accent };
-        let mut dot = if paused { g.faint } else { ring_color };
+        let mut slash = if paused { g.faint } else { ring_color };
+        let dot = if paused { g.faint } else { g.text };
         if running && animates {
-            dot.a *= glass::breath(since);
+            slash.a *= glass::breath(since);
         }
         let text = match face.state {
             FaceState::Idle => None,
             FaceState::Running | FaceState::Paused => Some(face.time()),
             FaceState::Waiting | FaceState::Finished => Some("Time's up".to_owned()),
         };
+        // When expanded into a pill, the 28 px ringed mark sits 6 px inside
+        // the 40 px left endcap so the rim is concentric with the pill's arc.
         let pill_w = match &text {
-            Some(text) => by_four(10. + 20. + GAP + text_width(window, text, 14., false) + 14.),
+            Some(text) => by_four(6. + 28. + GAP + text_width(window, text, 14., false) + 14.),
             None => DISC,
         };
         let (label, key) = if face.state == FaceState::Idle {
@@ -418,6 +421,36 @@ impl Render for IconView {
         if pulsing && animates {
             glow.a *= 1. - glass::pulse(since);
         }
+        let idle = text.is_none();
+        let mark = if idle {
+            // Perimeter Progress Rim: on the 40 px idle disc, the track hugs
+            // the outer rim so the Editorial Slash has room to breathe.
+            Mark {
+                size: DISC,
+                part: 0.,
+                track: g.track,
+                ring: ring_color,
+                slash,
+                dot,
+                dashed: false,
+                glyph_ratio: 0.50,
+                rim_inset: 1.5,
+                rim_width: 1.8,
+            }
+        } else {
+            Mark {
+                size: 28.,
+                part: if up { 1. } else if paused { 0. } else { part },
+                track: g.track,
+                ring: ring_color,
+                slash,
+                dot,
+                dashed: paused,
+                glyph_ratio: 0.56,
+                rim_inset: 1.5,
+                rim_width: 2.0,
+            }
+        };
         let pill = div()
             .id("float-icon")
             .relative()
@@ -429,13 +462,15 @@ impl Render for IconView {
             .gap(px(GAP))
             .h(px(DISC))
             .w(px(pill_w))
-            .when(text.is_some(), |pill| {
-                pill.justify_start().pl(px(10.)).pr(px(14.))
+            .when(!idle, |pill| {
+                pill.justify_start()
+                    .pl(px(6.))
+                    .pr(px(14.))
+                    .border_1()
+                    .border_color(edge)
             })
             .rounded(px(DISC / 2.))
             .bg(g.fill)
-            .border_1()
-            .border_color(edge)
             .when(pulsing, |pill| {
                 pill.child(
                     div()
@@ -447,16 +482,7 @@ impl Render for IconView {
                         .bg(glow),
                 )
             })
-            .child(
-                Mark {
-                    size: 20.,
-                    part: if up { 1. } else { part },
-                    track: g.track,
-                    ring: ring_color,
-                    dot,
-                }
-                .element(),
-            )
+            .child(mark.element())
             .when_some(text, |pill, text| {
                 pill.child(
                     div()
