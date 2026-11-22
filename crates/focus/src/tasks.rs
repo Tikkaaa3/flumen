@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use focus_model::{
-    BlockId, Completion, CompletionId, Day, NeedsDocument, Page, Space, SpaceId, Task, TaskId,
-    TasksView, Timestamp, UiState,
+    BlockId, Completion, CompletionId, Day, NeedsDocument, Page, Reminder, Space, SpaceId, Task,
+    TaskId, TasksView, Timestamp, UiState,
 };
 use focus_store::Writer;
 use gpui::{
-    Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
     HoverListenerMode, KeyBinding, Role, ScrollHandle, SharedString, Stateful, Subscription,
     Toggled, Window, actions, div, prelude::*, px,
 };
@@ -22,10 +22,10 @@ use crate::calendars::strip::{self, StripEvent};
 use crate::clock::Clock;
 use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
-use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
+use crate::picker::{self, Dismissed, PickKey, Picked, Picker};
 use crate::platform::{
-    CAPTION_FONT, GLYPH_ADD, GLYPH_CHECK, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE, GLYPH_LINK,
-    GLYPH_MORE, GLYPH_PLAY, GLYPH_REPEAT, GLYPH_RIGHT,
+    CAPTION_FONT, GLYPH_ADD, GLYPH_BELL, GLYPH_CHECK, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
+    GLYPH_LINK, GLYPH_PLAY, GLYPH_REPEAT, GLYPH_RIGHT,
 };
 use crate::replay::probe;
 use crate::report::{CompletionLine, FadedLine, FocusReport, TaskLine, TasksSnapshot};
@@ -41,9 +41,9 @@ actions!(tasks, [Dismiss, RenameSelected, ClearDue]);
 const CONTEXT: &str = "Tasks";
 /// A task's due chip with the keys.
 const DUE_CHIP: &str = "DueChip";
-/// How long a checked task stays in its place with the pointer off it.
-const LINGER: Duration = Duration::from_secs(3);
-/// How long the status line offers to undo a delete.
+/// Brief checkmark beat before a checked task moves into Done (or its next repeat).
+const LINGER: Duration = Duration::from_millis(550);
+/// How long the status line offers to undo a check or delete.
 const UNDO_FOR: Duration = Duration::from_secs(8);
 /// How long a task shown from elsewhere stays highlighted.
 const HIGHLIGHT_FOR: Duration = Duration::from_millis(1500);
@@ -51,8 +51,8 @@ const HIGHLIGHT_FOR: Duration = Duration::from_millis(1500);
 const CHIPS_PER_ROW: usize = 10;
 /// How many later times of a repeating task Upcoming shows.
 const FADED_TIMES: usize = 3;
-/// The width of a row's buttons, kept clear on rows that have none.
-const ACTIONS_WIDTH: f32 = 60.;
+/// The width of a row's quiet hover Focus button when the inspector is closed.
+const ACTIONS_WIDTH: f32 = 30.;
 /// How many days ahead Upcoming shows a day that has events and no tasks.
 const EVENT_DAYS: i32 = 14;
 /// The search icon's glyph in Segoe Fluent Icons.
@@ -182,47 +182,14 @@ struct Rename {
     _blur: Subscription,
 }
 
-enum Popup {
-    Date {
-        task: TaskId,
-        month: (i32, u32),
-    },
-    Picker {
-        task: TaskId,
-        picker: Entity<Picker>,
-    },
-    /// The row menu.
-    Menu {
-        task: TaskId,
-    },
-    Estimate {
-        task: TaskId,
-        field: Entity<TextField>,
-        /// Whether the field holds text that isn't a time.
-        refused: bool,
-        _events: [Subscription; 2],
-    },
-    Repeat {
-        task: TaskId,
-        draft: plan::Draft,
-        /// Whether the custom part is open.
-        custom: bool,
-    },
-}
-
-impl Popup {
-    fn task(&self) -> TaskId {
-        match self {
-            Popup::Date { task, .. }
-            | Popup::Picker { task, .. }
-            | Popup::Menu { task }
-            | Popup::Estimate { task, .. }
-            | Popup::Repeat { task, .. } => *task,
-        }
-    }
-}
-
 struct Deleted {
+    task: TaskId,
+    title: SharedString,
+    token: u64,
+}
+
+/// A plain task just checked, which the status line can take back.
+struct Completed {
     task: TaskId,
     title: SharedString,
     token: u64,
@@ -364,6 +331,10 @@ struct RowData {
     estimate: Option<String>,
     /// How the task repeats, in words.
     repeat: Option<String>,
+    /// Optional reminder (due-anchored or specific), and whether its current
+    /// occurrence has already fired.
+    reminder: Option<Reminder>,
+    reminded: bool,
 }
 
 /// One check of a repeating task, as the Done group lists it.
@@ -434,6 +405,8 @@ impl RowData {
                 .estimate()
                 .map(|estimate| estimate.progress(library.time_worked_ms(task.id()))),
             repeat: task.repeat().map(dates::repeat_summary),
+            reminder: task.reminder(),
+            reminded: task.reminder_fired(crate::platform::local_to_timestamp),
         }
     }
 
@@ -471,12 +444,16 @@ pub struct TasksPage {
     hovered: Option<TaskId>,
     /// Whether the last click on a task's box checked a repeating task.
     repeat_checked: bool,
-    /// Tasks checked here that keep their place, each with the token of
-    /// its running countdown.
+    /// Tasks checked here that show a brief beat before moving to Done.
     lingering: HashMap<TaskId, u64>,
-    popup: Option<Popup>,
+    /// Repeating tasks just checked: kept in place with their completed day and
+    /// checked state for a brief beat before moving to their next occurrence.
+    repeat_lingering: HashMap<TaskId, (Day, u64)>,
+    /// The right-hand Task Inspector for the selected task.
+    inspector: Option<plan::InspectorState>,
     done_open: bool,
     deleted: Option<Deleted>,
+    completed: Option<Completed>,
     checked: Option<Checked>,
     /// Why a document couldn't load for a change.
     problem: Option<SharedString>,
@@ -492,12 +469,9 @@ pub struct TasksPage {
     /// A task the next frame scrolls into view.
     reveal: Option<TaskId>,
     scroll: ScrollHandle,
-    /// One handle per row, around its controls, so a row shows its buttons
-    /// while the keys are on any of them, as it does under the pointer.
+    /// One handle per row, around its controls, so a row shows its hover
+    /// focus button while the keys are on any of them.
     row_keys: HashMap<TaskId, FocusHandle>,
-    /// Around the date menu, which takes the keys as it opens, so `Tab` and
-    /// the arrows go on to its first item.
-    popup_keys: FocusHandle,
     /// The row the keys were in when this frame was built.
     keys_in: Option<TaskId>,
     /// What had the keys when this frame was built, so the list scrolls to
@@ -522,6 +496,12 @@ impl TasksPage {
             });
             field.update(cx, |field, cx| field.set_text("", cx));
             window.focus(&field.focus_handle(cx), cx);
+        })
+        .detach();
+        cx.on_focus(&add.focus_handle(cx), window, |page, _, cx| {
+            if page.inspector.is_some() {
+                page.dismiss_inspector(cx);
+            }
         })
         .detach();
         cx.observe(&library, |page, library, cx| {
@@ -553,9 +533,11 @@ impl TasksPage {
             hovered: None,
             repeat_checked: false,
             lingering: HashMap::new(),
-            popup: None,
+            repeat_lingering: HashMap::new(),
+            inspector: None,
             done_open: false,
             deleted: None,
+            completed: None,
             checked: None,
             problem: None,
             loading,
@@ -565,7 +547,6 @@ impl TasksPage {
             reveal: None,
             scroll: ScrollHandle::new(),
             row_keys: HashMap::new(),
-            popup_keys: cx.focus_handle(),
             keys_in: None,
             focused: None,
         }
@@ -578,7 +559,9 @@ impl TasksPage {
 
     fn leave_view(&mut self, cx: &mut Context<Self>) {
         self.lingering.clear();
-        self.popup = None;
+        self.repeat_lingering.clear();
+        self.commit_inspector_title(cx);
+        self.inspector = None;
         // The field leaves with the view, and its blur would come too late.
         self.end_rename(true, cx);
         self.selected = None;
@@ -663,6 +646,9 @@ impl TasksPage {
     /// panel, through the same path as its box here.
     /// Whether a click on `id`'s box counts, as `check_click_counts` says.
     pub fn takes_check_click(&mut self, id: TaskId, clicks: usize, cx: &App) -> bool {
+        if self.repeat_lingering.contains_key(&id) {
+            return false;
+        }
         let repeats = self
             .library
             .read(cx)
@@ -698,6 +684,7 @@ impl TasksPage {
     fn complete_repeat(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
         let today = Clock::today(cx);
         let now = Clock::now(cx);
+        let old_due = self.library.read(cx).task(id).and_then(Task::due);
         let done = self.library.update(cx, |library, cx| {
             let done = library.complete_repeat(id, today, now);
             cx.notify();
@@ -706,6 +693,24 @@ impl TasksPage {
         let Some(completion) = done else {
             return false;
         };
+        if let Some(old_due) = old_due {
+            let linger_token = self.token();
+            self.repeat_lingering.insert(id, (old_due, linger_token));
+            cx.spawn(async move |page, cx| {
+                cx.background_executor().timer(LINGER).await;
+                let _ = page.update(cx, |page, cx| {
+                    if page
+                        .repeat_lingering
+                        .get(&id)
+                        .is_some_and(|(_, t)| *t == linger_token)
+                    {
+                        page.repeat_lingering.remove(&id);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let library = self.library.read(cx);
         let task = library.task(id);
         let title: SharedString = task
@@ -716,6 +721,7 @@ impl TasksPage {
         let next = task.and_then(Task::due);
         let token = self.token();
         self.deleted = None;
+        self.completed = None;
         self.checked = Some(Checked {
             completion,
             title,
@@ -737,6 +743,7 @@ impl TasksPage {
 
     /// Takes a check back: the due date returns and the completion goes.
     fn undo_check(&mut self, completion: Completion, cx: &mut Context<Self>) {
+        self.repeat_lingering.remove(&completion.task());
         if self
             .checked
             .as_ref()
@@ -758,18 +765,53 @@ impl TasksPage {
         };
         if done {
             self.lingering.remove(&id);
+            if self.completed.as_ref().is_some_and(|c| c.task == id) {
+                self.completed = None;
+            }
         } else {
             let token = self.token();
             self.lingering.insert(id, token);
-            if self.hovered != Some(id) {
-                self.count_down(id, token, cx);
-            }
+            // Always move into Done after a brief beat regardless of hover,
+            // and offer a quiet Undo bar in case of an accidental click.
+            self.count_down(id, token, cx);
+            let title: SharedString = self
+                .library
+                .read(cx)
+                .task(id)
+                .map_or("", Task::display_title)
+                .trim()
+                .to_owned()
+                .into();
+            let undo_token = self.token();
+            self.deleted = None;
+            self.checked = None;
+            self.completed = Some(Completed {
+                task: id,
+                title,
+                token: undo_token,
+            });
+            cx.spawn(async move |page, cx| {
+                cx.background_executor().timer(UNDO_FOR).await;
+                let _ = page.update(cx, |page, cx| {
+                    if page.completed.as_ref().is_some_and(|c| c.token == undo_token) {
+                        page.completed = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         self.line_verb(LineVerb::Done(id, !done), cx);
     }
 
-    /// Ends the linger of `id` after `LINGER`, unless the pointer came
-    /// back or the linger ended since.
+    fn undo_completed(&mut self, cx: &mut Context<Self>) {
+        if let Some(completed) = self.completed.take() {
+            self.lingering.remove(&completed.task);
+            self.line_verb(LineVerb::Done(completed.task, false), cx);
+        }
+    }
+
+    /// Ends the brief checkmark beat of `id` after `LINGER`.
     fn count_down(&mut self, id: TaskId, token: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |page, cx| {
             cx.background_executor().timer(LINGER).await;
@@ -790,13 +832,6 @@ impl TasksPage {
             self.hovered = Some(id);
         } else if self.hovered == Some(id) {
             self.hovered = None;
-        }
-        if self.lingering.contains_key(&id) {
-            let token = self.token();
-            self.lingering.insert(id, token);
-            if !over {
-                self.count_down(id, token, cx);
-            }
         }
         cx.notify();
     }
@@ -833,7 +868,6 @@ impl TasksPage {
             page.end_rename(true, cx);
         });
         window.focus(&field.focus_handle(cx), cx);
-        self.popup = None;
         self.selected = Some(id);
         self.rename = Some(Rename {
             task: id,
@@ -864,9 +898,16 @@ impl TasksPage {
         let title: SharedString = title.trim().to_owned().into();
         self.change(cx, |library, now| library.delete_task(id, now));
         self.lingering.remove(&id);
-        self.popup = None;
+        self.repeat_lingering.remove(&id);
+        if self.inspector.as_ref().is_some_and(|i| i.task == id) {
+            self.inspector = None;
+        }
+        if self.selected == Some(id) {
+            self.selected = None;
+        }
         let token = self.token();
         self.checked = None;
+        self.completed = None;
         self.deleted = Some(Deleted {
             task: id,
             title,
@@ -902,55 +943,6 @@ impl TasksPage {
         }
     }
 
-    fn open_date_menu(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let today = Clock::today(cx);
-        let shown = self
-            .library
-            .read(cx)
-            .task(id)
-            .and_then(Task::due)
-            .unwrap_or(today)
-            .civil();
-        self.popup = Some(Popup::Date {
-            task: id,
-            month: (shown.0, shown.1),
-        });
-        window.focus(&self.popup_keys, cx);
-        cx.notify();
-    }
-
-    fn open_picker(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let library = self.library.clone();
-        let picker = cx.new(|cx| {
-            Picker::new(
-                "Find a note",
-                "No note matches.",
-                ("picker-field", "picker-item"),
-                move |query, cx| {
-                    let library = library.read(cx);
-                    let linked = library.task_spaces(id);
-                    picker::space_rows(library, query, |space| linked.contains(&space), cx)
-                },
-                window,
-                cx,
-            )
-        });
-        cx.subscribe(&picker, move |page, _, picked: &Picked, cx| {
-            if let PickKey::Space(space) = picked.key {
-                page.toggle_link(id, space, picked.checked, cx);
-            }
-        })
-        .detach();
-        cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
-            page.popup = None;
-            window.focus(&page.focus, cx);
-            cx.notify();
-        })
-        .detach();
-        self.popup = Some(Popup::Picker { task: id, picker });
-        cx.notify();
-    }
-
     fn toggle_link(&mut self, task: TaskId, space: SpaceId, linked: bool, cx: &mut Context<Self>) {
         self.change(cx, |library, _| {
             if linked {
@@ -962,7 +954,6 @@ impl TasksPage {
     }
 
     fn set_due(&mut self, id: TaskId, due: Option<Day>, cx: &mut Context<Self>) {
-        self.popup = None;
         self.change(cx, |library, now| library.set_due(id, due, now));
     }
 
@@ -971,20 +962,48 @@ impl TasksPage {
     fn listing(&self, today: Day, cx: &App) -> Listing {
         let library = self.library.read(cx);
         let view = library.ui().tasks_view();
-        let open = match view {
+        let mut open = match view {
             TasksView::Today => library.tasks_today(today),
             TasksView::Upcoming => library.tasks_upcoming(today),
             TasksView::All => library.tasks_open(),
         };
+        open.retain(|task| !self.repeat_lingering.contains_key(&task.id()));
         let lingering = self.lingering.keys().filter_map(|id| library.task(*id));
-        let mut last_day = None;
-        let rows: Vec<RowData> = listed(view, today, open, lingering)
+        let mut entries: Vec<(&Task, Option<Day>, bool)> = listed(view, today, open, lingering)
             .into_iter()
             .map(|task| {
-                let heading = day_heading(view, task.due(), today)
-                    .filter(|_| last_day != Some(task.due()))
-                    .inspect(|_| last_day = Some(task.due()));
-                RowData::read(task, heading, library)
+                let done = self.shown_done(task.id(), cx).unwrap_or_else(|| task.is_done())
+                    || self.lingering.contains_key(&task.id());
+                (task, task.due(), done)
+            })
+            .collect();
+        let fits_day = |day: Day| match view {
+            TasksView::Today => day <= today,
+            TasksView::Upcoming => day > today,
+            TasksView::All => true,
+        };
+        for (&id, &(old_due, _)) in &self.repeat_lingering {
+            if fits_day(old_due)
+                && let Some(task) = library.task(id).filter(|t| t.is_live())
+            {
+                entries.push((task, Some(old_due), true));
+            }
+        }
+        entries.sort_by_key(|(task, due, _)| {
+            let day = (view != TasksView::All).then_some(*due);
+            (day, task.created_at(), task.id())
+        });
+        let mut last_day = None;
+        let rows: Vec<RowData> = entries
+            .into_iter()
+            .map(|(task, shown_due, done)| {
+                let heading = day_heading(view, shown_due, today)
+                    .filter(|_| last_day != Some(shown_due))
+                    .inspect(|_| last_day = Some(shown_due));
+                let mut row = RowData::read(task, heading, library);
+                row.due = shown_due;
+                row.done = done;
+                row
             })
             .collect();
         let done_on = |task: &Task| task.done_at().map(crate::platform::local_day);
@@ -1120,12 +1139,13 @@ impl TasksPage {
                     .child("Enter"),
             )
             .child(probe("tasks-add", 0));
+        let pad_x = if self.inspector.is_some() { 24. } else { 40. };
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
-            .px(px(40.))
+            .px(px(pad_x))
             .pt(px(18.))
             .pb(px(6.))
             .child(
@@ -1159,10 +1179,11 @@ impl TasksPage {
     ) -> AnyElement {
         let id = row.id;
         let read_only = row.trashed_line.is_some();
-        let popup_here = self.popup.as_ref().is_some_and(|p| p.task() == id);
+        let inspector_open = self.inspector.is_some();
+        let inspected = self.inspector.as_ref().is_some_and(|i| i.task == id);
         let renaming = self.rename.as_ref().filter(|r| r.task == id);
-        let hovered = self.hovered == Some(id) || self.keys_in == Some(id) || popup_here;
-        let selected = self.selected == Some(id);
+        let hovered = self.hovered == Some(id) || self.keys_in == Some(id);
+        let selected = inspected || self.selected == Some(id);
         let highlighted = self.highlight.is_some_and(|(task, _)| task == id);
         let hover = theme.hover;
 
@@ -1170,6 +1191,7 @@ impl TasksPage {
             .when(read_only, |check| check.opacity(0.5))
             .when(!read_only, |check| {
                 check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
                     if page.takes_check_click(id, event.click_count(), cx) {
                         page.toggle_done(id, cx);
                     }
@@ -1196,12 +1218,12 @@ impl TasksPage {
                 row.title.clone(),
                 theme,
             )
-            .aria_selected(self.selected == Some(id))
+            .aria_selected(selected)
             .relative()
             .flex_initial()
             .min_w_0()
             .py(px(2.))
-            .text_size(px(14.5))
+            .text_size(px(14.))
             .truncate()
             .when(row.done, |title| {
                 title.line_through().text_color(theme.muted)
@@ -1209,12 +1231,11 @@ impl TasksPage {
             .child(probe("task-title", ix))
             .child(row.title.clone())
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
                 if event.click_count() >= 2 {
                     page.start_rename(id, window, cx);
                 } else {
-                    page.selected = Some(id);
-                    window.focus(&page.focus, cx);
-                    cx.notify();
+                    page.inspect_task(id, None, window, cx);
                 }
             }))
             .into_any_element(),
@@ -1248,9 +1269,10 @@ impl TasksPage {
                     })
                     .child(probe("task-due", ix))
                     .child(dates::chip(due, today))
-                    .on_click(
-                        cx.listener(move |page, _, window, cx| page.open_date_menu(id, window, cx)),
-                    )
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        cx.stop_propagation();
+                        page.inspect_task(id, Some(plan::InspectorProp::Due), window, cx);
+                    }))
                     .key_context(DUE_CHIP)
                     .on_action(
                         cx.listener(move |page, _: &ClearDue, _, cx| page.set_due(id, None, cx)),
@@ -1290,7 +1312,69 @@ impl TasksPage {
             .text_color(theme.faint)
             .child(probe("task-estimate", ix))
             .child(text.clone())
-            .on_click(cx.listener(move |page, _, window, cx| page.open_estimate(id, window, cx)))
+            .on_click(cx.listener(move |page, _, window, cx| {
+                cx.stop_propagation();
+                page.inspect_task(id, Some(plan::InspectorProp::Estimate), window, cx);
+            }))
+        });
+
+        let reminder = row.reminder.filter(|_| !row.done).map(|rem| {
+            let label = match rem {
+                Reminder::OnDue {
+                    offset_days: 0,
+                    hour,
+                    minute,
+                } => format!("{hour:02}:{minute:02}"),
+                Reminder::OnDue {
+                    offset_days,
+                    hour,
+                    minute,
+                } if offset_days < 0 => format!("{}d before {hour:02}:{minute:02}", -offset_days),
+                Reminder::OnDue {
+                    offset_days,
+                    hour,
+                    minute,
+                } => format!("+{offset_days}d {hour:02}:{minute:02}"),
+                Reminder::At(at) => {
+                    let local = crate::platform::local_time(at);
+                    format!(
+                        "{} {:02}:{:02}",
+                        dates::chip(local.day, today),
+                        local.hour,
+                        local.minute
+                    )
+                }
+            };
+            let suffix = match (row.reminded, rem) {
+                (true, _) => ", sent",
+                (false, Reminder::OnDue { .. }) if row.repeat.is_some() => ", repeats with task",
+                (false, Reminder::OnDue { .. }) => ", follows due date",
+                (false, Reminder::At(_)) => "",
+            };
+            let aria = format!("Reminder, {label}{suffix}");
+            chip_frame(format!("reminder-{id}"), Role::Button, aria, theme)
+                .text_color(if row.reminded {
+                    theme.faint
+                } else {
+                    theme.muted
+                })
+                .child(probe("task-reminder", ix))
+                .child(
+                    div()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(10.))
+                        .text_color(if row.reminded {
+                            theme.faint
+                        } else {
+                            theme.accent
+                        })
+                        .child(GLYPH_BELL),
+                )
+                .child(label)
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    cx.stop_propagation();
+                    page.inspect_task(id, Some(plan::InspectorProp::Reminder), window, cx);
+                }))
         });
 
         // The linked notes, as links right after the name.
@@ -1309,50 +1393,43 @@ impl TasksPage {
             })
             .collect();
 
-        // The buttons are there while hidden, so nothing shifts under the
-        // pointer, and `Tab` reaches them in the same order whether or not
-        // their row has shown them yet: a row shows them while the pointer
-        // or the keys are in it, from state, never a hover style.
-        let button = |name: &str, glyph, label, probe_name| {
-            icon_button(format!("{name}-{id}"), glyph, label, theme)
-                .size(px(28.))
-                .rounded(px(7.))
-                .text_size(px(13.))
-                .when(hovered, |button| button.child(probe(probe_name, ix)))
-        };
-        let actions = div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .gap(px(2.))
-            .w(px(ACTIONS_WIDTH))
-            .when(!hovered, |actions| actions.opacity(0.))
-            .when(renaming.is_none(), |actions| {
-                actions
-                    .child(
-                        button("focus", GLYPH_PLAY, "Focus on this task", "task-focus")
-                            .on_click(cx.listener(move |page, _, _, cx| page.focus_on(id, cx))),
+        // Show the single quiet hover Focus button ONLY while the right-hand
+        // inspector is closed, so there is never a duplicate Focus button.
+        let actions = (!inspector_open).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .w(px(ACTIONS_WIDTH))
+                .when(!hovered, |actions| actions.opacity(0.))
+                .when(renaming.is_none() && !row.done, |actions| {
+                    actions.child(
+                        icon_button(
+                            format!("focus-{id}"),
+                            GLYPH_PLAY,
+                            "Focus on this task",
+                            theme,
+                        )
+                        .size(px(26.))
+                        .rounded(px(6.))
+                        .text_size(px(12.))
+                        .when(hovered, |button| button.child(probe("task-focus", ix)))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            cx.stop_propagation();
+                            page.focus_on(id, cx);
+                        })),
                     )
-                    .child(
-                        button("more", GLYPH_MORE, "More for this task", "task-more").on_click(
-                            cx.listener(move |page, _, window, cx| page.open_menu(id, window, cx)),
-                        ),
-                    )
-            });
+                })
+        });
 
         let restore_space = row.trashed_line.map(|space| {
             text_button(format!("restore-space-{id}"), "Restore the Space", theme)
                 .child(probe("task-restore-space", ix))
                 .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
                     page.change(cx, |library, now| library.restore_space(space, now))
                 }))
         });
-
-        let popup = self
-            .popup
-            .as_ref()
-            .filter(|popup| popup.task() == id)
-            .map(|popup| self.popup_element(popup, today, theme, cx));
 
         div()
             .id(SharedString::from(format!("task-{id}")))
@@ -1362,18 +1439,32 @@ impl TasksPage {
             .relative()
             .flex()
             .items_center()
-            .gap(px(12.))
+            .gap(px(10.))
             .min_h(px(44.))
-            .px(px(8.))
-            .border_b_1()
-            .border_color(theme.border)
+            .px(px(10.))
+            .rounded(px(8.))
             .when(selected, |row| row.bg(theme.selected))
             .when(!selected, |row| row.hover(move |s| s.bg(hover)))
             .when(highlighted, |row| row.bg(theme.selection))
             .on_hover(cx.listener(move |page, over: &bool, _, cx| page.hover(id, *over, cx)))
-            // A key press under a still pointer must not end the hover, or
-            // it would start a checked row's linger.
+            .on_click(cx.listener(move |page, _, window, cx| {
+                cx.stop_propagation();
+                page.inspect_task(id, None, window, cx);
+            }))
+            // A key press under a still pointer must not end the hover.
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .when(inspected, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(2.5))
+                        .rounded(px(2.))
+                        .bg(theme.accent),
+                )
+            })
             .child(probe("task-row", ix))
             .child(check)
             .child(title)
@@ -1383,8 +1474,8 @@ impl TasksPage {
                     .flex_initial()
                     .min_w_0()
                     .items_center()
-                    .gap(px(10.))
-                    .max_w(px(360.))
+                    .gap(px(8.))
+                    .max_w(px(if inspector_open { 220. } else { 360. }))
                     .overflow_hidden()
                     .children(chips),
             )
@@ -1398,10 +1489,10 @@ impl TasksPage {
                     .children(restore_space)
                     .children(repeat)
                     .children(estimate)
+                    .children(reminder)
                     .children(due),
             )
-            .child(actions)
-            .children(popup)
+            .children(actions)
             .into_any_element()
     }
 
@@ -1423,7 +1514,10 @@ impl TasksPage {
         )
         .when(!row.undoable, |check| check.opacity(0.5))
         .when(row.undoable, |check| {
-            check.on_click(cx.listener(move |page, _, _, cx| page.undo_check(completion, cx)))
+            check.on_click(cx.listener(move |page, _, _, cx| {
+                cx.stop_propagation();
+                page.undo_check(completion, cx);
+            }))
         })
         .child(probe("completion-check", ix));
         div()
@@ -1518,186 +1612,33 @@ impl TasksPage {
             .into_any_element()
     }
 
-    fn popup_element(
-        &self,
-        popup: &Popup,
-        today: Day,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let body = match popup {
-            Popup::Date { task, month } => self.date_menu(*task, *month, today, theme, cx),
-            Popup::Picker { picker, .. } => picker.clone().into_any_element(),
-            Popup::Menu { task } => self.row_menu(*task, today, theme, cx),
-            Popup::Estimate { field, refused, .. } => {
-                self.estimate_menu(field, *refused, theme, cx)
-            }
-            Popup::Repeat {
-                task,
-                draft,
-                custom,
-            } => self.repeat_menu(*task, *draft, *custom, theme, cx),
-        };
-        div()
-            .absolute()
-            .top_full()
-            .right(px(12.))
-            .child(popup_frame(
-                body,
-                Anchor::TopRight,
-                theme,
-                cx,
-                |page, _, cx| {
-                    page.popup = None;
-                    cx.notify();
-                },
-            ))
-            .into_any_element()
-    }
-
-    fn date_menu(
-        &self,
-        task: TaskId,
-        (year, month): (i32, u32),
-        today: Day,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let due = self.library.read(cx).task(task).and_then(Task::due);
-        let quick = [
-            ("date-today", "Today", today),
-            ("date-tomorrow", "Tomorrow", today.plus(1)),
-            ("date-monday", "Next Monday", dates::next_monday(today)),
-        ]
-        .into_iter()
-        .map(|(name, label, day)| {
-            menu_item(name, label, theme)
-                .justify_between()
-                .child(probe(name, 0))
-                .child(label)
-                .child(div().text_color(theme.muted).child(dates::short(day)))
-                .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
-        });
-        let step = |name: &'static str, glyph: &'static str, by: i32| {
-            let label = if by < 0 { "Last month" } else { "Next month" };
-            keys::tab_stop(div().id(name), Role::Button, label, theme)
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(6.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(10.))
-                .hover(|s| s.bg(theme.hover))
-                .child(probe(name, 0))
-                .child(glyph)
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if let Some(Popup::Date { month, .. }) = &mut page.popup {
-                        *month = dates::step_month(*month, by);
-                    }
-                    cx.notify();
-                }))
-        };
-        let weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|name| {
-            div()
-                .w(px(32.))
-                .text_center()
-                .text_size(px(11.))
-                .text_color(theme.muted)
-                .child(name)
-        });
-        let weeks = dates::month_weeks(year, month).into_iter().map(|week| {
-            div().flex().children(week.map(|day| {
-                let Some(day) = day else {
-                    return div().w(px(32.)).h(px(28.)).into_any_element();
-                };
-                let picked = due == Some(day);
-                let date = day.civil().2;
-                keys::tab_stop(
-                    div().id(SharedString::from(format!("day-{}", day.days()))),
-                    Role::MenuItem,
-                    format!("{date} {}", dates::month_name(month)),
-                    theme,
-                )
-                .aria_selected(picked)
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(32.))
-                .h(px(28.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .when(day == today && !picked, |cell| {
-                    cell.border_1().border_color(theme.accent)
-                })
-                .when(picked, |cell| {
-                    cell.bg(theme.accent).text_color(theme.on_accent)
-                })
-                .when(!picked, |cell| cell.hover(|s| s.bg(theme.hover)))
-                .child(probe("date-day", date as usize - 1))
-                .child(date.to_string())
-                .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
-                .into_any_element()
-            }))
-        });
-        div()
-            .id("date-menu")
-            .role(Role::Menu)
-            .aria_label("Due date")
-            .track_focus(&self.popup_keys)
-            .w(px(236.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(quick)
-            .child(separator(theme))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(4.))
-                    .child(step("date-prev", GLYPH_LEFT, -1))
-                    .child(format!("{} {year}", dates::month_name(month)))
-                    .child(step("date-next", GLYPH_RIGHT, 1)),
-            )
-            .child(div().flex().px(px(4.)).children(weekdays))
-            .child(div().flex().flex_col().px(px(4.)).children(weeks))
-            .child(separator(theme))
-            .child(
-                menu_item("date-clear", "Clear", theme)
-                    .text_color(if due.is_some() {
-                        theme.text
-                    } else {
-                        theme.muted
-                    })
-                    .child(probe("date-clear", 0))
-                    .child("Clear")
-                    .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, None, cx))),
-            )
-            .into_any_element()
-    }
-
     fn status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text: SharedString = match (&self.deleted, &self.checked, &self.problem) {
-            (Some(deleted), _, _) => format!("Deleted \u{201c}{}\u{201d}", deleted.title).into(),
-            (None, Some(checked), _) => match checked.next {
-                Some(next) => format!(
-                    "Done \u{201c}{}\u{201d}. Next: {}",
-                    checked.title,
-                    dates::short(next)
-                )
-                .into(),
-                None => format!("Done \u{201c}{}\u{201d}", checked.title).into(),
-            },
-            (None, None, Some(problem)) => problem.clone(),
-            (None, None, None) => return None,
-        };
-        let undoable = self.deleted.is_some() || self.checked.is_some();
+        let text: SharedString =
+            match (&self.deleted, &self.completed, &self.checked, &self.problem) {
+                (Some(deleted), _, _, _) => {
+                    format!("Deleted \u{201c}{}\u{201d}", deleted.title).into()
+                }
+                (None, Some(completed), _, _) => {
+                    format!("Completed \u{201c}{}\u{201d}", completed.title).into()
+                }
+                (None, None, Some(checked), _) => match checked.next {
+                    Some(next) => format!(
+                        "Done \u{201c}{}\u{201d}. Next: {}",
+                        checked.title,
+                        dates::short(next)
+                    )
+                    .into(),
+                    None => format!("Done \u{201c}{}\u{201d}", checked.title).into(),
+                },
+                (None, None, None, Some(problem)) => problem.clone(),
+                (None, None, None, None) => return None,
+            };
+        let undoable =
+            self.deleted.is_some() || self.completed.is_some() || self.checked.is_some();
         Some(
             div()
+                .id("tasks-status")
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1717,9 +1658,13 @@ impl TasksPage {
                         text_button("tasks-undo".to_owned(), "Undo", theme)
                             .child(probe("tasks-undo", 0))
                             .on_click(cx.listener(|page, _, _, cx| {
-                                match page.checked.as_ref().map(|c| c.completion) {
-                                    Some(completion) => page.undo_check(completion, cx),
-                                    None => page.undo_delete(cx),
+                                if let Some(completion) = page.checked.as_ref().map(|c| c.completion)
+                                {
+                                    page.undo_check(completion, cx);
+                                } else if page.completed.is_some() {
+                                    page.undo_completed(cx);
+                                } else {
+                                    page.undo_delete(cx);
                                 }
                             })),
                     )
@@ -1832,10 +1777,6 @@ fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui:
         .child(label)
 }
 
-fn menu_item(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    menu_item_id(id.into(), label, theme)
-}
-
 fn menu_item_id(
     id: SharedString,
     label: impl Into<SharedString>,
@@ -1852,10 +1793,6 @@ fn menu_item_id(
         .hover(move |s| s.bg(hover))
 }
 
-fn separator(theme: &Theme) -> impl IntoElement {
-    div().h(px(1.)).my(px(4.)).bg(theme.border)
-}
-
 impl Focusable for TasksPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1864,6 +1801,7 @@ impl Focusable for TasksPage {
 
 impl Render for TasksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_inspector_from_library(window, cx);
         let theme = *cx.global::<Theme>();
         let today = Clock::today(cx);
         let view = self.library.read(cx).ui().tasks_view();
@@ -1902,15 +1840,14 @@ impl Render for TasksPage {
         let highlight = self
             .highlight
             .and_then(|(id, _)| rows.iter().chain(&shown_done).position(|row| row.id == id));
-        let refused = match self.popup {
-            Some(Popup::Menu { task }) => self
-                .library
-                .read(cx)
-                .task(task)
-                .and_then(Task::repeat_refused)
-                .map(|refused| plan::refusal_text(refused).to_owned()),
-            _ => None,
-        };
+        let refused = self
+            .inspector
+            .as_ref()
+            .filter(|i| i.open == Some(plan::InspectorProp::Repeat))
+            .and_then(|i| self.library.read(cx).task(i.task))
+            .and_then(Task::repeat_refused)
+            .filter(|r| !matches!(r, focus_model::NoRepeat::NoDate))
+            .map(|refused| plan::refusal_text(refused).to_owned());
         FocusReport::observe_tasks(
             cx,
             TasksSnapshot {
@@ -1920,6 +1857,7 @@ impl Render for TasksPage {
                     .deleted
                     .as_ref()
                     .map(|d| d.title.to_string())
+                    .or_else(|| self.completed.as_ref().map(|c| c.title.to_string()))
                     .or_else(|| self.checked.as_ref().map(|c| c.title.to_string())),
                 highlight,
                 rows: report_rows,
@@ -2119,6 +2057,8 @@ impl Render for TasksPage {
             self.reveal = None;
         }
         let status = self.status(&theme, cx);
+        let inspector = self.inspector_panel(today, &theme, cx);
+        let pad_x = if inspector.is_some() { 24. } else { 40. };
 
         div()
             .key_context(CONTEXT)
@@ -2126,42 +2066,75 @@ impl Render for TasksPage {
             .role(Role::Main)
             .aria_label("Tasks")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
-                if page.popup.take().is_none() {
-                    page.selected = None;
+            .on_mouse_down_out(cx.listener(|page, _, _, cx| {
+                if page.inspector.is_some() {
+                    page.dismiss_inspector(cx);
                 }
+            }))
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
+                if let Some(insp) = &mut page.inspector
+                    && insp.open.take().is_some()
+                {
+                    insp.note_picker = None;
+                    window.focus(&page.focus, cx);
+                    cx.notify();
+                    return;
+                }
+                if page.inspector.is_some() {
+                    page.close_inspector(window, cx);
+                    return;
+                }
+                page.selected = None;
                 window.focus(&page.focus, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|page, _: &RenameSelected, window, cx| {
                 if let Some(id) = page.selected.or(page.hovered) {
-                    page.start_rename(id, window, cx);
+                    page.inspect_task(id, None, window, cx);
+                    if let Some(insp) = &page.inspector {
+                        window.focus(&insp.title.focus_handle(cx), cx);
+                    }
                 }
             }))
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.header(view, &theme, cx))
             .child(
                 div()
-                    .id("tasks-list")
-                    .key_context(keys::ITEMS)
-                    .track_scroll(&self.scroll)
+                    .id("tasks-main")
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(40.))
-                    .pb(px(24.))
-                    .children(empty)
-                    .children(list)
-                    .children(done_group)
-                    .children(done_rows),
+                    .min_w_0()
+                    .h_full()
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        if page.inspector.is_some() {
+                            page.close_inspector(window, cx);
+                        }
+                    }))
+                    .child(self.header(view, &theme, cx))
+                    .child(
+                        div()
+                            .id("tasks-list")
+                            .key_context(keys::ITEMS)
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(px(pad_x))
+                            .pb(px(24.))
+                            .children(empty)
+                            .children(list)
+                            .children(done_group)
+                            .children(done_rows),
+                    )
+                    .children(status),
             )
-            .children(status)
+            .children(inspector)
     }
 }
 

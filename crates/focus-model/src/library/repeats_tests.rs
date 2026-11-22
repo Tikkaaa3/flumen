@@ -409,3 +409,94 @@ fn faded_times_list_the_next_three_of_each_open_repeating_task() {
         "an ended repeat fades out"
     );
 }
+
+#[test]
+fn task_reminder_fires_once_and_never_double_fires_unless_rescheduled() {
+    let utc = |day: Day, h: u16, m: u16| {
+        Timestamp::from_millis(
+            i64::from(day.days()) * 86_400_000 + i64::from(h) * 3_600_000 + i64::from(m) * 60_000,
+        )
+    };
+    let mut lib = lib_with(&[(P, "")]);
+    let id = lib.add_task("Take pills", None, t(10)).unwrap();
+    lib.set_reminder(id, Some(crate::Reminder::at(t(1_000))), t(20));
+
+    assert_eq!(lib.next_reminder_at(utc), Some(t(1_000)));
+    assert!(lib.due_reminders(t(999), utc).is_empty());
+    assert_eq!(lib.due_reminders(t(1_000), utc).len(), 1);
+    assert_eq!(lib.upcoming_reminders(t(500), utc).len(), 1);
+
+    assert!(lib.mark_reminded(id, t(1_000), t(1_050), t(1_050)));
+    assert!(
+        !lib.mark_reminded(id, t(1_000), t(1_100), t(1_100)),
+        "never double-fires"
+    );
+    assert!(lib.due_reminders(t(2_000), utc).is_empty());
+    assert_eq!(lib.next_reminder_at(utc), None);
+    assert!(lib.task(id).unwrap().reminder_fired(utc));
+
+    // Rescheduling to a new time re-arms the reminder.
+    lib.set_reminder(id, Some(crate::Reminder::at(t(5_000))), t(1_200));
+    assert!(!lib.task(id).unwrap().reminder_fired(utc));
+    assert_eq!(lib.next_reminder_at(utc), Some(t(5_000)));
+    assert_eq!(lib.due_reminders(t(5_000), utc).len(), 1);
+
+    // Done or deleted tasks never surface as due reminders.
+    lib.set_task_done(id, true, t(1_300)).unwrap();
+    assert!(lib.due_reminders(t(9_000), utc).is_empty());
+    assert_eq!(lib.next_reminder_at(utc), None);
+}
+
+#[test]
+fn due_anchored_reminder_follows_due_date_edits_repeats_and_dst() {
+    // Simulate a timezone with a +1h DST shift starting on 2026-11-10.
+    let dst_day = d(2026, 11, 10);
+    let local_to_ts = |day: Day, h: u16, m: u16| {
+        let tz_offset_ms = if day >= dst_day { 3_600_000 } else { 0 };
+        Timestamp::from_millis(
+            i64::from(day.days()) * 86_400_000 + i64::from(h) * 3_600_000 + i64::from(m) * 60_000
+                - tz_offset_ms,
+        )
+    };
+    let first_day = d(2026, 11, 9);
+    let (mut lib, id) = repeating(daily(), first_day);
+    let on_due_9am = crate::Reminder::on_due(0, 9, 0).unwrap();
+    lib.set_reminder(id, Some(on_due_9am), t(10));
+
+    let remind_1 = local_to_ts(first_day, 9, 0);
+    assert_eq!(lib.task(id).unwrap().reminder_time(local_to_ts), Some(remind_1));
+    assert!(lib.mark_reminded(id, remind_1, remind_1, remind_1));
+    assert!(lib.task(id).unwrap().reminder_fired(local_to_ts));
+
+    // Completing advances due +1 day across DST: resolves to exact local 09:00 and re-arms!
+    let done = lib
+        .complete_repeat(id, first_day, t(remind_1.as_millis() + 60_000))
+        .unwrap();
+    let remind_2 = local_to_ts(dst_day, 9, 0);
+    let task = lib.task(id).unwrap();
+    assert_eq!(task.reminder(), Some(on_due_9am));
+    assert_eq!(task.reminder_time(local_to_ts), Some(remind_2));
+    assert_eq!(task.reminded_at(), None);
+    assert_eq!(task.pending_reminder(local_to_ts), Some(remind_2));
+
+    // Undoing restores due and reminder back to the original day.
+    lib.undo_completion(done, t(remind_1.as_millis() + 120_000));
+    assert_eq!(lib.task(id).unwrap().reminder_time(local_to_ts), Some(remind_1));
+
+    // Skipping advances both due date and reminder to the next day.
+    lib.skip_repeat(id, first_day, t(remind_1.as_millis() + 180_000));
+    assert_eq!(lib.task(id).unwrap().reminder_time(local_to_ts), Some(remind_2));
+
+    // Manually moving due date also moves the due-anchored reminder and re-arms it.
+    let friday = d(2026, 11, 13);
+    lib.mark_reminded(id, remind_2, remind_2, remind_2);
+    lib.set_due(id, Some(friday), t(remind_2.as_millis() + 60_000));
+    assert_eq!(
+        lib.task(id).unwrap().pending_reminder(local_to_ts),
+        Some(local_to_ts(friday, 9, 0))
+    );
+
+    // Clearing the due date clears a due-anchored reminder cleanly.
+    lib.set_due(id, None, t(remind_2.as_millis() + 120_000));
+    assert_eq!(lib.task(id).unwrap().reminder(), None);
+}

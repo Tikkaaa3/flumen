@@ -15,6 +15,7 @@ use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
 use crate::keys;
 use crate::picker::Dismissed;
 use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
+use crate::reminders::ReminderScheduler;
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
@@ -218,6 +219,7 @@ pub struct Shell {
     /// The small timer and the message a focus session shows.
     session: Entity<SessionOverlay>,
     _ticker: Entity<Ticker>,
+    _reminders: Entity<ReminderScheduler>,
     float: Entity<Float>,
     /// The Settings page, while it shows in the content area in place of
     /// the page or note there.
@@ -358,6 +360,7 @@ impl Shell {
             )
         });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
+        let reminders = cx.new(|cx| ReminderScheduler::new(library.clone(), cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
         let session = cx.new(|cx| SessionOverlay::new(library.clone(), &ticker, cx));
         // App-level, as `Navigate` is, so the editor and the Linked panel
@@ -389,12 +392,14 @@ impl Shell {
         let store = writer.clone();
         let settings_jobs = cx.new(|_| SettingsJobs::new(writer.clone(), data_dir.clone()));
         let closing = workspace.clone();
+        let closing_reminders = reminders.clone();
         let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
             closing.update(cx, |workspace, cx| {
                 workspace.discard_empty_scratches(cx);
                 workspace.before_quit(cx);
             });
+            closing_reminders.update(cx, |scheduler, cx| scheduler.before_quit(cx));
             asked.read(cx).main_may_close(cx)
         });
         cx.spawn(async move |shell, cx| {
@@ -425,6 +430,7 @@ impl Shell {
             focus,
             session,
             _ticker: ticker,
+            _reminders: reminders,
             float,
             settings: None,
             settings_jobs,

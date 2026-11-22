@@ -81,14 +81,14 @@ pub use pdf::{
     KeptCopy, Located, Markup, MarkupKind, PdfFile, PdfMarks, PdfSeen, UNUSED_COPY_DAYS,
     foreign_key, foreign_key_nth, same_path,
 };
-pub use prefs::Prefs;
+pub use prefs::{Prefs, ReminderMode};
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
 pub use review::{Face, Grade, Review, Side};
 pub use session::{Ending, FocusSession, Mode};
 pub use shape::{Dash, Fill, Group, Look, Rough, Shape, ShapeError, ShapeKind};
 pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
-pub use task::{Line, NoRepeat, Task, TaskError, UNTITLED_TASK};
+pub use task::{Line, NoRepeat, Reminder, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{TextBox, TextBoxError};
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use focus_model::{
     Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, State, TaskId,
-    Timestamp,
+    Timestamp, Weekday,
 };
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels,
@@ -19,7 +19,7 @@ use gpui::{
 use crate::clock::Clock;
 use crate::keys;
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
+use crate::platform::{self, CAPTION_FONT, GLYPH_CLOCK, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
 use crate::replay::{self, probe};
 use crate::report::{
     FaceSnapshot, FocusLayout, FocusReport, HistoryDayLine, HistoryRowLine, HistorySnapshot,
@@ -37,9 +37,6 @@ pub fn bind_keys(cx: &mut App) {
 
 /// The gear's glyph in Segoe Fluent Icons.
 pub const GLYPH_SETTINGS: &str = "\u{E713}";
-/// Each history line, a day's heading or a session, is this tall, so the
-/// list draws only the lines in view.
-const HISTORY_LINE: f32 = 36.;
 /// Chip probes are numbered ten per history row.
 const CHIPS_PER_ROW: usize = 10;
 /// How far the buttons beside a countdown move its time.
@@ -95,22 +92,80 @@ fn note_bounds(
     .size_full()
 }
 
-/// A line of the history: a day's heading with its total, or a session.
-enum HistoryLine {
-    Day {
-        heading: String,
-        total: String,
-    },
-    Session {
-        /// Its index among the sessions, for its probes.
-        nth: usize,
-        id: SessionId,
-        time: String,
-        focused: String,
-        mode: Mode,
-        task: Option<SharedString>,
-        chips: Vec<Chip>,
-    },
+/// Filter for the Focus History timeline.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum HistoryFilter {
+    #[default]
+    All,
+    Mode(Mode),
+}
+
+impl HistoryFilter {
+    const ALL: [HistoryFilter; 4] = [
+        HistoryFilter::All,
+        HistoryFilter::Mode(Mode::Pomodoro),
+        HistoryFilter::Mode(Mode::Stopwatch),
+        HistoryFilter::Mode(Mode::Countdown),
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            HistoryFilter::All => "All",
+            HistoryFilter::Mode(mode) => mode_label(mode),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            HistoryFilter::All => "history-filter-all",
+            HistoryFilter::Mode(Mode::Pomodoro) => "history-filter-pomodoro",
+            HistoryFilter::Mode(Mode::Stopwatch) => "history-filter-stopwatch",
+            HistoryFilter::Mode(Mode::Countdown) => "history-filter-countdown",
+        }
+    }
+
+    fn matches(self, mode: Mode) -> bool {
+        match self {
+            HistoryFilter::All => true,
+            HistoryFilter::Mode(wanted) => wanted == mode,
+        }
+    }
+}
+
+/// One finished session shown inside a day card in Focus History.
+struct HistorySession {
+    /// Its index among all sessions, for its probes.
+    nth: usize,
+    id: SessionId,
+    time: String,
+    range: String,
+    focused: String,
+    mode: Mode,
+    ending: Option<Ending>,
+    task: Option<SharedString>,
+    chips: Vec<Chip>,
+}
+
+/// One local day's grouped sessions in Focus History.
+struct HistoryDay {
+    heading: String,
+    total_ms: i64,
+    session_count: usize,
+    sessions: Vec<HistorySession>,
+}
+
+/// At-a-glance summary stats across the full Focus History.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HistoryStats {
+    total_sessions: usize,
+    today_ms: i64,
+    today_sessions: usize,
+    week_ms: i64,
+    week_sessions: usize,
+    streak_days: usize,
+    best_streak: usize,
+    /// Last 7 local calendar days (oldest -> today): (day, focused_ms, count).
+    last_7_days: Vec<(Day, i64, usize)>,
 }
 
 pub struct FocusPage {
@@ -120,8 +175,12 @@ pub struct FocusPage {
     /// `Tab` and the arrows go on to its first item.
     popup_keys: FocusHandle,
     popup: Option<Popup>,
-    /// The history as the last render read it, for the list to draw from.
-    history: Vec<HistoryLine>,
+    /// The history days as the last render read them, grouped by local day.
+    history: Vec<HistoryDay>,
+    /// At-a-glance metrics computed across the full unfiltered history.
+    history_stats: HistoryStats,
+    /// Active mode filter for the history list.
+    history_filter: HistoryFilter,
     /// Today's line at the foot of the card, such as "Today: 1 h 20 min
     /// in 3 sessions".
     today_line: String,
@@ -246,6 +305,10 @@ impl Setting {
             prefs.sound(),
             prefs.notify(),
         )
+        .map(|next| {
+            next.with_reminder_mode(prefs.reminder_mode())
+                .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
+        })
     }
 }
 
@@ -264,9 +327,106 @@ pub fn minutes(ms: i64) -> String {
 
 /// A day's line in the history: its focused time and how many sessions,
 /// such as `1 h 20 min in 3 sessions`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn day_total(ms: i64, sessions: usize) -> String {
     let noun = if sessions == 1 { "session" } else { "sessions" };
     format!("{} in {sessions} {noun}", minutes(ms))
+}
+
+/// Short 2-letter label for a weekday on the 7-day focus chart.
+fn weekday_short(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Mo",
+        Weekday::Tuesday => "Tu",
+        Weekday::Wednesday => "We",
+        Weekday::Thursday => "Th",
+        Weekday::Friday => "Fr",
+        Weekday::Saturday => "Sa",
+        Weekday::Sunday => "Su",
+    }
+}
+
+/// Local time range of a finished session (`14:05 – 14:30`, or `14:05` when
+/// it ended in the same minute or has no end timestamp).
+fn session_time_range(start: LocalTime, end: Option<LocalTime>) -> String {
+    let start_str = format!("{:02}:{:02}", start.hour, start.minute);
+    match end {
+        Some(end) if end.hour != start.hour || end.minute != start.minute => {
+            format!("{start_str} \u{2013} {:02}:{:02}", end.hour, end.minute)
+        }
+        _ => start_str,
+    }
+}
+
+/// Computes at-a-glance Focus History stats (today, last 7 days, current and
+/// best consecutive-day streaks, and 7-day chart buckets) from day totals.
+/// `day_totals` is expected newest-first (as `by_day` produces).
+fn compute_stats(day_totals: &[(Day, i64, usize)], today: Day) -> HistoryStats {
+    let mut by_calendar_day: HashMap<Day, (i64, usize)> = HashMap::new();
+    let mut total_sessions = 0usize;
+    for &(day, ms, count) in day_totals {
+        if count > 0 {
+            let entry = by_calendar_day.entry(day).or_insert((0, 0));
+            entry.0 += ms;
+            entry.1 += count;
+            total_sessions += count;
+        }
+    }
+    let (today_ms, today_sessions) = by_calendar_day.get(&today).copied().unwrap_or((0, 0));
+    let mut last_7_days = Vec::with_capacity(7);
+    let mut week_ms = 0i64;
+    let mut week_sessions = 0usize;
+    for offset in -6..=0 {
+        let day = today.plus(offset);
+        let (ms, count) = by_calendar_day.get(&day).copied().unwrap_or((0, 0));
+        week_ms += ms;
+        week_sessions += count;
+        last_7_days.push((day, ms, count));
+    }
+
+    // Current streak: consecutive active days ending today, or yesterday if
+    // the user hasn't finished a session yet today.
+    let anchor = if by_calendar_day.contains_key(&today) {
+        Some(today)
+    } else if by_calendar_day.contains_key(&today.plus(-1)) {
+        Some(today.plus(-1))
+    } else {
+        None
+    };
+    let mut streak_days = 0usize;
+    if let Some(mut cursor) = anchor {
+        while by_calendar_day.contains_key(&cursor) {
+            streak_days += 1;
+            cursor = cursor.plus(-1);
+        }
+    }
+
+    // Best streak across all recorded days.
+    let mut active_days: Vec<Day> = by_calendar_day.keys().copied().collect();
+    active_days.sort();
+    let mut best_streak = 0usize;
+    let mut run = 0usize;
+    let mut prev: Option<Day> = None;
+    for day in active_days {
+        if prev.is_some_and(|p| p.plus(1) == day) {
+            run += 1;
+        } else {
+            run = 1;
+        }
+        best_streak = best_streak.max(run);
+        prev = Some(day);
+    }
+
+    HistoryStats {
+        total_sessions,
+        today_ms,
+        today_sessions,
+        week_ms,
+        week_sessions,
+        streak_days,
+        best_streak,
+        last_7_days,
+    }
 }
 
 /// The History line at the foot of the Focus page, from today's focused
@@ -408,6 +568,8 @@ impl FocusPage {
             popup_keys: cx.focus_handle(),
             popup: None,
             history: vec![],
+            history_stats: HistoryStats::default(),
+            history_filter: HistoryFilter::All,
             today_line: String::new(),
             history_shown: HISTORY_PAGE,
             history_more: false,
@@ -734,8 +896,8 @@ impl FocusPage {
                 .items_center()
                 .justify_center()
                 .h(px(40.))
-                .min_w(px(40.))
-                .px(px(8.))
+                .min_w(px(68.))
+                .px(px(12.))
                 .rounded(px(20.))
                 .border_1()
                 .border_color(theme.border)
@@ -756,7 +918,7 @@ impl FocusPage {
             (
                 stepper(
                     "focus-time-less",
-                    "\u{2212}1",
+                    "\u{2212}1 min",
                     -COUNTDOWN_STEP_MS,
                     "One minute less",
                 ),
@@ -1025,6 +1187,7 @@ impl FocusPage {
             false => "Add a task",
         };
         let task_button = text_button("focus-task", label, theme)
+            .h(px(30.))
             .text_size(px(13.5))
             .text_color(theme.link)
             .child(probe("focus-task", 0))
@@ -1062,14 +1225,25 @@ impl FocusPage {
                     .items_center()
                     .gap(px(6.))
                     .max_w(px(560.))
-                    .child(div().relative().child(task_button).children(task_popup))
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .child(task_button)
+                            .children(task_popup),
+                    )
                     .children(task_chips)
                     .children(chips)
                     .child(
                         div()
                             .relative()
+                            .flex()
+                            .items_center()
                             .child(
                                 icon_button("focus-spaces", GLYPH_LINK, "Add a note", theme)
+                                    .size(px(30.))
+                                    .pt(px(2.))
                                     .text_color(theme.link)
                                     .aria_expanded(spaces_open)
                                     .when(spaces_open, |button| button.bg(theme.selected))
@@ -1084,31 +1258,35 @@ impl FocusPage {
             .children(next)
     }
 
-    /// Reads the history out of the library into lines, and reports it.
+    /// Reads the history out of the library into day cards + stats, and reports it.
     fn read_history(&mut self, cx: &mut Context<Self>) {
         let today = Clock::today(cx);
         let library = self.library.read(cx);
         let days = by_day(library.history(), platform::local_time);
-        let mut lines = vec![];
+        let mut day_totals = Vec::with_capacity(days.len());
+        let mut grouped = vec![];
         let mut report = vec![];
-        let mut nth = 0;
+        let mut nth = 0usize;
+        let mut shown_count = 0usize;
+        let mut has_more = false;
         let mut today_line = today_summary(None);
+        let filter = self.history_filter;
+
         for (day, sessions) in days {
             let total_ms: i64 = sessions.iter().map(|(_, s)| s.worked_ms()).sum();
             let heading = dates::past_heading(day, today);
+            day_totals.push((day, total_ms, sessions.len()));
             if day == today {
                 today_line = today_summary(Some((total_ms, sessions.len())));
             }
-            // A day whose sessions are all past the page is left out.
-            if nth < self.history_shown {
-                lines.push(HistoryLine::Day {
-                    heading: heading.clone(),
-                    total: day_total(total_ms, sessions.len()),
-                });
-            }
             let mut rows = vec![];
+            let mut day_sessions = vec![];
+            let mut filtered_day_ms = 0i64;
+            let mut filtered_day_count = 0usize;
             for (at, session) in sessions {
                 let time = format!("{:02}:{:02}", at.hour, at.minute);
+                let end_local = session.ended_at().map(platform::local_time);
+                let range = session_time_range(at, end_local);
                 let task = task_titles(library, session.tasks());
                 let chips: Vec<Chip> = library
                     .session_spaces(session.id())
@@ -1132,18 +1310,35 @@ impl FocusPage {
                         .map(|chip| (chip.title.to_string(), chip.trashed))
                         .collect(),
                 });
-                if nth < self.history_shown {
-                    lines.push(HistoryLine::Session {
-                        nth,
-                        id: session.id(),
-                        time,
-                        focused: minutes(session.worked_ms()),
-                        mode: session.mode(),
-                        task: task.map(SharedString::from),
-                        chips,
-                    });
+                if filter.matches(session.mode()) {
+                    filtered_day_ms += session.worked_ms();
+                    filtered_day_count += 1;
+                    if shown_count < self.history_shown {
+                        day_sessions.push(HistorySession {
+                            nth,
+                            id: session.id(),
+                            time,
+                            range,
+                            focused: minutes(session.worked_ms()),
+                            mode: session.mode(),
+                            ending: session.ending(),
+                            task: task.map(SharedString::from),
+                            chips,
+                        });
+                        shown_count += 1;
+                    } else {
+                        has_more = true;
+                    }
                 }
                 nth += 1;
+            }
+            if !day_sessions.is_empty() {
+                grouped.push(HistoryDay {
+                    heading: heading.clone(),
+                    total_ms: filtered_day_ms,
+                    session_count: filtered_day_count,
+                    sessions: day_sessions,
+                });
             }
             report.push(HistoryDayLine {
                 heading,
@@ -1152,9 +1347,10 @@ impl FocusPage {
                 rows,
             });
         }
-        self.history = lines;
+        self.history = grouped;
+        self.history_stats = compute_stats(&day_totals, today);
         self.today_line = today_line;
-        self.history_more = nth > self.history_shown;
+        self.history_more = has_more;
         FocusReport::observe_history(cx, HistorySnapshot { days: report });
     }
 
@@ -1231,8 +1427,7 @@ impl FocusPage {
             .into_any_element()
     }
 
-    /// Scrolls the history to the session whose chip the keys moved to,
-    /// which can be a line cut by the list's edge.
+    /// Scrolls the history to the day card whose session chip the keys moved to.
     fn reveal_keys(&mut self, window: &Window, cx: &App) {
         let focused = window.focused(cx);
         if focused == self.focused {
@@ -1244,118 +1439,604 @@ impl FocusPage {
             .iter()
             .find(|(_, keys)| keys.contains_focused(window, cx))
             .map(|(id, _)| *id);
-        let ix = self.history.iter().position(
-            |line| matches!(line, HistoryLine::Session { id, .. } if Some(*id) == keys_in),
-        );
-        // The card and its History line come first among the page's
-        // children, then the history's lines.
-        if let Some(ix) = ix {
-            self.scroll.scroll_to_item(ix + 1);
+        let day_ix = self.history.iter().position(|day| {
+            day.sessions
+                .iter()
+                .any(|session| Some(session.id) == keys_in)
+        });
+        // Children of `#focus-scroll`: 0 = fold, 1 = history header/stats,
+        // 2.. = day cards.
+        if let Some(day_ix) = day_ix {
+            self.scroll.scroll_to_item(day_ix + 2);
         }
     }
 
-    fn history_line(&mut self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let line = div()
+    /// Top of the History section: title, mode filter tabs, and (when sessions
+    /// exist) the KPI overview + 7-day chart.
+    fn history_overview(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hover = theme.hover;
+        let filter_tabs = HistoryFilter::ALL.into_iter().map(|filter| {
+            let active = self.history_filter == filter;
+            keys::tab_stop(div().id(filter.key()), Role::Tab, filter.label(), theme)
+                .aria_selected(active)
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(11.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .when(active, |tab| {
+                    tab.bg(theme.selected)
+                        .text_color(theme.text)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when(!active, |tab| {
+                    tab.text_color(theme.muted).hover(move |s| s.bg(hover))
+                })
+                .child(filter.label())
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.history_filter = filter;
+                    page.history_shown = HISTORY_PAGE;
+                    cx.notify();
+                }))
+        });
+
+        let header = div()
             .flex()
             .items_center()
+            .justify_between()
             .gap(px(12.))
-            .w_full()
-            .max_w(px(920.))
-            .mx_auto()
-            .h(px(HISTORY_LINE))
-            .px(px(28.));
-        match &self.history[ix] {
-            HistoryLine::Day { heading, total } => line
-                .justify_between()
-                .pt(px(12.))
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(heading.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.faint)
-                        .child(total.clone()),
-                )
-                .into_any_element(),
-            HistoryLine::Session {
-                nth,
-                id,
-                time,
-                focused,
-                mode,
-                task,
-                chips,
-            } => line
-                .id(SharedString::from(format!("session-{id}")))
-                .track_focus(
-                    self.session_keys
-                        .entry(*id)
-                        .or_insert_with(|| cx.focus_handle()),
-                )
-                .role(Role::ListItem)
-                .aria_label(format!(
-                    "{time}, {focused}, {}, {}",
-                    mode_label(*mode),
-                    task.as_deref().unwrap_or("No task")
-                ))
-                .relative()
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .child(probe("history-row", *nth))
-                .child(
-                    div()
-                        .w(px(44.))
-                        .flex_none()
-                        .text_color(theme.muted)
-                        .child(time.clone()),
-                )
-                .child(div().w(px(56.)).flex_none().child(focused.clone()))
-                .child(
-                    div()
-                        .w(px(76.))
-                        .flex_none()
-                        .text_color(theme.muted)
-                        .child(mode_label(*mode)),
-                )
-                .child(match task {
-                    Some(title) => div().flex_1().min_w_0().truncate().child(title.clone()),
-                    None => div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(theme.muted)
-                        .child("No task"),
-                })
-                .child({
-                    let shown = inline_chips(chips);
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Focus History"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.faint)
+                            .child("Completed sessions and daily focus totals"),
+                    ),
+            )
+            .when(self.history_stats.total_sessions > 0, |row| {
+                row.child(
                     div()
                         .flex()
-                        .flex_none()
-                        .gap(px(6.))
-                        .children(chips[..shown].iter().enumerate().map(|(k, chip)| {
-                            space_chip(
-                                &self.library,
-                                format!("{id}"),
-                                chip,
-                                ("history-chip", "history-restore", nth * CHIPS_PER_ROW + k),
-                                theme,
+                        .gap(px(2.))
+                        .p(px(2.5))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface)
+                        .children(filter_tabs),
+                )
+            });
+
+        let stats = &self.history_stats;
+        let summary = (stats.total_sessions > 0).then(|| {
+            let today_value = if stats.today_sessions > 0 {
+                minutes(stats.today_ms)
+            } else {
+                "0 min".to_owned()
+            };
+            let today_sub = match stats.today_sessions {
+                0 => "Ready for a session".to_owned(),
+                1 => "1 session".to_owned(),
+                n => format!("{n} sessions"),
+            };
+
+            let week_value = if stats.week_sessions > 0 {
+                minutes(stats.week_ms)
+            } else {
+                "0 min".to_owned()
+            };
+            let week_active_days = stats
+                .last_7_days
+                .iter()
+                .filter(|(_, _, count)| *count > 0)
+                .count();
+            let week_sub = match (stats.week_sessions, week_active_days) {
+                (0, _) => "No sessions this week".to_owned(),
+                (1, _) => "1 session".to_owned(),
+                (n, days) if days > 0 => {
+                    format!("{n} sessions \u{00b7} {}/day", minutes(stats.week_ms / days as i64))
+                }
+                (n, _) => format!("{n} sessions"),
+            };
+
+            let streak_value = match stats.streak_days {
+                0 => "0 days".to_owned(),
+                1 => "1 day".to_owned(),
+                n => format!("{n} days"),
+            };
+            let streak_sub = if stats.streak_days == 0 {
+                if stats.best_streak > 0 {
+                    format!(
+                        "Best: {} {}",
+                        stats.best_streak,
+                        if stats.best_streak == 1 { "day" } else { "days" }
+                    )
+                } else {
+                    "Focus today to start".to_owned()
+                }
+            } else if stats.best_streak > stats.streak_days {
+                format!("Best: {} days", stats.best_streak)
+            } else {
+                "Personal best".to_owned()
+            };
+
+            let stat_col = |label: &'static str,
+                            value: String,
+                            sub: String,
+                            accent: bool| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.faint)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if accent { theme.accent } else { theme.text })
+                            .truncate()
+                            .child(value),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(sub),
+                    )
+            };
+
+            let kpi_card = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_stretch()
+                .gap(px(16.))
+                .px(px(18.))
+                .py(px(15.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(stat_col(
+                    "TODAY",
+                    today_value,
+                    today_sub,
+                    stats.today_sessions > 0,
+                ))
+                .child(div().w(px(1.)).bg(theme.edge))
+                .child(stat_col("LAST 7 DAYS", week_value, week_sub, false))
+                .child(div().w(px(1.)).bg(theme.edge))
+                .child(stat_col(
+                    "STREAK",
+                    streak_value,
+                    streak_sub,
+                    stats.streak_days > 0,
+                ));
+
+            // Compact 7-day vertical bar chart.
+            let peak_ms = stats
+                .last_7_days
+                .iter()
+                .map(|(_, ms, _)| *ms)
+                .max()
+                .unwrap_or(0);
+            let peak_label = if peak_ms > 0 {
+                format!("Peak {}", minutes(peak_ms))
+            } else {
+                "No activity".to_owned()
+            };
+            let today = Clock::today(cx);
+            let bar_cols = stats.last_7_days.iter().map(|&(day, ms, _)| {
+                let is_today = day == today;
+                let ratio = if peak_ms > 0 && ms > 0 {
+                    (ms as f32 / peak_ms as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let bar_h = if ms > 0 { 6. + 36. * ratio } else { 3. };
+                let bar_color = if ms == 0 {
+                    theme.edge
+                } else if is_today {
+                    theme.accent
+                } else {
+                    theme.accent.opacity(0.42)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .justify_center()
+                            .w_full()
+                            .h(px(42.))
+                            .child(
+                                div()
+                                    .w(px(18.))
+                                    .h(px(bar_h))
+                                    .rounded(px(4.))
+                                    .bg(bar_color),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .when(is_today, |l| {
+                                l.text_color(theme.accent)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                            })
+                            .when(!is_today, |l| l.text_color(theme.faint))
+                            .child(weekday_short(day.weekday())),
+                    )
+            });
+
+            let chart_card = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(260.))
+                .justify_between()
+                .px(px(16.))
+                .py(px(14.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.faint)
+                                .child("7-DAY RHYTHM"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted)
+                                .child(peak_label),
+                        ),
+                )
+                .child(div().flex().items_end().gap(px(4.)).pt(px(6.)).children(bar_cols));
+
+            div()
+                .flex()
+                .gap(px(12.))
+                .w_full()
+                .child(kpi_card)
+                .child(chart_card)
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .w_full()
+            .max_w(px(900.))
+            .mx_auto()
+            .px(px(28.))
+            .pt(px(20.))
+            .pb(px(6.))
+            .child(header)
+            .children(summary)
+            .into_any_element()
+    }
+
+    /// One local day's heading (with total & proportion bar) and its grouped
+    /// session card.
+    fn history_day_card(
+        &mut self,
+        day_ix: usize,
+        max_day_ms: i64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let heading = self.history[day_ix].heading.clone();
+        let total_ms = self.history[day_ix].total_ms;
+        let session_count = self.history[day_ix].session_count;
+        let session_len = self.history[day_ix].sessions.len();
+        let noun = if session_count == 1 {
+            "session"
+        } else {
+            "sessions"
+        };
+        let fill_ratio = if max_day_ms > 0 && total_ms > 0 {
+            (total_ms as f32 / max_day_ms as f32).clamp(0.08, 1.0)
+        } else {
+            0.0
+        };
+        let rows: Vec<AnyElement> = (0..session_len)
+            .map(|row_ix| {
+                self.history_session_row(day_ix, row_ix, row_ix == 0, row_ix + 1 == session_len, theme, cx)
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .max_w(px(900.))
+            .mx_auto()
+            .px(px(28.))
+            .pt(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(heading),
                             )
-                        }))
-                        .when(shown < chips.len(), |row| {
-                            row.child(self.more_chips(
-                                (*nth, *id),
-                                chips,
-                                chips.len() - shown,
-                                theme,
-                                cx,
-                            ))
-                        })
-                })
-                .into_any_element(),
-        }
+                            .child(
+                                div()
+                                    .px(px(7.))
+                                    .py(px(1.5))
+                                    .rounded(px(999.))
+                                    .bg(theme.desk)
+                                    .text_size(px(11.5))
+                                    .text_color(theme.faint)
+                                    .child(format!("{session_count} {noun}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(minutes(total_ms)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(54.))
+                                    .h(px(5.))
+                                    .rounded(px(3.))
+                                    .bg(theme.edge)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(px(54. * fill_ratio))
+                                            .rounded(px(3.))
+                                            .bg(theme.accent),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn history_session_row(
+        &mut self,
+        day_ix: usize,
+        row_ix: usize,
+        first: bool,
+        last: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let session = &self.history[day_ix].sessions[row_ix];
+        let nth = session.nth;
+        let id = session.id;
+        let time = session.time.clone();
+        let range = session.range.clone();
+        let focused = session.focused.clone();
+        let mode = session.mode;
+        let ending = session.ending;
+        let task = session.task.clone();
+        let shown = inline_chips(&session.chips);
+        let chips_len = session.chips.len();
+        let inline: Vec<AnyElement> = session.chips[..shown]
+            .iter()
+            .enumerate()
+            .map(|(k, chip)| {
+                space_chip(
+                    &self.library,
+                    format!("{id}"),
+                    chip,
+                    ("history-chip", "history-restore", nth * CHIPS_PER_ROW + k),
+                    theme,
+                )
+            })
+            .collect();
+        let more = (shown < chips_len).then(|| {
+            self.more_chips(
+                (nth, id),
+                &self.history[day_ix].sessions[row_ix].chips,
+                chips_len - shown,
+                theme,
+                cx,
+            )
+        });
+        let ended_early = mode != Mode::Stopwatch && ending == Some(Ending::Stopped);
+        let status_dot = match (mode, ending) {
+            (_, Some(Ending::Completed)) => div()
+                .flex_none()
+                .size(px(8.))
+                .rounded(px(4.))
+                .bg(theme.ink_green),
+            (Mode::Stopwatch, _) => div()
+                .flex_none()
+                .size(px(8.))
+                .rounded(px(4.))
+                .bg(theme.accent),
+            _ => div()
+                .flex_none()
+                .size(px(8.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme.muted),
+        };
+        let hover = theme.hover;
+        div()
+            .id(SharedString::from(format!("session-{id}")))
+            .track_focus(
+                self.session_keys
+                    .entry(id)
+                    .or_insert_with(|| cx.focus_handle()),
+            )
+            .role(Role::ListItem)
+            .aria_label(format!(
+                "{time}, {focused}, {}, {}",
+                mode_label(mode),
+                task.as_deref().unwrap_or("Free focus")
+            ))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .min_h(px(52.))
+            .px(px(16.))
+            .py(px(10.))
+            .when(!first, |row| row.border_t_1().border_color(theme.edge))
+            .when(first, |row| row.rounded_t(px(11.)))
+            .when(last, |row| row.rounded_b(px(11.)))
+            .hover(move |s| s.bg(hover))
+            .child(probe("history-row", nth))
+            .child(status_dot)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(108.))
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(focused),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.faint)
+                            .child(range),
+                    ),
+            )
+            .child(match task {
+                Some(title) => div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(11.))
+                            .text_color(theme.faint)
+                            .child(GLYPH_TASK),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(title),
+                    )
+                    .into_any_element(),
+                None => div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .text_color(theme.faint)
+                    .child("Free focus")
+                    .into_any_element(),
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(inline)
+                    .children(more),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(ended_early, |badges| {
+                        badges.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.faint)
+                                .child("Ended early"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .bg(theme.desk)
+                            .border_1()
+                            .border_color(theme.edge)
+                            .text_size(px(11.5))
+                            .text_color(theme.muted)
+                            .child(mode_label(mode)),
+                    ),
+            )
+            .into_any_element()
     }
 }
 
@@ -1508,7 +2189,11 @@ pub fn timer_settings(
                         prefs.countdown_min(),
                         sound,
                         notify,
-                    ) {
+                    )
+                    .map(|next| {
+                        next.with_reminder_mode(prefs.reminder_mode())
+                            .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
+                    }) {
                         library.set_prefs(changed);
                         cx.notify();
                     }
@@ -1798,7 +2483,7 @@ impl Render for FocusPage {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(12.))
+        .gap(px(10.))
         .h(px(HISTORY_LINE_H))
         .px(px(28.))
         .hover(move |s| s.bg(hover))
@@ -1810,15 +2495,16 @@ impl Render for FocusPage {
         .child(probe("focus-history", 0))
         .child(
             div()
-                .text_size(px(15.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("History"),
+                .font_family(CAPTION_FONT)
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child(GLYPH_CLOCK),
         )
         .child(
             div()
-                .text_size(px(12.5))
-                .text_color(theme.faint)
-                .child(self.today_line.clone()),
+                .text_size(px(14.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("History"),
         )
         .child(div().flex_1())
         .child(
@@ -1829,15 +2515,13 @@ impl Render for FocusPage {
                 .child(platform::GLYPH_DOWN),
         )
         .on_click(cx.listener(|page, _, _, cx| {
-            // Up to this line, so it stays at the top with the history's
-            // first lines under it.
+            // Up to the history overview cleanly under the top of the viewport.
             let fold = page.scroll.bounds().size.height;
-            page.scroll
-                .set_offset(gpui::point(px(0.), px(HISTORY_LINE_H) - fold));
+            page.scroll.set_offset(gpui::point(px(0.), -fold));
             cx.notify();
         }));
         // The card and the History line fill the page, and the history's
-        // days and sessions follow below them, out of sight until you
+        // overview and day cards follow below them, out of sight until you
         // scroll or click the line.
         let fold = div()
             .flex()
@@ -1847,34 +2531,115 @@ impl Render for FocusPage {
             .h_full()
             .child(card)
             .child(history_line);
-        let mut lines: Vec<AnyElement> = (0..self.history.len())
-            .map(|ix| self.history_line(ix, &theme, cx))
+        let overview = self.history_overview(&theme, cx);
+        let max_day_ms = self
+            .history
+            .iter()
+            .map(|day| day.total_ms)
+            .max()
+            .unwrap_or(0);
+        let mut day_cards: Vec<AnyElement> = (0..self.history.len())
+            .map(|ix| self.history_day_card(ix, max_day_ms, &theme, cx))
             .collect();
-        if lines.is_empty() {
-            lines.push(
+        if day_cards.is_empty() {
+            let empty_card = if self.history_stats.total_sessions == 0 {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(24.))
+                    .py(px(36.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(38.))
+                            .rounded(px(19.))
+                            .bg(theme.desk)
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(16.))
+                            .text_color(theme.muted)
+                            .child(GLYPH_CLOCK),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("No focus sessions yet"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme.muted)
+                            .child("Finish a Pomodoro, Countdown, or Stopwatch session to see your daily timeline here."),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(18.))
+                    .py(px(18.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme.muted)
+                            .child(format!(
+                                "No {} sessions in your history yet.",
+                                self.history_filter.label()
+                            )),
+                    )
+                    .child(
+                        text_button("history-filter-reset", "Show all modes", &theme)
+                            .text_color(theme.link)
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.history_filter = HistoryFilter::All;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            };
+            day_cards.push(
                 div()
                     .w_full()
-                    .max_w(px(920.))
+                    .max_w(px(900.))
                     .mx_auto()
                     .px(px(28.))
-                    .py(px(12.))
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .child("Finished sessions show here.")
+                    .pt(px(10.))
+                    .child(empty_card)
                     .into_any_element(),
             );
         }
         if self.history_more {
-            lines.push(
+            day_cards.push(
                 div()
+                    .flex()
+                    .justify_center()
                     .w_full()
-                    .max_w(px(920.))
+                    .max_w(px(900.))
                     .mx_auto()
-                    .px(px(20.))
-                    .py(px(12.))
+                    .px(px(28.))
+                    .pt(px(16.))
                     .child(
                         text_button("history-older", "Show older sessions", &theme)
-                            .text_color(theme.link)
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.surface)
+                            .text_color(theme.text)
                             .child(probe("history-older", 0))
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.history_shown += HISTORY_PAGE;
@@ -1906,10 +2671,11 @@ impl Render for FocusPage {
                     .flex_1()
                     .min_h_0()
                     .child(fold)
-                    .children(lines)
-                    // Room under the last line. Padding on the page would
+                    .child(overview)
+                    .children(day_cards)
+                    // Room under the last card. Padding on the page would
                     // shorten the fold, so the history would peek in.
-                    .child(div().flex_none().h(px(24.))),
+                    .child(div().flex_none().h(px(32.))),
             )
             .when(reporting, |page| {
                 // Last, so the card and the line have noted where they are.
@@ -2173,5 +2939,52 @@ mod tests {
                 (0, vec![(23, 58, 60_000)]),
             ]
         );
+    }
+
+    #[test]
+    fn history_stats_count_today_week_and_streaks() {
+        let today = Day::from_civil(2026, 11, 22).unwrap();
+        let totals = vec![
+            (today, 3_000_000, 2),
+            (today.plus(-1), 1_500_000, 1),
+            (today.plus(-2), 1_800_000, 1),
+            // gap on day -3
+            (today.plus(-5), 600_000, 1),
+            (today.plus(-6), 600_000, 1),
+            (today.plus(-7), 600_000, 1),
+            (today.plus(-8), 600_000, 1),
+        ];
+        let stats = compute_stats(&totals, today);
+        assert_eq!(stats.today_ms, 3_000_000);
+        assert_eq!(stats.today_sessions, 2);
+        assert_eq!(stats.week_ms, 7_500_000);
+        assert_eq!(stats.week_sessions, 6);
+        assert_eq!(stats.streak_days, 3);
+        assert_eq!(stats.best_streak, 4);
+        assert_eq!(stats.last_7_days.len(), 7);
+        assert_eq!(stats.last_7_days[6], (today, 3_000_000, 2));
+
+        // Yesterday-only streak still counts as active until today ends.
+        let yesterday_only = vec![(today.plus(-1), 1_500_000, 1), (today.plus(-2), 900_000, 1)];
+        let stats = compute_stats(&yesterday_only, today);
+        assert_eq!(stats.today_sessions, 0);
+        assert_eq!(stats.streak_days, 2);
+        assert_eq!(stats.best_streak, 2);
+    }
+
+    #[test]
+    fn session_time_range_shows_end_time_only_when_it_advances() {
+        let d = Day::from_civil(2026, 11, 22).unwrap();
+        let t = |h, m| LocalTime {
+            day: d,
+            hour: h,
+            minute: m,
+        };
+        assert_eq!(
+            session_time_range(t(14, 5), Some(t(14, 30))),
+            "14:05 \u{2013} 14:30"
+        );
+        assert_eq!(session_time_range(t(14, 5), Some(t(14, 5))), "14:05");
+        assert_eq!(session_time_range(t(14, 5), None), "14:05");
     }
 }

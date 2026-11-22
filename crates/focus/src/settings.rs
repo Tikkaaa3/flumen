@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use focus_model::{Hotkey, HotkeyKey, Mods};
+use focus_model::{Hotkey, HotkeyKey, Mods, ReminderMode};
 use focus_store::{
     BackupError, RestoreError, RestoreInfo, Writer, cancel_restore, default_backup_name,
     prepare_restore, read_backup_info, restart_self,
@@ -589,6 +589,44 @@ impl SettingsPage {
         cx.notify();
     }
 
+    fn set_reminder_mode(&mut self, mode: ReminderMode, cx: &mut Context<SettingsPage>) {
+        self.library.update(cx, |library, cx| {
+            let prefs = library.prefs().with_reminder_mode(mode);
+            library.set_prefs(prefs);
+            cx.notify();
+        });
+        if !probing(cx) {
+            platform::register_toasts();
+        }
+    }
+
+    fn toggle_hold_reminders_in_focus(&mut self, cx: &mut Context<SettingsPage>) {
+        self.library.update(cx, |library, cx| {
+            let current = library.prefs().hold_reminders_in_focus();
+            let prefs = library.prefs().with_hold_reminders_in_focus(!current);
+            library.set_prefs(prefs);
+            cx.notify();
+        });
+    }
+
+    fn test_reminder(&self, cx: &mut Context<SettingsPage>) {
+        if probing(cx) {
+            return;
+        }
+        let mode = self.library.read(cx).prefs().reminder_mode();
+        platform::register_toasts();
+        platform::notify("Task reminder", "This is how Focus reminders will appear.");
+        match mode {
+            ReminderMode::ToastOnly => {}
+            ReminderMode::Chime => {
+                platform::play_wav(crate::chime::wav());
+            }
+            ReminderMode::Voice => {
+                platform::speak("Reminder: This is how Focus reminders sound.");
+            }
+        }
+    }
+
     /// The line under the hotkey: what the recorder wants, or how the
     /// hotkey stands with Windows. A problem has its own probe.
     fn status(&self, enabled: bool, cx: &App) -> Option<(&'static str, Option<&'static str>)> {
@@ -872,7 +910,123 @@ impl SettingsPage {
                 theme,
             ),
             setting_row("Capture shortcut", Some(detail), shortcut, theme),
+            self.reminder_mode_row(theme, cx),
+            self.hold_reminders_row(theme, cx),
         ]
+    }
+
+    fn reminder_mode_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = self.library.read(cx).prefs().reminder_mode();
+        let hover = theme.hover;
+        let label_of = |mode: ReminderMode| match mode {
+            ReminderMode::ToastOnly => "Toast only",
+            ReminderMode::Chime => "Chime",
+            ReminderMode::Voice => "Voice",
+        };
+        let options = ReminderMode::ALL.into_iter().enumerate().map(|(k, each)| {
+            let on = each == chosen;
+            let label = label_of(each);
+            keys::tab_stop(
+                div().id(("settings-reminder-mode", k)),
+                Role::RadioButton,
+                label,
+                theme,
+            )
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .when(on, |opt| opt.bg(theme.selected))
+            .when(!on, |opt| {
+                opt.text_color(theme.muted).hover(move |s| s.bg(hover))
+            })
+            .child(probe("settings-reminder-mode", k))
+            .child(label)
+            .on_click(cx.listener(move |page, _, _, cx| page.set_reminder_mode(each, cx)))
+        });
+        let group = div()
+            .id("settings-reminder-mode")
+            .role(Role::RadioGroup)
+            .aria_label("Task reminder delivery")
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(theme.border)
+            .children(options);
+        let test = keys::tab_stop(
+            div().id("settings-reminder-test"),
+            Role::Button,
+            "Test task reminder",
+            theme,
+        )
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(30.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(12.5))
+        .hover(move |s| s.bg(hover))
+        .child(probe("settings-reminder-test", 0))
+        .child("Test")
+        .on_click(cx.listener(|page, _, _, cx| page.test_reminder(cx)));
+        let control = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(group)
+            .child(test);
+        setting_row(
+            "Task reminders",
+            Some(
+                detail_text(
+                    "Calm text toast by default. Voice uses offline Windows speech on a background thread.",
+                    theme,
+                )
+                .into_any_element(),
+            ),
+            control,
+            theme,
+        )
+    }
+
+    fn hold_reminders_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hold = self.library.read(cx).prefs().hold_reminders_in_focus();
+        let switch = keys::tab_stop(
+            div().id("settings-reminder-hold"),
+            Role::Switch,
+            "Hold reminders during Focus",
+            theme,
+        )
+        .aria_toggled(if hold { Toggled::True } else { Toggled::False })
+        .relative()
+        .flex_none()
+        .child(probe("settings-reminder-hold", 0))
+        .child(crate::focus_page::switch(hold, theme))
+        .on_click(cx.listener(|page, _, _, cx| page.toggle_hold_reminders_in_focus(cx)));
+        setting_row(
+            "Hold reminders during Focus",
+            Some(
+                detail_text(
+                    "Quietly hold task reminders while a Focus interval is running, then deliver them when you pause or finish.",
+                    theme,
+                )
+                .into_any_element(),
+            ),
+            switch,
+            theme,
+        )
     }
 
     fn backup(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -25,6 +25,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0017_pdfs.sql"),
     include_str!("../migrations/0018_calendars.sql"),
     include_str!("../migrations/0019_pdf_marks.sql"),
+    include_str!("../migrations/0020_reminders.sql"),
+    include_str!("../migrations/0021_due_reminders.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -265,7 +267,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=19 => {
+            11..=21 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -353,7 +355,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=19 => {
+            11..=21 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -375,7 +377,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=19 => vec![
+            6..=21 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -676,6 +678,26 @@ mod tests {
             }
             // Migration 19 adds the PDF marks tables, and no rows.
             19 => expected(18),
+            // Migration 20 adds task reminders and reminder preferences.
+            20 => {
+                let mut snapshot = expected(19);
+                snapshot.tasks[1] = snapshot.tasks[1]
+                    .clone()
+                    .with_reminder(Some(focus_model::Reminder::at(t(20_000))), Some(t(20_050)));
+                snapshot.prefs = snapshot
+                    .prefs
+                    .with_reminder_mode(focus_model::ReminderMode::Chime)
+                    .with_hold_reminders_in_focus(false);
+                snapshot
+            }
+            // Migration 21 adds due-anchored task reminders.
+            21 => {
+                let mut snapshot = expected(20);
+                snapshot.tasks[1] = snapshot.tasks[1]
+                    .clone()
+                    .with_reminder(focus_model::Reminder::on_due(0, 9, 0), Some(t(20_050)));
+                snapshot
+            }
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }
@@ -1423,6 +1445,33 @@ mod tests {
             schema(&conn),
             before,
             "the half-run step left no table behind"
+        );
+    }
+
+    #[test]
+    fn migration_20_defaults_reminder_prefs_calm_and_checks_constraints() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("focus.db")).unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+
+        let (mode, hold): (String, i64) = conn
+            .query_row(
+                "SELECT reminder_mode, hold_reminders_in_focus FROM prefs WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((mode.as_str(), hold), ("toast", 1));
+
+        assert!(
+            conn.execute_batch("UPDATE prefs SET reminder_mode = 'siren'")
+                .is_err(),
+            "unknown reminder mode is refused"
+        );
+        assert!(
+            conn.execute_batch("UPDATE prefs SET hold_reminders_in_focus = 2")
+                .is_err(),
+            "non-boolean hold flag is refused"
         );
     }
 }

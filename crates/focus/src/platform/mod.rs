@@ -1,21 +1,28 @@
 //! Every Windows-only detail of the app lives here.
 
 use std::path::PathBuf;
+use std::sync::{OnceLock, mpsc};
+use std::time::{SystemTime as StdSystemTime, UNIX_EPOCH};
 
 use focus_model::{Day, Timestamp};
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::Foundation::DateTime;
+use windows::UI::Notifications::{
+    ScheduledToastNotification, ToastNotification, ToastNotificationManager,
+};
 use windows::core::HSTRING;
 
 mod backdrop;
 mod desk;
 mod shortcuts;
+mod speech;
 mod tray;
 
 pub use backdrop::acrylic;
 
 pub use desk::{set_window_icon, start_drag};
 pub use shortcuts::sync_app_icon_shortcuts;
+pub use speech::speak;
 pub use desk::{
     Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
     SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
@@ -126,6 +133,10 @@ pub const GLYPH_REPEAT: &str = "\u{E8EE}";
 pub const GLYPH_ADD: &str = "\u{E710}";
 pub const GLYPH_STAR: &str = "\u{E734}";
 pub const GLYPH_STAR_FILLED: &str = "\u{E735}";
+/// The bell glyph for task reminders.
+pub const GLYPH_BELL: &str = "\u{EA8F}";
+/// The clock glyph for timer and task estimates.
+pub const GLYPH_CLOCK: &str = "\u{E916}";
 /// The mark of a task joined to a checklist line.
 pub const GLYPH_LINE: &str = "\u{E9D5}";
 
@@ -154,10 +165,16 @@ struct FileTime {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn FileTimeToSystemTime(file_time: *const FileTime, system_time: *mut SystemTime) -> i32;
+    fn SystemTimeToFileTime(system_time: *const SystemTime, file_time: *mut FileTime) -> i32;
     fn SystemTimeToTzSpecificLocalTime(
         time_zone: *const std::ffi::c_void,
         universal: *const SystemTime,
         local: *mut SystemTime,
+    ) -> i32;
+    fn TzSpecificLocalTimeToSystemTime(
+        time_zone: *const std::ffi::c_void,
+        local: *const SystemTime,
+        universal: *mut SystemTime,
     ) -> i32;
 }
 
@@ -224,6 +241,50 @@ pub fn local_time(at: Timestamp) -> LocalTime {
     }
 }
 
+/// Converts a local calendar date and 24-hour wall-clock time to a UTC
+/// `Timestamp` using Windows' current time zone and daylight saving rules.
+/// Falls back to UTC if Windows cannot convert the date.
+pub fn local_to_timestamp(day: Day, hour: u16, minute: u16) -> Timestamp {
+    let hour = hour.min(23);
+    let minute = minute.min(59);
+    let utc_fallback = Timestamp::from_millis(
+        i64::from(day.days()) * 86_400_000 + i64::from(hour) * 3_600_000 + i64::from(minute) * 60_000,
+    );
+    let (year, month, date) = day.civil();
+    let (Ok(year), Ok(month), Ok(date)) = (
+        u16::try_from(year),
+        u16::try_from(month),
+        u16::try_from(date),
+    ) else {
+        return utc_fallback;
+    };
+    let local = SystemTime {
+        year,
+        month,
+        day_of_week: 0,
+        day: date,
+        hour,
+        minute,
+        second: 0,
+        milliseconds: 0,
+    };
+    let mut universal = SystemTime::default();
+    let mut file_time = FileTime { low: 0, high: 0 };
+    // SAFETY: both calls only read and write the structs passed, which match
+    // Windows' SYSTEMTIME and FILETIME layouts, and a null time zone means
+    // the current system time zone.
+    let converted = unsafe {
+        TzSpecificLocalTimeToSystemTime(std::ptr::null(), &local, &mut universal) != 0
+            && SystemTimeToFileTime(&universal, &mut file_time) != 0
+    };
+    if !converted {
+        return utc_fallback;
+    }
+    let ticks = (u64::from(file_time.high) << 32) | u64::from(file_time.low);
+    let ms = (ticks / 10_000) as i64 - WINDOWS_EPOCH_MS;
+    Timestamp::from_millis(ms)
+}
+
 const SND_ASYNC: u32 = 0x0001;
 const SND_NODEFAULT: u32 = 0x0002;
 const SND_MEMORY: u32 = 0x0004;
@@ -278,9 +339,22 @@ pub fn register_app_id() -> windows::core::Result<()> {
     key.set_string("DisplayName", "Focus")
 }
 
-/// Shows a toast with a title and a line under `APP_ID`, and returns once
-/// Windows has it.
-pub fn show_toast(title: &str, body: &str) -> windows::core::Result<()> {
+/// Notification group used for task reminder toasts so scheduled and
+/// immediate toasts replace cleanly instead of duplicating.
+pub const REMINDER_TOAST_GROUP: &str = "focus-reminders";
+
+/// A future Windows toast scheduled under `APP_ID` so text reminders still
+/// fire even if Focus is closed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ScheduledToast {
+    /// Short identifier (max 16 chars for WinRT toast tags).
+    pub tag: String,
+    pub title: String,
+    pub body: String,
+    pub at: Timestamp,
+}
+
+fn toast_xml(title: &str, body: &str) -> windows::core::Result<XmlDocument> {
     let xml = XmlDocument::new()?;
     xml.LoadXml(&HSTRING::from(format!(
         "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
@@ -288,7 +362,29 @@ pub fn show_toast(title: &str, body: &str) -> windows::core::Result<()> {
         xml_text(title),
         xml_text(body)
     )))?;
+    Ok(xml)
+}
+
+/// Shows a toast with a title and a line under `APP_ID`, and returns once
+/// Windows has it.
+pub fn show_toast(title: &str, body: &str) -> windows::core::Result<()> {
+    show_toast_tagged(title, body, None, None)
+}
+
+fn show_toast_tagged(
+    title: &str,
+    body: &str,
+    tag: Option<&str>,
+    group: Option<&str>,
+) -> windows::core::Result<()> {
+    let xml = toast_xml(title, body)?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
+    if let Some(tag) = tag {
+        let _ = toast.SetTag(&HSTRING::from(tag));
+    }
+    if let Some(group) = group {
+        let _ = toast.SetGroup(&HSTRING::from(group));
+    }
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
 }
 
@@ -302,12 +398,103 @@ pub fn register_toasts() {
 
 /// Shows a toast on a thread of its own, so a slow WinRT call never holds
 /// up the window. A failure is logged once and changes nothing else.
-pub fn notify(title: &'static str, body: &'static str) {
+pub fn notify(title: impl Into<String>, body: impl Into<String>) {
+    let title = title.into();
+    let body = body.into();
     std::thread::spawn(move || {
-        if let Err(error) = show_toast(title, body) {
+        if let Err(error) = show_toast(&title, &body) {
             log_toast_failure_once(&error);
         }
     });
+}
+
+/// Shows a calm toast with a WinRT tag and group so it replaces any matching
+/// scheduled reminder toast in Action Center.
+pub fn notify_tagged(
+    title: impl Into<String>,
+    body: impl Into<String>,
+    tag: String,
+    group: &'static str,
+) {
+    let title = title.into();
+    let body = body.into();
+    std::thread::spawn(move || {
+        let _ = register_app_id();
+        if let Err(error) = show_toast_tagged(&title, &body, Some(&tag), Some(group)) {
+            log_toast_failure_once(&error);
+        }
+    });
+}
+
+/// Replaces Windows' scheduled toasts in `REMINDER_TOAST_GROUP` with `toasts`
+/// on a serialized background worker thread. Coalesces rapid updates to the
+/// latest list so UI edits stay instant and ordered.
+pub fn sync_scheduled_toasts(toasts: Vec<ScheduledToast>) {
+    static WORKER: OnceLock<mpsc::Sender<Vec<ScheduledToast>>> = OnceLock::new();
+    let tx = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Vec<ScheduledToast>>();
+        let _ = std::thread::Builder::new()
+            .name("focus-toast-schedule".into())
+            .spawn(move || {
+                while let Ok(mut latest) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        latest = newer;
+                    }
+                    if let Err(error) = apply_scheduled_toasts(&latest) {
+                        log_toast_failure_once(&error);
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send(toasts);
+}
+
+fn apply_scheduled_toasts(toasts: &[ScheduledToast]) -> windows::core::Result<()> {
+    if !toasts.is_empty() {
+        let _ = register_app_id();
+    }
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?;
+    let existing = notifier.GetScheduledToastNotifications()?;
+    let group = HSTRING::from(REMINDER_TOAST_GROUP);
+    for i in 0..existing.Size()? {
+        if let Ok(item) = existing.GetAt(i)
+            && item.Group().ok().as_ref() == Some(&group)
+        {
+            let _ = notifier.RemoveFromSchedule(&item);
+        }
+    }
+    let now_ms = StdSystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    // WinRT rejects a scheduled toast whose delivery time is not strictly in the future.
+    let min_future_ms = now_ms.saturating_add(1_500);
+    for item in toasts {
+        let ms = item.at.as_millis();
+        if ms < min_future_ms {
+            continue;
+        }
+        let Some(universal) = ms
+            .checked_add(WINDOWS_EPOCH_MS)
+            .and_then(|v| v.checked_mul(10_000))
+        else {
+            continue;
+        };
+        let xml = toast_xml(&item.title, &item.body)?;
+        let scheduled = ScheduledToastNotification::CreateScheduledToastNotification(
+            &xml,
+            DateTime {
+                UniversalTime: universal,
+            },
+        )?;
+        let _ = scheduled.SetGroup(&group);
+        if !item.tag.is_empty() {
+            let _ = scheduled.SetTag(&HSTRING::from(&item.tag));
+        }
+        let _ = notifier.AddToSchedule(&scheduled);
+    }
+    Ok(())
 }
 
 fn log_toast_failure_once(error: &windows::core::Error) {
@@ -338,6 +525,24 @@ mod tests {
             .map(|at| local_day(at).civil())
             .collect();
         assert_eq!(days, vec![(2026, 11, 9), (2026, 6, 15), (2024, 2, 29)]);
+    }
+
+    #[test]
+    fn local_to_timestamp_round_trips_through_local_time() {
+        for (y, m, d, hour, minute) in [
+            (2026, 1, 15, 9, 30),
+            (2026, 6, 15, 18, 45),
+            (2026, 11, 9, 0, 5),
+            (2026, 12, 31, 23, 59),
+        ] {
+            let day = Day::from_civil(y, m, d).unwrap();
+            let ts = local_to_timestamp(day, hour, minute);
+            assert_eq!(
+                local_time(ts),
+                LocalTime { day, hour, minute },
+                "{y}-{m}-{d} {hour:02}:{minute:02}"
+            );
+        }
     }
 
     use windows::UI::Notifications::NotificationSetting;

@@ -15,6 +15,7 @@ mod loads;
 mod pdf;
 mod picker;
 mod platform;
+mod reminders;
 mod replay;
 mod report;
 mod rows;

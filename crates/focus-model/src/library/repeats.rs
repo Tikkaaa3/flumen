@@ -98,6 +98,7 @@ impl<P: Persist> Library<P> {
         let mut batch = vec![];
         self.tasks.update(id, &mut batch, |task| {
             match repeat.next_due(due, today) {
+                // `set_due` automatically advances and re-arms due-anchored reminders.
                 Some(next) => task.set_due(Some(next), now),
                 // Past the end of the calendar there is no next time.
                 None => task.set_repeat(None, now),

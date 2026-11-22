@@ -2,8 +2,43 @@ use std::ops::RangeInclusive;
 
 use crate::timer::Phase;
 
-/// The timer lengths and the sound and notification switches. A change
-/// applies to the next interval, never the running one.
+/// How a due task reminder notifies you. Calm by default: text toast only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ReminderMode {
+    #[default]
+    ToastOnly,
+    Chime,
+    Voice,
+}
+
+impl ReminderMode {
+    pub const ALL: [ReminderMode; 3] = [
+        ReminderMode::ToastOnly,
+        ReminderMode::Chime,
+        ReminderMode::Voice,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ReminderMode::ToastOnly => "toast",
+            ReminderMode::Chime => "chime",
+            ReminderMode::Voice => "voice",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ReminderMode> {
+        match key {
+            "toast" => Some(ReminderMode::ToastOnly),
+            "chime" => Some(ReminderMode::Chime),
+            "voice" => Some(ReminderMode::Voice),
+            _ => None,
+        }
+    }
+}
+
+/// The timer lengths, sound and notification switches, and task reminder
+/// preferences. A timer length change applies to the next interval, never
+/// the running one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Prefs {
     focus_min: u16,
@@ -13,6 +48,8 @@ pub struct Prefs {
     countdown_min: u16,
     sound: bool,
     notify: bool,
+    reminder_mode: ReminderMode,
+    hold_reminders_in_focus: bool,
 }
 
 impl Prefs {
@@ -30,6 +67,8 @@ impl Prefs {
         countdown_min: 10,
         sound: true,
         notify: false,
+        reminder_mode: ReminderMode::ToastOnly,
+        hold_reminders_in_focus: true,
     };
 
     /// `None` when a value is outside its range.
@@ -56,7 +95,19 @@ impl Prefs {
             countdown_min,
             sound,
             notify,
+            reminder_mode: ReminderMode::ToastOnly,
+            hold_reminders_in_focus: true,
         })
+    }
+
+    pub fn with_reminder_mode(mut self, mode: ReminderMode) -> Prefs {
+        self.reminder_mode = mode;
+        self
+    }
+
+    pub fn with_hold_reminders_in_focus(mut self, hold: bool) -> Prefs {
+        self.hold_reminders_in_focus = hold;
+        self
     }
 
     pub fn focus_min(&self) -> u16 {
@@ -85,6 +136,14 @@ impl Prefs {
 
     pub fn notify(&self) -> bool {
         self.notify
+    }
+
+    pub fn reminder_mode(&self) -> ReminderMode {
+        self.reminder_mode
+    }
+
+    pub fn hold_reminders_in_focus(&self) -> bool {
+        self.hold_reminders_in_focus
     }
 
     /// How long a Pomodoro phase runs.
@@ -146,5 +205,20 @@ mod tests {
             (60_000, 10_800_000, 36_000_000),
             "the ends of each range are allowed"
         );
+    }
+
+    #[test]
+    fn reminder_prefs_default_calm_and_round_trip_keys() {
+        assert_eq!(Prefs::DEFAULT.reminder_mode(), ReminderMode::ToastOnly);
+        assert!(Prefs::DEFAULT.hold_reminders_in_focus());
+        for mode in ReminderMode::ALL {
+            assert_eq!(ReminderMode::from_key(mode.key()), Some(mode));
+        }
+        assert_eq!(ReminderMode::from_key("loud"), None);
+        let custom = Prefs::DEFAULT
+            .with_reminder_mode(ReminderMode::Voice)
+            .with_hold_reminders_in_focus(false);
+        assert_eq!(custom.reminder_mode(), ReminderMode::Voice);
+        assert!(!custom.hold_reminders_in_focus());
     }
 }

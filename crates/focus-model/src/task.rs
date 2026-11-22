@@ -40,6 +40,66 @@ impl Line {
     }
 }
 
+/// When a task should remind you: either anchored to its due date (so it
+/// automatically follows due-date changes and repeats at the exact local
+/// wall-clock time without DST drift), or at a specific UTC instant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reminder {
+    /// Local wall-clock time relative to `task.due()`: `offset_days = 0` is
+    /// on the due date, `-1` is one day before, etc.
+    OnDue {
+        offset_days: i16,
+        hour: u8,
+        minute: u8,
+    },
+    /// A specific UTC instant (for undated tasks or one-off nudges).
+    At(Timestamp),
+}
+
+impl Reminder {
+    /// Largest day offset allowed relative to a task's due date.
+    pub const MAX_OFFSET_DAYS: i16 = 365;
+
+    /// Builds a due-anchored reminder, returning `None` for out-of-range
+    /// offset or clock values.
+    pub fn on_due(offset_days: i16, hour: u8, minute: u8) -> Option<Reminder> {
+        let valid = (-Self::MAX_OFFSET_DAYS..=Self::MAX_OFFSET_DAYS).contains(&offset_days)
+            && hour < 24
+            && minute < 60;
+        valid.then_some(Reminder::OnDue {
+            offset_days,
+            hour,
+            minute,
+        })
+    }
+
+    /// Builds an absolute reminder at `at`.
+    pub fn at(at: Timestamp) -> Reminder {
+        Reminder::At(at)
+    }
+
+    /// Resolves this reminder to a concrete UTC `Timestamp` using `due` and
+    /// `local_to_ts` (local calendar day + 24-hour time -> UTC `Timestamp`).
+    /// Returns `None` for an `OnDue` reminder when the task has no due date.
+    pub fn resolve(
+        self,
+        due: Option<Day>,
+        local_to_ts: impl Fn(Day, u16, u16) -> Timestamp,
+    ) -> Option<Timestamp> {
+        match self {
+            Reminder::At(ts) => Some(ts),
+            Reminder::OnDue {
+                offset_days,
+                hour,
+                minute,
+            } => {
+                let day = due?.plus(i32::from(offset_days));
+                Some(local_to_ts(day, u16::from(hour), u16::from(minute)))
+            }
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Task {
     id: TaskId,
@@ -53,6 +113,10 @@ pub struct Task {
     estimate: Option<Estimate>,
     /// Only on an open task with a due date and no line.
     repeat: Option<Repeat>,
+    /// Optional reminder (due-anchored or specific instant).
+    reminder: Option<Reminder>,
+    /// Fired marker: once `reminded_at >= resolved_time`, catch-up never double-fires.
+    reminded_at: Option<Timestamp>,
 }
 
 /// Why a task can't take a repeat.
@@ -115,6 +179,8 @@ impl Task {
             deleted_at,
             estimate: None,
             repeat: None,
+            reminder: None,
+            reminded_at: None,
         })
     }
 
@@ -128,6 +194,20 @@ impl Task {
     /// loads without it.
     pub fn with_repeat(mut self, repeat: Option<Repeat>) -> Task {
         self.repeat = repeat.filter(|_| self.repeat_refused().is_none());
+        self
+    }
+
+    /// The stored reminder and its fired marker. A due-anchored reminder on a
+    /// task with no due date is dropped, and when there is no reminder the
+    /// fired marker is cleared too.
+    pub fn with_reminder(
+        mut self,
+        reminder: Option<Reminder>,
+        reminded_at: Option<Timestamp>,
+    ) -> Task {
+        let valid = reminder.filter(|r| !matches!(r, Reminder::OnDue { .. }) || self.due.is_some());
+        self.reminder = valid;
+        self.reminded_at = valid.and(reminded_at);
         self
     }
 
@@ -195,6 +275,41 @@ impl Task {
         self.repeat
     }
 
+    pub fn reminder(&self) -> Option<Reminder> {
+        self.reminder
+    }
+
+    pub fn reminded_at(&self) -> Option<Timestamp> {
+        self.reminded_at
+    }
+
+    /// Resolves this task's reminder to a concrete UTC `Timestamp`.
+    pub fn reminder_time(
+        &self,
+        local_to_ts: impl Fn(Day, u16, u16) -> Timestamp,
+    ) -> Option<Timestamp> {
+        self.reminder?.resolve(self.due, local_to_ts)
+    }
+
+    /// Whether this task's current reminder occurrence has already fired.
+    pub fn reminder_fired(&self, local_to_ts: impl Fn(Day, u16, u16) -> Timestamp) -> bool {
+        self.reminder_time(local_to_ts)
+            .is_some_and(|at| self.reminded_at.is_some_and(|fired| fired >= at))
+    }
+
+    /// The concrete reminder timestamp if this task is live, open, and its
+    /// current reminder has not yet fired.
+    pub fn pending_reminder(
+        &self,
+        local_to_ts: impl Fn(Day, u16, u16) -> Timestamp,
+    ) -> Option<Timestamp> {
+        if !self.is_live() || self.is_done() {
+            return None;
+        }
+        let at = self.reminder_time(local_to_ts)?;
+        self.reminded_at.is_none_or(|fired| fired < at).then_some(at)
+    }
+
     /// Why this task can't repeat, or `None` when it can.
     pub fn repeat_refused(&self) -> Option<NoRepeat> {
         if self.line.is_some() {
@@ -225,6 +340,8 @@ impl Task {
             deleted_at: None,
             estimate: None,
             repeat: None,
+            reminder: None,
+            reminded_at: None,
         }
     }
 
@@ -240,6 +357,8 @@ impl Task {
             deleted_at: None,
             estimate: None,
             repeat: None,
+            reminder: None,
+            reminded_at: None,
         }
     }
 
@@ -264,7 +383,9 @@ impl Task {
         true
     }
 
-    /// Clearing the due date ends a repeat, which has nothing to count from.
+    /// Clearing the due date ends a repeat and clears any due-anchored
+    /// reminder. Moving the due date re-arms a due-anchored reminder for the
+    /// new day automatically.
     pub(crate) fn set_due(&mut self, due: Option<Day>, now: Timestamp) -> bool {
         if self.due == due {
             return false;
@@ -272,6 +393,12 @@ impl Task {
         self.due = due;
         if due.is_none() {
             self.repeat = None;
+            if matches!(self.reminder, Some(Reminder::OnDue { .. })) {
+                self.reminder = None;
+                self.reminded_at = None;
+            }
+        } else if matches!(self.reminder, Some(Reminder::OnDue { .. })) {
+            self.reminded_at = None;
         }
         self.touch(now);
         true
@@ -291,6 +418,42 @@ impl Task {
             return false;
         }
         self.repeat = repeat;
+        self.touch(now);
+        true
+    }
+
+    /// Sets or clears the reminder. Changing the reminder (or re-arming a
+    /// fired one) clears `reminded_at`. A due-anchored reminder requires a
+    /// due date.
+    pub(crate) fn set_reminder(&mut self, reminder: Option<Reminder>, now: Timestamp) -> bool {
+        if matches!(reminder, Some(Reminder::OnDue { .. })) && self.due.is_none() {
+            return false;
+        }
+        if self.reminder == reminder && (reminder.is_none() || self.reminded_at.is_none()) {
+            return false;
+        }
+        self.reminder = reminder;
+        self.reminded_at = None;
+        self.touch(now);
+        true
+    }
+
+    /// Marks the current reminder occurrence (`target`) fired so catch-up on
+    /// wake or restart never double-fires. Returns false if there is no
+    /// reminder or `target` was already fired.
+    pub(crate) fn mark_reminded(
+        &mut self,
+        target: Timestamp,
+        at: Timestamp,
+        now: Timestamp,
+    ) -> bool {
+        if self.reminder.is_none() {
+            return false;
+        }
+        if self.reminded_at.is_some_and(|fired| fired >= target) {
+            return false;
+        }
+        self.reminded_at = Some(at.max(target));
         self.touch(now);
         true
     }

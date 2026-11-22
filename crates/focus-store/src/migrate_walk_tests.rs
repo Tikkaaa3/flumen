@@ -1214,8 +1214,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
         ];
     }
     // Migration 14: no task has an estimate or a repeat yet.
+    // Migration 20: no task has a reminder yet.
     for task in &mut tasks {
-        task.extend([vn(), vn(), vn()]);
+        task.extend([vn(), vn(), vn(), vn(), vn(), vn(), vn()]);
     }
     tables.insert("task", tasks);
     tables.insert("completion", Vec::new());
@@ -1338,6 +1339,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(15),
             vi(0),
             vi(1),
+            vt("toast"),
+            vi(1),
         ]]
     } else {
         vec![vec![
@@ -1349,6 +1352,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(10),
             vi(1),
             vi(0),
+            vt("toast"),
+            vi(1),
         ]]
     };
     tables.insert("prefs", prefs);

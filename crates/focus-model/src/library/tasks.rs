@@ -9,7 +9,7 @@ use crate::id::{BlockId, SpaceId, TaskId};
 use crate::link::{Link, LinkFrom};
 use crate::marks::MarkSet;
 use crate::space::Title;
-use crate::task::{Line, Task};
+use crate::task::{Line, Reminder, Task};
 use crate::time::Timestamp;
 use crate::ui::TasksView;
 
@@ -243,6 +243,40 @@ impl<P: Persist> Library<P> {
         self.commit(batch);
     }
 
+    /// Sets or clears a live task's optional reminder. Setting a new reminder
+    /// clears any previous fired marker so the new reminder will fire.
+    pub fn set_reminder(&mut self, id: TaskId, reminder: Option<Reminder>, now: Timestamp) {
+        let mut batch = vec![];
+        self.tasks.update(id, &mut batch, |task| {
+            task.is_live() && task.set_reminder(reminder, now)
+        });
+        self.commit(batch);
+    }
+
+    /// Records that a live task's reminder for `target` has fired at `at`, so
+    /// a sleep wake or restart never double-fires it. Returns true if it newly
+    /// fired.
+    pub fn mark_reminded(
+        &mut self,
+        id: TaskId,
+        target: Timestamp,
+        at: Timestamp,
+        now: Timestamp,
+    ) -> bool {
+        let mut batch = vec![];
+        let mut fired = false;
+        self.tasks.update(id, &mut batch, |task| {
+            if task.is_live() && task.mark_reminded(target, at, now) {
+                fired = true;
+                true
+            } else {
+                false
+            }
+        });
+        self.commit(batch);
+        fired
+    }
+
     /// Moves a live task out of every view. A joined task stops tracking
     /// its line, which stays in its Space as a plain checklist line.
     pub fn delete_task(&mut self, id: TaskId, now: Timestamp) {
@@ -398,6 +432,52 @@ impl<P: Persist> Library<P> {
             .collect();
         tasks.sort_by_key(|task| Reverse((task.done_at(), task.created_at(), task.id())));
         tasks
+    }
+
+    /// Live, open tasks whose pending reminder is due at or before `now`,
+    /// ordered by reminder time then creation.
+    pub fn due_reminders(
+        &self,
+        now: Timestamp,
+        local_to_ts: impl Fn(Day, u16, u16) -> Timestamp,
+    ) -> Vec<(&Task, Timestamp)> {
+        let mut due: Vec<(&Task, Timestamp)> = self
+            .open_tasks()
+            .filter_map(|task| {
+                let at = task.pending_reminder(&local_to_ts)?;
+                (at <= now).then_some((task, at))
+            })
+            .collect();
+        due.sort_by_key(|(task, at)| (*at, task.created_at(), task.id()));
+        due
+    }
+
+    /// The earliest pending reminder across all live, open tasks.
+    pub fn next_reminder_at(
+        &self,
+        local_to_ts: impl Fn(Day, u16, u16) -> Timestamp,
+    ) -> Option<Timestamp> {
+        self.open_tasks()
+            .filter_map(|task| task.pending_reminder(&local_to_ts))
+            .min()
+    }
+
+    /// Live, open tasks with pending reminders strictly after `now`, ordered
+    /// by reminder time, for syncing scheduled OS toasts.
+    pub fn upcoming_reminders(
+        &self,
+        now: Timestamp,
+        local_to_ts: impl Fn(Day, u16, u16) -> Timestamp,
+    ) -> Vec<(&Task, Timestamp)> {
+        let mut upcoming: Vec<(&Task, Timestamp)> = self
+            .open_tasks()
+            .filter_map(|task| {
+                let at = task.pending_reminder(&local_to_ts)?;
+                (at > now).then_some((task, at))
+            })
+            .collect();
+        upcoming.sort_by_key(|(task, at)| (*at, task.id()));
+        upcoming
     }
 
     /// Open tasks whose title contains `query`, ignoring case, oldest

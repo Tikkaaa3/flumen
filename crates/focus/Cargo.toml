@@ -37,6 +37,8 @@ unicode-normalization = "=0.1.25"
 unicode-segmentation = "=1.13.3"
 windows = { version = "=0.62.2", features = [
     "Data_Xml_Dom",
+    "Foundation",
+    "Foundation_Collections",
     "Foundation_Numerics",
     "System",
     "UI_Composition",
@@ -45,6 +47,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Speech",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

@@ -8,10 +8,10 @@ use focus_model::{
     Day, Document, End, EndAt, Ending, Fill, FocusSession, GroupId, Head, HeadingLevel, IconOffset,
     IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval,
     Layout, Lifecycle, Line, LineStyle, Link, LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode,
-    MonitorKey, OrderKey, Page, PdfFile, PenKind, Phase, Picks, PixelSize, Prefs, Rough, Run,
-    SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId,
-    StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
-    Tint, Title, UiState, Viewport,
+    MonitorKey, OrderKey, Page, PdfFile, PenKind, Phase, Picks, PixelSize, Prefs, Reminder,
+    ReminderMode, Rough, Run, SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId,
+    State, Stroke, StrokeId, StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView,
+    TextBox, Timer, Timestamp, Tint, Title, UiState, Viewport,
 };
 use focus_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
@@ -505,8 +505,8 @@ commit_statements! {
                      zoom = excluded.zoom";
     TASK_UPSERT = "INSERT INTO task (id, title, done_at, due, line_space, line_block, joined,
                                    created_at, updated_at, deleted_at, estimate_min, repeat_from,
-                                   repeat_rule)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                                   repeat_rule, remind_at, remind_days, remind_min, reminded_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      done_at = excluded.done_at,
@@ -518,7 +518,11 @@ commit_statements! {
                      deleted_at = excluded.deleted_at,
                      estimate_min = excluded.estimate_min,
                      repeat_from = excluded.repeat_from,
-                     repeat_rule = excluded.repeat_rule";
+                     repeat_rule = excluded.repeat_rule,
+                     remind_at = excluded.remind_at,
+                     remind_days = excluded.remind_days,
+                     remind_min = excluded.remind_min,
+                     reminded_at = excluded.reminded_at";
     COMPLETION_INSERT = "INSERT OR REPLACE INTO completion (id, task, done_at, day, due)
                  VALUES (?1, ?2, ?3, ?4, ?5)";
     COMPLETION_DELETE = "DELETE FROM completion WHERE id = ?1";
@@ -561,8 +565,8 @@ commit_statements! {
     TIMER_PICK_TASKS_CLEAR = "DELETE FROM timer_pick_task";
     TIMER_PICK_TASK_INSERT = "INSERT INTO timer_pick_task (task) VALUES (?1)";
     PREFS_UPSERT = "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
-                                    sound, notify)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                                    sound, notify, reminder_mode, hold_reminders_in_focus)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (id) DO UPDATE SET
                      focus_min = excluded.focus_min,
                      short_min = excluded.short_min,
@@ -570,7 +574,9 @@ commit_statements! {
                      long_every = excluded.long_every,
                      countdown_min = excluded.countdown_min,
                      sound = excluded.sound,
-                     notify = excluded.notify";
+                     notify = excluded.notify,
+                     reminder_mode = excluded.reminder_mode,
+                     hold_reminders_in_focus = excluded.hold_reminders_in_focus";
     DRAFT_UPDATE = "UPDATE ui_state SET capture_draft = ?1 WHERE id = 1";
     COMPANION_UPSERT = "INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (1, ?1, ?2, ?3)
                  ON CONFLICT (id) DO UPDATE SET
@@ -832,6 +838,19 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         }
         Change::Task(task) => {
             let line = task.line();
+            let (remind_at, remind_days, remind_min) = match task.reminder() {
+                None => (None, None, None),
+                Some(Reminder::At(ts)) => (Some(ts.as_millis()), None, None),
+                Some(Reminder::OnDue {
+                    offset_days,
+                    hour,
+                    minute,
+                }) => (
+                    None,
+                    Some(i64::from(offset_days)),
+                    Some(i64::from(hour) * 60 + i64::from(minute)),
+                ),
+            };
             conn.prepare_cached(TASK_UPSERT)?.execute(params![
                 task.id().to_bytes(),
                 task.title(),
@@ -846,6 +865,10 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 task.estimate().map(Estimate::minutes),
                 task.repeat().map(|repeat| repeat.from().key()),
                 task.repeat().map(|repeat| repeat.rule().rrule()),
+                remind_at,
+                remind_days,
+                remind_min,
+                task.reminded_at().map(Timestamp::as_millis),
             ])?;
         }
         Change::Completion(completion) => {
@@ -935,6 +958,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 prefs.countdown_min(),
                 prefs.sound(),
                 prefs.notify(),
+                prefs.reminder_mode().key(),
+                prefs.hold_reminders_in_focus(),
             ])?;
         }
         Change::CaptureDraft(text) => {
@@ -1154,7 +1179,8 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         tasks: rows_of(
             conn,
             "SELECT id, title, done_at, due, line_space, line_block, joined, created_at,
-                    updated_at, deleted_at, estimate_min, repeat_from, repeat_rule
+                    updated_at, deleted_at, estimate_min, repeat_from, repeat_rule,
+                    remind_at, remind_days, remind_min, reminded_at
              FROM task ORDER BY created_at, id",
             task_from_row,
         )?,
@@ -1528,6 +1554,18 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
         (Ok(Some(from)), Ok(Some(rule))) => Repeat::from_stored(rule, from),
         _ => None,
     };
+    let remind_at: Option<i64> = row.get(13).map_err(column)?;
+    let remind_days: Option<i64> = row.get(14).map_err(column)?;
+    let remind_min: Option<i64> = row.get(15).map_err(column)?;
+    let reminded_at: Option<i64> = row.get(16).map_err(column)?;
+    let reminder = match (remind_days, remind_min, remind_at) {
+        (Some(days), Some(mins), _) => i16::try_from(days)
+            .ok()
+            .zip(u16::try_from(mins).ok())
+            .and_then(|(d, m)| Reminder::on_due(d, (m / 60) as u8, (m % 60) as u8)),
+        (_, _, Some(ts)) => Some(Reminder::at(Timestamp::from_millis(ts))),
+        _ => None,
+    };
     Task::from_stored(
         id,
         title,
@@ -1538,7 +1576,11 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
         time(8).map_err(column)?,
         deleted_at.map(Timestamp::from_millis),
     )
-    .map(|task| task.with_estimate(estimate).with_repeat(repeat))
+    .map(|task| {
+        task.with_estimate(estimate)
+            .with_repeat(repeat)
+            .with_reminder(reminder, reminded_at.map(Timestamp::from_millis))
+    })
     .map_err(|e| bad(format!("{e:?}")))
 }
 
@@ -1759,7 +1801,7 @@ fn load_timer(conn: &Connection) -> Result<Timer, OpenError> {
 
 fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
     let bad = |what: String| corrupt(format!("prefs: {what}"));
-    let (focus, short, long, every, countdown, sound, notify): (
+    let (focus, short, long, every, countdown, sound, notify, reminder_mode, hold_in_focus): (
         u16,
         u16,
         u16,
@@ -1767,9 +1809,12 @@ fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
         u16,
         bool,
         bool,
+        String,
+        bool,
     ) = conn
         .query_row(
-            "SELECT focus_min, short_min, long_min, long_every, countdown_min, sound, notify
+            "SELECT focus_min, short_min, long_min, long_every, countdown_min, sound, notify,
+                    reminder_mode, hold_reminders_in_focus
              FROM prefs WHERE id = 1",
             [],
             |row| {
@@ -1781,13 +1826,22 @@ fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| bad(e.to_string()))?
         .ok_or_else(|| bad("there is no row".into()))?;
+    let reminder_mode = ReminderMode::from_key(&reminder_mode)
+        .ok_or_else(|| bad(format!("unknown reminder_mode {reminder_mode:?}")))?;
     Prefs::new(focus, short, long, every, countdown, sound, notify)
+        .map(|prefs| {
+            prefs
+                .with_reminder_mode(reminder_mode)
+                .with_hold_reminders_in_focus(hold_in_focus)
+        })
         .ok_or_else(|| bad("a value is out of its range".into()))
 }
 
