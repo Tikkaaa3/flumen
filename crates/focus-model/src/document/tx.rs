@@ -147,14 +147,30 @@ impl Copied {
     /// One block of `kind` with plain text, which began at `created_at`.
     /// Only a kind that holds `'\n'` may be given text with one.
     pub(crate) fn plain(kind: BlockKind, text: String, created_at: Timestamp) -> Copied {
+        let marks = Marks::plain(text.len() as u32);
+        Copied::with_marks(kind, text, marks, created_at)
+    }
+
+    /// One block of `kind` with `text` and `marks`, which began at `created_at`.
+    pub(crate) fn with_marks(
+        kind: BlockKind,
+        text: String,
+        marks: Marks,
+        created_at: Timestamp,
+    ) -> Copied {
         debug_assert!(
             kind.is_multiline() || !text.contains('\n'),
             "only a code block or a card holds a line break"
         );
         debug_assert!(!kind.is_image(), "an image is not text");
+        let marks = if kind.is_code() || marks.len() as usize != text.len() {
+            Marks::plain(text.len() as u32)
+        } else {
+            marks
+        };
         Copied {
             kind,
-            marks: Marks::plain(text.len() as u32),
+            marks,
             text,
             created_at: Some(created_at),
         }

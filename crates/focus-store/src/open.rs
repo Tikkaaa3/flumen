@@ -67,7 +67,7 @@ pub(crate) const WAL_AUTOCHECKPOINT_PAGES: u32 = 4_000;
 
 /// Room for every statement the writer runs: the commit's, the document
 /// load's, and the search's.
-const STATEMENT_CACHE: usize = 64;
+const STATEMENT_CACHE: usize = 72;
 
 /// Opens the file with the production pragmas. With exclusive locking, a
 /// second Focus process fails its first read with `SQLITE_BUSY`, so two

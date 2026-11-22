@@ -897,6 +897,63 @@ fn the_pieces_of_a_cut_stroke_come_back_sharing_its_seq() {
     assert_eq!(strokes_of(&loaded), written, "load_document reads the same");
 }
 
+#[test]
+fn card_schedules_survive_a_restart_and_clean_up_on_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let space = library.create_space(Layout::Pages, Timestamp::now());
+    let imported = library
+        .import_cards(
+            space,
+            vec![
+                (
+                    "What is FSRS?\nSpaced repetition".into(),
+                    focus_model::Marks::plain(31),
+                ),
+                (
+                    "The {{c1::mitochondria}} powers cells.".into(),
+                    focus_model::Marks::plain(38),
+                ),
+            ],
+            Timestamp::now(),
+        )
+        .unwrap();
+    assert_eq!(imported, 2);
+
+    let cards: Vec<_> = focus_model::Review::cards(library.document(space).unwrap()).collect();
+    assert_eq!(cards.len(), 2);
+    let today = focus_model::Day::from_days(20_500);
+    let s0 = library
+        .grade_card(space, cards[0], focus_model::Grade::Good, today)
+        .unwrap();
+    let s1 = library
+        .grade_card(space, cards[1], focus_model::Grade::Again, today)
+        .unwrap();
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (writer, reopened) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(reopened, writer.clone(), Timestamp::now());
+    assert_eq!(library.card_schedule(cards[0]), Some(&s0));
+    assert_eq!(library.card_schedule(cards[1]), Some(&s1));
+    assert!(!library.is_card_due(cards[0], today));
+    assert!(library.is_card_due(cards[1], today));
+
+    // Deleting the space permanently removes its card schedules via cascade.
+    library.trash_space(space, Timestamp::now());
+    library
+        .delete_space_for_good(space, Timestamp::now())
+        .unwrap();
+    assert!(library.card_schedule(cards[0]).is_none());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+
+    let (_writer, after_delete) = start(path).wait().unwrap();
+    assert!(after_delete.card_schedules.is_empty());
+}
+
 /// Boxes, blocks, and strokes, as a reopened canvas compares them.
 fn canvas_of(document: &Document) -> (Vec<TextBox>, Vec<Block>, Vec<Stroke>) {
     (

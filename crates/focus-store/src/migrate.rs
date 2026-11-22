@@ -27,6 +27,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0019_pdf_marks.sql"),
     include_str!("../migrations/0020_reminders.sql"),
     include_str!("../migrations/0021_due_reminders.sql"),
+    include_str!("../migrations/0022_card_schedule.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -267,7 +268,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=21 => {
+            11..=22 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -355,7 +356,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=21 => {
+            11..=22 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -377,7 +378,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=21 => vec![
+            6..=22 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -696,6 +697,22 @@ mod tests {
                 snapshot.tasks[1] = snapshot.tasks[1]
                     .clone()
                     .with_reminder(focus_model::Reminder::on_due(0, 9, 0), Some(t(20_050)));
+                snapshot
+            }
+            // Migration 22 adds per-card FSRS scheduling state.
+            22 => {
+                let mut snapshot = expected(21);
+                snapshot.card_schedules = vec![focus_model::CardSchedule::from_stored(
+                    row(0xb0, 5),
+                    id(0x0a),
+                    Day::from_days(20770),
+                    Some(Day::from_days(20767)),
+                    3.125,
+                    7.25,
+                    1,
+                    0,
+                )
+                .unwrap()];
                 snapshot
             }
             _ => panic!("add the expected snapshot for fixture v{version}"),

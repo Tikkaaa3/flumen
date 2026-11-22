@@ -45,9 +45,11 @@ use crate::ticker::{mode_key, task_titles};
 
 mod export;
 mod review;
+mod review_card;
 mod row_menu;
 mod tags;
 
+pub use review::ReviewMode;
 pub use row_menu::{NoteItem, NoteMenu};
 use tags::{Carried, Control, Controls, Dismiss, Popover};
 
@@ -64,7 +66,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([gpui::KeyBinding::new(
         "f2",
         RenameNote,
-        Some("!Tasks && !FilterChip && !TextField && !PdfFind"),
+        Some("!Tasks && !FilterChip && !TextField && !PdfFind && !Review"),
     )]);
 }
 
@@ -146,8 +148,14 @@ pub struct SpacesPage {
     linked_open: HashSet<SpaceId>,
     /// Where the caret goes once this note's editor is open.
     landing: Option<(SpaceId, Landing)>,
-    /// The open note's card review, while its overlay shows.
+    /// The open note's or multi-note card review, while its overlay shows.
     reviewing: Option<review::Reviewing>,
+    /// GPU images from a review discarded without a `Window`, dropped on the
+    /// next frame.
+    review_orphan_images: Vec<std::sync::Arc<gpui::RenderImage>>,
+    /// Incremented whenever a review starts or closes to cancel stale async
+    /// document loads for multi-note study.
+    review_load_gen: u64,
     review_focus: FocusHandle,
     /// What the bar lists, and in what order, for the session.
     filter: NoteFilter,
@@ -177,6 +185,8 @@ pub struct SpacesPage {
     /// Whether an export is loading or writing. Two at once would remove
     /// each other's temporary files.
     exporting: bool,
+    /// Whether a TSV card import dialog/read is currently running.
+    importing: bool,
     controls: Controls,
     /// Set while the pane without the keys draws its note: its controls
     /// take no keys and open nothing until a click gives the pane the keys,
@@ -281,6 +291,8 @@ impl SpacesPage {
             linked_open: HashSet::new(),
             landing: None,
             reviewing: None,
+            review_orphan_images: Vec::new(),
+            review_load_gen: 0,
             review_focus: cx.focus_handle(),
             filter: NoteFilter::default(),
             search: None,
@@ -294,6 +306,7 @@ impl SpacesPage {
             notice: None,
             answered_export: None,
             exporting: false,
+            importing: false,
             controls: Controls::default(),
             passive: false,
         };
@@ -305,6 +318,9 @@ impl SpacesPage {
     /// the rename field, all of it selected so typing replaces it. Nothing
     /// while no note shows.
     pub fn start_note_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reviewing.is_some() {
+            return;
+        }
         let library = self.library.read(cx);
         let ui = library.ui();
         let Some(space) = ui
@@ -329,12 +345,21 @@ impl SpacesPage {
     }
 
     /// Where the keys go back to when the header lets them go: the review
-    /// while one is open, else the open note's editor.
+    /// while one is open, else the open note's view on the Spaces page.
     fn keys_home(&self, cx: &App) -> Option<FocusHandle> {
-        match self.reviewing {
-            Some(_) => Some(self.review_focus.clone()),
-            None => self.open_editor(cx).map(|editor| editor.focus_handle(cx)),
+        if self.reviewing.is_some() {
+            return Some(self.review_focus.clone());
         }
+        let ui = self.library.read(cx).ui();
+        if ui.page() != Page::Spaces {
+            return None;
+        }
+        let open = ui.open_space()?;
+        let workspace = self.workspace.read(cx);
+        workspace
+            .pdf_view(open)
+            .map(|view| view.focus_handle(cx))
+            .or_else(|| workspace.editor(open).map(|editor| editor.focus_handle(cx)))
     }
 
     /// Where the keys go when the control that had them leaves the screen:
@@ -397,8 +422,16 @@ impl SpacesPage {
             if let Some(Notice::Brief(_)) = self.notice {
                 self.notice = None;
             }
-            self.reviewing = None;
+            if self
+                .reviewing
+                .as_ref()
+                .and_then(review::Reviewing::single_space)
+                .is_some_and(|review_space| !shown || Some(review_space) != open)
+            {
+                self.clear_review(window);
+            }
         }
+        self.flush_orphan_review_images(window);
         if changed && let Some(editor) = self.shown_editor(cx) {
             editor.update(cx, |editor, cx| {
                 editor.save_view(cx);
@@ -416,7 +449,7 @@ impl SpacesPage {
     /// memory loads first, as opening the note loads it.
     pub fn open_at(&mut self, space: SpaceId, landing: Landing, cx: &mut Context<Self>) {
         self.landing = Some((space, landing));
-        self.reviewing = None;
+        self.discard_review();
         self.edit(cx, |library, now| library.open_space(space, now));
     }
 
@@ -479,6 +512,7 @@ impl SpacesPage {
         if let Some(view) = self.workspace.read(cx).pdf_view(id)
             && (opened || !had)
             && !title_focused
+            && self.reviewing.is_none()
         {
             window.focus(&view.focus_handle(cx), cx);
             return;
@@ -488,6 +522,7 @@ impl SpacesPage {
             && (opened || !had)
             && !title_focused
             && self.popover.is_none()
+            && self.reviewing.is_none()
         {
             window.focus(&editor.focus_handle(cx), cx);
         }
@@ -528,6 +563,7 @@ impl SpacesPage {
     /// the keys, as a click on its row in the bar does. A note already open
     /// takes them too, so a click on its row always lands in it.
     fn open_note(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_multi_review(window, cx);
         self.edit(cx, |library, now| library.open_space(id, now));
         cx.defer_in(window, move |page, window, cx| {
             if page.library.read(cx).ui().open_space() == Some(id)
@@ -869,6 +905,18 @@ impl SpacesPage {
                 }))
                 .into_any_element()
         };
+        let import_cards = {
+            let handle = self.controls.handle(Control::MenuItem(3), cx);
+            tags::menu_item("new-import-cards", "Import cards (TSV)\u{2026}", &handle, theme)
+                .child(probe("new-import-cards", 0))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.popover = None;
+                    page.filter.trash = false;
+                    page.start_import_cards_tsv(None, window, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
 
         div()
             .id("notes-new-menu")
@@ -876,11 +924,12 @@ impl SpacesPage {
             .aria_label("New note")
             .flex()
             .flex_col()
-            .w(px(170.))
+            .w(px(184.))
             .gap(px(2.))
             .child(space)
             .child(page)
             .child(pdf)
+            .child(import_cards)
             .into_any_element()
     }
 
@@ -1703,7 +1752,7 @@ impl SpacesPage {
         let overlay = if passive {
             None
         } else {
-            self.review_overlay(theme, cx)
+            self.review_overlay(theme, window, cx)
         };
         let pages = space.layout() == Layout::Pages;
         // A note page's link button heads its sheet, else the `...` holds
@@ -1765,9 +1814,9 @@ impl SpacesPage {
             cx,
         )
         .child(more);
-        // A review covers the sheet, and its name with it.
-        let heading = match self.reviewing {
-            Some(_) if !passive => None,
+        // A single-note review covers the sheet, and its name with it.
+        let heading = match &self.reviewing {
+            Some(reviewing) if !passive && !reviewing.is_multi() => None,
             _ => self.heading(space, head, link, theme, cx),
         };
         // Over the whole pane, whose top left is the body's, so the heading
@@ -2177,10 +2226,10 @@ impl SpacesPage {
         let menu = open_menu.then(|| {
             let starred = space.is_favorite();
             let canvas = space.layout() == focus_model::Layout::Canvas;
+            let (total_cards, due_cards) = self.note_card_counts(id, cx);
+            let cards = total_cards > 0;
+            let show_study_all = due_cards > 0 && due_cards < total_cards;
             let library = self.library.read(cx);
-            let cards = library
-                .document(id)
-                .is_some_and(|doc| focus_model::Review::cards(doc).next().is_some());
             let linked_file = library.pdf(id).is_some_and(|file| !file.is_kept());
             let behind = library.pdf_behind(id);
             let file_items: &[(NoteItem, &'static str)] = &[
@@ -2195,11 +2244,14 @@ impl SpacesPage {
                 (NoteItem::Rename, "note-menu-rename"),
                 (NoteItem::Link, "note-menu-link"),
                 (NoteItem::Study, "note-menu-study"),
+                (NoteItem::StudyAll, "note-menu-study-all"),
                 (NoteItem::Tags, "note-menu-tags"),
                 (NoteItem::Export, "note-menu-export"),
                 (NoteItem::ExportCanvas, "note-menu-export-canvas"),
                 (NoteItem::ExportSvg, "note-menu-export-svg"),
                 (NoteItem::ExportPng, "note-menu-export-png"),
+                (NoteItem::ExportCards, "note-menu-export-cards"),
+                (NoteItem::ImportCards, "note-menu-import-cards"),
                 (NoteItem::Beside, "note-menu-beside"),
                 (NoteItem::ClosePane, "note-menu-close-pane"),
                 (NoteItem::Trash, "note-menu-trash"),
@@ -2209,6 +2261,9 @@ impl SpacesPage {
             let items: Vec<AnyElement> = shown
                 .copied()
                 .filter(|(item, _)| *item != NoteItem::Study || cards)
+                .filter(|(item, _)| *item != NoteItem::StudyAll || show_study_all)
+                .filter(|(item, _)| *item != NoteItem::ExportCards || cards)
+                .filter(|(item, _)| *item != NoteItem::ImportCards || !pdf)
                 .filter(|(item, _)| {
                     !matches!(
                         item,

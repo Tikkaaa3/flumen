@@ -264,6 +264,15 @@ fn is_card(doc: &Document, id: BlockId) -> bool {
 
 /// The words a screen reader reads for a card's `side`.
 fn spoken(text: &str, side: Side) -> String {
+    if focus_model::has_clozes(text) {
+        let active = focus_model::cloze_indices(text).into_iter().next().unwrap_or(1);
+        let marks = focus_model::Marks::plain(text.len() as u32);
+        let face = focus_model::render_cloze_card(text, &marks, active, side == Side::Answer);
+        return match (side, face.extra) {
+            (Side::Answer, Some((extra, _))) => format!("{}\n{}", face.main.text, extra),
+            _ => face.main.text,
+        };
+    }
     let part = |range: std::ops::Range<u32>| &text[range.start as usize..range.end as usize];
     let parts = CardParts::of(text);
     let question = part(parts.question);

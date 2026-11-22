@@ -70,7 +70,10 @@ pub(super) enum Control {
     NoteMore,
     NoteMenuItem(usize),
     Chip(TagId),
+    /// Study flashcards across all notes matching the picked `#tag` filter.
+    StudyFiltered,
     Manage,
+    MenuStudy,
     MenuRename,
     /// A colour of a tag's menu, by its place in `TagColor::ALL`, or past
     /// them the one its name gives.
@@ -118,7 +121,8 @@ impl Control {
     fn in_popover(self) -> bool {
         matches!(
             self,
-            Control::MenuRename
+            Control::MenuStudy
+                | Control::MenuRename
                 | Control::MenuDelete
                 | Control::MenuItem(_)
                 | Control::NoteMenuItem(_)
@@ -151,7 +155,9 @@ impl Control {
             Control::NoteMore => "note-more".into(),
             Control::NoteMenuItem(k) => format!("note-item:{k}"),
             Control::Chip(id) => format!("tag:{}", tag(id)),
+            Control::StudyFiltered => "study-filtered".into(),
             Control::Manage => "manage".into(),
+            Control::MenuStudy => "menu-study".into(),
             Control::MenuRename => "menu-rename".into(),
             Control::Swatch(k) => format!(
                 "swatch:{}",
@@ -838,6 +844,61 @@ impl SpacesPage {
                     })),
             )
             .children(manage_popup);
+        let study_filtered = (!self.filter.tags.is_empty() && !self.filter.trash).then(|| {
+            let picked_tags: Vec<TagId> = self.filter.tags.iter().copied().collect();
+            let (title, spaces): (String, Vec<SpaceId>) = {
+                let library = self.library.read(cx);
+                let title = if picked_tags.len() == 1 {
+                    library
+                        .tag(picked_tags[0])
+                        .map(|t| format!("#{}", t.name().as_str()))
+                        .unwrap_or_else(|| "Tag".to_owned())
+                } else {
+                    format!("{} tags", picked_tags.len())
+                };
+                let spaces = library
+                    .notes(&self.filter)
+                    .into_iter()
+                    .filter(|s| s.is_active() && s.layout() != Layout::Pdf)
+                    .map(Space::id)
+                    .collect();
+                (title, spaces)
+            };
+            let handle = self.controls.handle(Control::StudyFiltered, cx);
+            let label = format!("Study {title}");
+            div()
+                .id("filter-study-tags")
+                .track_focus(&handle)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .text_size(px(12.))
+                .text_color(theme.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .focus_visible(move |s| s.border_color(accent))
+                .child(label)
+                .child(probe("filter-study-tags", 0))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.start_multi_review(
+                        title.clone(),
+                        spaces.clone(),
+                        super::review::ReviewMode::Due,
+                        window,
+                        cx,
+                    );
+                }))
+                .into_any_element()
+        });
         div()
             .flex()
             .flex_col()
@@ -867,6 +928,7 @@ impl SpacesPage {
                         .child(more),
                 )
             })
+            .children(study_filtered)
             .into_any_element()
     }
 
@@ -995,6 +1057,7 @@ impl SpacesPage {
             .map_or((None, TagColor::Blue), |tag| {
                 (tag.picked_color(), TagColor::from_name(&tag.key()))
             });
+        let study = self.controls.handle(Control::MenuStudy, cx);
         let rename = self.controls.handle(Control::MenuRename, cx);
         let delete = self.controls.handle(Control::MenuDelete, cx);
         let accent = theme.accent;
@@ -1045,6 +1108,33 @@ impl SpacesPage {
             .flex_col()
             .w(px(200.))
             .gap(px(2.))
+            .child(
+                menu_item("tag-menu-study", "Study cards", &study, theme)
+                    .child(probe("tag-menu-study", 0))
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.popover = None;
+                        let (title, spaces) = {
+                            let library = page.library.read(cx);
+                            let title = library
+                                .tag(tag)
+                                .map(|t| format!("#{}", t.name().as_str()))
+                                .unwrap_or_else(|| "Tag".to_owned());
+                            let spaces: Vec<SpaceId> = library
+                                .active()
+                                .filter(|s| s.layout() != Layout::Pdf && s.tags().contains(&tag))
+                                .map(Space::id)
+                                .collect();
+                            (title, spaces)
+                        };
+                        page.start_multi_review(
+                            title,
+                            spaces,
+                            super::review::ReviewMode::Due,
+                            window,
+                            cx,
+                        );
+                    })),
+            )
             .child(
                 menu_item("tag-menu-rename", "Rename", &rename, theme)
                     .child(probe("tag-menu-rename", 0))

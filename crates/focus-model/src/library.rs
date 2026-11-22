@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 use crate::calendar::{Calendar, CalendarEntry, GoogleAccount, TaskEvent};
 use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::connection::Connection;
-use crate::document::{Block, Document, RecordId, Records, Selected, Tx};
-use crate::edit::{Edit, apply, apply_shortcut, shortcut};
+use crate::day::Day;
+use crate::document::{Block, BlockKind, Copied, Document, RecordId, Records, Selected, Selection, Tx};
+use crate::edit::{Class, Edit, apply, apply_shortcut, shortcut};
+use crate::fsrs::CardSchedule;
 use crate::history::{History, Step};
 use crate::id::{
     BlockId, BoxId, CompletionId, LinkId, SessionId, ShapeId, SpaceId, StrokeId, TagId,
@@ -13,9 +15,11 @@ use crate::id::{
 use crate::id::{CalendarId, ConnectionId, TaskId};
 use crate::ink::Stroke;
 use crate::link::Link;
+use crate::marks::Marks;
 use crate::pdf::{PdfFile, PdfMarks};
 use crate::prefs::Prefs;
 use crate::repeat::Completion;
+use crate::review::Grade;
 use crate::session::FocusSession;
 use crate::shape::Shape;
 use crate::space::{Layout, Lifecycle, Space, Title};
@@ -142,6 +146,13 @@ pub enum Change {
     /// A PDF note's markups and whether its file is behind. Keyed by its
     /// Space.
     PdfMarks(PdfMarks),
+    /// FSRS scheduling state for a flashcard block. Keyed by its block.
+    CardSchedule(CardSchedule),
+    /// Keyed like `CardSchedule`.
+    CardScheduleRemoved {
+        space: SpaceId,
+        block: BlockId,
+    },
 }
 
 /// Where changes go. focus-store's `Writer` implements it. Tests use a `Vec`.
@@ -224,6 +235,8 @@ pub struct Snapshot {
     pub pdfs: Vec<PdfFile>,
     /// Every PDF note's markups and save state that has any.
     pub pdf_marks: Vec<PdfMarks>,
+    /// Stored FSRS schedules for reviewed flashcard blocks.
+    pub card_schedules: Vec<CardSchedule>,
 }
 
 /// The single owner of the state the UI renders.
@@ -264,6 +277,8 @@ pub struct Library<P: Persist> {
     /// Each PDF note's markups and save state, by its Space. A note with no
     /// entry has none and is not behind.
     pdf_marks: BTreeMap<SpaceId, PdfMarks>,
+    /// Stored FSRS scheduling state per flashcard block.
+    card_schedules: BTreeMap<BlockId, CardSchedule>,
     sink: P,
 }
 
@@ -337,6 +352,11 @@ impl<P: Persist> Library<P> {
                 .pdf_marks
                 .into_iter()
                 .map(|marks| (marks.space(), marks))
+                .collect(),
+            card_schedules: snapshot
+                .card_schedules
+                .into_iter()
+                .map(|schedule| (schedule.block, schedule))
                 .collect(),
             sink,
         };
@@ -584,6 +604,7 @@ impl<P: Persist> Library<P> {
             sink,
             pdfs,
             pdf_marks,
+            card_schedules,
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
@@ -600,6 +621,7 @@ impl<P: Persist> Library<P> {
             return Some(selected);
         }
         let mut batch = changes(document, &records, tasks, now);
+        prune_card_schedules(document, &records, card_schedules, &mut batch);
         notes::touched(spaces, document, now, &mut batch);
         pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
         sink.persist(batch);
@@ -612,6 +634,7 @@ impl<P: Persist> Library<P> {
             let shortcut = apply_shortcut(&mut tx, head, kind);
             let records = tx.finish();
             let mut batch = changes(document, &records, tasks, now);
+            prune_card_schedules(document, &records, card_schedules, &mut batch);
             notes::touched(spaces, document, now, &mut batch);
             pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
             sink.persist(batch);
@@ -671,6 +694,7 @@ impl<P: Persist> Library<P> {
             sink,
             pdfs,
             pdf_marks,
+            card_schedules,
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
@@ -682,6 +706,7 @@ impl<P: Persist> Library<P> {
         let records = tx.finish();
         if !records.is_empty() {
             let mut batch = changes(document, &records, tasks, now);
+            prune_card_schedules(document, &records, card_schedules, &mut batch);
             notes::touched(spaces, document, now, &mut batch);
             pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
             sink.persist(batch);
@@ -696,6 +721,175 @@ impl<P: Persist> Library<P> {
             },
         );
         Some(restored)
+    }
+
+    /// The stored FSRS schedule for a flashcard block, if it has been reviewed.
+    pub fn card_schedule(&self, block: BlockId) -> Option<&CardSchedule> {
+        self.card_schedules.get(&block)
+    }
+
+    /// True when `block` has never been reviewed yet or its FSRS `due_day` is
+    /// on or before `today`.
+    pub fn is_card_due(&self, block: BlockId, today: Day) -> bool {
+        self.card_schedules
+            .get(&block)
+            .is_none_or(|schedule| schedule.is_due(today))
+    }
+
+    /// Grades a flashcard block using FSRS and persists its updated schedule.
+    /// Does nothing if the Space is not active or the block is not a live card
+    /// in its loaded document.
+    pub fn grade_card(
+        &mut self,
+        space: SpaceId,
+        block: BlockId,
+        grade: Grade,
+        today: Day,
+    ) -> Option<CardSchedule> {
+        if !self.is_active(space) {
+            return None;
+        }
+        let is_live_card = self
+            .documents
+            .get(&space)
+            .and_then(|loaded| loaded.document.block(block))
+            .is_some_and(|b| b.kind() == BlockKind::Card && b.has_text());
+        if !is_live_card {
+            return None;
+        }
+        let next = CardSchedule::review(
+            self.card_schedules.get(&block),
+            block,
+            space,
+            grade,
+            today,
+        );
+        self.card_schedules.insert(block, next);
+        self.commit(vec![Change::CardSchedule(next)]);
+        Some(next)
+    }
+
+    /// Appends imported flashcards (preserving inline marks) to an active
+    /// non-PDF note. Returns the number of cards added.
+    pub fn import_cards(
+        &mut self,
+        space: SpaceId,
+        cards: Vec<(String, Marks)>,
+        now: Timestamp,
+    ) -> Result<usize, QuickRefused> {
+        let copies: Vec<Copied> = cards
+            .into_iter()
+            .filter(|(text, _)| !text.trim().is_empty())
+            .map(|(text, marks)| Copied::with_marks(BlockKind::Card, text, marks, now))
+            .collect();
+        let count = copies.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let Some(meta) = self.spaces.get(&space) else {
+            return Err(QuickRefused::NoNote);
+        };
+        if !meta.is_active() || meta.is_inbox() || meta.layout() == Layout::Pdf {
+            return Err(QuickRefused::NoNote);
+        }
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            sink,
+            ..
+        } = self;
+        let Some(loaded) = documents.get_mut(&space) else {
+            return Err(QuickRefused::NeedsDocument(space));
+        };
+        let origin = match loaded.document.layout() {
+            Layout::Pages => None,
+            Layout::Pdf => return Err(QuickRefused::NoNote),
+            Layout::Canvas => Some(
+                Some(loaded.document.beside_everything())
+                    .filter(|origin| origin.iter().all(|v| v.is_finite()))
+                    .ok_or(QuickRefused::NoNote)?,
+            ),
+        };
+        let mut tx = Tx::new(&mut loaded.document, now);
+        match origin {
+            None => {
+                tx.append_filling(copies);
+            }
+            Some(origin) => tx.add_box_of(origin, copies),
+        }
+        let records = tx.finish();
+        let mut batch = changes(&loaded.document, &records, tasks, now);
+        touch(spaces, space, now, &mut batch);
+        notes::retitle(spaces, &loaded.document, &mut batch);
+        sink.persist(batch);
+        loaded.history.record(
+            &loaded.document,
+            records,
+            Selected::Nothing,
+            Selected::Nothing,
+            Class::Standalone,
+            now,
+        );
+        self.sink.commit_now();
+        Ok(count)
+    }
+
+    /// Creates a new Note Page populated with imported flashcards and opens it.
+    pub fn import_cards_as_new_note(
+        &mut self,
+        title: Option<&str>,
+        cards: Vec<(String, Marks)>,
+        now: Timestamp,
+    ) -> Option<(SpaceId, usize)> {
+        let copies: Vec<Copied> = cards
+            .into_iter()
+            .filter(|(text, _)| !text.trim().is_empty())
+            .map(|(text, marks)| Copied::with_marks(BlockKind::Card, text, marks, now))
+            .collect();
+        let count = copies.len();
+        if count == 0 {
+            return None;
+        }
+        let mut space = Space::new(Layout::Pages, now);
+        if let Some(title) = title.and_then(Title::parse) {
+            space.set_title(Some(title), now);
+            space.set_auto_title(false);
+        }
+        let id = space.id();
+        self.spaces.insert(id, space.clone());
+        let mut batch = vec![Change::Space(space)];
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            ..
+        } = self;
+        let loaded = documents
+            .entry(id)
+            .or_insert_with(|| Loaded::new(Document::new(id, Layout::Pages)));
+        let mut tx = Tx::new(&mut loaded.document, now);
+        tx.append_filling(copies);
+        let records = tx.finish();
+        batch.extend(changes(&loaded.document, &records, tasks, now));
+        notes::retitle(spaces, &loaded.document, &mut batch);
+        let end = loaded
+            .document
+            .end()
+            .map_or(Selected::Nothing, |at| Selected::Text(Selection::caret(at)));
+        loaded.history.record(
+            &loaded.document,
+            records,
+            Selected::Nothing,
+            end,
+            Class::Standalone,
+            now,
+        );
+        self.set_ui(self.ui.showing(Page::Spaces, Some(id)), &mut batch);
+        self.commit(batch);
+        let _ = self.join_session(id, now);
+        self.sink.commit_now();
+        Some((id, count))
     }
 
     fn is_active(&self, id: SpaceId) -> bool {
@@ -727,6 +921,27 @@ impl<P: Persist> Library<P> {
         self.mark_pdfs_behind(&mut batch);
         if !batch.is_empty() {
             self.sink.persist(batch);
+        }
+    }
+}
+
+/// Drops stored FSRS schedules for any block that was removed or is no longer
+/// a card block, emitting `Change::CardScheduleRemoved` in the same batch.
+fn prune_card_schedules(
+    document: &Document,
+    records: &Records,
+    schedules: &mut BTreeMap<BlockId, CardSchedule>,
+    batch: &mut Vec<Change>,
+) {
+    let space = document.space();
+    for record in records {
+        if let RecordId::Block(id) = record.id() {
+            let still_card = document
+                .block(id)
+                .is_some_and(|block| block.kind() == BlockKind::Card);
+            if !still_card && schedules.remove(&id).is_some() {
+                batch.push(Change::CardScheduleRemoved { space, block: id });
+            }
         }
     }
 }

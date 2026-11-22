@@ -538,7 +538,9 @@ impl Rows {
                 | Change::Google(_)
                 | Change::CompletionRemoved { .. }
                 | Change::Pdf(_)
-                | Change::PdfText { .. } => {}
+                | Change::PdfText { .. }
+                | Change::CardSchedule(_)
+                | Change::CardScheduleRemoved { .. } => {}
             }
         }
         let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();

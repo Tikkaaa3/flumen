@@ -12,8 +12,9 @@ use focus_model::{
     Timestamp, Weekday,
 };
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels,
-    Role, ScrollHandle, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px,
+    Action, Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    Pixels, Role, ScrollHandle, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*,
+    px,
 };
 
 use crate::clock::Clock;
@@ -1176,11 +1177,21 @@ impl FocusPage {
                 )
             })
             .collect();
-        let chips: Vec<Chip> = picks
+        let chips_data: Vec<Chip> = picks
             .spaces()
             .iter()
             .filter_map(|id| library.space(*id))
             .map(Chip::of)
+            .collect();
+        let study_spaces: Vec<SpaceId> = picks
+            .spaces()
+            .iter()
+            .copied()
+            .filter(|id| {
+                library
+                    .space(*id)
+                    .is_some_and(|s| s.is_active() && s.layout() != focus_model::Layout::Pdf)
+            })
             .collect();
         let label = match tasks.is_empty() {
             true => "Choose a task",
@@ -1197,11 +1208,46 @@ impl FocusPage {
             .enumerate()
             .map(|(ix, task)| self.task_chip(ix, task, theme, cx))
             .collect();
-        let chips: Vec<AnyElement> = chips
+        let chips: Vec<AnyElement> = chips_data
             .iter()
             .enumerate()
             .map(|(k, chip)| self.space_pick_chip(k, chip, theme, cx))
             .collect();
+        let study_button = (!study_spaces.is_empty()).then(|| {
+            let spaces = study_spaces;
+            let hover = theme.hover;
+            keys::tab_stop(
+                div().id("focus-study-cards"),
+                Role::Button,
+                "Study cards in linked notes",
+                theme,
+            )
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(15.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .text_size(px(12.5))
+            .text_color(theme.text)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child("Study cards")
+            .child(probe("focus-study-cards", 0))
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(
+                    crate::shell::StudySpaces {
+                        title: "Focus session".to_owned(),
+                        spaces: spaces.clone(),
+                    }
+                    .boxed_clone(),
+                    cx,
+                );
+            })
+        });
         let task_popup = self.popup_from(Place::Task, theme, cx);
         let spaces_open = matches!(self.popup, Some(Popup::Spaces(_)));
         let spaces_popup = self.popup_from(Place::Spaces, theme, cx);
@@ -1235,6 +1281,7 @@ impl FocusPage {
                     )
                     .children(task_chips)
                     .children(chips)
+                    .children(study_button)
                     .child(
                         div()
                             .relative()

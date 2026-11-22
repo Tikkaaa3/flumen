@@ -67,6 +67,15 @@ pub struct OpenLine {
     pub block: BlockId,
 }
 
+/// Starts a multi-note flashcard Study session across `spaces` (e.g. from the
+/// Focus page's linked notes).
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct StudySpaces {
+    pub title: String,
+    pub spaces: Vec<SpaceId>,
+}
+
 /// An entry of the rail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Rail {
@@ -906,11 +915,17 @@ impl Render for Shell {
         };
         keys::walk(div())
             .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.toggle_settings(window, cx)
             }))
-            .on_action(
-                cx.listener(|shell, _: &NewScratch, window, cx| shell.new_scratch(window, cx)),
-            )
+            .on_action(cx.listener(|shell, _: &NewScratch, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                shell.new_scratch(window, cx)
+            }))
             .on_action(cx.listener(|shell, _: &ToggleNotes, window, cx| {
                 shell.toggle_notes(false, window, cx)
             }))
@@ -919,6 +934,14 @@ impl Render for Shell {
                     shell.toggle_notes(true, window, cx)
                 }),
             )
+            .on_action(cx.listener(|shell, study: &StudySpaces, window, cx| {
+                shell.close_settings_for_view(cx);
+                let title = study.title.clone();
+                let spaces = study.spaces.clone();
+                shell.spaces.update(cx, |page, cx| {
+                    page.start_multi_review(title, spaces, crate::spaces::ReviewMode::Due, window, cx)
+                });
+            }))
             .on_action(cx.listener(|shell, menu: &NoteMenu, window, cx| {
                 let (space, item) = (menu.space, menu.item);
                 if matches!(
@@ -935,7 +958,10 @@ impl Render for Shell {
             }))
             // A page chosen from the rail or its keys takes the content
             // area from the tabs, then the app-level handler goes there.
-            .on_action(cx.listener(|shell, _: &Navigate, _, cx| {
+            .on_action(cx.listener(|shell, _: &Navigate, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.close_settings_for_view(cx);
                 shell.workspace.update(cx, |workspace, cx| {
                     workspace.page_chosen(cx);
@@ -951,18 +977,33 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.with_tabs(cx, |w, cx| w.close_keyed(window, cx))
             }))
             .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.with_tabs(cx, |w, cx| w.cycle(false, window, cx))
             }))
             .on_action(cx.listener(|shell, _: &tabs::PrevTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.with_tabs(cx, |w, cx| w.cycle(true, window, cx))
             }))
             .on_action(cx.listener(|shell, _: &tabs::ReopenTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.with_tabs(cx, |w, cx| w.reopen(window, cx))
             }))
             .on_action(cx.listener(|shell, _: &tabs::NewTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.with_tabs(cx, |w, cx| w.new_tab(window, cx))
             }))
             .on_action(cx.listener(|shell, _: &tabs::MoveTabLeft, _, cx| {
@@ -1019,7 +1060,10 @@ impl Render for Shell {
                                     .min_w_0()
                                     .min_h_0()
                                     .child(content)
-                                    .child(self.session.clone()),
+                                    .child(self.session.clone())
+                                    .children(self.spaces.update(cx, |page, cx| {
+                                        page.multi_review_overlay(&theme, window, cx)
+                                    })),
                             ),
                     ),
             )

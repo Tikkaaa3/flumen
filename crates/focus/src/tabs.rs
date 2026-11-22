@@ -1761,12 +1761,13 @@ impl Workspace {
                     (NoteItem::ExportCanvas, "tab-menu-export-canvas"),
                     (NoteItem::ExportSvg, "tab-menu-export-svg"),
                     (NoteItem::ExportPng, "tab-menu-export-png"),
+                    (NoteItem::ExportCards, "tab-menu-export-cards"),
                     (NoteItem::Study, "tab-menu-study"),
                     (NoteItem::Trash, "tab-menu-trash"),
                 ];
                 items
                     .iter()
-                    .filter(|(each, _)| *each != NoteItem::Study || cards)
+                    .filter(|(each, _)| !matches!(each, NoteItem::Study | NoteItem::ExportCards) || cards)
                     .filter(|(each, _)| *each != NoteItem::Export || !pdf)
                     .filter(|(each, _)| {
                         !matches!(

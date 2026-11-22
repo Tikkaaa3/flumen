@@ -234,3 +234,76 @@ fn a_canvas_reviews_the_cards_in_its_boxes() {
     let mut review = Review::start(doc(&lib), 0).unwrap();
     assert_eq!(question(&mut review, &lib), "Q");
 }
+
+#[test]
+fn cloze_card_expands_into_one_item_per_distinct_index() {
+    let lib = lib_with(&[(
+        CARD,
+        "The {{c1::mitochondria}} makes {{c2::ATP}} and {{energy}}.",
+    )]);
+    let items = Review::card_items(doc(&lib).space(), doc(&lib));
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].cloze, 1);
+    assert_eq!(items[1].cloze, 2);
+
+    let mut review = Review::start(doc(&lib), 7).unwrap();
+    let mut seen = Vec::new();
+    while let Some((item, _, _, _)) = review.current_in(|_| Some(doc(&lib))) {
+        seen.push(item.cloze);
+        assert!(review.flip(doc(&lib)));
+        assert!(review.grade(doc(&lib), Grade::Good));
+    }
+    seen.sort();
+    assert_eq!(seen, vec![1, 2]);
+}
+
+#[test]
+fn fsrs_grading_persists_and_prunes_when_card_changes_kind() {
+    let mut lib = lib_with(&[(CARD, "What is FSRS?\nSpaced repetition")]);
+    let space = doc(&lib).space();
+    let card = id(1);
+    let today = crate::Day::from_days(20_000);
+
+    assert!(lib.is_card_due(card, today));
+    let sched = lib.grade_card(space, card, Grade::Good, today).unwrap();
+    assert_eq!(sched.reps, 1);
+    assert_eq!(sched.lapses, 0);
+    assert!(!lib.is_card_due(card, today));
+    assert!(lib.is_card_due(card, sched.due_day));
+
+    // Changing the block away from Card clears its schedule.
+    let edit = Edit::SetKind {
+        range: range(&lib, at(1, 0), at(1, 0)),
+        kind: P,
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    assert!(lib.card_schedule(card).is_none());
+}
+
+#[test]
+fn multi_note_review_runs_across_documents() {
+    let mut lib = lib_with(&[(CARD, "Note 1 Q\nNote 1 A")]);
+    let s1 = doc(&lib).space();
+    let s2 = lib.create_space(crate::Layout::Pages, crate::Timestamp::from_millis(2000));
+    let imported = lib
+        .import_cards(
+            s2,
+            vec![("Note 2 Q\nNote 2 A".into(), crate::Marks::plain(17))],
+            crate::Timestamp::from_millis(2100),
+        )
+        .unwrap();
+    assert_eq!(imported, 1);
+
+    let mut items = Review::card_items(s1, lib.document(s1).unwrap());
+    items.extend(Review::card_items(s2, lib.document(s2).unwrap()));
+    assert_eq!(items.len(), 2);
+
+    let mut review = Review::start_items(items, 42).unwrap();
+    let mut spaces = BTreeSet::new();
+    while let Some((item, _, _, _)) = review.current_in(|s| lib.document(s)) {
+        spaces.insert(item.space);
+        assert!(review.flip_in(|s| lib.document(s)));
+        assert!(review.grade_in(|s| lib.document(s), Grade::Easy).is_some());
+    }
+    assert_eq!(spaces, BTreeSet::from([s1, s2]));
+}

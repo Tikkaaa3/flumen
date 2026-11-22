@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, BoxSide, Change, CodeLang, Companion, ConnectionId, Dash,
-    Day, Document, End, EndAt, Ending, Fill, FocusSession, GroupId, Head, HeadingLevel, IconOffset,
-    IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval,
-    Layout, Lifecycle, Line, LineStyle, Link, LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode,
-    MonitorKey, OrderKey, Page, PdfFile, PenKind, Phase, Picks, PixelSize, Prefs, Reminder,
-    ReminderMode, Rough, Run, SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId,
-    State, Stroke, StrokeId, StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView,
-    TextBox, Timer, Timestamp, Tint, Title, UiState, Viewport,
+    Block, BlockId, BlockKind, BoxId, BoxSide, CardSchedule, Change, CodeLang, Companion,
+    ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, GroupId, Head,
+    HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor,
+    InkColor, InkWidth, Interval, Layout, Lifecycle, Line, LineStyle, Link, LinkFrom, LinkId, Look,
+    Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, PdfFile, PenKind, Phase, Picks,
+    PixelSize, Prefs, Reminder, ReminderMode, Rough, Run, SessionId, Shape, ShapeId, ShapeKind,
+    Snapshot, Space, SpaceId, State, Stroke, StrokeId, StrokeLook, Tag, TagColor, TagId, TagName,
+    Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title, UiState, Viewport,
 };
 use focus_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
@@ -648,6 +648,17 @@ commit_statements! {
                      rects = excluded.rects,
                      text = excluded.text,
                      seq = excluded.seq";
+    CARD_SCHEDULE_UPSERT = "INSERT INTO card_schedule (block, due_day, last_day, stability,
+                                                       difficulty, reps, lapses)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (block) DO UPDATE SET
+                     due_day = excluded.due_day,
+                     last_day = excluded.last_day,
+                     stability = excluded.stability,
+                     difficulty = excluded.difficulty,
+                     reps = excluded.reps,
+                     lapses = excluded.lapses";
+    CARD_SCHEDULE_DELETE = "DELETE FROM card_schedule WHERE block = ?1";
 }
 
 /// Writes one full record, and with a Space its tag rows. A Space's `layout`
@@ -1049,6 +1060,21 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 ])?;
             }
         }
+        Change::CardSchedule(schedule) => {
+            conn.prepare_cached(CARD_SCHEDULE_UPSERT)?.execute(params![
+                schedule.block.to_bytes(),
+                schedule.due_day.days(),
+                schedule.last_day.map(Day::days),
+                f64::from(schedule.stability),
+                f64::from(schedule.difficulty),
+                i64::from(schedule.reps),
+                i64::from(schedule.lapses),
+            ])?;
+        }
+        Change::CardScheduleRemoved { block, .. } => {
+            conn.prepare_cached(CARD_SCHEDULE_DELETE)?
+                .execute(params![block.to_bytes()])?;
+        }
         Change::Calendar(_)
         | Change::CalendarRemoved { .. }
         | Change::CalendarEntry(_)
@@ -1220,7 +1246,63 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             pdf_from_row,
         )?,
         pdf_marks: load_pdf_marks(conn)?,
+        card_schedules: load_card_schedules(conn)?,
     })
+}
+
+/// Every stored FSRS card schedule. A row that doesn't parse is left out so
+/// one bad schedule never prevents opening the database.
+fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.block, b.space, c.due_day, c.last_day, c.stability, c.difficulty,
+                    c.reps, c.lapses
+             FROM card_schedule c
+             JOIN block b ON b.id = c.block
+             ORDER BY c.block",
+        )
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let block_raw: Vec<u8> = row.get(0)?;
+            let space_raw: Vec<u8> = row.get(1)?;
+            let due_day: i64 = row.get(2)?;
+            let last_day: Option<i64> = row.get(3)?;
+            let stability: f64 = row.get(4)?;
+            let difficulty: f64 = row.get(5)?;
+            let reps: i64 = row.get(6)?;
+            let lapses: i64 = row.get(7)?;
+            let parsed = (|| {
+                let block = BlockId::from_bytes(&block_raw)?;
+                let space = SpaceId::from_bytes(&space_raw)?;
+                let due_day = Day::from_days(i32::try_from(due_day).ok()?);
+                let last_day = match last_day {
+                    Some(d) => Some(Day::from_days(i32::try_from(d).ok()?)),
+                    None => None,
+                };
+                let reps = u32::try_from(reps).ok()?;
+                let lapses = u32::try_from(lapses).ok()?;
+                CardSchedule::from_stored(
+                    block,
+                    space,
+                    due_day,
+                    last_day,
+                    stability as f32,
+                    difficulty as f32,
+                    reps,
+                    lapses,
+                )
+            })();
+            Ok(parsed)
+        })
+        .map_err(sql_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(schedule) = row.map_err(sql_error)? {
+            out.push(schedule);
+        }
+    }
+    Ok(out)
 }
 
 /// Every PDF note's marks. A markup row that doesn't parse is left out, as

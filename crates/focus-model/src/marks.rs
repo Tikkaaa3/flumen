@@ -147,7 +147,7 @@ impl Marks {
                 .all(|(_, set)| set.contains(mark))
     }
 
-    pub(crate) fn plain(len: u32) -> Marks {
+    pub fn plain(len: u32) -> Marks {
         let mut marks = Marks {
             runs: vec![Run {
                 len,

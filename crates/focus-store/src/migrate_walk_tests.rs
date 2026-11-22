@@ -1389,6 +1389,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     };
     tables.insert("tag", tags);
     tables.insert("space_tag", space_tags);
+    tables.insert("card_schedule", Vec::new());
 
     tables
 }

@@ -9,11 +9,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use focus_model::{Document, Space, SpaceId};
+use focus_model::{
+    Block, BlockKind, Document, Space, SpaceId, cards_tsv_file_name, export_cards_tsv,
+    group_cards_tsv_file_name, parse_cards_tsv,
+};
 use focus_store::ImageStore;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Role, SharedString, Task, TextSystem, Window,
-    WindowTextSystem, div, prelude::*, px, rgb,
+    AnyElement, App, ClickEvent, Context, PathPromptOptions, Role, SharedString, Task, TextSystem,
+    Window, WindowTextSystem, div, prelude::*, px, rgb,
 };
 
 use super::tags::{Control, Popover};
@@ -70,6 +73,7 @@ pub(super) enum ExportFormat {
     JsonCanvas,
     Svg(CanvasBackground),
     Png(CanvasBackground),
+    CardsTsv,
 }
 
 impl ExportFormat {
@@ -79,6 +83,7 @@ impl ExportFormat {
             ExportFormat::JsonCanvas => "canvas",
             ExportFormat::Svg(_) => "svg",
             ExportFormat::Png(_) => "png",
+            ExportFormat::CardsTsv => "tsv",
         }
     }
 
@@ -88,6 +93,7 @@ impl ExportFormat {
             ExportFormat::JsonCanvas => focus_model::canvas_file_name(space),
             ExportFormat::Svg(_) => focus_model::svg_file_name(space),
             ExportFormat::Png(_) => focus_model::png_file_name(space),
+            ExportFormat::CardsTsv => cards_tsv_file_name(space),
         }
     }
 }
@@ -339,22 +345,42 @@ impl SpacesPage {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.library.read(cx).document(space.id()).cloned() else {
+        let (document, tags) = {
+            let library = self.library.read(cx);
+            let Some(document) = library.document(space.id()).cloned() else {
+                return self.finish(
+                    format!(
+                        "Couldn't export \u{201c}{}\u{201d}: its document isn't open",
+                        display_title(&space)
+                    ),
+                    cx,
+                );
+            };
+            let tags: Vec<String> = space
+                .tags()
+                .iter()
+                .filter_map(|id| library.tag(*id))
+                .map(|tag| tag.name().as_str().to_owned())
+                .collect();
+            (document, tags)
+        };
+        if format == ExportFormat::CardsTsv
+            && !document
+                .iter()
+                .any(|(b, _)| b.kind() == BlockKind::Card && b.has_text())
+        {
             return self.finish(
-                format!(
-                    "Couldn't export \u{201c}{}\u{201d}: its document isn't open",
-                    display_title(&space)
-                ),
+                format!("No flashcards in \u{201c}{}\u{201d} to export.", display_title(&space)),
                 cx,
             );
-        };
+        }
         let Some(images) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
             return self.finish("Couldn't export: no image folder is open".into(), cx);
         };
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
         let started = Instant::now();
-        let writing = write(document, format, path.clone(), images, text_system, cx);
+        let writing = write(document, tags, format, path.clone(), images, text_system, cx);
         cx.spawn(async move |page, cx| {
             let result = writing.await;
             let _ = page.update(cx, |page, cx| {
@@ -397,6 +423,274 @@ impl SpacesPage {
             .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
         self.notice = Some(Notice::Export(line));
         cx.notify();
+    }
+
+    /// Exports flashcards across multiple notes (e.g. a `#tag` or Focus
+    /// session review) as one Anki-compatible `.tsv` file.
+    pub(super) fn start_export_multi_cards_tsv(
+        &mut self,
+        title: String,
+        spaces: Vec<SpaceId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answered = self.answered_export.take();
+        if self.refuse_while_exporting(cx) {
+            return;
+        }
+        if let Some(answer) = answered {
+            match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
+                Ok(path) => match export_path(path, "tsv") {
+                    Ok(path) => self.export_multi_cards_at(title, spaces, path, cx),
+                    Err(refusal) => self.say(refusal, cx),
+                },
+                Err(failed) => self.say(failed, cx),
+            }
+            return;
+        }
+        if replay::probing(cx) {
+            eprintln!("replay: multi-note TSV export picker opens only interactively");
+            return;
+        }
+        let directory = platform::documents_dir();
+        let suggested = group_cards_tsv_file_name(&title);
+        let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn_in(window, async move |page, cx| {
+            if let Some(answer) = platform::dialog_answer(picked.await) {
+                let _ = page.update_in(cx, |page, _window, cx| {
+                    match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
+                        Ok(path) => match export_path(path, "tsv") {
+                            Ok(path) => page.export_multi_cards_at(title, spaces, path, cx),
+                            Err(refusal) => page.say(refusal, cx),
+                        },
+                        Err(failed) => page.say(failed, cx),
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn export_multi_cards_at(
+        &mut self,
+        title: String,
+        spaces: Vec<SpaceId>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_while_exporting(cx) {
+            return;
+        }
+        self.exporting = true;
+        let active_spaces: Vec<SpaceId> = {
+            let library = self.library.read(cx);
+            spaces
+                .into_iter()
+                .filter(|id| {
+                    library.space(*id).is_some_and(|s| {
+                        s.is_active() && s.layout() != focus_model::Layout::Pdf && library.may_open(*id)
+                    })
+                })
+                .collect()
+        };
+        let missing: Vec<SpaceId> = {
+            let library = self.library.read(cx);
+            active_spaces
+                .iter()
+                .copied()
+                .filter(|id| library.needs_document(*id))
+                .collect()
+        };
+        if missing.is_empty() {
+            return self.write_multi_cards_tsv(title, active_spaces, path, cx);
+        }
+        let store = self.store.clone();
+        let library = self.library.clone();
+        cx.spawn(async move |page, cx| {
+            for id in missing {
+                let load_task = cx.update(|cx| loads::load(&store, &library, id, cx));
+                let _ = load_task.await;
+            }
+            let _ = page.update(cx, |page, cx| {
+                page.write_multi_cards_tsv(title, active_spaces, path, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn write_multi_cards_tsv(
+        &mut self,
+        title: String,
+        spaces: Vec<SpaceId>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let owned: Vec<(Block, Vec<String>)> = {
+            let library = self.library.read(cx);
+            let mut out = Vec::new();
+            for space_id in spaces {
+                let Some(space) = library
+                    .space(space_id)
+                    .filter(|s| s.is_active() && library.may_open(space_id))
+                else {
+                    continue;
+                };
+                let Some(doc) = library.document(space_id) else {
+                    continue;
+                };
+                let tags: Vec<String> = space
+                    .tags()
+                    .iter()
+                    .filter_map(|t| library.tag(*t))
+                    .map(|t| t.name().as_str().to_owned())
+                    .collect();
+                for (block, _) in doc.iter() {
+                    if block.kind() == BlockKind::Card && block.has_text() {
+                        out.push((block.clone(), tags.clone()));
+                    }
+                }
+            }
+            out
+        };
+        if owned.is_empty() {
+            return self.finish(format!("No flashcards in {title} to export."), cx);
+        }
+        let write_path = path.clone();
+        let writing = cx.background_executor().spawn(async move {
+            let refs: Vec<(&Block, Vec<String>)> =
+                owned.iter().map(|(b, tags)| (b, tags.clone())).collect();
+            let tsv = export_cards_tsv(&refs);
+            focus_store::write_atomic(&write_path, tsv.as_bytes())
+        });
+        cx.spawn(async move |page, cx| {
+            let result = writing.await;
+            let _ = page.update(cx, |page, cx| {
+                let line = match result {
+                    Ok(()) => format!("Exported cards to {}", path.display()),
+                    Err(error) => format!("Couldn't export cards: {error}"),
+                };
+                page.finish(line, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Prompts for an Anki-compatible `.tsv` / `.txt` file and imports its
+    /// flashcards into `target` (or into a new Note Page when `target` is
+    /// `None`).
+    pub(super) fn start_import_cards_tsv(
+        &mut self,
+        target: Option<SpaceId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.importing {
+            self.say("Another card import is already running.".into(), cx);
+            return;
+        }
+        if replay::probing(cx) {
+            eprintln!("replay: card TSV import picker opens only interactively");
+            return;
+        }
+        self.importing = true;
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import cards (TSV)".into()),
+        });
+        cx.spawn_in(window, async move |page, cx| {
+            let Some(path) = (match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            }) else {
+                let _ = page.update(cx, |page, _| page.importing = false);
+                return;
+            };
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned());
+            let read_path = path.clone();
+            const MAX_TSV_BYTES: u64 = 16 * 1024 * 1024;
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    let meta = std::fs::metadata(&read_path)?;
+                    if meta.len() > MAX_TSV_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "file is larger than 16 MB",
+                        ));
+                    }
+                    let text = std::fs::read_to_string(&read_path)?;
+                    Ok(parse_cards_tsv(&text))
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.importing = false;
+                match parsed {
+                    Ok(cards) if cards.is_empty() => {
+                        page.say("No flashcards found in that file.".into(), cx);
+                    }
+                    Ok(cards) => page.land_imported_cards(target, stem, cards, window, cx),
+                    Err(error) => page.say(format!("Couldn't read {}: {error}", path.display()), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn land_imported_cards(
+        &mut self,
+        target: Option<SpaceId>,
+        file_stem: Option<String>,
+        cards: Vec<(String, focus_model::Marks)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = crate::clock::Clock::now(cx);
+        match target {
+            None => {
+                let imported = self.library.update(cx, |library, cx| {
+                    let result = library.import_cards_as_new_note(file_stem.as_deref(), cards, now);
+                    cx.notify();
+                    result
+                });
+                match imported {
+                    Some((_, count)) => {
+                        let noun = if count == 1 { "card" } else { "cards" };
+                        self.say(format!("Imported {count} {noun}."), cx);
+                    }
+                    None => self.say("No flashcards found in that file.".into(), cx),
+                }
+            }
+            Some(space) => {
+                if self.library.read(cx).needs_document(space) {
+                    let loading = loads::load(&self.store, &self.library, space, cx);
+                    cx.spawn_in(window, async move |page, cx| {
+                        let loaded = loading.await;
+                        let _ = page.update_in(cx, |page, window, cx| match loaded {
+                            Ok(()) => page.land_imported_cards(Some(space), file_stem, cards, window, cx),
+                            Err(reason) => page.say(format!("Couldn't import cards: {reason}"), cx),
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                let result = self.library.update(cx, |library, cx| {
+                    let result = library.import_cards(space, cards, now);
+                    cx.notify();
+                    result
+                });
+                match result {
+                    Ok(count) => {
+                        let noun = if count == 1 { "card" } else { "cards" };
+                        self.say(format!("Imported {count} {noun}."), cx);
+                    }
+                    Err(_) => self.say("Couldn't import cards into that note.".into(), cx),
+                }
+            }
+        }
     }
 }
 
@@ -486,6 +780,7 @@ fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
 /// atomic staging/write flow so failed exports never clobber existing files.
 fn write(
     document: Document,
+    tags: Vec<String>,
     format: ExportFormat,
     path: PathBuf,
     images: Arc<ImageStore>,
@@ -521,6 +816,16 @@ fn write(
                 })
                 .map_err(io::Error::other)?;
                 focus_store::write_atomic(&path, &png)
+            }
+            ExportFormat::CardsTsv => {
+                let cards: Vec<(&Block, Vec<String>)> = document
+                    .iter()
+                    .map(|(block, _)| block)
+                    .filter(|b| b.kind() == BlockKind::Card && b.has_text())
+                    .map(|b| (b, tags.clone()))
+                    .collect();
+                let tsv = export_cards_tsv(&cards);
+                focus_store::write_atomic(&path, tsv.as_bytes())
             }
         }
     })

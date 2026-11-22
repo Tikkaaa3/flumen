@@ -115,6 +115,7 @@ enum Key {
     Pdf(SpaceId),
     PdfText(SpaceId),
     PdfMarks(SpaceId),
+    CardSchedule(BlockId),
 }
 
 fn key(change: &Change) -> Key {
@@ -159,6 +160,8 @@ fn key(change: &Change) -> Key {
         Change::Pdf(pdf) => Key::Pdf(pdf.space()),
         Change::PdfText { space, .. } => Key::PdfText(*space),
         Change::PdfMarks(marks) => Key::PdfMarks(marks.space()),
+        Change::CardSchedule(schedule) => Key::CardSchedule(schedule.block),
+        Change::CardScheduleRemoved { block, .. } => Key::CardSchedule(*block),
     }
 }
 
@@ -194,6 +197,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::Pdf(pdf) => pdf.space() == space,
         Change::PdfText { space: of, .. } => *of == space,
         Change::PdfMarks(marks) => marks.space() == space,
+        Change::CardSchedule(schedule) => schedule.space == space,
+        Change::CardScheduleRemoved { space: of, .. } => *of == space,
         Change::Space(_)
         | Change::Ui(_)
         | Change::Task(_)
@@ -348,6 +353,15 @@ impl Storage {
                         .any(|&id| names_space(&change, id))
                     {
                         continue;
+                    } else if let Change::BlockRemoved { id, .. } = change {
+                        self.pending.remove(&Key::CardSchedule(id));
+                    } else if let Change::CardSchedule(schedule) = &change
+                        && matches!(
+                            self.pending.get(&Key::Block(schedule.block)),
+                            Some(Change::BlockRemoved { .. })
+                        )
+                    {
+                        continue;
                     }
                     self.pending.insert(key(&change), change);
                 }
@@ -489,7 +503,8 @@ impl Storage {
                                 | Key::Google
                                 | Key::Pdf(_)
                                 | Key::PdfText(_)
-                                | Key::PdfMarks(_) => None,
+                                | Key::PdfMarks(_)
+                                | Key::CardSchedule(_) => None,
                             })
                             .collect(),
                     });

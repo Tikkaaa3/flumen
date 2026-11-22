@@ -35,13 +35,19 @@ pub enum NoteItem {
     ExportSvg,
     /// Exports a note space as a full-canvas PNG image.
     ExportPng,
+    /// Exports a note's flashcards as an Anki-compatible TSV file.
+    ExportCards,
+    /// Imports flashcards from an Anki-compatible TSV/TXT file into the note.
+    ImportCards,
     Trash,
     /// Opens the note beside the one you work in.
     Beside,
     /// Closes the pane that shows the note, while split. Its tab stays.
     ClosePane,
-    /// Reviews the note's cards.
+    /// Reviews the note's due cards (or all if none are due).
     Study,
+    /// Reviews all cards in the note regardless of FSRS due state.
+    StudyAll,
     /// A linked PDF's **Keep a copy in Focus**.
     KeepCopy,
     /// The task picker that links the note to a task.
@@ -90,10 +96,13 @@ impl NoteItem {
             NoteItem::ExportCanvas => "Export as JSON Canvas\u{2026}",
             NoteItem::ExportSvg => "Export as SVG\u{2026}",
             NoteItem::ExportPng => "Export as PNG\u{2026}",
+            NoteItem::ExportCards => "Export cards (TSV)\u{2026}",
+            NoteItem::ImportCards => "Import cards (TSV)\u{2026}",
             NoteItem::Trash => "Move to Trash",
             NoteItem::Beside => "Open beside",
             NoteItem::ClosePane => "Close this pane",
             NoteItem::Study => "Study cards",
+            NoteItem::StudyAll => "Study all cards",
             NoteItem::KeepCopy => "Keep a copy in Focus",
             NoteItem::Link => "Link to a task\u{2026}",
             NoteItem::Save => "Save to file",
@@ -114,10 +123,13 @@ impl NoteItem {
             NoteItem::ExportCanvas => "export-canvas",
             NoteItem::ExportSvg => "export-svg",
             NoteItem::ExportPng => "export-png",
+            NoteItem::ExportCards => "export-cards",
+            NoteItem::ImportCards => "import-cards",
             NoteItem::Trash => "trash",
             NoteItem::Beside => "beside",
             NoteItem::ClosePane => "close-pane",
             NoteItem::Study => "study",
+            NoteItem::StudyAll => "study-all",
             NoteItem::KeepCopy => "keep-copy",
             NoteItem::Link => "link",
             NoteItem::Save => "save",
@@ -136,10 +148,13 @@ impl NoteItem {
             NoteItem::ExportCanvas => "row-menu-export-canvas",
             NoteItem::ExportSvg => "row-menu-export-svg",
             NoteItem::ExportPng => "row-menu-export-png",
+            NoteItem::ExportCards => "row-menu-export-cards",
+            NoteItem::ImportCards => "row-menu-import-cards",
             NoteItem::Trash => "row-menu-trash",
             NoteItem::Beside => "row-menu-beside",
             NoteItem::ClosePane => "row-menu-close-pane",
             NoteItem::Study => "row-menu-study",
+            NoteItem::StudyAll => "row-menu-study-all",
             NoteItem::KeepCopy => "row-menu-keep-copy",
             NoteItem::Link => "row-menu-link",
             NoteItem::Save => "row-menu-save",
@@ -370,6 +385,13 @@ impl SpacesPage {
             NoteItem::ExportPng => {
                 self.open_visual_export(id, VisualFormat::Png, ExportAnchor::RowMenu, by_key, window, cx)
             }
+            NoteItem::ExportCards => {
+                self.start_export(id, ExportFormat::CardsTsv, by_key, window, cx)
+            }
+            NoteItem::ImportCards => {
+                self.close_popover(by_key, window, cx);
+                self.start_import_cards_tsv(Some(id), window, cx);
+            }
             NoteItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);
@@ -385,6 +407,7 @@ impl SpacesPage {
                     .update(cx, |workspace, cx| workspace.close_pane_of(id, window, cx));
             }
             NoteItem::Study => self.study(id, window, cx),
+            NoteItem::StudyAll => self.study_all(id, window, cx),
             NoteItem::KeepCopy => {
                 crate::pdf::keep_copy(id, self.library.clone(), cx);
                 self.close_popover(by_key, window, cx);
@@ -420,14 +443,18 @@ impl SpacesPage {
                     let _ = library.set_favorite(id, !starred);
                 });
             }
-            NoteItem::Export | NoteItem::ExportCanvas => {
+            NoteItem::Export | NoteItem::ExportCanvas | NoteItem::ExportCards => {
                 self.workspace
                     .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
                 let format = match item {
                     NoteItem::ExportCanvas => ExportFormat::JsonCanvas,
+                    NoteItem::ExportCards => ExportFormat::CardsTsv,
                     _ => ExportFormat::Markdown,
                 };
                 self.start_export(id, format, false, window, cx);
+            }
+            NoteItem::ImportCards => {
+                self.start_import_cards_tsv(Some(id), window, cx);
             }
             NoteItem::ExportSvg | NoteItem::ExportPng => {
                 let format = match item {
@@ -462,6 +489,7 @@ impl SpacesPage {
                 .workspace
                 .update(cx, |workspace, cx| workspace.close_pane_of(id, window, cx)),
             NoteItem::Study => self.study(id, window, cx),
+            NoteItem::StudyAll => self.study_all(id, window, cx),
             NoteItem::KeepCopy => match self.workspace.read(cx).pdf_view(id) {
                 Some(view) => view.update(cx, |view, cx| view.keep_copy(cx)),
                 None => crate::pdf::keep_copy(id, self.library.clone(), cx),
@@ -497,8 +525,8 @@ impl SpacesPage {
         }
     }
 
-    /// Opens the note and reviews its cards, once its document is in
-    /// memory.
+    /// Opens the note and reviews its due cards (or all if none are due), once
+    /// its document is in memory.
     fn study(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.edit(cx, |library, now| library.open_space(id, now));
@@ -509,6 +537,19 @@ impl SpacesPage {
         // A session that keeps this note closed says why instead.
         if cards && library.ui().open_space() == Some(id) {
             self.start_review(id, window, cx);
+        }
+    }
+
+    /// Opens the note and reviews ALL of its cards regardless of FSRS due date.
+    fn study_all(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        self.edit(cx, |library, now| library.open_space(id, now));
+        let library = self.library.read(cx);
+        let cards = library
+            .document(id)
+            .is_some_and(|doc| Review::cards(doc).next().is_some());
+        if cards && library.ui().open_space() == Some(id) {
+            self.start_review_all(id, window, cx);
         }
     }
 

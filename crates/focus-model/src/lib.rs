@@ -1,6 +1,8 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
 mod calendar;
+mod cards_tsv;
+mod cloze;
 mod code_lang;
 mod companion;
 mod connection;
@@ -9,6 +11,7 @@ mod document;
 mod edit;
 mod estimate;
 pub mod export;
+mod fsrs;
 mod history;
 mod id;
 mod image;
@@ -36,6 +39,13 @@ pub use calendar::{
     Calendar, CalendarEntry, CalendarRead, CalendarSource, EventState, GoogleAccount, IcsRefused,
     ListedCalendar, Synced, TaskEvent, TaskFields, TaskSync, clean_ics_link,
 };
+pub use cards_tsv::{
+    cards_tsv_file_name, export_cards_tsv, group_cards_tsv_file_name, parse_cards_tsv,
+};
+pub use cloze::{
+    ClozeFace, ClozeSpan, RenderedCloze, cloze_indices, has_clozes, normalize_clozes_for_anki,
+    parse_clozes, render_cloze_card, render_cloze_slice, slice_marks,
+};
 pub use code_lang::CodeLang;
 pub use companion::{
     Companion, Hotkey, HotkeyKey, IconOffset, IconPlace, KeyKind, Mods, MonitorKey,
@@ -60,6 +70,7 @@ pub use export::{
     files_dir_name, is_asset_name, json_canvas, markdown, png_file_name, sanitize_file_stem,
     sniff_ext, svg_file_name,
 };
+pub use fsrs::{CardSchedule, format_interval};
 pub use id::{
     BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, MarkupId,
     SessionId, ShapeId, SpaceId, StrokeId, TagId, TaskId,
@@ -84,7 +95,7 @@ pub use pdf::{
 };
 pub use prefs::{Prefs, ReminderMode};
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
-pub use review::{Face, Grade, Review, Side};
+pub use review::{CardRef, Face, Grade, GradedCard, Review, Side};
 pub use session::{Ending, FocusSession, Mode};
 pub use shape::{Dash, Fill, Group, Look, Rough, Shape, ShapeError, ShapeKind};
 pub use space::{Layout, Lifecycle, Space, Title};

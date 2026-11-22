@@ -199,14 +199,32 @@ fn used_images_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     if version < 11 {
         return Ok(Vec::new());
     }
+    let mut used = BTreeSet::new();
     let mut stmt =
         conn.prepare("SELECT DISTINCT image FROM block WHERE image IS NOT NULL ORDER BY image")?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    let mut out = Vec::new();
     for row in rows {
-        out.push(row?);
+        used.insert(row?);
     }
-    Ok(out)
+    // Also preserve images referenced inline in flashcard text (`![caption](image:<hash>)`).
+    let mut card_stmt = conn.prepare("SELECT text FROM block WHERE kind = 'card' AND text LIKE '%](%'")?;
+    let card_rows = card_stmt.query_map([], |row| row.get::<_, String>(0))?;
+    for row in card_rows {
+        let text = row?;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("![")
+                && let Some((_, after)) = rest.split_once("](")
+                && let Some(target) = after.strip_suffix(')')
+            {
+                let hex = target.trim().strip_prefix("image:").unwrap_or(target.trim());
+                if let Some(hash) = focus_model::ImageHash::parse(hex) {
+                    used.insert(hash.to_hex());
+                }
+            }
+        }
+    }
+    Ok(used.into_iter().collect())
 }
 
 pub(crate) struct TempFileGuard(pub(crate) PathBuf);

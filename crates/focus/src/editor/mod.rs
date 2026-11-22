@@ -58,6 +58,7 @@ pub use canvas_export::{CanvasBackground, canvas_png, canvas_svg};
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;
+pub(crate) use image::decode as decode_image;
 pub use drawings::{ArtKind, ArtPaint, MarkArt, Record, drawings, pdf_art};
 use element::DocumentElement;
 pub use image::ImageFiles;
