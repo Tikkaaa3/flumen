@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use super::fixture::{P, lib_with, recorded, space_id};
 use super::*;
 use crate::document::Selection;
 use crate::edit::InsertBy;
@@ -471,4 +472,73 @@ fn the_notes_bar_sorts_and_combines_its_filters() {
     assert_eq!(listed(&lib, both.clone()), vec![page], "filters combine");
     both.favorites = true;
     assert!(listed(&lib, both).is_empty());
+}
+
+#[test]
+fn delete_space_for_good_and_empty_trash_clean_links_tasks_picks_and_tags() {
+    let mut lib = lib_with(&[(P, "")]);
+    let active = space_id();
+    let page = lib.create_space(Layout::Pages, t(10));
+    lib.rename_space(page, "Old plan", t(11));
+    let sole_tag = lib
+        .tag_space(page, &TagName::parse("ephemeral").unwrap(), t(12))
+        .unwrap();
+    let shared_tag = lib
+        .tag_space(page, &TagName::parse("shared").unwrap(), t(13))
+        .unwrap();
+    lib.tag_space(active, &TagName::parse("shared").unwrap(), t(14))
+        .unwrap();
+
+    // A live task linked to `page` and another note in Trash.
+    let task = lib.add_task("Follow up", None, t(15)).unwrap();
+    lib.link_task(task, page);
+    let _ = lib.set_picks(BTreeSet::new(), BTreeSet::from([page, active]), t(16));
+
+    // Active note and Inbox cannot be permanently deleted.
+    assert!(lib.delete_space_for_good(page, t(17)).is_err());
+    assert!(lib.delete_space_for_good(SpaceId::INBOX, t(17)).is_err());
+
+    lib.trash_space(page, t(20));
+    recorded(&mut lib);
+
+    assert_eq!(lib.delete_space_for_good(page, t(25)), Ok(None));
+    assert!(lib.space(page).is_none());
+    assert!(lib.task_spaces(task).is_empty(), "links cleared");
+    assert!(
+        !lib.timer().picks().spaces().contains(&page),
+        "timer pick cleared"
+    );
+    assert!(lib.tag(sole_tag).is_none(), "unused tag removed");
+    assert!(lib.tag(shared_tag).is_some(), "shared tag kept");
+    assert_eq!(recorded(&mut lib).len(), 1, "committed in one batch");
+
+    // Empty Trash removes all remaining trashed notes together.
+    let a = lib.create_space(Layout::Pages, t(30));
+    let b = lib.create_space(Layout::Canvas, t(31));
+    lib.trash_space(a, t(32));
+    lib.trash_space(b, t(33));
+    recorded(&mut lib);
+
+    let purged = lib.empty_trash(t(40));
+    assert_eq!(purged.spaces, 2);
+    assert!(lib.trashed().next().is_none());
+    assert!(lib.space(active).is_some());
+    assert_eq!(recorded(&mut lib).len(), 1, "emptied in one batch");
+}
+
+#[test]
+fn purge_expired_trash_removes_only_items_past_retention_window() {
+    let mut lib = lib_with(&[(P, "")]);
+    let old = lib.create_space(Layout::Pages, t(100));
+    let recent = lib.create_space(Layout::Canvas, t(200));
+    lib.trash_space(old, t(1_000));
+    lib.trash_space(recent, t(1_000 + TRASH_RETENTION_MS - 1_000));
+    recorded(&mut lib);
+
+    let now = t(1_000 + TRASH_RETENTION_MS);
+    let purged = lib.purge_expired_trash(now);
+    assert_eq!(purged.spaces, 1);
+    assert!(lib.space(old).is_none(), "expired note purged");
+    assert!(lib.space(recent).is_some(), "recent trashed note kept");
+    assert!(lib.space(space_id()).is_some(), "active note untouched");
 }

@@ -7,15 +7,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Change, Library, Loaded, Persist, Refused, changes, touch};
 use crate::document::{Copied, Document, Selected, Selection, Tx};
 use crate::edit::Class;
-use crate::id::{SpaceId, TagId};
+use crate::id::{LinkId, SpaceId, TagId, TaskId};
+use crate::image::ImageHash;
 use crate::link::LinkFrom;
-use crate::space::{Layout, Space, Title};
+use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::tag::{Tag, TagColor, TagName};
 use crate::time::Timestamp;
 
 /// The tag every new scratch note carries until it is named or given
 /// another tag, so the Scratch filter works as an inbox.
 pub const SCRATCH_TAG: &str = "scratch";
+
+/// Days a note stays in the Trash before automatic startup cleanup deletes
+/// it permanently.
+pub const TRASH_RETENTION_DAYS: i64 = 30;
+pub const TRASH_RETENTION_MS: i64 = TRASH_RETENTION_DAYS * 86_400_000;
+
+/// What permanently deleting one or more trashed notes removed.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Purged {
+    /// How many trashed notes were permanently removed.
+    pub spaces: usize,
+    /// Kept PDF copy hashes no remaining note uses, for the caller to delete
+    /// from disk once the batch commits.
+    pub freed_pdfs: Vec<ImageHash>,
+}
 
 /// The most characters a name taken from a first line holds. A longer line
 /// is cut at the last word that fits.
@@ -413,6 +429,148 @@ impl<P: Persist> Library<P> {
         }
         self.commit(batch);
         true
+    }
+
+    /// Permanently deletes a single note (page, space, or PDF) that is in
+    /// the Trash, along with its links, tracked-line references, and PDF file
+    /// record. Returns the hash of a kept PDF copy no remaining note uses,
+    /// so the caller can remove its file once the commit lands. Refused for
+    /// active notes and the Inbox.
+    pub fn delete_space_for_good(
+        &mut self,
+        space: SpaceId,
+        now: Timestamp,
+    ) -> Result<Option<ImageHash>, Refused> {
+        let trashed = space != SpaceId::INBOX
+            && self
+                .spaces
+                .get(&space)
+                .is_some_and(|s| matches!(s.lifecycle(), Lifecycle::Trashed { .. }));
+        if !trashed {
+            return Err(Refused);
+        }
+        let purged = self.purge_trashed(&[space], now);
+        Ok(purged.freed_pdfs.into_iter().next())
+    }
+
+    /// Permanently deletes every note currently in the Trash in one atomic
+    /// batch.
+    pub fn empty_trash(&mut self, now: Timestamp) -> Purged {
+        let ids: Vec<SpaceId> = self
+            .spaces
+            .values()
+            .filter(|s| !s.is_inbox() && matches!(s.lifecycle(), Lifecycle::Trashed { .. }))
+            .map(Space::id)
+            .collect();
+        self.purge_trashed(&ids, now)
+    }
+
+    /// Permanently deletes trashed notes whose deletion time is at least
+    /// [`TRASH_RETENTION_DAYS`] before `now`, in one atomic batch.
+    pub fn purge_expired_trash(&mut self, now: Timestamp) -> Purged {
+        let ids: Vec<SpaceId> = self
+            .spaces
+            .values()
+            .filter(|s| {
+                !s.is_inbox()
+                    && match s.lifecycle() {
+                        Lifecycle::Trashed { at } => {
+                            now.as_millis().saturating_sub(at.as_millis()) >= TRASH_RETENTION_MS
+                        }
+                        Lifecycle::Active => false,
+                    }
+            })
+            .map(Space::id)
+            .collect();
+        self.purge_trashed(&ids, now)
+    }
+
+    /// Removes every trashed Space in `ids` together in one batch, clearing
+    /// links, task tracked-line references, timer picks, PDF records, and
+    /// newly unused tags so every foreign key stays valid.
+    pub(super) fn purge_trashed(&mut self, ids: &[SpaceId], now: Timestamp) -> Purged {
+        if ids.is_empty() {
+            return Purged::default();
+        }
+        let removing: BTreeSet<SpaceId> = ids.iter().copied().collect();
+        let mut batch = vec![];
+        let mut candidate_hashes = BTreeSet::new();
+        let mut timer_changed = false;
+
+        // Release every task's tracked-line reference to any removed space
+        // (including deleted tasks, which still have a `line_space` FK row).
+        let tasks_referencing: Vec<TaskId> = self
+            .tasks
+            .all()
+            .filter(|task| task.line().is_some_and(|l| removing.contains(&l.space())))
+            .map(|task| task.id())
+            .collect();
+        for task_id in tasks_referencing {
+            self.tasks.update(task_id, &mut batch, |task| {
+                task.drop_line(now);
+                true
+            });
+        }
+
+        for &id in &removing {
+            let links: Vec<LinkId> = self.links.to(id).map(|link| link.id()).collect();
+            for link_id in links {
+                self.links.remove(link_id);
+                batch.push(Change::LinkRemoved { id: link_id });
+            }
+            if self.timer.unpick_space(id) {
+                timer_changed = true;
+            }
+            if let Some(pdf) = self.pdfs.remove(&id)
+                && pdf.is_kept()
+            {
+                candidate_hashes.insert(pdf.hash());
+            }
+            self.pdf_marks.remove(&id);
+            self.documents.remove(&id);
+            self.spaces.remove(&id);
+            batch.push(Change::SpaceRemoved { id });
+            if self.ui.open_space() == Some(id) {
+                self.set_ui(self.ui.showing(self.ui.page(), None), &mut batch);
+            }
+        }
+
+        if timer_changed {
+            if self.timer.run().is_some_and(|run| run.restricted())
+                && self.timer.picks().spaces().is_empty()
+            {
+                self.timer.unrestrict();
+                self.blocked = None;
+            }
+            batch.push(Change::Timer(self.timer.clone()));
+        }
+
+        let carried: BTreeSet<TagId> = self
+            .spaces
+            .values()
+            .flat_map(|space| space.tags().iter().copied())
+            .collect();
+        let unused: Vec<TagId> = self
+            .tags
+            .ids()
+            .filter(|tag| !carried.contains(tag))
+            .collect();
+        for tag in unused {
+            self.tags.remove(tag);
+            batch.push(Change::TagRemoved { id: tag });
+        }
+
+        self.commit(batch);
+        self.sink.commit_now();
+
+        let freed_pdfs = candidate_hashes
+            .into_iter()
+            .filter_map(|hash| self.unkept(hash))
+            .collect();
+        Purged {
+            spaces: removing.len(),
+            freed_pdfs,
+        }
     }
 
     /// Picks the colour a tag's chips show, or with `None` hands it back to

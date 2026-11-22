@@ -11,7 +11,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use focus_model::{
-    BlockId, Layout, NoteFilter, NoteSort, Page, Space, SpaceId, TagId, TaskId, Timestamp,
+    BlockId, Layout, Lifecycle, NoteFilter, NoteSort, Page, Space, SpaceId, TRASH_RETENTION_DAYS,
+    TagId, TaskId, Timestamp,
 };
 use focus_store::Writer;
 use gpui::{
@@ -78,6 +79,8 @@ const HEADING_SIZE: f32 = 24.;
 /// The notes bar's width.
 pub const BAR_WIDTH: f32 = 232.;
 const ROW_HEIGHT: f32 = 32.;
+/// Each row in the Trash view shows title, deletion time, and Restore/Delete.
+const TRASH_ROW_HEIGHT: f32 = 58.;
 /// The most tag chips a row of the bar shows before "+n".
 const ROW_CHIPS: usize = 2;
 const LINKED_WIDTH: f32 = 280.;
@@ -85,6 +88,7 @@ const LINKED_WIDTH: f32 = 280.;
 const GLYPH_SEARCH: &str = "\u{E721}";
 const GLYPH_SORT: &str = "\u{E8CB}";
 const GLYPH_FILTER: &str = "\u{E71C}";
+const GLYPH_TRASH: &str = "\u{E74D}";
 /// A note page's and a note space's icons.
 const GLYPH_PAGE: &str = "\u{E8A5}";
 const GLYPH_CANVAS: &str = "\u{E809}";
@@ -123,9 +127,11 @@ pub struct SpacesPage {
     title_shows: Option<SpaceId>,
     /// Whether the rename field shows in place of the name.
     renaming: bool,
-    /// The PDF in the Trash whose **Delete for good** was pressed once, and
+    /// The note in the Trash whose permanent Delete was pressed once, and
     /// waits for the second press.
     delete_armed: Option<SpaceId>,
+    /// Whether Empty Trash was pressed once and waits for confirmation.
+    empty_trash_armed: bool,
     /// Whether a note showed when the library last changed, so coming back
     /// from another page gives the editor the keys.
     shown: bool,
@@ -266,6 +272,7 @@ impl SpacesPage {
             title_shows: None,
             renaming: false,
             delete_armed: None,
+            empty_trash_armed: false,
             shown: false,
             list_focus: cx.focus_handle(),
             store,
@@ -539,6 +546,13 @@ impl SpacesPage {
         let theme = *cx.global::<Theme>();
         let library = self.library.read(cx);
         self.controls.forget_gone(library);
+        let trashed_count = library.trashed().count();
+        if !self.filter.trash || trashed_count == 0 {
+            self.empty_trash_armed = false;
+        }
+        if !self.filter.trash {
+            self.delete_armed = None;
+        }
         if self
             .popover
             .as_ref()
@@ -589,8 +603,13 @@ impl SpacesPage {
         let panel = self
             .filter_open
             .then(|| self.filter_panel(&carried, &theme, cx));
+        let trash_header = self
+            .filter
+            .trash
+            .then(|| self.trash_header(trashed_count, &theme, cx));
         let notice = self.notice_line(&theme, cx);
         let list = self.list(ids, empty, &theme, cx);
+        let trash_footer = self.trash_footer(trashed_count, &theme, cx);
         div()
             .id("notes-bar")
             .role(Role::Navigation)
@@ -609,7 +628,6 @@ impl SpacesPage {
             .flex_none()
             .w(px(BAR_WIDTH))
             .h_full()
-            .pb(px(6.))
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
@@ -617,8 +635,10 @@ impl SpacesPage {
             .child(top)
             .children(search)
             .children(panel)
+            .children(trash_header)
             .children(notice)
             .child(list)
+            .child(trash_footer)
             .into_any_element()
     }
 
@@ -962,6 +982,196 @@ impl SpacesPage {
         }
     }
 
+    /// Schedules background cleanup of orphaned image files after one or more
+    /// trashed notes are permanently removed.
+    fn clean_unused_images(&self, cx: &mut Context<Self>) {
+        let Some(data_dir) = cx
+            .try_global::<crate::pdf::PdfDataDir>()
+            .map(|dir| dir.0.clone())
+        else {
+            return;
+        };
+        let writer = self.store.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = writer.remove_unused_images(&data_dir);
+            })
+            .detach();
+    }
+
+    /// Header shown at the top of the Trash list: retention policy and an
+    /// Empty Trash control with inline confirmation.
+    fn trash_header(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hover = theme.hover;
+        let accent = theme.accent;
+        let empty_handle = self.controls.handle(Control::EmptyTrash, cx);
+        let cancel_handle = self.controls.handle(Control::EmptyTrashCancel, cx);
+        let armed = self.empty_trash_armed;
+        let actions = (count > 0).then(|| {
+            let label = if armed {
+                format!("Empty all ({count})?")
+            } else {
+                "Empty Trash".to_owned()
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("trash-empty")
+                        .track_focus(&empty_handle)
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .relative()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if armed { accent } else { theme.border })
+                        .bg(theme.surface)
+                        .text_size(px(11.5))
+                        .text_color(if armed { accent } else { theme.text })
+                        .hover(move |s| s.bg(hover))
+                        .focus_visible(move |s| s.border_color(accent))
+                        .child(label)
+                        .child(probe("trash-empty", 0))
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            if !page.empty_trash_armed {
+                                page.empty_trash_armed = true;
+                                page.delete_armed = None;
+                                cx.notify();
+                                return;
+                            }
+                            page.empty_trash_armed = false;
+                            page.delete_armed = None;
+                            let now = Clock::now(cx);
+                            let purged = page.library.update(cx, |library, cx| {
+                                let purged = library.empty_trash(now);
+                                cx.notify();
+                                purged
+                            });
+                            for hash in purged.freed_pdfs {
+                                crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
+                            }
+                            if purged.spaces > 0 {
+                                page.clean_unused_images(cx);
+                            }
+                        })),
+                )
+                .when(armed, |row| {
+                    row.child(
+                        div()
+                            .id("trash-empty-cancel")
+                            .track_focus(&cancel_handle)
+                            .role(Role::Button)
+                            .aria_label("Cancel emptying Trash")
+                            .relative()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .text_size(px(11.5))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(hover))
+                            .focus_visible(move |s| s.border_color(accent))
+                            .child("Cancel")
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.empty_trash_armed = false;
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(12.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.faint)
+                    .child(format!(
+                        "Items are removed after {TRASH_RETENTION_DAYS} days."
+                    )),
+            )
+            .children(actions)
+            .into_any_element()
+    }
+
+    /// Always-visible Trash toggle at the foot of the notes bar, synced with
+    /// the filter panel's Trash toggle.
+    fn trash_footer(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.filter.trash;
+        let handle = self.controls.handle(Control::TrashToggle, cx);
+        let (hover, accent) = (theme.hover, theme.accent);
+        let label = if count > 0 {
+            format!("Trash, {count}")
+        } else {
+            "Trash".to_owned()
+        };
+        div()
+            .flex_none()
+            .px(px(6.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id("notes-trash-toggle")
+                    .track_focus(&handle)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_size(px(12.5))
+                    .text_color(if active { theme.text } else { theme.muted })
+                    .when(active, |btn| btn.bg(theme.selected))
+                    .when(!active, |btn| btn.hover(move |s| s.bg(hover)))
+                    .focus_visible(move |s| s.border_color(accent))
+                    .child(
+                        div()
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(12.))
+                            .child(GLYPH_TRASH),
+                    )
+                    .child(div().flex_1().child("Trash"))
+                    .when(count > 0, |btn| {
+                        btn.child(
+                            div()
+                                .px(px(6.))
+                                .h(px(18.))
+                                .rounded(px(9.))
+                                .bg(if active { theme.surface } else { theme.hover })
+                                .text_size(px(11.))
+                                .line_height(px(18.))
+                                .text_color(theme.muted)
+                                .child(count.to_string()),
+                        )
+                    })
+                    .child(probe("notes-trash-toggle", 0))
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.filter.trash = !page.filter.trash;
+                        page.delete_armed = None;
+                        page.empty_trash_armed = false;
+                        page.notice = None;
+                        page.popover = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// The listed notes, `ids`, of which it only reads the rows in view.
     fn list(
         &self,
@@ -984,6 +1194,7 @@ impl SpacesPage {
             return div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .items_start()
                 .gap(px(4.))
                 .px(px(12.))
@@ -1000,8 +1211,9 @@ impl SpacesPage {
                 .into_any_element();
         }
         let trash = self.filter.trash;
+        let list_id = if trash { "spaces-trash" } else { "spaces" };
         uniform_list(
-            "spaces",
+            list_id,
             ids.len(),
             cx.processor(move |page, range: std::ops::Range<usize>, window, cx| {
                 let theme = *cx.global::<Theme>();
@@ -1053,6 +1265,137 @@ impl SpacesPage {
     ) -> AnyElement {
         let id = row.id;
         let hover = theme.hover;
+        if trash {
+            let keys = self.row_keys(id, cx);
+            let kind = layout_label(row.layout);
+            let name = format!("{}, {kind}", row.title);
+            let today = Clock::today(cx);
+            let when = row
+                .trashed_at
+                .map(|at| deleted_when(at, today))
+                .unwrap_or_else(|| "Deleted".to_owned());
+            let armed = self.delete_armed == Some(id);
+            let accent = theme.accent;
+            let delete_btn = button(
+                "delete-for-good",
+                if armed { "Delete?" } else { "Delete" },
+                theme,
+            )
+            .relative()
+            .px(px(7.))
+            .py(px(2.))
+            .text_size(px(11.))
+            .when(armed, |b| b.border_color(accent).text_color(accent))
+            .child(probe("row-delete", ix))
+            .on_click(cx.listener(move |page, _, _, cx| {
+                cx.stop_propagation();
+                if page.delete_armed != Some(id) {
+                    page.delete_armed = Some(id);
+                    page.empty_trash_armed = false;
+                    cx.notify();
+                    return;
+                }
+                page.delete_armed = None;
+                let now = Clock::now(cx);
+                let freed = page.library.update(cx, |library, cx| {
+                    let freed = library.delete_space_for_good(id, now);
+                    cx.notify();
+                    freed
+                });
+                if let Ok(freed_hash) = freed {
+                    if let Some(hash) = freed_hash {
+                        crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
+                    }
+                    page.clean_unused_images(cx);
+                }
+            }));
+            let restore_btn = button("restore", "Restore", theme)
+                .relative()
+                .px(px(7.))
+                .py(px(2.))
+                .text_size(px(11.))
+                .child(probe("row-restore", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    page.delete_armed = None;
+                    page.edit(cx, |library, now| library.restore_space(id, now))
+                }));
+            let line = self
+                .row_stop(
+                    keys::tab_stop(
+                        div().id(SharedString::from(id.to_string())),
+                        Role::ListItem,
+                        name,
+                        theme,
+                    )
+                    .track_focus(&keys),
+                    cx,
+                )
+                .relative()
+                .child(probe("space-row", ix))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(4.))
+                .h(px(TRASH_ROW_HEIGHT))
+                .w_full()
+                .px(px(8.))
+                .rounded(px(6.))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(16.))
+                                .font_family(CAPTION_FONT)
+                                .text_size(px(12.))
+                                .text_color(theme.muted)
+                                .child(layout_glyph(row.layout)),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .truncate()
+                                .child(row.title)
+                                .child(probe("row-title", ix)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.))
+                        .pl(px(22.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.))
+                                .text_color(theme.faint)
+                                .truncate()
+                                .child(when),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(restore_btn)
+                                .child(delete_btn),
+                        ),
+                );
+            return div().px(px(6.)).child(line).into_any_element();
+        }
         let shown = row.tags.len().min(ROW_CHIPS);
         let more = row.tags.len() - shown;
         let chips = div()
@@ -1186,88 +1529,43 @@ impl SpacesPage {
                 s.group_hover(row_menu::ROW_GROUP, move |s| s.text_color(muted))
             })
             .child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR });
-        let row_star = match trash {
-            true => row_star.into_any_element(),
-            false => row_star
-                .hover(move |s| s.bg(hover))
-                .child(probe("row-star", ix))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.stop_propagation();
-                    page.edit(cx, |library, _| {
-                        let _ = library.set_favorite(id, !star);
-                    })
-                }))
-                .into_any_element(),
-        };
-        let line = line.child(row_star);
-        let line = if trash {
-            // A PDF in the Trash can go for good, after a second press.
-            let armed = self.delete_armed == Some(id);
-            let forever = self.library.read(cx).pdf(id).is_some().then(|| {
-                button(
-                    "delete-for-good",
-                    if armed {
-                        "Delete for good?"
-                    } else {
-                        "Delete for good"
-                    },
-                    theme,
-                )
-                .relative()
-                .child(probe("row-delete", ix))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.stop_propagation();
-                    if page.delete_armed != Some(id) {
-                        page.delete_armed = Some(id);
-                        cx.notify();
-                        return;
-                    }
-                    page.delete_armed = None;
-                    let freed = page.library.update(cx, |library, cx| {
-                        let freed = library.delete_pdf_for_good(id);
-                        cx.notify();
-                        freed
-                    });
-                    if let Ok(Some(hash)) = freed {
-                        crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
-                    }
-                }))
-            });
-            line.children(forever).child(
-                button("restore", "Restore", theme)
-                    .relative()
-                    .child(probe("row-restore", ix))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.edit(cx, |library, now| library.restore_space(id, now))
-                    })),
-            )
-        } else {
-            line.hover(move |s| s.bg(hover))
-                .child(self.row_more(ix, id, row.star, theme, window, cx))
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |page, _, window, cx| {
-                        // Or the press would take the keys from the menu.
-                        window.prevent_default();
-                        page.open_row_menu(id, window, cx)
-                    }),
-                )
-                .when(renaming.is_none(), |line| {
-                    let workspace = self.workspace.downgrade();
-                    let drag = crate::tabs::NoteDrag {
-                        tab: crate::tabs::Tab::Note(id),
-                        name: drag_name.clone(),
-                        from_row: true,
-                    };
-                    line.on_click(
-                        cx.listener(move |page, _, window, cx| page.open_note(id, window, cx)),
-                    )
-                    // A row drags as a tab does: onto the strip or the page.
-                    .on_drag(drag, move |drag, _, _, cx| {
-                        crate::tabs::start_drag(&workspace, drag, cx)
-                    })
+        let row_star = row_star
+            .hover(move |s| s.bg(hover))
+            .child(probe("row-star", ix))
+            .on_click(cx.listener(move |page, _, _, cx| {
+                cx.stop_propagation();
+                page.edit(cx, |library, _| {
+                    let _ = library.set_favorite(id, !star);
                 })
-        };
+            }))
+            .into_any_element();
+        let line = line
+            .child(row_star)
+            .hover(move |s| s.bg(hover))
+            .child(self.row_more(ix, id, row.star, theme, window, cx))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |page, _, window, cx| {
+                    // Or the press would take the keys from the menu.
+                    window.prevent_default();
+                    page.open_row_menu(id, window, cx)
+                }),
+            )
+            .when(renaming.is_none(), |line| {
+                let workspace = self.workspace.downgrade();
+                let drag = crate::tabs::NoteDrag {
+                    tab: crate::tabs::Tab::Note(id),
+                    name: drag_name.clone(),
+                    from_row: true,
+                };
+                line.on_click(
+                    cx.listener(move |page, _, window, cx| page.open_note(id, window, cx)),
+                )
+                // A row drags as a tab does: onto the strip or the page.
+                .on_drag(drag, move |drag, _, _, cx| {
+                    crate::tabs::start_drag(&workspace, drag, cx)
+                })
+            });
         div().px(px(6.)).child(line).into_any_element()
     }
 
@@ -1553,20 +1851,86 @@ impl SpacesPage {
         });
         let Some((editor, width, zoom)) = head else {
             // A note space or a PDF, or a page still opening.
-            return field.map(|field| {
-                div()
-                    .absolute()
-                    .top(px(CORNER_TOP))
-                    .left(px(12.))
-                    .child(field)
-                    .into_any_element()
-            });
+            if let Some(field) = field {
+                return Some(
+                    div()
+                        .absolute()
+                        .top(px(CORNER_TOP))
+                        .left(px(12.))
+                        .child(field)
+                        .into_any_element(),
+                );
+            }
+            if space.layout() == Layout::Canvas && !self.passive {
+                let title: SharedString = if named {
+                    display_title(space)
+                } else {
+                    "Untitled".into()
+                };
+                let label = if named {
+                    format!("{title}. Click to rename")
+                } else {
+                    "Untitled. Click to add a title".to_owned()
+                };
+                let hover = theme.hover;
+                let muted = theme.muted;
+                return Some(
+                    div()
+                        .absolute()
+                        .top(px(CORNER_TOP))
+                        .left(px(12.))
+                        .child(
+                            keys::keep_keys_on_click(div().id("canvas-heading"))
+                                .occlude()
+                                .role(Role::Heading)
+                                .aria_label(label)
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .h(px(28.))
+                                .max_w(px(200.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(14.))
+                                .font_weight(if named {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(if named { theme.text } else { theme.faint })
+                                .hover(move |s| {
+                                    let s = s.bg(hover);
+                                    if named { s } else { s.text_color(muted) }
+                                })
+                                .cursor_text()
+                                .truncate()
+                                .child(title)
+                                .child(probe("note-heading", self.nth()))
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.start_note_rename(window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+            return None;
         };
-        let name = (!self.renaming && named).then(|| {
-            let title = display_title(space);
+        let name = (!self.renaming).then(|| {
+            let title: SharedString = if named {
+                display_title(space)
+            } else {
+                "Untitled".into()
+            };
+            let label = if named {
+                format!("{title}. Click to rename")
+            } else {
+                "Untitled. Click to add a title".to_owned()
+            };
+            let muted = theme.muted;
             keys::keep_keys_on_click(div().id("note-heading"))
+                .occlude()
                 .role(Role::Heading)
-                .aria_label(format!("{title}. Click to rename"))
+                .aria_label(label)
                 .relative()
                 .flex_shrink(1.)
                 .min_w_0()
@@ -1574,7 +1938,8 @@ impl SpacesPage {
                 .text_size(px(HEADING_SIZE * zoom))
                 .line_height(px(32. * zoom))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text)
+                .text_color(if named { theme.text } else { theme.faint })
+                .when(!named, |heading| heading.hover(move |s| s.text_color(muted)))
                 .cursor_text()
                 .child(title)
                 .child(probe("note-heading", self.nth()))
@@ -2198,6 +2563,19 @@ fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui:
     .child(label)
 }
 
+/// Human-readable deletion time for a Trash row, such as "Deleted today",
+/// "Deleted yesterday", "Deleted 4d ago", or "Deleted Nov 10".
+fn deleted_when(at: Timestamp, today: focus_model::Day) -> String {
+    let day = platform::local_day(at);
+    let diff = today.days() - day.days();
+    match diff {
+        ..=0 => "Deleted today".to_owned(),
+        1 => "Deleted yesterday".to_owned(),
+        2..=13 => format!("Deleted {diff}d ago"),
+        _ => format!("Deleted {}", dates::short(day)),
+    }
+}
+
 /// A row of the bar, read from its note.
 struct RowData {
     id: SpaceId,
@@ -2208,6 +2586,8 @@ struct RowData {
     tags: Vec<(SharedString, focus_model::TagColor)>,
     /// Whether a task or a session links to it.
     linked: bool,
+    /// When the note was moved to the Trash, if it is there.
+    trashed_at: Option<Timestamp>,
 }
 
 impl RowData {
@@ -2230,6 +2610,10 @@ impl RowData {
                 .collect(),
             linked: !library.tasks_linking(space.id()).is_empty()
                 || !library.sessions_linking(space.id()).is_empty(),
+            trashed_at: match space.lifecycle() {
+                Lifecycle::Trashed { at } => Some(at),
+                Lifecycle::Active => None,
+            },
         }
     }
 }

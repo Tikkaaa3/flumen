@@ -597,6 +597,27 @@ impl Tabs {
         changed
     }
 
+    /// Drops notes no longer allowed in the active restricted focus session
+    /// without disturbing the pre-session tabs stored in `self.hidden`.
+    pub fn retain_session_tabs(&mut self, allowed: impl Fn(SpaceId) -> bool) -> bool {
+        if self.hidden.is_none() {
+            return false;
+        }
+        let mut changed = false;
+        let mut ix = 0;
+        while ix < self.tabs.len() {
+            match self.tabs[ix] {
+                Tab::Note(note) if !allowed(note) => {
+                    self.remove(ix);
+                    changed = true;
+                }
+                _ => ix += 1,
+            }
+        }
+        self.closed.retain(|note| allowed(*note));
+        changed
+    }
+
     /// Shows `tab` in `pane` and gives that pane the keys. A tab on screen
     /// in the other pane gives that pane the keys instead, so a note is
     /// never in both.
@@ -1781,5 +1802,21 @@ mod tests {
         assert_eq!(parse_hex(&hex(SpaceId::INBOX)), Some(SpaceId::INBOX));
         assert_eq!(parse_hex("zz"), None);
         assert_eq!(parse_hex(&"é".repeat(16)), None);
+    }
+
+    #[test]
+    fn retain_session_tabs_drops_detached_notes_without_touching_hidden_tabs() {
+        let mut tabs = Tabs::default();
+        tabs.open(id(1));
+        tabs.open(id(2));
+        tabs.hide_for_session(&[id(1), id(3)], 100);
+        assert_eq!(tabs.tabs(), [Tab::Note(id(1)), Tab::Note(id(3))]);
+
+        assert!(tabs.retain_session_tabs(|note| note != id(1)));
+        assert_eq!(tabs.tabs(), [Tab::Note(id(3))]);
+
+        // Pre-session tabs still come back whole when the session ends.
+        assert!(tabs.bring_back(|_, _| false));
+        assert_eq!(tabs.tabs(), [Tab::Note(id(1)), Tab::Note(id(2))]);
     }
 }

@@ -455,6 +455,12 @@ impl FocusPage {
         });
     }
 
+    fn unpick_space(&mut self, space: SpaceId, cx: &mut Context<Self>) {
+        self.verb("pick", cx, |library, now| {
+            library.unpick_space(space, now)
+        });
+    }
+
     fn pick_task(&mut self, task: TaskId, picked: bool, cx: &mut Context<Self>) {
         self.verb("pick", cx, |library, now| match picked {
             true => library.unpick_task(task, now),
@@ -918,6 +924,74 @@ impl FocusPage {
             .into_any_element()
     }
 
+    /// A picked note or PDF chip with a remove button and Delete/Backspace
+    /// keyboard removal, matching `task_chip`.
+    fn space_pick_chip(
+        &self,
+        ix: usize,
+        chip: &Chip,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = chip.space;
+        let title = chip.title.clone();
+        let hover = theme.hover;
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(30.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .rounded(px(15.))
+            .border_1()
+            .border_color(theme.border)
+            .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
+                let mods = event.keystroke.modifiers;
+                if !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && matches!(event.keystroke.key.as_str(), "delete" | "backspace")
+                {
+                    cx.stop_propagation();
+                    page.unpick_space(id, cx);
+                }
+            }))
+            .child(space_chip(
+                &self.library,
+                "picks".into(),
+                chip,
+                ("focus-space-chip", "focus-space-restore", ix),
+                theme,
+            ))
+            .child(
+                keys::tab_stop(
+                    div().id(SharedString::from(format!("focus-space-clear-{id}"))),
+                    Role::Button,
+                    format!("Take {title} off the session"),
+                    theme,
+                )
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.))
+                .rounded(px(9.))
+                .font_family(CAPTION_FONT)
+                .text_size(px(8.))
+                .text_color(theme.muted)
+                .hover(move |s| s.bg(hover))
+                .child(GLYPH_CLOSE)
+                .child(probe("focus-space-clear", ix))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    page.unpick_space(id, cx);
+                })),
+            )
+            .into_any_element()
+    }
+
     /// What the session works on, under the controls: its tasks, which the
     /// picker here chooses, its notes, and the next calendar event.
     fn working_on(
@@ -963,15 +1037,7 @@ impl FocusPage {
         let chips: Vec<AnyElement> = chips
             .iter()
             .enumerate()
-            .map(|(k, chip)| {
-                space_chip(
-                    &self.library,
-                    "picks".into(),
-                    chip,
-                    ("focus-space-chip", "focus-space-restore", k),
-                    theme,
-                )
-            })
+            .map(|(k, chip)| self.space_pick_chip(k, chip, theme, cx))
             .collect();
         let task_popup = self.popup_from(Place::Task, theme, cx);
         let spaces_open = matches!(self.popup, Some(Popup::Spaces(_)));

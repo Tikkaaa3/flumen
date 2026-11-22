@@ -616,6 +616,9 @@ impl Workspace {
             self.session_tabs_changed(window, cx);
             return;
         }
+        if self.tabs.is_hiding() {
+            changed |= self.tabs.retain_session_tabs(|id| lib.may_open(id));
+        }
         let keyed = self.tabs.shows(self.tabs.keyed());
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) if keyed.note() != Some(id) => {

@@ -544,7 +544,8 @@ impl Timer {
     }
 
     /// Removes `space` from the timer's picked spaces, used when an empty
-    /// scratch note that auto-joined a session is discarded.
+    /// scratch note that auto-joined a session is discarded or a trashed note
+    /// is deleted for good.
     pub(crate) fn unpick_space(&mut self, space: SpaceId) -> bool {
         if !self.picks.spaces.contains(&space) {
             return false;
@@ -553,6 +554,14 @@ impl Timer {
         spaces.remove(&space);
         self.picks = Picks::new(self.picks.tasks.clone(), spaces);
         true
+    }
+
+    /// Lifts a running session's note restriction when its last picked note
+    /// is removed so the user is never locked out of every note.
+    pub(crate) fn unrestrict(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.restricted = false;
+        }
     }
 
     /// Picks tasks and their Spaces. During a focus interval, running or

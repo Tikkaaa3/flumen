@@ -1,8 +1,9 @@
 //! The companion's disc: a small round window that stays on top and never
 //! takes the foreground. It shows the Editorial Slash inside a perimeter
 //! progress rim that fills as a session runs; while a session runs it grows
-//! into a pill with the time. On hover a quiet label says what a click does.
-//! A click opens the bar, and a press that moves drags the window.
+//! into a pill with the time. When idle and not hovered it sits quietly at
+//! reduced opacity, brightening smoothly on hover or while active. A click
+//! opens the bar, and a press that moves drags the window.
 //!
 //! The window is as wide as what shows, growing away from the screen edge
 //! the disc rests on; its region is that shape, so the corners of the
@@ -10,15 +11,15 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use focus_model::{Phase, State};
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, Role, Task, TextRun, Window, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, Role, Task, TextRun, Window, div, prelude::*, px,
 };
 
-use super::glass::{self, Glass, Mark};
+use super::glass::{self, Glass, Mark, Tween};
 use super::{FloatEvent, FloatSender, Message};
 use crate::clock::Clock;
 use crate::platform::{self, Effect, Effects, Hwnd, Outline, RoundRect};
@@ -30,10 +31,21 @@ use crate::ticker::{self, Face, FaceState, Ring, Ticker};
 
 /// The disc's side, and the pill's height, in logical pixels.
 pub const DISC: f32 = 40.;
-const LABEL_H: f32 = 28.;
 const GAP: f32 = 8.;
 /// How far a press moves, in logical pixels, before it is a drag.
 const DRAG_AFTER: f32 = 4.;
+/// Subtle opacity while the companion is idle and not hovered.
+const IDLE_ALPHA: f32 = 0.45;
+/// Slightly higher opacity while a timer is running/paused and not hovered,
+/// so the countdown stays legible without drawing focus.
+const RUNNING_IDLE_ALPHA: f32 = 0.62;
+/// How quickly opacity settles between dimmed and active.
+const FADE_DURATION: Duration = Duration::from_millis(140);
+
+fn dim_color(mut color: Hsla, alpha: f32) -> Hsla {
+    color.a *= alpha;
+    color
+}
 
 /// Shared with the controller.
 #[derive(Clone, Default)]
@@ -81,16 +93,18 @@ pub struct IconView {
     /// Held from the start, so a key that reaches the icon reaches its
     /// root, not only the app's own handlers.
     focus: FocusHandle,
-    /// Draws the breathing dot or the pulse again, only while one moves.
+    /// Draws the breathing dot, pulse, or opacity fade again, only while one
+    /// moves.
     motion: Option<Task<()>>,
-    /// Looks at the pointer while the label shows, and only then.
+    /// Looks at the pointer while hovered, and only then, so a fast exit
+    /// without a Windows mouse-leave still dims the disc back down.
     watch: Option<Task<()>>,
     started: Instant,
+    /// Smoothly blends between dimmed idle opacity and full hover/active
+    /// opacity.
+    dim: Tween,
     /// The window width and the region last asked for.
     sent: Option<(u32, Outline)>,
-    /// Whether the window last laid out had room for the label. A press or
-    /// a drag keeps that layout, so nothing under the pointer moves.
-    label_space: bool,
 }
 
 impl IconView {
@@ -132,8 +146,8 @@ impl IconView {
             motion: None,
             watch: None,
             started: Instant::now(),
+            dim: Tween::still(IDLE_ALPHA),
             sent: None,
-            label_space: false,
         }
     }
 
@@ -328,7 +342,43 @@ impl Render for IconView {
         let paused = face.state == FaceState::Paused;
         let pulsing = up && !self.shared.looked.get();
         let animates = glass::animates();
-        self.keep_moving(animates && (running || pulsing), cx);
+        let text = match face.state {
+            FaceState::Idle => None,
+            FaceState::Running | FaceState::Paused => Some(face.time()),
+            FaceState::Waiting | FaceState::Finished => Some("Time's up".to_owned()),
+        };
+        // When expanded into a pill, the 28 px ringed mark sits 6 px inside
+        // the 40 px left endcap so the rim is concentric with the pill's arc.
+        let pill_w = match &text {
+            Some(text) => by_four(6. + 28. + GAP + text_width(window, text, 14., false) + 14.),
+            None => DISC,
+        };
+        // While the button is down or the disc is being dragged the window
+        // keeps the size and shape it had at the press so nothing under the
+        // pointer moves.
+        let frozen = self.press.is_some() || self.shared.dragging.get();
+        let over = self.pointer_over(window, cx);
+        if self.hovered && !over && !frozen {
+            self.hovered = false;
+        }
+        // While hovered, check the pointer every 100 ms so a fast exit
+        // without a Windows mouse-leave still dims the icon back down.
+        self.keep_watching((self.hovered || over) && !frozen, cx);
+        let engaged = over || self.hovered || frozen || self.shared.bar_open.get() || up;
+        let target_alpha = if engaged {
+            1.0
+        } else if text.is_some() {
+            RUNNING_IDLE_ALPHA
+        } else {
+            IDLE_ALPHA
+        };
+        let now_inst = Instant::now();
+        self.dim.retarget(target_alpha, FADE_DURATION, now_inst);
+        let alpha = self.dim.value(now_inst);
+        self.keep_moving(
+            animates && (running || pulsing || self.dim.moving(now_inst)),
+            cx,
+        );
         let since = self.started.elapsed();
         let part = match ring {
             Ring::Off => 0.,
@@ -341,86 +391,29 @@ impl Render for IconView {
         if running && animates {
             slash.a *= glass::breath(since);
         }
-        let text = match face.state {
-            FaceState::Idle => None,
-            FaceState::Running | FaceState::Paused => Some(face.time()),
-            FaceState::Waiting | FaceState::Finished => Some("Time's up".to_owned()),
-        };
-        // When expanded into a pill, the 28 px ringed mark sits 6 px inside
-        // the 40 px left endcap so the rim is concentric with the pill's arc.
-        let pill_w = match &text {
-            Some(text) => by_four(6. + 28. + GAP + text_width(window, text, 14., false) + 14.),
-            None => DISC,
-        };
-        let (label, key) = if face.state == FaceState::Idle {
-            ("Capture", Some(hotkey.clone()))
-        } else {
-            ("Open the timer", None)
-        };
-        let label_w = by_four(
-            12. + text_width(window, label, 12., false)
-                + key
-                    .as_ref()
-                    .map_or(0., |k| GAP + 12. + text_width(window, k, 12., true))
-                + 12.,
-        );
-        // While the button is down or the disc is being dragged the window
-        // keeps the size and shape it had at the press: resizing it under
-        // the pointer moved the pointer within it, which read as a drag, so
-        // a click never opened the bar, and a region left from the label
-        // squashed the disc while it moved. The label stays quiet then.
-        let frozen = self.press.is_some() || self.shared.dragging.get();
-        // The label shows only while the pointer really is over the disc
-        // or the label, and no bar or confirmation is open. GPUI's hover
-        // alone stayed on when Windows sent no leave, as when the pointer
-        // left fast or the window changed size under it, so the label
-        // stayed after the pointer had gone and came back as a bar closed.
-        let over = self.pointer_over(window, cx);
-        if self.hovered && !over && !frozen {
-            self.hovered = false;
-        }
-        let wants_label = over && !self.shared.bar_open.get();
-        let label_space = if frozen && self.sent.is_some() {
-            self.label_space
-        } else {
-            wants_label
-        };
-        self.label_space = label_space;
-        // While the label shows, look at the pointer again every 100 ms, so
-        // it goes as soon as the pointer is off the disc and the label.
-        self.keep_watching(label_space && !frozen, cx);
         let width = if frozen && let Some((sent, _)) = self.sent {
             sent as f32
         } else {
-            pill_w + if label_space { GAP + label_w } else { 0. }
+            pill_w
         };
         let left = self.shared.toward_left.get();
         let scale = window.scale_factor();
         let p = |v: f32| (v * scale).round() as i32;
         let pill_x = if left { width - pill_w } else { 0. };
-        let label_x = if left { 0. } else { pill_w + GAP };
-        let mut parts = vec![RoundRect {
+        let parts = vec![RoundRect {
             x: p(pill_x),
             y: 0,
             w: p(pill_x + pill_w) - p(pill_x),
             h: p(DISC),
             radius: p(DISC / 2.),
         }];
-        if label_space {
-            parts.push(RoundRect {
-                x: p(label_x),
-                y: p((DISC - LABEL_H) / 2.),
-                w: p(label_x + label_w) - p(label_x),
-                h: p(LABEL_H),
-                radius: p(LABEL_H / 2.),
-            });
-        }
         self.send_shape(width, &parts);
-        let edge = if up { g.accent } else { g.edge };
+        let edge = dim_color(if up { g.accent } else { g.edge }, alpha);
         let mut glow = g.accent_soft;
         if pulsing && animates {
             glow.a *= 1. - glass::pulse(since);
         }
+        glow = dim_color(glow, alpha);
         let idle = text.is_none();
         let mark = if idle {
             // Perimeter Progress Rim: on the 40 px idle disc, the track hugs
@@ -428,10 +421,10 @@ impl Render for IconView {
             Mark {
                 size: DISC,
                 part: 0.,
-                track: g.track,
-                ring: ring_color,
-                slash,
-                dot,
+                track: dim_color(g.track, alpha),
+                ring: dim_color(ring_color, alpha),
+                slash: dim_color(slash, alpha),
+                dot: dim_color(dot, alpha),
                 dashed: false,
                 glyph_ratio: 0.50,
                 rim_inset: 1.5,
@@ -441,10 +434,10 @@ impl Render for IconView {
             Mark {
                 size: 28.,
                 part: if up { 1. } else if paused { 0. } else { part },
-                track: g.track,
-                ring: ring_color,
-                slash,
-                dot,
+                track: dim_color(g.track, alpha),
+                ring: dim_color(ring_color, alpha),
+                slash: dim_color(slash, alpha),
+                dot: dim_color(dot, alpha),
                 dashed: paused,
                 glyph_ratio: 0.56,
                 rim_inset: 1.5,
@@ -470,7 +463,7 @@ impl Render for IconView {
                     .border_color(edge)
             })
             .rounded(px(DISC / 2.))
-            .bg(g.fill)
+            .bg(dim_color(g.fill, alpha))
             .when(pulsing, |pill| {
                 pill.child(
                     div()
@@ -489,51 +482,25 @@ impl Render for IconView {
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
-                        .text_color(if up {
-                            g.accent
-                        } else if paused {
-                            g.muted
-                        } else {
-                            g.text
-                        })
+                        .text_color(dim_color(
+                            if up {
+                                g.accent
+                            } else if paused {
+                                g.muted
+                            } else {
+                                g.text
+                            },
+                            alpha,
+                        ))
                         .child(text),
                 )
             });
-        let tag = label_space.then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(GAP))
-                .h(px(LABEL_H))
-                .w(px(label_w))
-                .px(px(12.))
-                .rounded(px(LABEL_H / 2.))
-                .bg(g.fill)
-                .border_1()
-                .border_color(g.edge)
-                .text_size(px(12.))
-                // Quiet while the button is down: the press is the action.
-                .text_color(if frozen { g.faint } else { g.muted })
-                .whitespace_nowrap()
-                .child(label)
-                .when_some(key, |tag, key| {
-                    tag.child(
-                        div()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .bg(g.key)
-                            .font_family(platform::MONO_FONT)
-                            .child(key),
-                    )
-                })
-        });
         let name = match face.state {
             FaceState::Idle => format!("Capture ({hotkey})"),
             FaceState::Waiting | FaceState::Finished => "Time's up: open the timer".to_owned(),
             _ => format!("Focus timer {}: open the timer", face.time()),
         };
-        let root = stop_navigation(div())
+        stop_navigation(div())
             .id("float-icon-root")
             .role(Role::Button)
             .aria_label(name)
@@ -544,10 +511,7 @@ impl Render for IconView {
             .flex()
             .items_center()
             .when(left, |root| root.justify_end())
-            .gap(px(GAP))
             .text_color(g.text)
-            // The label is part of the disc: a press on it is a press on
-            // the disc.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|icon, event: &MouseDownEvent, _, _| {
@@ -584,12 +548,8 @@ impl Render for IconView {
                     cx.notify();
                 }),
             )
-            .child(replay::frame_start());
-        if left {
-            root.children(tag).child(pill)
-        } else {
-            root.child(pill).children(tag)
-        }
+            .child(replay::frame_start())
+            .child(pill)
     }
 }
 

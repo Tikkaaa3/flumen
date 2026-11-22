@@ -458,12 +458,25 @@ fn main() {
             Ok(opened) => opened,
             Err(error) => return error_window::open(error, &args.data_dir, cx),
         };
+        pdf::init(&args.data_dir, writer.clone(), cx);
+        let now = Clock::now(cx);
+        let library = cx.new(|_| Library::open(snapshot, writer.clone(), now));
+        let purged = library.update(cx, |library, _| library.purge_expired_trash(now));
+        if purged.spaces > 0 {
+            if !purged.freed_pdfs.is_empty() && writer.flush(Duration::from_secs(2)).is_ok() {
+                let kept = library.read(cx).kept_hashes();
+                let files = cx.global::<pdf::PdfFiles>().clone();
+                for hash in purged.freed_pdfs {
+                    let _ = files.remove_unkept(hash, &kept);
+                }
+            }
+            println!("trash-expired removed={}", purged.spaces);
+        }
         let (unused_images, unused_bytes) = writer.remove_unused_images(&args.data_dir);
         if unused_images > 0 {
             println!("orphan-images removed={unused_images} bytes={unused_bytes}");
         }
         let storage_ready = started.elapsed();
-        pdf::init(&args.data_dir, writer.clone(), cx);
 
         // GPUI runs this callback synchronously inside `App::shutdown` and
         // limits only the returned future to 200 ms (gpui `app.rs:1233`), so
@@ -547,8 +560,6 @@ fn main() {
         editor::bind_keys(cx);
         tabs::bind_keys(cx);
         pdf::bind_keys(cx);
-        let now = Clock::now(cx);
-        let library = cx.new(|_| Library::open(snapshot, writer.clone(), now));
         calendars::init(library.clone(), args.data_dir.clone(), google, cx);
         shell::bind_navigation(library.clone(), cx);
         let opens = library.clone();

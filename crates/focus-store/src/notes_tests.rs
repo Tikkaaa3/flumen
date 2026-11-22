@@ -124,3 +124,60 @@ fn a_card_note_from_before_a_restart_loads_within_the_wait_and_takes_cards_after
         "the old card and the new one"
     );
 }
+
+#[test]
+fn purging_trashed_notes_with_tasks_links_and_blocks_commits_cleanly_in_sqlite() {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use focus_model::{BlockKind, Edit, Point, Selected, Selection, TRASH_RETENTION_MS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+
+    let doomed = library.save_scratch("Old checklist item\nSecond item", t(1000)).unwrap();
+    library.rename_space(doomed, "Old checklist", t(1001));
+    library
+        .tag_space(doomed, &TagName::parse("TempTag").unwrap(), t(1002))
+        .unwrap();
+    // Convert both lines to checklists and promote both to tracked tasks,
+    // deleting the second task so both live and deleted `task.line_space`
+    // foreign-key rows exist before permanent deletion.
+    let first_block = library.document(doomed).unwrap().get(0).unwrap().id();
+    let second_block = library.document(doomed).unwrap().get(1).unwrap().id();
+    for (block, at) in [(first_block, 1003), (second_block, 1004)] {
+        let pt = Point { block, offset: 0 };
+        let range = library.document(doomed).unwrap().range(pt, pt).unwrap();
+        let _ = library.edit(
+            doomed,
+            Selected::Text(Selection::caret(pt)),
+            Edit::SetKind {
+                range,
+                kind: BlockKind::Check { done: false },
+            },
+            t(at),
+        );
+    }
+    let tracked = library.promote_line(doomed, first_block, t(1005)).unwrap();
+    let deleted_task = library.promote_line(doomed, second_block, t(1006)).unwrap();
+    library.delete_task(deleted_task, t(1007));
+    let _ = library.set_picks(BTreeSet::from([tracked]), BTreeSet::from([doomed]), t(1008));
+    library.trash_space(doomed, t(2000));
+    writer.flush(Duration::from_secs(5)).unwrap();
+
+    // Purge via expiry and flush to SQLite: every FK must stay satisfied.
+    let purged = library.purge_expired_trash(t(2000 + TRASH_RETENTION_MS));
+    assert_eq!(purged.spaces, 1);
+    writer.flush(Duration::from_secs(5)).unwrap();
+    drop((library, writer));
+
+    let (writer, snapshot) = open(&path);
+    let library = Library::open(snapshot, writer, t(3000 + TRASH_RETENTION_MS));
+    assert!(library.space(doomed).is_none());
+    assert!(library.task(tracked).unwrap().line().is_none());
+    assert!(library.task(deleted_task).unwrap().line().is_none());
+    assert!(library.timer().picks().spaces().is_empty());
+    assert!(library.tags().next().is_none());
+}

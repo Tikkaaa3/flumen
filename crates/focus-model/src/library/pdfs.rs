@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Change, Library, Loaded, Persist, Refused};
 use crate::connection::{End, EndAt};
 use crate::document::Document;
-use crate::id::{Id, LinkId, MarkupId, SpaceId};
+use crate::id::{Id, MarkupId, SpaceId};
 use crate::image::ImageHash;
 use crate::ink::InkAnchor;
 use crate::pdf::{KeptCopy, Located, Markup, PdfFile, PdfMarks, PdfSeen};
@@ -181,28 +181,17 @@ impl<P: Persist> Library<P> {
         {
             return Err(Refused);
         }
-        let mut batch = vec![];
-        let links: Vec<LinkId> = self.links.to(space).map(|link| link.id()).collect();
-        for id in links {
-            self.links.remove(id);
-            batch.push(Change::LinkRemoved { id });
-        }
-        let pdf = self.pdfs.remove(&space).expect("checked above");
-        self.pdf_marks.remove(&space);
-        self.spaces.remove(&space);
-        self.documents.remove(&space);
-        batch.push(Change::SpaceRemoved { id: space });
-        if self.ui.open_space() == Some(space) {
-            self.set_ui(self.ui.showing(self.ui.page(), None), &mut batch);
-        }
-        self.commit(batch);
-        self.drop_unused_tags();
-        self.sink.commit_now();
-        Ok(pdf.is_kept().then(|| self.unkept(pdf.hash())).flatten())
+        let now = self
+            .spaces
+            .get(&space)
+            .map(Space::updated_at)
+            .unwrap_or_else(|| Timestamp::from_millis(0));
+        let purged = self.purge_trashed(&[space], now);
+        Ok(purged.freed_pdfs.into_iter().next())
     }
 
     /// `hash` when no note keeps a copy of it any more.
-    fn unkept(&self, hash: ImageHash) -> Option<ImageHash> {
+    pub(super) fn unkept(&self, hash: ImageHash) -> Option<ImageHash> {
         (!self
             .pdfs
             .values()

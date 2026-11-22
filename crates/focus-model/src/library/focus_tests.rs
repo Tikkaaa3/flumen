@@ -681,12 +681,33 @@ fn ending_the_session_lifts_the_rule_and_forgets_its_scratch_notes() {
 }
 
 #[test]
-fn a_restricted_session_keeps_its_notes_when_the_picks_change() {
+fn detaching_notes_during_a_session_updates_picks_links_and_open_space_in_one_batch() {
     let (mut lib, other) = restricted();
+    let _ = lib.set_picks(BTreeSet::new(), [space_id(), other].into(), t(5));
+    lib.open_space(space_id(), t(6));
+    let session = open_session(&lib);
+    recorded(&mut lib);
 
-    let _ = lib.set_picks(BTreeSet::new(), [other].into(), t(5));
+    // Detach the currently open note while another remains attached.
+    let _ = lib.unpick_space(space_id(), t(7));
+    assert_eq!(*lib.timer().picks().spaces(), [other].into());
+    assert_eq!(lib.session_spaces(session), vec![other]);
+    assert!(lib.timer().run().is_some_and(|run| run.restricted()));
+    assert_eq!(
+        lib.ui().open_space(),
+        None,
+        "clears open space when the currently open note is detached"
+    );
+    let batches = recorded(&mut lib);
+    assert_eq!(batches.len(), 1, "persisted in one batch");
 
-    assert_eq!(*lib.timer().picks().spaces(), [space_id(), other].into());
+    // Detach the last attached note: restriction lifts so the user isn't
+    // locked out of every note.
+    let _ = lib.unpick_space(other, t(8));
+    assert!(lib.timer().picks().spaces().is_empty());
+    assert!(lib.session_spaces(session).is_empty());
+    assert!(lib.timer().run().is_some_and(|run| !run.restricted()));
+    assert!(lib.may_open(space_id()));
 }
 
 #[test]

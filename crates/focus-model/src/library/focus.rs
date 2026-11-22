@@ -82,20 +82,27 @@ impl<P: Persist> Library<P> {
     }
 
     /// What "Working on" names. A task or Space that doesn't exist is left
-    /// out. During a focus interval the open session points at them. A
-    /// session that restricts its notes keeps every note it has.
+    /// out. During a focus interval the open session points at them.
     pub fn set_picks(
         &mut self,
         tasks: BTreeSet<TaskId>,
-        mut spaces: BTreeSet<SpaceId>,
+        spaces: BTreeSet<SpaceId>,
         now: Timestamp,
     ) -> Chime {
-        if self.restricting() {
-            spaces.extend(self.timer.picks().spaces().iter().copied());
-        }
         self.countdown_set = None;
         let picks = self.valid_picks(tasks, spaces);
         self.run_timer(|timer, prefs| timer.set_picks(picks, now, prefs))
+    }
+
+    /// Removes one note or PDF from "Working on", both before a session
+    /// starts and while one is running.
+    pub fn unpick_space(&mut self, space: SpaceId, now: Timestamp) -> Chime {
+        let tasks = self.timer.picks().tasks().clone();
+        let mut spaces = self.timer.picks().spaces().clone();
+        if !spaces.remove(&space) {
+            return self.tick(now);
+        }
+        self.set_picks(tasks, spaces, now)
     }
 
     /// Adds a task to "Working on", with the notes linked to it.
@@ -451,6 +458,16 @@ impl<P: Persist> Library<P> {
                 })
                 .collect();
             self.timer.drop_picked_spaces(&written);
+        }
+        if self.timer.run().is_some_and(Run::restricted) && self.timer.picks().spaces().is_empty() {
+            self.timer.unrestrict();
+            self.blocked = None;
+        }
+        if self.restricting()
+            && let Some(open) = self.ui.open_space()
+            && !self.may_open(open)
+        {
+            self.set_ui(self.ui.showing(self.ui.page(), None), &mut batch);
         }
         if !self.timer.same_state_as(&before) {
             batch.push(Change::Timer(self.timer.clone()));

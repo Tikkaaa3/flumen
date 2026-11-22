@@ -571,6 +571,16 @@ impl SettingsPage {
         });
     }
 
+    fn toggle_companion_icon(&mut self, cx: &mut Context<SettingsPage>) {
+        self.library.update(cx, |library, cx| {
+            let record = library.companion();
+            if record.enabled() {
+                library.set_companion(record.with_icon_shown(!record.icon_shown()));
+                cx.notify();
+            }
+        });
+    }
+
     fn toggle_recording(&mut self, cx: &mut Context<SettingsPage>) {
         self.recorder = match self.recorder {
             Recorder::Idle => Recorder::Listening,
@@ -735,6 +745,29 @@ impl SettingsPage {
         .child(probe("settings-companion", 0))
         .child(crate::focus_page::switch(enabled, theme))
         .on_click(cx.listener(|page, _, _, cx| page.toggle_companion(cx)));
+        let icon_shown = companion.icon_shown();
+        let icon_switch = keys::disabled(
+            keys::tab_stop(
+                div().id("settings-companion-icon"),
+                Role::Switch,
+                "Show floating icon",
+                theme,
+            ),
+            !enabled,
+        )
+        .aria_toggled(if enabled && icon_shown {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .relative()
+        .flex_none()
+        .when(!enabled, |sw| sw.opacity(0.45))
+        .child(probe("settings-companion-icon", 0))
+        .child(crate::focus_page::switch(enabled && icon_shown, theme))
+        .when(enabled, |sw| {
+            sw.on_click(cx.listener(|page, _, _, cx| page.toggle_companion_icon(cx)))
+        });
         let hover = theme.hover;
         let change = keys::disabled(
             keys::tab_stop(
@@ -818,12 +851,24 @@ impl SettingsPage {
                 "Floating companion",
                 Some(
                     detail_text(
-                        "A small timer that stays on top of other apps while a session runs.",
+                        "Quick capture shortcut, tray icon, and floating timer while a session runs.",
                         theme,
                     )
                     .into_any_element(),
                 ),
                 companion_switch,
+                theme,
+            ),
+            setting_row(
+                "Show floating icon",
+                Some(
+                    detail_text(
+                        "Hide the floating button while keeping the capture shortcut and tray icon active.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                icon_switch,
                 theme,
             ),
             setting_row("Capture shortcut", Some(detail), shortcut, theme),

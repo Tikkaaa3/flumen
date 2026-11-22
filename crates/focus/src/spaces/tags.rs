@@ -85,6 +85,12 @@ pub(super) enum Control {
     RowItem(NoteItem),
     /// The close button of an export's notice.
     NoticeDismiss,
+    /// The Trash toggle footer at the bottom of the notes bar.
+    TrashToggle,
+    /// The Trash header's Empty Trash / confirm button.
+    EmptyTrash,
+    /// Cancels an armed Empty Trash confirmation.
+    EmptyTrashCancel,
 }
 
 impl Control {
@@ -155,6 +161,9 @@ impl Control {
             Control::RowMore(id) => format!("row-more:{}", space_name(library, id)),
             Control::RowItem(item) => format!("row-item:{}", item.key(false)),
             Control::NoticeDismiss => "notice-dismiss".into(),
+            Control::TrashToggle => "trash-toggle".into(),
+            Control::EmptyTrash => "empty-trash".into(),
+            Control::EmptyTrashCancel => "empty-trash-cancel".into(),
         }
     }
 }
