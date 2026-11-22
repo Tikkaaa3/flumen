@@ -12,6 +12,7 @@ mod highlight;
 mod images;
 mod keys;
 mod loads;
+mod motion;
 mod pdf;
 mod picker;
 mod platform;
@@ -551,6 +552,7 @@ fn main() {
         })
         .detach();
 
+        cx.set_reduce_motion(platform::reduced_motion());
         keys::bind_keys(cx);
         text_field::bind_keys(cx);
         tasks::bind_keys(cx);

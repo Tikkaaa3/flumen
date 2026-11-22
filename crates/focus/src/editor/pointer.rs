@@ -1722,6 +1722,7 @@ impl DocumentEditor {
             self.pointer(),
             Some(Pointer::Idle | Pointer::Pending { .. })
         ) {
+            self.cancel_camera_tween();
             self.set_pointer(Pointer::Panning {
                 by: PanBy::Space,
                 drag: None,
@@ -1754,6 +1755,7 @@ impl DocumentEditor {
     /// The middle button pans at any time, and the pointer goes back to the
     /// caret or the pick when it goes up.
     pub(super) fn canvas_middle_down(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.cancel_camera_tween();
         let Some(pointer) = self.pointer() else {
             return;
         };
@@ -1769,6 +1771,7 @@ impl DocumentEditor {
     /// With the toolbar's hand as the tool, the left button pans, and the
     /// pointer goes back to the caret or the pick when it goes up.
     pub(super) fn canvas_hand_down(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.cancel_camera_tween();
         let Some(pointer) = self.pointer() else {
             return;
         };

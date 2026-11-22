@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::clock::Clock;
 use crate::keys;
+use crate::motion;
 use crate::platform::{self, CAPTION_FONT, GLYPH_CHECK};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
@@ -264,6 +265,27 @@ pub fn popup_frame<V: 'static>(
     cx: &mut Context<V>,
     close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> AnyElement {
+    popup_frame_keyed(
+        ("popup-enter", anchor.is_bottom() as usize),
+        body,
+        anchor,
+        theme,
+        cx,
+        close,
+    )
+}
+
+/// Like [`popup_frame`], with an explicit entrance animation key so swapping
+/// directly between two different popovers at the same anchor replays the
+/// 120 ms settle.
+pub fn popup_frame_keyed<V: 'static>(
+    key: impl Into<gpui::ElementId>,
+    body: AnyElement,
+    anchor: Anchor,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
     let menu = div()
         .key_context(keys::ITEMS)
         .occlude()
@@ -280,6 +302,8 @@ pub fn popup_frame<V: 'static>(
         .text_size(px(13.))
         .on_mouse_down_out(cx.listener(move |view, _, window, cx| close(view, window, cx)))
         .child(body);
+    let settle = if anchor.is_bottom() { 4. } else { -4. };
+    let menu = motion::popover_enter(menu, key, settle);
     deferred(
         anchored()
             .anchor(anchor)

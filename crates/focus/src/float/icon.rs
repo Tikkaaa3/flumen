@@ -22,6 +22,7 @@ use gpui::{
 use super::glass::{self, Glass, Mark, Tween};
 use super::{FloatEvent, FloatSender, Message};
 use crate::clock::Clock;
+use crate::motion;
 use crate::platform::{self, Effect, Effects, Hwnd, Outline, RoundRect};
 use crate::replay;
 use crate::report::{FloatFace, FloatReport};
@@ -103,6 +104,12 @@ pub struct IconView {
     /// Smoothly blends between dimmed idle opacity and full hover/active
     /// opacity.
     dim: Tween,
+    /// Smoothly tweens the perimeter progress rim across state transitions and
+    /// timer ticks.
+    ring_part: Tween,
+    /// Smoothly blends the mark's active accent presence (`0.0` paused/idle,
+    /// `1.0` running/up).
+    ring_active: Tween,
     /// The window width and the region last asked for.
     sent: Option<(u32, Outline)>,
 }
@@ -134,9 +141,30 @@ impl IconView {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let now_ts = Clock::now(cx);
+        let (drawn, init_part, init_active) = {
+            let lib = library.read(cx);
+            let face = Face::of_library(lib, now_ts);
+            let ring = ticker::ring(lib.timer(), now_ts);
+            let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);
+            let paused = face.state == FaceState::Paused;
+            let part = if up {
+                1.
+            } else if paused {
+                0.
+            } else {
+                match ring {
+                    Ring::Off => 0.,
+                    Ring::Whole => 1.,
+                    Ring::Part(part) => part,
+                }
+            };
+            let active = if paused { 0. } else { 1. };
+            (lib.timer().state(), part, active)
+        };
         IconView {
             focus,
-            drawn: library.read(cx).timer().state(),
+            drawn,
             library,
             events,
             shared,
@@ -147,6 +175,8 @@ impl IconView {
             watch: None,
             started: Instant::now(),
             dim: Tween::still(IDLE_ALPHA),
+            ring_part: Tween::still(init_part),
+            ring_active: Tween::still(init_active),
             sent: None,
         }
     }
@@ -375,19 +405,43 @@ impl Render for IconView {
         let now_inst = Instant::now();
         self.dim.retarget(target_alpha, FADE_DURATION, now_inst);
         let alpha = self.dim.value(now_inst);
-        self.keep_moving(
-            animates && (running || pulsing || self.dim.moving(now_inst)),
-            cx,
-        );
-        let since = self.started.elapsed();
-        let part = match ring {
-            Ring::Off => 0.,
-            Ring::Whole => 1.,
-            Ring::Part(part) => part,
+        let target_part = if up {
+            1.
+        } else if paused {
+            0.
+        } else {
+            match ring {
+                Ring::Off => 0.,
+                Ring::Whole => 1.,
+                Ring::Part(part) => part,
+            }
         };
+        let target_active = if paused { 0. } else { 1. };
+        if text.is_none() {
+            self.ring_part.snap(0.);
+            self.ring_active.snap(1.);
+        } else {
+            self.ring_part
+                .retarget(target_part, motion::TIMER_STATE, now_inst);
+            self.ring_active
+                .retarget(target_active, motion::TIMER_STATE, now_inst);
+        }
+        let shown_part = self.ring_part.value(now_inst).clamp(0., 1.);
+        let shown_active = self.ring_active.value(now_inst).clamp(0., 1.);
+        let tweening = self.dim.moving(now_inst)
+            || self.ring_part.moving(now_inst)
+            || self.ring_active.moving(now_inst);
+        // Short state tweens run at display refresh rate and stop cleanly on
+        // settle; ongoing breathing/pulsing runs at paced 30 fps ONLY while a
+        // timer is actively running or ringing (0% idle CPU when settled).
+        if animates && tweening {
+            window.request_animation_frame();
+        }
+        self.keep_moving(animates && (running || pulsing), cx);
+        let since = self.started.elapsed();
         let ring_color = if breaks { g.muted } else { g.accent };
-        let mut slash = if paused { g.faint } else { ring_color };
-        let dot = if paused { g.faint } else { g.text };
+        let mut slash = motion::lerp_hsla(g.faint, ring_color, shown_active);
+        let dot = motion::lerp_hsla(g.faint, g.text, shown_active);
         if running && animates {
             slash.a *= glass::breath(since);
         }
@@ -411,7 +465,7 @@ impl Render for IconView {
         let edge = dim_color(if up { g.accent } else { g.edge }, alpha);
         let mut glow = g.accent_soft;
         if pulsing && animates {
-            glow.a *= 1. - glass::pulse(since);
+            glow.a *= 0.25 + 0.75 * glass::pulse(since);
         }
         glow = dim_color(glow, alpha);
         let idle = text.is_none();
@@ -433,9 +487,9 @@ impl Render for IconView {
         } else {
             Mark {
                 size: 28.,
-                part: if up { 1. } else if paused { 0. } else { part },
+                part: shown_part,
                 track: dim_color(g.track, alpha),
-                ring: dim_color(ring_color, alpha),
+                ring: dim_color(motion::lerp_hsla(g.faint, ring_color, shown_active), alpha),
                 slash: dim_color(slash, alpha),
                 dot: dim_color(dot, alpha),
                 dashed: paused,

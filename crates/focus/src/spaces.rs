@@ -38,7 +38,7 @@ use crate::search;
 use crate::shell::{AppLibrary, ShowTask};
 use crate::tabs::Workspace;
 use crate::tasks::dates;
-use crate::tasks::{TasksPage, check_box};
+use crate::tasks::{TasksPage, check_box_pop};
 use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::{mode_key, task_titles};
@@ -1861,7 +1861,7 @@ impl SpacesPage {
                                 .flex()
                                 .flex_col()
                                 .p(px(8.))
-                                .child(self.linked_panel(id, linked, sessions, theme, cx)),
+                                .child(self.linked_panel(id, linked, sessions, theme, window, cx)),
                         )
                     })
                     .children(overlay),
@@ -2449,6 +2449,7 @@ impl SpacesPage {
         tasks: Vec<LinkedTask>,
         sessions: Vec<LinkedSession>,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = theme.hover;
@@ -2491,10 +2492,14 @@ impl SpacesPage {
         });
         let rows = tasks.into_iter().enumerate().map(|(k, task)| {
             let id = task.id;
-            let check = keys::keep_keys_on_click(check_box(
+            let pop = self
+                .tasks
+                .update(cx, |tasks, _| tasks.sample_check_pop(id, window));
+            let check = keys::keep_keys_on_click(check_box_pop(
                 format!("linked-check-{id}"),
                 task.title.clone(),
                 task.done,
+                pop,
                 theme,
             ))
             .child(probe("linked-check", k))
@@ -2539,35 +2544,37 @@ impl SpacesPage {
                         window.dispatch_action(ShowTask(id).boxed_clone(), cx)
                     }),
                 )
-        });
-        div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .w(px(LINKED_WIDTH))
-            .gap(px(2.))
-            .p(px(8.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.))
-                    .pb(px(6.))
-                    .child(div().text_size(px(14.)).child("Linked"))
-                    .child(
-                        keys::keep_keys_on_click(keys::tab_stop(
-                            div().id("linked-close"),
-                            Role::Button,
-                            "Close Linked",
-                            theme,
-                        ))
+        })
+        .collect::<Vec<_>>();
+        crate::motion::popover_enter(
+            div()
+                .occlude()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .w(px(LINKED_WIDTH))
+                .gap(px(2.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_lg()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.))
+                        .pb(px(6.))
+                        .child(div().text_size(px(14.)).child("Linked"))
+                        .child(
+                            keys::keep_keys_on_click(keys::tab_stop(
+                                div().id("linked-close"),
+                                Role::Button,
+                                "Close Linked",
+                                theme,
+                            ))
                         .relative()
                         .flex()
                         .items_center()
@@ -2601,8 +2608,10 @@ impl SpacesPage {
                         list.child(heading("Sessions").when(has_tasks, |h| h.pt(px(10.))))
                     })
                     .children(session_rows),
-            )
-            .into_any_element()
+            ),
+            "linked-panel-enter",
+            -4.,
+        )
     }
 }
 

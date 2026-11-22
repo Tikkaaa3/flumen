@@ -24,6 +24,7 @@ use super::image::ImagePaint;
 use super::layout::{Affinity, BlockLayout, BlockStyle, Room, RowInk, label_ink};
 use super::painter::{self, Ink, Place};
 use crate::highlight::Span;
+use crate::motion;
 use crate::platform::UI_FONT;
 use crate::report::{CardFaceLine, CardPieceLine, PartShown};
 use crate::theme::Theme;
@@ -1094,6 +1095,9 @@ pub struct Overlay {
     /// The card being flipped, by block index, and how far the flip has
     /// gone, from 0 to 1.
     pub flip: Option<(usize, f32)>,
+    /// Checklist boxes currently playing their brief 150 ms completion pop,
+    /// by block index (`0.0..1.0`). Empty when idle.
+    pub check_pops: HashMap<usize, f32>,
     /// Paint no ground under a canvas, as over a PDF's pages.
     pub bare: bool,
 }
@@ -2778,7 +2782,8 @@ impl Frame {
                 continue;
             };
             if piece.rows.start == 0 {
-                self.paint_marker(piece, view, text, theme, window);
+                let pop = overlay.check_pops.get(&piece.block).copied();
+                self.paint_marker(piece, view, text, pop, theme, window);
             }
             let composition = overlay
                 .composition
@@ -2861,6 +2866,7 @@ impl Frame {
         piece: &Piece,
         view: &ViewMap,
         text: Text,
+        check_pop: Option<f32>,
         theme: &Theme,
         window: &mut Window,
     ) {
@@ -2904,8 +2910,34 @@ impl Frame {
                 let screen = view.rect(bounds);
                 let radius = px(3.) * view.zoom;
                 if done {
-                    window.paint_quad(fill(screen, theme.accent).corner_radii(radius));
-                    if text == Text::Bars {
+                    let (box_rect, fill_alpha, tick_alpha) = match check_pop {
+                        Some(t) => {
+                            let scale = motion::check_pop_scale(t);
+                            let w = screen.size.width * scale;
+                            let h = screen.size.height * scale;
+                            let center = screen.center();
+                            let scaled = Bounds::new(
+                                point(center.x - w / 2., center.y - h / 2.),
+                                size(w, h),
+                            );
+                            let fill_a = motion::ease_out_cubic(t);
+                            let tick_a = ((t - 0.15) / 0.85).clamp(0., 1.);
+                            (scaled, fill_a, tick_a)
+                        }
+                        None => (screen, 1., 1.),
+                    };
+                    if fill_alpha < 1. {
+                        window.paint_quad(
+                            fill(screen, theme.surface)
+                                .corner_radii(radius)
+                                .border_widths(px(1.5) * view.zoom)
+                                .border_color(theme.muted.opacity(1. - fill_alpha)),
+                        );
+                    }
+                    window.paint_quad(
+                        fill(box_rect, theme.accent.opacity(fill_alpha)).corner_radii(radius),
+                    );
+                    if text == Text::Bars || tick_alpha <= 0. {
                         return;
                     }
                     let tick = label("\u{2713}".into(), px(12.), window);
@@ -2916,7 +2948,7 @@ impl Frame {
                         zoom: view.zoom,
                         text_zoom: view.text_zoom,
                     };
-                    paint_label(&tick, px(12.), place, theme.surface, window);
+                    paint_label(&tick, px(12.), place, theme.surface.opacity(tick_alpha), window);
                 } else {
                     window.paint_quad(
                         fill(screen, theme.surface)
@@ -3714,6 +3746,37 @@ impl CanvasView {
         self.zoom = zoom;
         self.corner = under - from_corner / zoom;
         self.clamp(viewport);
+    }
+
+    /// Smoothly interpolates between `from` and `to` using ease-out cubic
+    /// perceptual log-zoom and viewport-center pan so zoom-around-centre stays
+    /// completely drift-free.
+    pub fn interpolate(from: CanvasView, to: CanvasView, t: f32, viewport: Bounds<Pixels>) -> Self {
+        if t <= 0. {
+            return from;
+        }
+        if t >= 1. {
+            return to;
+        }
+        let e = motion::ease_out_cubic(t);
+        let zoom = if (to.zoom - from.zoom).abs() < 1e-6 || from.zoom <= 0. || to.zoom <= 0. {
+            to.zoom
+        } else {
+            from.zoom * (to.zoom / from.zoom).powf(e)
+        };
+        let half = point(viewport.size.width / 2., viewport.size.height / 2.);
+        let from_center = from.corner + half / from.zoom;
+        let to_center = to.corner + half / to.zoom;
+        let center = point(
+            from_center.x + (to_center.x - from_center.x) * e,
+            from_center.y + (to_center.y - from_center.y) * e,
+        );
+        let mut view = CanvasView {
+            corner: center - half / zoom,
+            zoom,
+        };
+        view.clamp(viewport);
+        view
     }
 
     /// Keeps the whole view inside the canvas edge, as a pan or a zoom

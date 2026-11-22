@@ -422,6 +422,9 @@ pub struct DocumentEditor {
     captures: Option<Captures>,
     /// What the note's cards show: their faces, and which one is written in.
     cards: CardFaces,
+    /// Active 150 ms completion pop animations for newly checked checklist
+    /// items. Pruned automatically when settled so idle CPU stays at zero.
+    check_pops: HashMap<BlockId, Instant>,
     /// Code blocks' colours and the language picker.
     code: code::Code,
     images: image::Images,
@@ -460,6 +463,10 @@ pub struct DocumentEditor {
     /// Set with `reveal` by a jump to a search match: the reveal centres
     /// the caret on Pages, and the caret's box on a canvas.
     centre: bool,
+    /// Set by `jump_to` or `caret_at_line_end` so a Canvas jump plays a smooth
+    /// 165 ms ease-out camera tween (while typing and normal caret movement
+    /// never animate).
+    jump_tween: bool,
     measuring: Option<Measuring>,
     /// When the input being handled reached the editor.
     input_at: Option<Instant>,
@@ -563,6 +570,7 @@ impl DocumentEditor {
             canvas,
             captures,
             cards: CardFaces::default(),
+            check_pops: HashMap::new(),
             code: code::Code::default(),
             images,
             intakes: intake::Intakes::default(),
@@ -580,6 +588,7 @@ impl DocumentEditor {
             end_line: None,
             reveal: false,
             centre: false,
+            jump_tween: false,
             measuring: Some(Measuring {
                 started: Instant::now(),
                 shaping: Duration::ZERO,
@@ -693,6 +702,7 @@ impl DocumentEditor {
     /// The PDF pane moved its pages: the marks follow.
     pub fn set_pdf_view(&mut self, corner: [f32; 2], zoom: f32) {
         if let Some(canvas) = &mut self.canvas {
+            canvas.cancel_tween();
             canvas.view.set(corner, zoom);
         }
     }
@@ -737,9 +747,34 @@ impl DocumentEditor {
     }
 
     /// Stamps an input as it reaches the editor, so the latency includes
-    /// the edit work.
+    /// the edit work, and immediately cancels any in-flight canvas camera tween.
     fn begin_input(&mut self) {
+        self.cancel_camera_tween();
         self.input_at = Some(Instant::now());
+    }
+
+    /// Cancels any in-flight canvas camera tween immediately, leaving the view
+    /// where it currently sits on screen.
+    pub(super) fn cancel_camera_tween(&mut self) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.cancel_tween();
+        }
+    }
+
+    /// Prunes settled checklist completion pops and reports whether any are
+    /// still animating.
+    pub(super) fn check_pops_animating(&mut self) -> bool {
+        if self.check_pops.is_empty() {
+            return false;
+        }
+        if !crate::motion::enabled() {
+            self.check_pops.clear();
+            return false;
+        }
+        let now = Instant::now();
+        self.check_pops
+            .retain(|_, started| now.saturating_duration_since(*started) < crate::motion::CHECK_POP);
+        !self.check_pops.is_empty()
     }
 
     /// Called while drawing a frame. GPUI places the IME candidate window
@@ -1086,8 +1121,11 @@ impl DocumentEditor {
             if drag_scroll != px(0.) {
                 self.extend_drag(cx);
             }
-            self.wants_next_frame =
-                pending || self.reveal || drag_scroll != px(0.) || self.cards.animating();
+            self.wants_next_frame = pending
+                || self.reveal
+                || drag_scroll != px(0.)
+                || self.cards.animating()
+                || self.check_pops_animating();
             if self.wants_next_frame {
                 let editor = cx.entity();
                 window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
@@ -1466,6 +1504,19 @@ impl DocumentEditor {
         let composition = self.marked.and_then(|(start, end)| {
             Some((frame.index_of(start.block)?, start.offset..end.offset))
         });
+        let now = Instant::now();
+        let check_pops = if crate::motion::enabled() && !self.check_pops.is_empty() {
+            self.check_pops
+                .iter()
+                .filter_map(|(id, started)| {
+                    let t = now.saturating_duration_since(*started).as_secs_f32()
+                        / crate::motion::CHECK_POP.as_secs_f32();
+                    (t < 1.).then(|| Some((frame.index_of(*id)?, t))).flatten()
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         Overlay {
             caret,
             selection,
@@ -1478,8 +1529,9 @@ impl DocumentEditor {
             preview: None,
             flip: self
                 .cards
-                .flipping(Instant::now())
+                .flipping(now)
                 .and_then(|(id, done)| Some((frame.index_of(id)?, done))),
+            check_pops,
             bare: self.pdf,
         }
     }
@@ -1487,6 +1539,7 @@ impl DocumentEditor {
     /// Moves the head, and the anchor too unless `select`. Every caret move
     /// ends here.
     fn move_head(&mut self, head: Caret, select: bool, affinity: Affinity, cx: &mut Context<Self>) {
+        self.cancel_camera_tween();
         let selection = match self.selection.filter(|_| select) {
             Some(selection) => Selection {
                 anchor: selection.anchor,
@@ -1501,6 +1554,7 @@ impl DocumentEditor {
         self.typing_marks = None;
         self.reveal = true;
         self.centre = false;
+        self.jump_tween = false;
         self.leave_end_line(cx);
         cx.notify();
     }
@@ -1857,8 +1911,18 @@ impl DocumentEditor {
     }
 
     fn toggle_done(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let was_unchecked = matches!(
+            self.document(cx).block(block).map(Block::kind),
+            Some(BlockKind::Check { done: false })
+        );
         self.begin_input();
-        self.apply(|_, _| Some(Edit::ToggleDone { block }), window, cx);
+        if self.apply(|_, _| Some(Edit::ToggleDone { block }), window, cx) {
+            if was_unchecked && crate::motion::enabled() {
+                self.check_pops.insert(block, Instant::now());
+            } else {
+                self.check_pops.remove(&block);
+            }
+        }
     }
 
     /// A picked image goes to the clipboard as its file. Text copies as
@@ -2267,6 +2331,7 @@ impl DocumentEditor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         InkReport::pressed(cx);
+        self.cancel_camera_tween();
         window.focus(&self.focus, cx);
         if let Some(canvas) = &self.canvas {
             let panning = matches!(canvas.pointer, Pointer::Panning { .. });

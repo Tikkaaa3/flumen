@@ -25,6 +25,7 @@ use super::{
     DocumentEditor, FIRST_FRAME_SHAPING, LINES_PER_NOTCH, MEASURE_BUDGET, PrepareMode, WHEEL_LINE,
     Wheeled, ink,
 };
+use crate::motion;
 use crate::report::{
     BoxLine, CanvasReport, CanvasSnapshot, ConnectionLine, ConnectorsLine, Report, StrokeLine,
 };
@@ -34,6 +35,32 @@ const VIEW_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// How far an arrow key pans, in window pixels, and with `Shift`.
 const PAN_STEP: f32 = 40.;
 const PAN_FAR: f32 = 200.;
+
+/// A 165 ms ease-out camera tween on Canvas zoom buttons, `Ctrl+0`, Fit, and
+/// jump-to-match / jump-to-line. Cancelled immediately on user pan, scroll,
+/// pinch, or typing.
+#[derive(Clone, Copy, Debug)]
+struct CameraTween {
+    from: CanvasView,
+    to: CanvasView,
+    started: Instant,
+    duration: Duration,
+}
+
+impl CameraTween {
+    fn sample(&self, now: Instant, viewport: Bounds<Pixels>) -> (CanvasView, bool) {
+        if !motion::enabled() || self.duration.is_zero() {
+            return (self.to, false);
+        }
+        let t = now.saturating_duration_since(self.started).as_secs_f32()
+            / self.duration.as_secs_f32();
+        if t >= 1. {
+            (self.to, false)
+        } else {
+            (CanvasView::interpolate(self.from, self.to, t, viewport), true)
+        }
+    }
+}
 
 /// A canvas's view and what the pointer is doing on it.
 pub struct Canvas {
@@ -50,6 +77,13 @@ pub struct Canvas {
     /// Saves the view once it has stayed still for `VIEW_SAVE_DELAY`. A new
     /// move replaces it, which cancels the old wait.
     save: Option<Task<()>>,
+    /// Active ease-out camera tween, cleared immediately when settled or on
+    /// any user pan, scroll, pinch, or typing.
+    tween: Option<CameraTween>,
+    /// Whether this canvas has painted at least once, so a freshly mounted
+    /// canvas landing on a search hit snaps directly instead of sliding from
+    /// an unrelated initial corner.
+    painted: bool,
     /// Ctrl+wheel notches that don't make a whole zoom step yet, as a
     /// high-resolution wheel or a touchpad sends them.
     notches: f32,
@@ -72,12 +106,56 @@ impl Canvas {
             hover: Under::Empty,
             near: None,
             save: None,
+            tween: None,
+            painted: false,
             notches: 0.,
             pinch_from: None,
             placed: None,
             pick_ink: RefCell::new(None),
             label: None,
         }
+    }
+
+    /// Logical destination view: the active tween's target if one is running,
+    /// else the current `view`.
+    fn target_view(&self) -> CanvasView {
+        self.tween.map_or(self.view, |t| t.to)
+    }
+
+    /// Cancels any active camera tween immediately, keeping `self.view` where
+    /// it currently sits on screen.
+    pub(super) fn cancel_tween(&mut self) {
+        self.tween = None;
+    }
+
+    /// Smoothly tweens from the current on-screen view to `target` over
+    /// `duration`, or snaps immediately under reduced motion.
+    fn tween_to(&mut self, target: CanvasView, duration: Duration) {
+        if target == self.view || !motion::enabled() || duration.is_zero() {
+            self.view = target;
+            self.tween = None;
+            return;
+        }
+        self.tween = Some(CameraTween {
+            from: self.view,
+            to: target,
+            started: Instant::now(),
+            duration,
+        });
+    }
+
+    /// Advances an active camera tween to `now`. Returns `(moved, still_running)`.
+    fn advance_tween(&mut self, now: Instant, viewport: Bounds<Pixels>) -> (bool, bool) {
+        let Some(tween) = self.tween else {
+            return (false, false);
+        };
+        let (next, running) = tween.sample(now, viewport);
+        let moved = next != self.view;
+        self.view = next;
+        if !running {
+            self.tween = None;
+        }
+        (moved, running)
     }
 }
 
@@ -272,6 +350,11 @@ impl DocumentEditor {
             .canvas
             .as_mut()
             .expect("a canvas editor has a canvas view");
+        let (_, mut tween_running) = if mode == PrepareMode::Paint {
+            canvas.advance_tween(Instant::now(), viewport)
+        } else {
+            (false, canvas.tween.is_some())
+        };
         let before = canvas.view;
         canvas.view.clamp(viewport);
         let clamped = canvas.view != before;
@@ -332,19 +415,39 @@ impl DocumentEditor {
                 && let Some(canvas) = &mut self.canvas
             {
                 let before = canvas.view;
-                if self.centre
-                    && let Some(ix) = frame.box_of(at.block)
-                {
-                    canvas.view.centre(frame.boxes()[ix].bounds, viewport);
+                if self.centre || self.jump_tween {
+                    let mut target = canvas.target_view();
+                    if self.centre
+                        && let Some(ix) = frame.box_of(at.block)
+                    {
+                        target.centre(frame.boxes()[ix].bounds, viewport);
+                    }
+                    // A box taller or wider than the view, centred, can still
+                    // leave the caret out of it.
+                    target.reveal(rect, viewport);
+                    let has_room =
+                        viewport.size.width > px(0.) && viewport.size.height > px(0.);
+                    if canvas.painted && has_room && motion::enabled() && target != before {
+                        canvas.tween_to(target, motion::CAMERA);
+                        tween_running = canvas.tween.is_some();
+                        revealed = true;
+                    } else {
+                        canvas.cancel_tween();
+                        canvas.view = target;
+                        tween_running = false;
+                        revealed = canvas.view != before;
+                    }
+                } else {
+                    canvas.cancel_tween();
+                    canvas.view.reveal(rect, viewport);
+                    tween_running = false;
+                    revealed = canvas.view != before;
                 }
-                // A box taller or wider than the view, centred, can still
-                // leave the caret out of it.
-                canvas.view.reveal(rect, viewport);
-                revealed = canvas.view != before;
                 view = canvas.view.map(viewport);
             }
             self.reveal = false;
             self.centre = false;
+            self.jump_tween = false;
         }
         loop {
             let unshaped = frame.unshaped_in(&view);
@@ -384,6 +487,9 @@ impl DocumentEditor {
             self.view_moved(cx);
         }
         if mode == PrepareMode::Paint {
+            if let Some(canvas) = &mut self.canvas {
+                canvas.painted = true;
+            }
             let took: Duration = started.elapsed();
             let _ = FIRST_FRAME_SHAPING.set((shaped, took));
             self.track_measuring(shaped, took, pending, &frame, cx);
@@ -392,7 +498,8 @@ impl DocumentEditor {
             if revealed {
                 self.view_moved(cx);
             }
-            self.wants_next_frame = pending || self.cards.animating();
+            self.wants_next_frame =
+                pending || self.cards.animating() || tween_running || self.check_pops_animating();
             if self.wants_next_frame {
                 let editor = cx.entity();
                 window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
@@ -575,8 +682,9 @@ impl DocumentEditor {
     }
 
     /// Changes the canvas's view or pointer, if this is a canvas, and draws
-    /// the result. A view that moved is saved once it stays still, and
-    /// drops a pending click, as any pan or zoom does.
+    /// the result. Any direct pan, scroll, pinch, or pointer gesture cancels
+    /// an in-flight camera tween immediately. A view that moved is saved once
+    /// it stays still, and drops a pending click, as any pan or zoom does.
     pub(super) fn on_canvas(
         &mut self,
         cx: &mut Context<Self>,
@@ -586,9 +694,38 @@ impl DocumentEditor {
         let Some(canvas) = &mut self.canvas else {
             return;
         };
+        canvas.cancel_tween();
         let before = canvas.view;
         change(canvas, viewport);
         if canvas.view != before {
+            self.view_moved(cx);
+        }
+        cx.notify();
+    }
+
+    /// Tweens the canvas camera over `motion::CAMERA` (165 ms ease-out) from
+    /// its current view to the target produced by `target_fn` (starting from
+    /// the current logical destination so rapid zoom clicks compound cleanly).
+    fn tween_canvas(
+        &mut self,
+        cx: &mut Context<Self>,
+        target_fn: impl FnOnce(&mut CanvasView, Bounds<Pixels>),
+    ) {
+        let viewport = self.view.viewport();
+        let Some(canvas) = &mut self.canvas else {
+            return;
+        };
+        let mut target = canvas.target_view();
+        target_fn(&mut target, viewport);
+        let changed = target != canvas.view || target != canvas.target_view();
+        let has_room = viewport.size.width > px(0.) && viewport.size.height > px(0.);
+        if canvas.painted && has_room && motion::enabled() {
+            canvas.tween_to(target, motion::CAMERA);
+        } else {
+            canvas.cancel_tween();
+            canvas.view = target;
+        }
+        if changed {
             self.view_moved(cx);
         }
         cx.notify();
@@ -624,7 +761,7 @@ impl DocumentEditor {
             return;
         };
         canvas.save = None;
-        let (space, Some(view)) = (self.space, canvas.view.saved()) else {
+        let (space, Some(view)) = (self.space, canvas.target_view().saved()) else {
             return;
         };
         self.library
@@ -658,9 +795,9 @@ impl DocumentEditor {
             cx.notify();
             return;
         }
-        self.on_canvas(cx, |canvas, viewport| match steps {
-            Some(steps) => canvas.view.step(steps, viewport.center(), viewport),
-            None => canvas.view.actual_size(viewport.center(), viewport),
+        self.tween_canvas(cx, |view, viewport| match steps {
+            Some(steps) => view.step(steps, viewport.center(), viewport),
+            None => view.actual_size(viewport.center(), viewport),
         });
     }
 
@@ -688,9 +825,9 @@ impl DocumentEditor {
                 .map(|column| column.bounds)
                 .reduce(|all, bounds| all.union(&bounds))
         });
-        self.on_canvas(cx, |canvas, viewport| match bounds {
-            Some(bounds) => canvas.view.fit(bounds, viewport),
-            None => canvas.view.actual_size(viewport.center(), viewport),
+        self.tween_canvas(cx, |view, viewport| match bounds {
+            Some(bounds) => view.fit(bounds, viewport),
+            None => view.actual_size(viewport.center(), viewport),
         });
     }
 
@@ -755,5 +892,67 @@ impl DocumentEditor {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn camera_tween_interpolates_smoothly_and_settles_with_zero_drift() {
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let from = CanvasView::open(None);
+        let mut to = from;
+        to.step(4, viewport.center(), viewport);
+
+        let mid = CanvasView::interpolate(from, to, 0.5, viewport);
+        assert!(mid.zoom() > from.zoom() && mid.zoom() < to.zoom());
+
+        // Center point in canvas coordinates remains invariant during centered zoom.
+        let from_center = from.map(viewport).to_page(viewport.center());
+        let mid_center = mid.map(viewport).to_page(viewport.center());
+        let to_center = to.map(viewport).to_page(viewport.center());
+        assert!((from_center.coords()[0] - mid_center.coords()[0]).abs() < 0.05);
+        assert!((from_center.coords()[1] - mid_center.coords()[1]).abs() < 0.05);
+        assert!((from_center.coords()[0] - to_center.coords()[0]).abs() < 0.05);
+
+        let t0 = Instant::now();
+        let tween = CameraTween {
+            from,
+            to,
+            started: t0,
+            duration: motion::CAMERA,
+        };
+        let (done_view, running) = tween.sample(t0 + motion::CAMERA, viewport);
+        assert!(!running);
+        assert_eq!(done_view, to);
+    }
+
+    #[test]
+    fn cancelling_camera_tween_stops_animation_in_place() {
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let mut canvas = Canvas::open(None);
+        let from = canvas.view;
+        let mut to = from;
+        to.pan(point(px(-200.), px(-100.)), viewport);
+        let t0 = Instant::now();
+        canvas.tween = Some(CameraTween {
+            from,
+            to,
+            started: t0,
+            duration: motion::CAMERA,
+        });
+        let (moved, running) = canvas.advance_tween(t0 + Duration::from_millis(50), viewport);
+        if motion::enabled() {
+            assert!(moved);
+            assert!(running);
+        }
+        let mid_view = canvas.view;
+        canvas.cancel_tween();
+        assert!(canvas.tween.is_none());
+        assert_eq!(canvas.view, mid_view);
+        assert_eq!(canvas.advance_tween(t0 + motion::CAMERA, viewport), (false, false));
     }
 }

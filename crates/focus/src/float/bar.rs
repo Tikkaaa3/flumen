@@ -233,6 +233,12 @@ pub struct Bar {
     was_active: bool,
     width: Tween,
     rise: Tween,
+    /// Smoothly tweens the companion bar's Focus timer ring fill across state
+    /// transitions and ticks.
+    ring_part: Tween,
+    /// Smoothly blends the timer ring's active accent presence (`0.0` paused,
+    /// `1.0` running/up).
+    ring_active: Tween,
     /// The region last sent, so an unchanged frame sends none.
     sent: Option<Outline>,
 }
@@ -328,6 +334,27 @@ impl Bar {
                     .any(|space| space.id() == *id)
             })
             .map_or(Dest::New, Dest::Note);
+        let (init_part, init_active) = {
+            let now_ts = Clock::now(cx);
+            let lib = library.read(cx);
+            let face = Face::of_library(lib, now_ts);
+            let ring = ticker::ring(lib.timer(), now_ts);
+            let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);
+            let paused = face.state == FaceState::Paused;
+            let part = if up {
+                1.
+            } else if paused {
+                0.
+            } else {
+                match ring {
+                    Ring::Off => 0.,
+                    Ring::Whole => 1.,
+                    Ring::Part(part) => part,
+                }
+            };
+            let active = if paused { 0. } else { 1. };
+            (part, active)
+        };
         let mut bar = Bar {
             library,
             events,
@@ -353,6 +380,8 @@ impl Bar {
             was_active: false,
             width: Tween::still(Kind::Note.width(false)),
             rise: Tween::still(0.),
+            ring_part: Tween::still(init_part),
+            ring_active: Tween::still(init_active),
             sent: None,
         };
         bar.rise.retarget(1., glass::RISE, Instant::now());
@@ -1396,6 +1425,7 @@ impl Bar {
         g: &Glass,
         theme: &Theme,
         width: f32,
+        now_inst: Instant,
         cx: &mut Context<Bar>,
     ) -> AnyElement {
         let now = Clock::now(cx);
@@ -1541,6 +1571,20 @@ impl Bar {
         let paused = face.state == FaceState::Paused;
         let breaks = matches!(face.phase, Some(Phase::ShortBreak | Phase::LongBreak));
         let ring_color = if breaks { g.muted } else { g.accent };
+        let target_part = if up {
+            1.
+        } else if paused {
+            0.
+        } else {
+            part
+        };
+        let target_active = if paused { 0. } else { 1. };
+        self.ring_part
+            .retarget(target_part, crate::motion::TIMER_STATE, now_inst);
+        self.ring_active
+            .retarget(target_active, crate::motion::TIMER_STATE, now_inst);
+        let shown_part = self.ring_part.value(now_inst).clamp(0., 1.);
+        let shown_active = self.ring_active.value(now_inst).clamp(0., 1.);
         div()
             .relative()
             .flex()
@@ -1558,11 +1602,11 @@ impl Bar {
                     .child(
                         Mark {
                             size: 26.,
-                            part: if up { 1. } else if paused { 0. } else { part },
+                            part: shown_part,
                             track: g.track,
-                            ring: ring_color,
-                            slash: if paused { g.faint } else { ring_color },
-                            dot: if paused { g.faint } else { g.text },
+                            ring: crate::motion::lerp_hsla(g.faint, ring_color, shown_active),
+                            slash: crate::motion::lerp_hsla(g.faint, ring_color, shown_active),
+                            dot: crate::motion::lerp_hsla(g.faint, g.text, shown_active),
                             dashed: paused,
                             glyph_ratio: 0.58,
                             rim_inset: 1.5,
@@ -1600,7 +1644,7 @@ impl Bar {
                         .left(px(-12.))
                         .bottom(px(-1.))
                         .h(px(2.))
-                        .w(px((width * part).max(0.)))
+                        .w(px((width * shown_part).max(0.)))
                         .bg(g.accent),
                 )
             })
@@ -2038,9 +2082,6 @@ impl Render for Bar {
         }
         let outline = Outline::of(&parts);
         self.send_shape(outline);
-        if self.width.moving(now) || self.rise.moving(now) {
-            window.request_animation_frame();
-        }
         if cx.has_global::<FloatReport>() {
             let lo = |f: fn(&RoundRect) -> i32| parts.iter().map(f).min().unwrap_or(0);
             let hi = |f: fn(&RoundRect) -> i32| parts.iter().map(f).max().unwrap_or(0);
@@ -2087,9 +2128,14 @@ impl Render for Bar {
         }
         let body = match view {
             PopupView::Capture => self.render_capture(&g, &theme, cx),
-            PopupView::Timer => self.render_timer(&g, &theme, bar.w, cx),
+            PopupView::Timer => self.render_timer(&g, &theme, bar.w, now, cx),
             PopupView::Confirm => self.render_confirm(&g, &theme, cx),
         };
+        let timer_moving = view == PopupView::Timer
+            && (self.ring_part.moving(now) || self.ring_active.moving(now));
+        if glass::animates() && (self.width.moving(now) || self.rise.moving(now) || timer_moving) {
+            window.request_animation_frame();
+        }
         let below_el = below.map(|at| {
             if self.menu == Menu::Dest {
                 self.render_dest(at, &g, &theme, cx)

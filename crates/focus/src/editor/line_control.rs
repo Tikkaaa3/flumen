@@ -311,6 +311,7 @@ impl DocumentEditor {
             window,
             cx,
         );
+        self.jump_tween = true;
     }
 
     /// Puts the caret at byte `offset` of `block`, as `caret_at_line_end`
@@ -341,6 +342,7 @@ impl DocumentEditor {
             cx,
         );
         self.centre = true;
+        self.jump_tween = true;
     }
 
     pub(super) fn place_caret(&mut self, head: Caret, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,7 +5,7 @@ pub mod dates;
 mod plan;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use focus_model::{
     BlockId, Completion, CompletionId, Day, NeedsDocument, Page, Reminder, Space, SpaceId, Task,
@@ -22,6 +22,7 @@ use crate::calendars::strip::{self, StripEvent};
 use crate::clock::Clock;
 use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
+use crate::motion;
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker};
 use crate::platform::{
     CAPTION_FONT, GLYPH_ADD, GLYPH_BELL, GLYPH_CHECK, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
@@ -449,6 +450,9 @@ pub struct TasksPage {
     /// Repeating tasks just checked: kept in place with their completed day and
     /// checked state for a brief beat before moving to their next occurrence.
     repeat_lingering: HashMap<TaskId, (Day, u64)>,
+    /// Active 150 ms checkmark fade/pop transitions on newly completed tasks.
+    /// Pruned automatically when settled so idle CPU stays at zero.
+    check_pops: HashMap<TaskId, Instant>,
     /// The right-hand Task Inspector for the selected task.
     inspector: Option<plan::InspectorState>,
     done_open: bool,
@@ -534,6 +538,7 @@ impl TasksPage {
             repeat_checked: false,
             lingering: HashMap::new(),
             repeat_lingering: HashMap::new(),
+            check_pops: HashMap::new(),
             inspector: None,
             done_open: false,
             deleted: None,
@@ -560,6 +565,7 @@ impl TasksPage {
     fn leave_view(&mut self, cx: &mut Context<Self>) {
         self.lingering.clear();
         self.repeat_lingering.clear();
+        self.check_pops.clear();
         self.commit_inspector_title(cx);
         self.inspector = None;
         // The field leaves with the view, and its blur would come too late.
@@ -666,7 +672,30 @@ impl TasksPage {
             return;
         }
         if let Some(done) = self.shown_done(id, cx) {
+            if !done && motion::enabled() {
+                self.check_pops.insert(id, Instant::now());
+            } else {
+                self.check_pops.remove(&id);
+            }
             self.line_verb(LineVerb::Done(id, !done), cx);
+        }
+    }
+
+    /// Samples an active 150 ms completion pop for `id`, pruning settled
+    /// entries and requesting a frame on `window` only while animating.
+    pub fn sample_check_pop(&mut self, id: TaskId, window: &mut Window) -> Option<f32> {
+        if !motion::enabled() {
+            self.check_pops.clear();
+            return None;
+        }
+        let started = *self.check_pops.get(&id)?;
+        let t = started.elapsed().as_secs_f32() / motion::CHECK_POP.as_secs_f32();
+        if t >= 1. {
+            self.check_pops.remove(&id);
+            None
+        } else {
+            window.request_animation_frame();
+            Some(t)
         }
     }
 
@@ -694,6 +723,9 @@ impl TasksPage {
             return false;
         };
         if let Some(old_due) = old_due {
+            if motion::enabled() {
+                self.check_pops.insert(id, Instant::now());
+            }
             let linger_token = self.token();
             self.repeat_lingering.insert(id, (old_due, linger_token));
             cx.spawn(async move |page, cx| {
@@ -744,6 +776,7 @@ impl TasksPage {
     /// Takes a check back: the due date returns and the completion goes.
     fn undo_check(&mut self, completion: Completion, cx: &mut Context<Self>) {
         self.repeat_lingering.remove(&completion.task());
+        self.check_pops.remove(&completion.task());
         if self
             .checked
             .as_ref()
@@ -765,10 +798,14 @@ impl TasksPage {
         };
         if done {
             self.lingering.remove(&id);
+            self.check_pops.remove(&id);
             if self.completed.as_ref().is_some_and(|c| c.task == id) {
                 self.completed = None;
             }
         } else {
+            if motion::enabled() {
+                self.check_pops.insert(id, Instant::now());
+            }
             let token = self.token();
             self.lingering.insert(id, token);
             // Always move into Done after a brief beat regardless of hover,
@@ -807,6 +844,7 @@ impl TasksPage {
     fn undo_completed(&mut self, cx: &mut Context<Self>) {
         if let Some(completed) = self.completed.take() {
             self.lingering.remove(&completed.task);
+            self.check_pops.remove(&completed.task);
             self.line_verb(LineVerb::Done(completed.task, false), cx);
         }
     }
@@ -1187,7 +1225,11 @@ impl TasksPage {
         let highlighted = self.highlight.is_some_and(|(task, _)| task == id);
         let hover = theme.hover;
 
-        let check = check_box(format!("check-{id}"), row.title.clone(), row.done, theme)
+        let pop = self.check_pops.get(&id).and_then(|started| {
+            let t = started.elapsed().as_secs_f32() / motion::CHECK_POP.as_secs_f32();
+            (t < 1.).then_some(t)
+        });
+        let check = check_box_pop(format!("check-{id}"), row.title.clone(), row.done, pop, theme)
             .when(read_only, |check| check.opacity(0.5))
             .when(!read_only, |check| {
                 check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
@@ -1692,6 +1734,32 @@ pub fn check_box(
     done: bool,
     theme: &Theme,
 ) -> Stateful<gpui::Div> {
+    check_box_pop(id, name, done, None, theme)
+}
+
+/// Like [`check_box`], with an optional 150 ms completion fade/pop progress
+/// (`0.0..1.0`) rendered purely with GPU opacity and an expanding accent halo
+/// so sibling layout never shifts.
+pub fn check_box_pop(
+    id: String,
+    name: impl Into<SharedString>,
+    done: bool,
+    pop: Option<f32>,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    let pop = pop.filter(|_| done);
+    let fill_alpha = pop.map_or(1., motion::ease_out_cubic);
+    let tick_alpha = pop.map_or(1., |t| ((t - 0.15) / 0.85).clamp(0., 1.));
+    let halo = pop.map(|t| {
+        let e = motion::ease_out_cubic(t);
+        vec![gpui::BoxShadow {
+            color: theme.accent.opacity(0.38 * (1. - e)),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(2. * e),
+            spread_radius: px(4.5 * e),
+            inset: false,
+        }]
+    });
     keys::tab_stop(
         div().id(SharedString::from(id)),
         Role::CheckBox,
@@ -1707,13 +1775,18 @@ pub fn check_box(
     .size(px(18.))
     .rounded(px(4.))
     .border_1()
-    .border_color(if done { theme.accent } else { theme.muted })
+    .border_color(if done {
+        motion::lerp_hsla(theme.muted, theme.accent, fill_alpha)
+    } else {
+        theme.muted
+    })
+    .when_some(halo, |check, shadows| check.shadow(shadows))
     .when(done, |check| {
-        check.bg(theme.accent).child(
+        check.bg(theme.accent.opacity(fill_alpha)).child(
             div()
                 .font_family(CAPTION_FONT)
                 .text_size(px(11.))
-                .text_color(theme.on_accent)
+                .text_color(theme.on_accent.opacity(tick_alpha))
                 .child(GLYPH_CHECK),
         )
     })
@@ -1802,6 +1875,18 @@ impl Focusable for TasksPage {
 impl Render for TasksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inspector_from_library(window, cx);
+        if !self.check_pops.is_empty() {
+            if !motion::enabled() {
+                self.check_pops.clear();
+            } else {
+                let now = Instant::now();
+                self.check_pops
+                    .retain(|_, started| now.saturating_duration_since(*started) < motion::CHECK_POP);
+                if !self.check_pops.is_empty() {
+                    window.request_animation_frame();
+                }
+            }
+        }
         let theme = *cx.global::<Theme>();
         let today = Clock::today(cx);
         let view = self.library.read(cx).ui().tasks_view();

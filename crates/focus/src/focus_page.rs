@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::time::Instant;
 
 use focus_model::{
     Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, State, TaskId,
@@ -19,6 +20,7 @@ use gpui::{
 
 use crate::clock::Clock;
 use crate::keys;
+use crate::motion::{self, Tween};
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::platform::{self, CAPTION_FONT, GLYPH_CLOCK, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
 use crate::replay::{self, probe};
@@ -203,6 +205,17 @@ pub struct FocusPage {
     /// What had the keys when the last frame was built, so the history
     /// scrolls to a session only as the keys move into it.
     focused: Option<FocusHandle>,
+    /// Smoothly tweens the timer progress fill across ticks and state changes.
+    progress_tween: Tween,
+    /// Smoothly blends the timer status highlight between idle/paused (`0.0`)
+    /// and running/waiting (`1.0`).
+    active_tween: Tween,
+    /// Smoothly blends the timer card border between default (`0.0`) and
+    /// running (`1.0`).
+    border_tween: Tween,
+    /// Set on mount and when returning to `Page::Focus` so the initial frame
+    /// snaps to the live timer state instead of sweeping from an old value.
+    snap_tweens: bool,
 }
 
 /// One setting the gear's menu steps through.
@@ -555,8 +568,9 @@ impl FocusPage {
                 page.popup = None;
             } else if !page.shown {
                 // Back on the page, the card shows again, not the history
-                // it was scrolled to.
+                // it was scrolled to, and timer tweens snap to live state.
                 page.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                page.snap_tweens = true;
             }
             page.shown = shown;
             cx.notify()
@@ -579,6 +593,10 @@ impl FocusPage {
             shown,
             session_keys: HashMap::new(),
             focused: None,
+            progress_tween: Tween::still(0.),
+            active_tween: Tween::still(0.),
+            border_tween: Tween::still(0.),
+            snap_tweens: true,
         }
     }
 
@@ -869,11 +887,13 @@ impl FocusPage {
     /// The status line, the time with its `âˆ’1` and `+1` buttons, the
     /// progress bar, and the controls. `digits` is the time's size, which
     /// shrinks in a short window so the card still fits.
+    #[allow(clippy::too_many_arguments)]
     fn face(
         &self,
         face: Face,
         mode: Option<Mode>,
         progress: Option<f32>,
+        active_blend: f32,
         digits: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -963,12 +983,12 @@ impl FocusPage {
                     .into_any_element()
             })
             .collect();
-        let lit = matches!(face.state, FaceState::Running | FaceState::Waiting);
+        let status_color = motion::lerp_hsla(theme.faint, theme.accent, active_blend);
         let mut parts = vec![
             div()
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(if lit { theme.accent } else { theme.faint })
+                .text_color(status_color)
                 .child(status)
                 .into_any_element(),
             div()
@@ -2466,6 +2486,45 @@ impl Render for FocusPage {
             timer.elapsed_ms(now),
             timer.left_ms(now),
         );
+        let now_inst = Instant::now();
+        let lit = matches!(face.state, FaceState::Running | FaceState::Waiting);
+        let snap = std::mem::take(&mut self.snap_tweens);
+        let active_target = if lit { 1. } else { 0. };
+        let border_target = if running { 1. } else { 0. };
+        if snap {
+            self.active_tween.snap(active_target);
+            self.border_tween.snap(border_target);
+        } else {
+            self.active_tween
+                .retarget(active_target, motion::TIMER_STATE, now_inst);
+            self.border_tween
+                .retarget(border_target, motion::TIMER_STATE, now_inst);
+        }
+        let shown_progress = match progress {
+            Some(target) => {
+                if snap {
+                    self.progress_tween.snap(target);
+                } else {
+                    self.progress_tween
+                        .retarget(target, motion::TIMER_STATE, now_inst);
+                }
+                Some(self.progress_tween.value(now_inst).clamp(0., 1.))
+            }
+            None => {
+                self.progress_tween.snap(0.);
+                None
+            }
+        };
+        let active_blend = self.active_tween.value(now_inst).clamp(0., 1.);
+        let border_blend = self.border_tween.value(now_inst).clamp(0., 1.);
+        if motion::enabled()
+            && (self.progress_tween.moving(now_inst)
+                || self.active_tween.moving(now_inst)
+                || self.border_tween.moving(now_inst))
+        {
+            window.request_animation_frame();
+        }
+        let card_border = motion::lerp_hsla(theme.border, theme.accent, border_blend);
         FocusReport::observe_face(
             cx,
             FaceSnapshot {
@@ -2495,7 +2554,7 @@ impl Render for FocusPage {
             .mt(px(12.))
             .rounded(px(12.))
             .border_1()
-            .border_color(if running { theme.accent } else { theme.border })
+            .border_color(card_border)
             .bg(theme.surface)
             .when(reporting, |card| {
                 card.child(note_bounds(&self.placed, |placed, at| {
@@ -2516,7 +2575,15 @@ impl Render for FocusPage {
                     .gap(px(if tall < 640. { 12. } else { 22. }))
                     .px(px(24.))
                     .pb(px(16.))
-                    .children(self.face(face, mode, progress, digits, &theme, cx))
+                    .children(self.face(
+                        face,
+                        mode,
+                        shown_progress,
+                        active_blend,
+                        digits,
+                        &theme,
+                        cx,
+                    ))
                     .child(self.working_on(next, &theme, cx)),
             );
         let hover = theme.hover;

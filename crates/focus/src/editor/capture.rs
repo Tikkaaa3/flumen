@@ -20,7 +20,7 @@ use super::line_control::{Control, LineControl, LineControls};
 use crate::clock::Clock;
 use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
-use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame};
+use crate::picker::{self, Dismissed, PickKey, Picked, Picker, popup_frame_keyed};
 use crate::platform;
 use crate::replay::probe;
 use crate::report::{CaptureLine, FocusReport, InboxSnapshot};
@@ -424,9 +424,9 @@ impl DocumentEditor {
     ) -> Option<AnyElement> {
         let captures = self.captures.as_ref()?;
         let menu = captures.menu.as_ref()?;
-        let (body, height) = match &menu.view {
-            MenuView::Items => (self.capture_items(menu.block, theme, cx), ITEMS_HEIGHT),
-            MenuView::Spaces(picker) => (picker.clone().into_any_element(), PICKER_HEIGHT),
+        let (view_key, body, height) = match &menu.view {
+            MenuView::Items => (0usize, self.capture_items(menu.block, theme, cx), ITEMS_HEIGHT),
+            MenuView::Spaces(picker) => (1usize, picker.clone().into_any_element(), PICKER_HEIGHT),
         };
         let below = captures.origin.y + menu.anchor.bottom() + px(height);
         let fits = below <= window.viewport_size().height;
@@ -442,7 +442,8 @@ impl DocumentEditor {
                 .absolute()
                 .left(menu.anchor.right())
                 .top(top)
-                .child(popup_frame(
+                .child(popup_frame_keyed(
+                    ("capture-popup-enter", view_key),
                     body,
                     corner,
                     theme,

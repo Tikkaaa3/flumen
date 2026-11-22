@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use focus_model::{
     BlockId, CardRef, CardSchedule, Document, Face, Grade, ImageHash, Layout, Page, Review, Side,
@@ -27,6 +28,7 @@ use crate::clock::Clock;
 use crate::images::Images;
 use crate::keys;
 use crate::loads;
+use crate::motion;
 use crate::replay::probe;
 use crate::report::{FocusReport, ReviewProgress, ReviewShows, ReviewSnapshot};
 use crate::shell::AppLibrary;
@@ -97,6 +99,26 @@ enum ReviewSessionState {
     Empty { message: String },
 }
 
+/// Active card transition in the Study overlay. Cleared as soon as it settles
+/// so zero animation frames run while idle.
+#[derive(Clone, Copy)]
+enum CardAnim {
+    /// 150 ms card flip matching `editor::card_face`.
+    Flip { started: Instant },
+    /// 120 ms subtle next-card entrance after grading or starting a session.
+    Next { started: Instant },
+}
+
+/// Sampled frame state of a Study card transition.
+#[derive(Clone, Copy)]
+enum CardTransition {
+    None,
+    /// Normalized flip progress `0.0..1.0`.
+    Flip(f32),
+    /// Eased next-card progress `0.0..1.0`.
+    Next(f32),
+}
+
 /// An active Study session, while its overlay is open.
 pub(super) struct Reviewing {
     scope: ReviewScope,
@@ -106,6 +128,8 @@ pub(super) struct Reviewing {
     return_focus: Option<FocusHandle>,
     /// Decoded images cached for this Study session.
     images: HashMap<ImageHash, ReviewImage>,
+    /// Current card flip or next-card transition, if any.
+    card_anim: Option<CardAnim>,
 }
 
 impl Reviewing {
@@ -252,6 +276,9 @@ impl SpacesPage {
                     },
                     return_focus,
                     images: HashMap::new(),
+                    card_anim: motion::enabled().then(|| CardAnim::Next {
+                        started: Instant::now(),
+                    }),
                 });
                 window.focus(&self.review_focus, cx);
             }
@@ -354,6 +381,9 @@ impl SpacesPage {
             state: ReviewSessionState::Empty { message },
             return_focus,
             images: HashMap::new(),
+            card_anim: motion::enabled().then(|| CardAnim::Next {
+                started: Instant::now(),
+            }),
         });
         window.focus(&self.review_focus, cx);
         cx.notify();
@@ -418,6 +448,9 @@ impl SpacesPage {
                 },
                 return_focus,
                 images: HashMap::new(),
+                card_anim: motion::enabled().then(|| CardAnim::Next {
+                    started: Instant::now(),
+                }),
             });
             window.focus(&self.review_focus, cx);
             cx.notify();
@@ -492,6 +525,9 @@ impl SpacesPage {
         };
         let library = self.library.read(cx);
         if review.flip_in(|space| live_review_doc(library, space)) {
+            reviewing.card_anim = motion::enabled().then(|| CardAnim::Flip {
+                started: Instant::now(),
+            });
             cx.notify();
         }
     }
@@ -511,6 +547,11 @@ impl SpacesPage {
         let Some(graded) = outcome else {
             return;
         };
+        if let Some(reviewing) = &mut self.reviewing {
+            reviewing.card_anim = motion::enabled().then(|| CardAnim::Next {
+                started: Instant::now(),
+            });
+        }
         if let Some(graded) = graded {
             let persist_grade = if let Some(reviewing) = &mut self.reviewing
                 && let ReviewSessionState::Active {
@@ -775,7 +816,7 @@ impl SpacesPage {
         if self.reviewing.as_ref().is_none_or(Reviewing::is_multi) {
             return None;
         }
-        self.render_review_overlay(theme, cx)
+        self.render_review_overlay(theme, window, cx)
     }
 
     /// The overlay over the Shell content area for multi-note (`#tag` or Focus
@@ -790,15 +831,52 @@ impl SpacesPage {
         if self.reviewing.as_ref().is_none_or(|r| !r.is_multi()) {
             return None;
         }
-        self.render_review_overlay(theme, cx)
+        self.render_review_overlay(theme, window, cx)
     }
 
     fn render_review_overlay(
         &mut self,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let today = Clock::today(cx);
+        let transition = {
+            let reviewing = self.reviewing.as_mut()?;
+            match reviewing.card_anim {
+                Some(CardAnim::Flip { started }) => {
+                    if !motion::enabled() {
+                        reviewing.card_anim = None;
+                        CardTransition::None
+                    } else {
+                        let t = started.elapsed().as_secs_f32() / motion::CARD_FLIP.as_secs_f32();
+                        if t >= 1. {
+                            reviewing.card_anim = None;
+                            CardTransition::None
+                        } else {
+                            window.request_animation_frame();
+                            CardTransition::Flip(t)
+                        }
+                    }
+                }
+                Some(CardAnim::Next { started }) => {
+                    if !motion::enabled() {
+                        reviewing.card_anim = None;
+                        CardTransition::None
+                    } else {
+                        let t = started.elapsed().as_secs_f32() / motion::CARD_NEXT.as_secs_f32();
+                        if t >= 1. {
+                            reviewing.card_anim = None;
+                            CardTransition::None
+                        } else {
+                            window.request_animation_frame();
+                            CardTransition::Next(motion::ease_out_cubic(t))
+                        }
+                    }
+                }
+                None => CardTransition::None,
+            }
+        };
         let (scope, body_data, needed_images) = {
             let reviewing = self.reviewing.as_mut()?;
             let scope = reviewing.scope.clone();
@@ -906,7 +984,10 @@ impl SpacesPage {
             .unwrap_or_default();
 
         let (body, shown) = match body_data {
-            OverlayBody::Empty(message) => (empty_face(&scope, message.clone(), theme, cx), message),
+            OverlayBody::Empty(message) => (
+                empty_face(&scope, message.clone(), transition, theme, cx),
+                message,
+            ),
             OverlayBody::Card {
                 mode,
                 total_in_scope,
@@ -929,6 +1010,7 @@ impl SpacesPage {
                     left,
                     again,
                     can_study_all.then_some(total_in_scope),
+                    transition,
                     &images,
                     theme,
                     cx,
@@ -941,7 +1023,7 @@ impl SpacesPage {
                 needed_again,
             } => {
                 let done = done_text(total, needed_again);
-                let el = end_face(&scope, done.clone(), total_in_scope, theme, cx);
+                let el = end_face(&scope, done.clone(), total_in_scope, transition, theme, cx);
                 (el, done)
             }
         };
@@ -1060,6 +1142,7 @@ fn shows(face: Face<'_>) -> ReviewShows {
 fn empty_face(
     scope: &ReviewScope,
     message: String,
+    transition: CardTransition,
     theme: &Theme,
     cx: &mut Context<SpacesPage>,
 ) -> AnyElement {
@@ -1072,7 +1155,14 @@ fn empty_face(
         ),
         ReviewScope::Space(_) => None,
     };
+    let (opacity, offset_y) = match transition {
+        CardTransition::Next(e) => (0.15 + 0.85 * e, 10. * (1. - e)),
+        _ => (1., 0.),
+    };
     div()
+        .relative()
+        .when(offset_y.abs() > 0.01, |el| el.top(px(offset_y)))
+        .when(opacity < 1., |el| el.opacity(opacity))
         .flex()
         .flex_col()
         .items_center()
@@ -1093,6 +1183,7 @@ fn card_face(
     left: u32,
     again: u32,
     study_all_count: Option<usize>,
+    transition: CardTransition,
     images: &HashMap<ImageHash, ReviewImage>,
     theme: &Theme,
     cx: &mut Context<SpacesPage>,
@@ -1120,9 +1211,50 @@ fn card_face(
     let a_elements = render_segments("review-a-code", &rich.answer, 18., 26., images, theme, cx);
     let has_answer_section = side == Side::Answer && !rich.answer.is_empty();
 
+    // GPU-only card transitions (zero per-frame padding/height reflow):
+    // - Flip (150 ms): card turns edge-on over the first 75 ms while hiding the
+    //   incoming face (so cloze reveals never flash before edge-on), then opens
+    //   and fades the revealed face + answer + grade actions in over 75..150 ms.
+    // - Next (120 ms): subtle opacity + 10 px vertical settle.
+    let (card_opacity, card_offset_y, content_alpha, border_color) = match transition {
+        CardTransition::Flip(t) => {
+            let open = motion::card_flip_scale(t);
+            let reveal = motion::card_flip_text_alpha(t);
+            let offset = if t < 0.5 {
+                -8. * (1. - open)
+            } else {
+                8. * (1. - open)
+            };
+            let border = if side == Side::Answer {
+                motion::lerp_hsla(theme.border, theme.accent.opacity(0.6), reveal)
+            } else {
+                theme.border
+            };
+            (0.25 + 0.75 * open, offset, reveal, border)
+        }
+        CardTransition::Next(e) => {
+            let border = if side == Side::Answer {
+                theme.accent.opacity(0.6)
+            } else {
+                theme.border
+            };
+            (0.15 + 0.85 * e, 10. * (1. - e), 1., border)
+        }
+        CardTransition::None => {
+            let border = if side == Side::Answer {
+                theme.accent.opacity(0.6)
+            } else {
+                theme.border
+            };
+            (1., 0., 1., border)
+        }
+    };
+
     let card = div()
         .id("review-card")
         .relative()
+        .when(card_offset_y.abs() > 0.01, |card| card.top(px(card_offset_y)))
+        .when(card_opacity < 1., |card| card.opacity(card_opacity))
         .flex()
         .flex_col()
         .flex_shrink(1.)
@@ -1136,7 +1268,7 @@ fn card_face(
         .p(px(32.))
         .rounded(px(10.))
         .border_1()
-        .border_color(theme.border)
+        .border_color(border_color)
         .bg(theme.surface)
         .child(probe("review-card", 0))
         .when_some(source_title, |card, title| {
@@ -1145,6 +1277,7 @@ fn card_face(
                     .flex_none()
                     .text_size(px(11.5))
                     .text_color(theme.faint)
+                    .when(content_alpha < 1., |d| d.opacity(content_alpha))
                     .child(title),
             )
         })
@@ -1156,20 +1289,29 @@ fn card_face(
                 .items_center()
                 .gap(px(8.))
                 .w_full()
+                .when(content_alpha < 1., |d| d.opacity(content_alpha))
                 .children(q_elements),
         )
         .when(has_answer_section, |card| {
-            card.child(div().flex_none().w_full().h(px(1.)).bg(theme.border))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(8.))
-                        .w_full()
-                        .children(a_elements),
-                )
+            card.child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(theme.border)
+                    .when(content_alpha < 1., |d| d.opacity(content_alpha)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .when(content_alpha < 1., |d| d.opacity(content_alpha))
+                    .children(a_elements),
+            )
         })
         .when(side == Side::Question, |card| {
             card.cursor_pointer()
@@ -1217,6 +1359,7 @@ fn card_face(
                 .flex_wrap()
                 .justify_center()
                 .gap(px(10.))
+                .when(content_alpha < 1., |row| row.opacity(content_alpha))
                 .child(grade_btn(
                     "review-again",
                     "review-again",
@@ -1303,6 +1446,7 @@ fn end_face(
     scope: &ReviewScope,
     done: String,
     total_in_scope: usize,
+    transition: CardTransition,
     theme: &Theme,
     cx: &mut Context<SpacesPage>,
 ) -> AnyElement {
@@ -1320,7 +1464,14 @@ fn end_face(
     } else {
         "Review again".to_owned()
     };
+    let (opacity, offset_y) = match transition {
+        CardTransition::Next(e) => (0.15 + 0.85 * e, 10. * (1. - e)),
+        _ => (1., 0.),
+    };
     div()
+        .relative()
+        .when(offset_y.abs() > 0.01, |el| el.top(px(offset_y)))
+        .when(opacity < 1., |el| el.opacity(opacity))
         .flex()
         .flex_col()
         .items_center()

@@ -29,12 +29,12 @@ use super::surface::{
     letter_ink, paint_label,
 };
 use super::{DocumentEditor, connect};
-use crate::platform;
+use crate::motion;
 use crate::report::{CardFaceLine, PageReport};
 use crate::theme::Theme;
 
 /// How long a flip takes on screen.
-const FLIP: Duration = Duration::from_millis(150);
+const FLIP: Duration = motion::CARD_FLIP;
 /// How far a press may move, in window pixels, and still be a click.
 const CLICK_SLOP: f32 = 4.;
 
@@ -304,7 +304,7 @@ pub struct FacePiece {
 
 /// The frame while it turns: it narrows to a line and opens again.
 pub fn turning(frame: Bounds<Pixels>, done: f32) -> Bounds<Pixels> {
-    let open = (1. - 2. * done).abs().max(0.04);
+    let open = motion::card_flip_scale(done);
     let height = frame.size.height * open;
     Bounds::new(
         point(frame.left(), frame.center().y - height / 2.),
@@ -315,7 +315,7 @@ pub fn turning(frame: Bounds<Pixels>, done: f32) -> Bounds<Pixels> {
 /// How much of a face's text shows at `done` of a flip: none until it has
 /// turned edge-on, then fading in.
 pub fn text_shows(done: f32) -> f32 {
-    ((done - 0.5) * 2.).clamp(0., 1.)
+    motion::card_flip_text_alpha(done)
 }
 
 /// A face's frame, with the letter of its side and the words for an empty
@@ -425,7 +425,7 @@ impl DocumentEditor {
 
     /// Turns a card over. Nothing is written, so there is no undo step.
     pub(super) fn flip_card(&mut self, id: BlockId, cx: &mut Context<Self>) {
-        self.cards.flip(id, !platform::reduced_motion());
+        self.cards.flip(id, motion::enabled());
         cx.notify();
     }
 

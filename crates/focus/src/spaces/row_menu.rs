@@ -13,7 +13,7 @@ use gpui::{
 use super::export::{ExportAnchor, ExportFormat, VisualFormat};
 use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
 use super::{SpacesPage, listed};
-use crate::picker::popup_frame;
+use crate::picker::popup_frame_keyed;
 use crate::platform::{CAPTION_FONT, GLYPH_MORE};
 use crate::replay::probe;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -218,9 +218,9 @@ impl SpacesPage {
             .cloned();
         let typed = picker.as_ref().map(|picker| typed_probe(picker, cx));
         let body = match (&self.popover, picker) {
-            (_, Some(picker)) => Some(picker.into_any_element()),
+            (_, Some(picker)) => Some((0usize, picker.into_any_element())),
             (Some(Popover::RowMenu(at)), None) if *at == id => {
-                Some(self.row_menu(id, starred, theme, cx))
+                Some((1usize, self.row_menu(id, starred, theme, cx)))
             }
             (
                 Some(Popover::ExportVisual {
@@ -231,12 +231,13 @@ impl SpacesPage {
                 None,
             ) if *at == id => {
                 let format = *format;
-                Some(self.export_bg_menu(id, format, theme, cx))
+                Some((2usize, self.export_bg_menu(id, format, theme, cx)))
             }
             _ => None,
         };
-        let popup = body.map(|body| {
-            div().absolute().top_full().right_0().child(popup_frame(
+        let popup = body.map(|(kind_key, body)| {
+            div().absolute().top_full().right_0().child(popup_frame_keyed(
+                ("row-popup-enter", kind_key),
                 body,
                 Anchor::TopRight,
                 theme,

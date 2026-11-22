@@ -1800,35 +1800,38 @@ impl Workspace {
                 workspace.close(ix, window, cx)
             },
         ));
+        let menu_body = crate::motion::popover_enter(
+            div()
+                .id("tab-menu")
+                .role(Role::Menu)
+                .aria_label("Tab")
+                .key_context(keys::ITEMS)
+                .occlude()
+                .min_w(px(200.))
+                .p(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.raised)
+                .text_color(theme.text)
+                .shadow_md()
+                .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
+                    workspace.menu = None;
+                    cx.notify();
+                }))
+                .child(beside)
+                .children(other)
+                .children(note_items)
+                .child(close),
+            ("tab-menu-enter", ix),
+            -4.,
+        );
         Some(
             deferred(
                 anchored()
                     .position(menu.at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .id("tab-menu")
-                            .role(Role::Menu)
-                            .aria_label("Tab")
-                            .key_context(keys::ITEMS)
-                            .occlude()
-                            .min_w(px(200.))
-                            .p(px(4.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.raised)
-                            .text_color(theme.text)
-                            .shadow_md()
-                            .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
-                                workspace.menu = None;
-                                cx.notify();
-                            }))
-                            .child(beside)
-                            .children(other)
-                            .children(note_items)
-                            .child(close),
-                    ),
+                    .child(menu_body),
             )
             .into_any_element(),
         )

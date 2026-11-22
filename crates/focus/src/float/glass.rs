@@ -3,10 +3,11 @@
 //! "Animation effects" is on.
 
 use std::f32::consts::TAU;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, canvas, point, prelude::*, px, rgb, rgba};
 
+use crate::motion;
 use crate::platform;
 use crate::theme::Theme;
 
@@ -76,90 +77,35 @@ impl Glass {
 /// Read when a motion would start, so a change in Settings counts from the
 /// next one.
 pub fn animates() -> bool {
-    !platform::reduced_motion()
+    motion::enabled()
 }
 
 /// The bar rises in over this long.
 pub const RISE: Duration = Duration::from_millis(180);
 /// And changes width over this long.
 pub const RESIZE: Duration = Duration::from_millis(220);
-/// One breath of the dot while a session runs.
-pub const BREATH: Duration = Duration::from_millis(1600);
-/// How often a breathing dot or a pulsing pill is drawn again.
-pub const FRAME: Duration = Duration::from_millis(50);
+/// One calm breath of the slash while a session runs (~2.8 s cycle).
+pub const BREATH: Duration = Duration::from_millis(2800);
+/// One calm glow cycle of the time's-up pill (~2.2 s cycle).
+pub const PULSE: Duration = Duration::from_millis(2200);
+/// Paced redraw interval for slow ongoing breath/pulse (~30 fps) so active
+/// breathing stays silky without burning 120–144 Hz display ticks.
+pub const FRAME: Duration = Duration::from_millis(33);
 
-/// A value moving from one number to another, easing out.
-#[derive(Clone, Copy, Debug)]
-pub struct Tween {
-    from: f32,
-    to: f32,
-    start: Instant,
-    length: Duration,
-}
+pub use crate::motion::Tween;
 
-impl Tween {
-    /// Already at `to`.
-    pub fn still(to: f32) -> Tween {
-        Tween {
-            from: to,
-            to,
-            start: Instant::now(),
-            length: Duration::ZERO,
-        }
-    }
-
-    /// To `to` from wherever it is now, over `length`, or at once when
-    /// Windows asks for no motion.
-    pub fn retarget(&mut self, to: f32, length: Duration, now: Instant) {
-        if to == self.to {
-            return;
-        }
-        let from = self.value(now);
-        *self = if animates() {
-            Tween {
-                from,
-                to,
-                start: now,
-                length,
-            }
-        } else {
-            Tween::still(to)
-        };
-    }
-
-    pub fn value(&self, now: Instant) -> f32 {
-        let t = self.progress(now);
-        let eased = 1. - (1. - t).powi(3);
-        self.from + (self.to - self.from) * eased
-    }
-
-    pub fn target(&self) -> f32 {
-        self.to
-    }
-
-    fn progress(&self, now: Instant) -> f32 {
-        if self.length.is_zero() {
-            return 1.;
-        }
-        (now.saturating_duration_since(self.start).as_secs_f32() / self.length.as_secs_f32())
-            .clamp(0., 1.)
-    }
-
-    pub fn moving(&self, now: Instant) -> bool {
-        self.progress(now) < 1.
-    }
-}
-
-/// The dot's opacity a time into a breath: full, down to 0.3, and back.
+/// The slash's opacity a time into a breath: smoothly oscillates between
+/// `1.0` and `0.58` with zero discontinuity at wrap.
 pub fn breath(since: Duration) -> f32 {
-    let t = since.as_secs_f32() / BREATH.as_secs_f32();
-    0.65 + 0.35 * (TAU * t).cos()
+    let t = (since.as_secs_f32() / BREATH.as_secs_f32()).fract();
+    0.79 + 0.21 * (TAU * t).cos()
 }
 
-/// How far a soft pulse has spread a time into it, from 0 to 1, as the
-/// time's-up pill pulses.
+/// Smooth symmetric glow intensity (`0.0 -> 1.0 -> 0.0`) for the time's-up
+/// pill, avoiding any harsh sawtooth reset at cycle boundaries.
 pub fn pulse(since: Duration) -> f32 {
-    (since.as_secs_f32() / BREATH.as_secs_f32()).fract()
+    let t = (since.as_secs_f32() / PULSE.as_secs_f32()).fract();
+    0.5 - 0.5 * (TAU * t).cos()
 }
 
 /// The mark: Focus's Editorial Slash (`/` + ink dot) centered inside a
@@ -329,17 +275,14 @@ fn arc(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
     fn a_tween_eases_to_its_target_and_a_still_one_is_there() {
         let start = Instant::now();
-        let mut tween = Tween {
-            from: 0.,
-            to: 100.,
-            start,
-            length: Duration::from_millis(200),
-        };
+        let mut tween = Tween::between(0., 100., start, Duration::from_millis(200));
         assert_eq!(tween.value(start), 0.);
         let mid = tween.value(start + Duration::from_millis(100));
         assert!(mid > 50. && mid < 100., "eases out: {mid}");
@@ -351,9 +294,13 @@ mod tests {
     }
 
     #[test]
-    fn a_breath_goes_from_full_to_faint_and_back() {
+    fn a_breath_and_pulse_cycle_smoothly_without_snapping() {
         assert!((breath(Duration::ZERO) - 1.).abs() < 1e-4);
-        assert!((breath(BREATH / 2) - 0.3).abs() < 1e-4);
+        assert!((breath(BREATH / 2) - 0.58).abs() < 1e-4);
         assert!((breath(BREATH) - 1.).abs() < 1e-4);
+
+        assert!(pulse(Duration::ZERO).abs() < 1e-4);
+        assert!((pulse(PULSE / 2) - 1.).abs() < 1e-4);
+        assert!(pulse(PULSE).abs() < 1e-4);
     }
 }

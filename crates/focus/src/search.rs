@@ -20,6 +20,7 @@ use gpui::{
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+use crate::motion;
 use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
 use crate::report::{FocusReport, SearchRowLine, SearchSnapshot};
@@ -190,6 +191,9 @@ pub struct SearchOverlay {
     /// `Enter` came while the newest search was still out, so its answer
     /// opens its first row instead of the list an older text left.
     open_on_answer: bool,
+    /// When the overlay opened, for its 120 ms GPU-only fade + vertical settle.
+    /// Cleared once settled so zero animation frames run while open or idle.
+    opened_at: Option<Instant>,
 }
 
 impl EventEmitter<SearchEvent> for SearchOverlay {}
@@ -251,6 +255,7 @@ impl SearchOverlay {
             tag_scroll: ScrollHandle::new(),
             restore,
             open_on_answer: false,
+            opened_at: motion::enabled().then(Instant::now),
         }
     }
 
@@ -971,6 +976,26 @@ impl Render for SearchOverlay {
                     .child(probe("search-empty", 0))
                     .child(empty)
             }));
+        let enter = if let Some(started) = self.opened_at {
+            if !motion::enabled() {
+                self.opened_at = None;
+                None
+            } else {
+                let t = started.elapsed().as_secs_f32() / motion::POPOVER.as_secs_f32();
+                if t >= 1. {
+                    self.opened_at = None;
+                    None
+                } else {
+                    window.request_animation_frame();
+                    Some(motion::ease_out_cubic(t))
+                }
+            }
+        } else {
+            None
+        };
+        let panel = panel.when_some(enter, |panel, e| {
+            panel.opacity(e).relative().top(px(-6. * (1. - e)))
+        });
         deferred(
             div()
                 .absolute()
