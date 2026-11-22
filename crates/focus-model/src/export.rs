@@ -63,6 +63,16 @@ pub fn canvas_file_name(space: &Space) -> String {
     format!("{}.canvas", file_stem(space))
 }
 
+/// The default `<name>.svg` file name for a note space in the save dialog.
+pub fn svg_file_name(space: &Space) -> String {
+    format!("{}.svg", file_stem(space))
+}
+
+/// The default `<name>.png` file name for a note space in the save dialog.
+pub fn png_file_name(space: &Space) -> String {
+    format!("{}.png", file_stem(space))
+}
+
 /// The sibling asset folder name `<name> files` for a `.md` file stem.
 pub fn files_dir_name(stem: &str) -> String {
     format!("{stem} files")

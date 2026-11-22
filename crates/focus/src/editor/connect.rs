@@ -321,7 +321,7 @@ impl Drawn {
     }
 }
 
-/// A line of a note, drawn for a Markdown export's image.
+/// A line of a note, drawn for a Markdown or visual canvas export.
 pub struct ExportLine {
     pub seq: u64,
     /// The block whose text it follows, on a note page.
@@ -332,6 +332,8 @@ pub struct ExportLine {
     pub width: f32,
     pub color: InkColor,
     pub opacity: u8,
+    pub label: String,
+    pub middle: [f32; 2],
 }
 
 /// Every line of `doc` where `frame` puts it, for a drawing image.
@@ -376,6 +378,8 @@ pub fn export_lines(frame: &Frame, doc: &Document) -> Vec<ExportLine> {
                 width,
                 color: look.stroke,
                 opacity: look.opacity,
+                label: line.label().to_owned(),
+                middle: drawn.middle,
             })
         })
         .collect()

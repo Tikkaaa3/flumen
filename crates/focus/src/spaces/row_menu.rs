@@ -10,6 +10,7 @@ use gpui::{
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 
+use super::export::{ExportAnchor, ExportFormat, VisualFormat};
 use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
 use super::{SpacesPage, listed};
 use crate::picker::popup_frame;
@@ -30,6 +31,10 @@ pub enum NoteItem {
     Export,
     /// Exports a note space as a JSON Canvas file.
     ExportCanvas,
+    /// Exports a note space as a self-contained vector SVG.
+    ExportSvg,
+    /// Exports a note space as a full-canvas PNG image.
+    ExportPng,
     Trash,
     /// Opens the note beside the one you work in.
     Beside,
@@ -62,12 +67,14 @@ pub struct NoteMenu {
 
 impl NoteItem {
     /// The row menu's items, in its order.
-    pub(super) const ROW: [NoteItem; 8] = [
+    pub(super) const ROW: [NoteItem; 10] = [
         NoteItem::Rename,
         NoteItem::Star,
         NoteItem::Tags,
         NoteItem::Export,
         NoteItem::ExportCanvas,
+        NoteItem::ExportSvg,
+        NoteItem::ExportPng,
         NoteItem::KeepCopy,
         NoteItem::Trash,
         NoteItem::Beside,
@@ -81,6 +88,8 @@ impl NoteItem {
             NoteItem::Tags => "Tags\u{2026}",
             NoteItem::Export => "Export as Markdown\u{2026}",
             NoteItem::ExportCanvas => "Export as JSON Canvas\u{2026}",
+            NoteItem::ExportSvg => "Export as SVG\u{2026}",
+            NoteItem::ExportPng => "Export as PNG\u{2026}",
             NoteItem::Trash => "Move to Trash",
             NoteItem::Beside => "Open beside",
             NoteItem::ClosePane => "Close this pane",
@@ -103,6 +112,8 @@ impl NoteItem {
             NoteItem::Tags => "tags",
             NoteItem::Export => "export",
             NoteItem::ExportCanvas => "export-canvas",
+            NoteItem::ExportSvg => "export-svg",
+            NoteItem::ExportPng => "export-png",
             NoteItem::Trash => "trash",
             NoteItem::Beside => "beside",
             NoteItem::ClosePane => "close-pane",
@@ -123,6 +134,8 @@ impl NoteItem {
             NoteItem::Tags => "row-menu-tags",
             NoteItem::Export => "row-menu-export",
             NoteItem::ExportCanvas => "row-menu-export-canvas",
+            NoteItem::ExportSvg => "row-menu-export-svg",
+            NoteItem::ExportPng => "row-menu-export-png",
             NoteItem::Trash => "row-menu-trash",
             NoteItem::Beside => "row-menu-beside",
             NoteItem::ClosePane => "row-menu-close-pane",
@@ -193,6 +206,17 @@ impl SpacesPage {
             (_, Some(picker)) => Some(picker.into_any_element()),
             (Some(Popover::RowMenu(at)), None) if *at == id => {
                 Some(self.row_menu(id, starred, theme, cx))
+            }
+            (
+                Some(Popover::ExportVisual {
+                    space: at,
+                    format,
+                    anchor: ExportAnchor::RowMenu,
+                }),
+                None,
+            ) if *at == id => {
+                let format = *format;
+                Some(self.export_bg_menu(id, format, theme, cx))
             }
             _ => None,
         };
@@ -280,7 +304,12 @@ impl SpacesPage {
         let pdf = library.pdf(id).map(|pdf| pdf.is_kept());
         let items: Vec<AnyElement> = NoteItem::ROW
             .into_iter()
-            .filter(|item| *item != NoteItem::ExportCanvas || canvas)
+            .filter(|item| {
+                !matches!(
+                    item,
+                    NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
+                ) || canvas
+            })
             .filter(|item| *item != NoteItem::Export || pdf.is_none())
             .filter(|item| *item != NoteItem::KeepCopy || pdf == Some(false))
             .map(|item| {
@@ -331,8 +360,16 @@ impl SpacesPage {
                 self.popover = None;
                 self.open_tag_picker(id, PickerFrom::Row, window, cx);
             }
-            NoteItem::Export => self.start_export(id, false, by_key, window, cx),
-            NoteItem::ExportCanvas => self.start_export(id, true, by_key, window, cx),
+            NoteItem::Export => self.start_export(id, ExportFormat::Markdown, by_key, window, cx),
+            NoteItem::ExportCanvas => {
+                self.start_export(id, ExportFormat::JsonCanvas, by_key, window, cx)
+            }
+            NoteItem::ExportSvg => {
+                self.open_visual_export(id, VisualFormat::Svg, ExportAnchor::RowMenu, by_key, window, cx)
+            }
+            NoteItem::ExportPng => {
+                self.open_visual_export(id, VisualFormat::Png, ExportAnchor::RowMenu, by_key, window, cx)
+            }
             NoteItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
                 self.close_popover(by_key, window, cx);
@@ -386,8 +423,36 @@ impl SpacesPage {
             NoteItem::Export | NoteItem::ExportCanvas => {
                 self.workspace
                     .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
-                let canvas = item == NoteItem::ExportCanvas;
-                self.start_export(id, canvas, false, window, cx);
+                let format = match item {
+                    NoteItem::ExportCanvas => ExportFormat::JsonCanvas,
+                    _ => ExportFormat::Markdown,
+                };
+                self.start_export(id, format, false, window, cx);
+            }
+            NoteItem::ExportSvg | NoteItem::ExportPng => {
+                let format = match item {
+                    NoteItem::ExportSvg => VisualFormat::Svg,
+                    _ => VisualFormat::Png,
+                };
+                let ui = self.library.read(cx).ui();
+                if ui.page() == focus_model::Page::Spaces && ui.open_space() == Some(id) {
+                    self.open_visual_export(id, format, ExportAnchor::NoteMenu, false, window, cx);
+                } else {
+                    self.edit(cx, |library, now| library.open_space(id, now));
+                    cx.defer_in(window, move |page, window, cx| {
+                        let ui = page.library.read(cx).ui();
+                        if ui.page() == focus_model::Page::Spaces && ui.open_space() == Some(id) {
+                            page.open_visual_export(
+                                id,
+                                format,
+                                ExportAnchor::NoteMenu,
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                    });
+                }
             }
             NoteItem::Trash => self.edit(cx, |library, now| library.trash_space(id, now)),
             NoteItem::Beside => self

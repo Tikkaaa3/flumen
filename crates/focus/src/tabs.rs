@@ -1722,6 +1722,10 @@ impl Workspace {
             .and_then(|note| library.document(note))
             .is_some_and(|doc| Review::cards(doc).next().is_some());
         let pdf = tab.note().is_some_and(|note| library.pdf(note).is_some());
+        let canvas = tab
+            .note()
+            .and_then(|note| library.space(note))
+            .is_some_and(|space| space.layout() == Layout::Canvas);
         let item = |id: &'static str, label: &'static str| {
             keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
                 .relative()
@@ -1754,6 +1758,9 @@ impl Workspace {
                     (NoteItem::Rename, "tab-menu-rename"),
                     (NoteItem::Star, "tab-menu-star"),
                     (NoteItem::Export, "tab-menu-export"),
+                    (NoteItem::ExportCanvas, "tab-menu-export-canvas"),
+                    (NoteItem::ExportSvg, "tab-menu-export-svg"),
+                    (NoteItem::ExportPng, "tab-menu-export-png"),
                     (NoteItem::Study, "tab-menu-study"),
                     (NoteItem::Trash, "tab-menu-trash"),
                 ];
@@ -1761,6 +1768,12 @@ impl Workspace {
                     .iter()
                     .filter(|(each, _)| *each != NoteItem::Study || cards)
                     .filter(|(each, _)| *each != NoteItem::Export || !pdf)
+                    .filter(|(each, _)| {
+                        !matches!(
+                            each,
+                            NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
+                        ) || canvas
+                    })
                     .map(|&(each, id)| {
                         item(id, each.label(starred))
                             .on_click(cx.listener(move |workspace, _, window, cx| {

@@ -1,7 +1,8 @@
-//! Exporting a Space from its row's menu, as Markdown or, for a note space,
-//! as a JSON Canvas file. The save picker picks the path, the document loads if it isn't in memory, and the ink is
-//! rasterized and the file written on the background executor. The line under
-//! the filter row says where the file went, or why it didn't.
+//! Exporting a Space from its menu: as Markdown, or for a note space (Canvas),
+//! as JSON Canvas, lossless SVG, or full-canvas PNG with a Light paper, Dark,
+//! or Transparent background. The save picker picks the path, the document
+//! loads if it isn't in memory, and rendering + atomic file writes happen on
+//! the background executor.
 
 use std::io;
 use std::path::PathBuf;
@@ -10,15 +11,86 @@ use std::time::Instant;
 
 use focus_model::{Document, Space, SpaceId};
 use focus_store::ImageStore;
-use gpui::{App, Context, Task, TextSystem, Window, WindowTextSystem};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Role, SharedString, Task, TextSystem, Window,
+    WindowTextSystem, div, prelude::*, px, rgb,
+};
 
+use super::tags::{Control, Popover};
 use super::{Notice, SpacesPage, display_title};
-use crate::editor::drawings;
+use crate::editor::{CanvasBackground, canvas_png, canvas_svg, drawings};
 use crate::images::Images;
 use crate::loads;
 use crate::platform::{self, PathAnswer};
-use crate::replay;
+use crate::replay::{self, probe};
 use crate::report;
+use crate::theme::Theme;
+
+/// Which visual canvas export format the background picker is choosing for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum VisualFormat {
+    Svg,
+    Png,
+}
+
+impl VisualFormat {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            VisualFormat::Svg => "Export as SVG",
+            VisualFormat::Png => "Export as PNG",
+        }
+    }
+
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            VisualFormat::Svg => "svg",
+            VisualFormat::Png => "png",
+        }
+    }
+
+    pub(super) fn with_background(self, bg: CanvasBackground) -> ExportFormat {
+        match self {
+            VisualFormat::Svg => ExportFormat::Svg(bg),
+            VisualFormat::Png => ExportFormat::Png(bg),
+        }
+    }
+}
+
+/// Which menu opened the visual canvas export background picker.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum ExportAnchor {
+    NoteMenu,
+    RowMenu,
+}
+
+/// The file format being exported.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ExportFormat {
+    Markdown,
+    JsonCanvas,
+    Svg(CanvasBackground),
+    Png(CanvasBackground),
+}
+
+impl ExportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            ExportFormat::Markdown => "md",
+            ExportFormat::JsonCanvas => "canvas",
+            ExportFormat::Svg(_) => "svg",
+            ExportFormat::Png(_) => "png",
+        }
+    }
+
+    fn suggested_name(self, space: &Space) -> String {
+        match self {
+            ExportFormat::Markdown => focus_model::file_name(space),
+            ExportFormat::JsonCanvas => focus_model::canvas_file_name(space),
+            ExportFormat::Svg(_) => focus_model::svg_file_name(space),
+            ExportFormat::Png(_) => focus_model::png_file_name(space),
+        }
+    }
+}
 
 impl SpacesPage {
     /// Takes what a replayed `export` step answers, as the save picker
@@ -27,12 +99,157 @@ impl SpacesPage {
         self.answered_export = Some(answer);
     }
 
+    /// Opens the background picker popover for SVG/PNG canvas export, or
+    /// proceeds immediately when a replay already answered the save picker.
+    pub(super) fn open_visual_export(
+        &mut self,
+        space: SpaceId,
+        format: VisualFormat,
+        anchor: ExportAnchor,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.answered_export.is_some() {
+            return self.start_export(
+                space,
+                format.with_background(CanvasBackground::Light),
+                by_key,
+                window,
+                cx,
+            );
+        }
+        if self.refuse_while_exporting(cx) {
+            self.close_popover(by_key, window, cx);
+            return;
+        }
+        self.popover = Some(Popover::ExportVisual {
+            space,
+            format,
+            anchor,
+        });
+        self.controls.focus(Control::ExportBg(0), window, cx);
+        cx.notify();
+    }
+
+    /// The background choice popover for **Export as SVG** / **Export as PNG**.
+    pub(super) fn export_bg_menu(
+        &mut self,
+        space: SpaceId,
+        format: VisualFormat,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (hover, selected, border, muted, text) = (
+            theme.hover,
+            theme.selected,
+            theme.border,
+            theme.muted,
+            theme.text,
+        );
+        let items: Vec<AnyElement> = CanvasBackground::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(k, bg)| {
+                let handle = self.controls.handle(Control::ExportBg(k), cx);
+                let swatch = bg_swatch(bg, border);
+                let id = SharedString::from(format!(
+                    "export-{}-bg-{}",
+                    format.extension(),
+                    bg.key()
+                ));
+                div()
+                    .id(id.clone())
+                    .role(Role::MenuItem)
+                    .aria_label(bg.label())
+                    .track_focus(&handle)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .hover(move |s| s.bg(hover))
+                    .focus(move |s| s.bg(selected))
+                    .child(swatch)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(text)
+                                    .child(bg.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(muted)
+                                    .child(bg.detail()),
+                            ),
+                    )
+                    .child(probe(
+                        match bg {
+                            CanvasBackground::Light => "export-bg-light",
+                            CanvasBackground::Dark => "export-bg-dark",
+                            CanvasBackground::Transparent => "export-bg-transparent",
+                        },
+                        0,
+                    ))
+                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        let by_key = matches!(event, ClickEvent::Keyboard(_));
+                        page.start_export(space, format.with_background(bg), by_key, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .id("export-bg-menu")
+            .role(Role::Menu)
+            .aria_label(format.title())
+            .flex()
+            .flex_col()
+            .w(px(224.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(border)
+                    .mb(px(2.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child(format.title()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .child("Choose background"),
+                    ),
+            )
+            .children(items)
+            .into_any_element()
+    }
+
     /// Opens the save picker for `space`, or exports to the path a replay
     /// answered with.
     pub(super) fn start_export(
         &mut self,
         space: SpaceId,
-        canvas: bool,
+        format: ExportFormat,
         by_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -46,7 +263,7 @@ impl SpacesPage {
             return;
         };
         if let Some(answer) = answered {
-            return self.export_at(space, canvas, answer, cx);
+            return self.export_at(space, format, answer, cx);
         }
         if replay::probing(cx) {
             // A dialog would wait for a person the replay doesn't have.
@@ -54,15 +271,12 @@ impl SpacesPage {
             return;
         }
         let directory = platform::documents_dir();
-        let suggested = match canvas {
-            true => focus_model::canvas_file_name(&space),
-            false => focus_model::file_name(&space),
-        };
+        let suggested = format.suggested_name(&space);
         let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn_in(window, async move |page, cx| {
             if let Some(answer) = platform::dialog_answer(picked.await) {
                 let _ = page.update_in(cx, |page, _window, cx| {
-                    page.export_at(space, canvas, answer, cx)
+                    page.export_at(space, format, answer, cx)
                 });
             }
         })
@@ -74,14 +288,14 @@ impl SpacesPage {
     fn export_at(
         &mut self,
         space: Space,
-        canvas: bool,
+        format: ExportFormat,
         answer: PathAnswer,
         cx: &mut Context<Self>,
     ) {
-        let extension = if canvas { "canvas" } else { "md" };
+        let extension = format.extension();
         match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
             Ok(path) => match export_path(path, extension) {
-                Ok(path) => self.export_space(space, canvas, path, cx),
+                Ok(path) => self.export_space(space, format, path, cx),
                 Err(refusal) => self.say(refusal, cx),
             },
             Err(failed) => self.say(failed, cx),
@@ -89,20 +303,26 @@ impl SpacesPage {
     }
 
     /// Exports after `space`'s document loads, when it isn't in memory.
-    fn export_space(&mut self, space: Space, canvas: bool, path: PathBuf, cx: &mut Context<Self>) {
+    fn export_space(
+        &mut self,
+        space: Space,
+        format: ExportFormat,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         if self.refuse_while_exporting(cx) {
             return;
         }
         self.exporting = true;
         if self.library.read(cx).document(space.id()).is_some() {
-            return self.export_loaded(space, canvas, path, cx);
+            return self.export_loaded(space, format, path, cx);
         }
         let loading = loads::load(&self.store, &self.library, space.id(), cx);
         let title = display_title(&space).to_string();
         cx.spawn(async move |page, cx| {
             let loaded = loading.await;
             let _ = page.update(cx, |page, cx| match loaded {
-                Ok(()) => page.export_loaded(space, canvas, path, cx),
+                Ok(()) => page.export_loaded(space, format, path, cx),
                 Err(reason) => page.finish(
                     format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
                     cx,
@@ -112,7 +332,13 @@ impl SpacesPage {
         .detach();
     }
 
-    fn export_loaded(&mut self, space: Space, canvas: bool, path: PathBuf, cx: &mut Context<Self>) {
+    fn export_loaded(
+        &mut self,
+        space: Space,
+        format: ExportFormat,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = self.library.read(cx).document(space.id()).cloned() else {
             return self.finish(
                 format!(
@@ -128,7 +354,7 @@ impl SpacesPage {
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
         let started = Instant::now();
-        let writing = write(document, canvas, path.clone(), images, text_system, cx);
+        let writing = write(document, format, path.clone(), images, text_system, cx);
         cx.spawn(async move |page, cx| {
             let result = writing.await;
             let _ = page.update(cx, |page, cx| {
@@ -167,8 +393,64 @@ impl SpacesPage {
     }
 
     fn say(&mut self, line: String, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
         self.notice = Some(Notice::Export(line));
         cx.notify();
+    }
+}
+
+/// Small visual swatch showing what each canvas export background looks like.
+fn bg_swatch(bg: CanvasBackground, border: gpui::Hsla) -> AnyElement {
+    match bg {
+        CanvasBackground::Light => div()
+            .flex_none()
+            .size(px(18.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border)
+            .bg(rgb(0xffffff))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x1b1b1f)))
+            .into_any_element(),
+        CanvasBackground::Dark => div()
+            .flex_none()
+            .size(px(18.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border)
+            .bg(rgb(0x28282d))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(rgb(0xececf0)))
+            .into_any_element(),
+        CanvasBackground::Transparent => div()
+            .flex_none()
+            .size(px(18.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .child(div().flex_1().bg(rgb(0xd8d8df)))
+                    .child(div().flex_1().bg(rgb(0xffffff))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .child(div().flex_1().bg(rgb(0xffffff)))
+                    .child(div().flex_1().bg(rgb(0xd8d8df))),
+            )
+            .into_any_element(),
     }
 }
 
@@ -183,11 +465,12 @@ fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
     }
     let mut candidate = path;
     candidate.set_extension(extension);
-    let files = match extension {
-        "canvas" => focus_store::canvas_files_dir(&candidate),
-        _ => focus_store::files_dir(&candidate),
+    let sibling_exists = match extension {
+        "canvas" => focus_store::canvas_files_dir(&candidate).exists(),
+        "md" => focus_store::files_dir(&candidate).exists(),
+        _ => false,
     };
-    if candidate.exists() || files.exists() {
+    if candidate.exists() || sibling_exists {
         let name = candidate
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -199,31 +482,47 @@ fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
-/// Writes the format the menu asked for, whatever the picked file is called:
-/// a JSON Canvas file, or the Markdown and its assets with `document`'s ink
-/// rasterized, all on the background executor.
+/// Writes the requested format on the background executor using `focus-store`'s
+/// atomic staging/write flow so failed exports never clobber existing files.
 fn write(
     document: Document,
-    canvas: bool,
+    format: ExportFormat,
     path: PathBuf,
     images: Arc<ImageStore>,
     text_system: Arc<TextSystem>,
     cx: &App,
 ) -> Task<io::Result<()>> {
     cx.background_executor().spawn(async move {
-        if canvas {
-            return focus_store::export_canvas(&path, &document, &images);
-        }
-        let text_system = WindowTextSystem::new(text_system);
-        let drawings: Vec<focus_model::Drawing> =
-            drawings(&document, &text_system, |hash| images.read(hash).ok())
-                .into_iter()
-                .map(|drawing| focus_model::Drawing {
-                    after: drawing.after,
-                    png: drawing.png,
+        match format {
+            ExportFormat::JsonCanvas => focus_store::export_canvas(&path, &document, &images),
+            ExportFormat::Markdown => {
+                let text_system = WindowTextSystem::new(text_system);
+                let drawings: Vec<focus_model::Drawing> =
+                    drawings(&document, &text_system, |hash| images.read(hash).ok())
+                        .into_iter()
+                        .map(|drawing| focus_model::Drawing {
+                            after: drawing.after,
+                            png: drawing.png,
+                        })
+                        .collect();
+                focus_store::export_markdown(&path, &document, drawings, &images)
+            }
+            ExportFormat::Svg(background) => {
+                let text_system = WindowTextSystem::new(text_system);
+                let svg = canvas_svg(&document, &text_system, background, |hash| {
+                    images.read(hash).ok()
+                });
+                focus_store::write_atomic(&path, svg.as_bytes())
+            }
+            ExportFormat::Png(background) => {
+                let text_system = WindowTextSystem::new(text_system);
+                let png = canvas_png(&document, &text_system, background, |hash| {
+                    images.read(hash).ok()
                 })
-                .collect();
-        focus_store::export_markdown(&path, &document, drawings, &images)
+                .map_err(io::Error::other)?;
+                focus_store::write_atomic(&path, &png)
+            }
+        }
     })
 }
 
@@ -232,7 +531,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picked_path_gets_md_only_when_nothing_would_be_replaced() {
+    fn a_picked_path_gets_extension_only_when_nothing_would_be_replaced() {
         let base = std::env::temp_dir().join(format!("focus-export-paths-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -241,6 +540,14 @@ mod tests {
             export_path(base.join("Plan"), "md"),
             Ok(base.join("Plan.md"))
         );
+        assert_eq!(
+            export_path(base.join("Sketch"), "svg"),
+            Ok(base.join("Sketch.svg"))
+        );
+        assert_eq!(
+            export_path(base.join("Sketch"), "png"),
+            Ok(base.join("Sketch.png"))
+        );
 
         std::fs::write(base.join("Plan.md"), b"keep me").unwrap();
         assert_eq!(
@@ -248,10 +555,21 @@ mod tests {
             Err("Plan.md already exists, pick it in the dialog to replace it".into())
         );
 
+        std::fs::write(base.join("Sketch.svg"), b"<svg/>").unwrap();
+        assert_eq!(
+            export_path(base.join("Sketch"), "svg"),
+            Err("Sketch.svg already exists, pick it in the dialog to replace it".into())
+        );
+
         std::fs::create_dir_all(base.join("Board files")).unwrap();
         assert_eq!(
             export_path(base.join("Board"), "md"),
             Err("Board.md already exists, pick it in the dialog to replace it".into())
+        );
+        // Self-contained SVG/PNG exports do not write a sibling "Board files" folder.
+        assert_eq!(
+            export_path(base.join("Board"), "svg"),
+            Ok(base.join("Board.svg"))
         );
 
         assert_eq!(

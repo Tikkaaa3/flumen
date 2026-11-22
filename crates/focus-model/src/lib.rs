@@ -57,7 +57,8 @@ pub use edit::{
 pub use estimate::Estimate;
 pub use export::{
     Asset, AssetSource, Drawing, canvas_file_name, canvas_files_dir_name, file_name, file_stem,
-    files_dir_name, is_asset_name, json_canvas, markdown, sanitize_file_stem, sniff_ext,
+    files_dir_name, is_asset_name, json_canvas, markdown, png_file_name, sanitize_file_stem,
+    sniff_ext, svg_file_name,
 };
 pub use id::{
     BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, MarkupId,

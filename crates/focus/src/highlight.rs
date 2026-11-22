@@ -130,8 +130,10 @@ pub fn grammar(lang: CodeLang, cx: &App) -> Grammar {
 }
 
 /// `lang`'s grammar, built on this thread if it isn't yet.
-#[cfg(test)]
 pub fn grammar_now(lang: CodeLang) -> Option<&'static HighlightConfiguration> {
+    if lang == CodeLang::Plain {
+        return None;
+    }
     BUILT[lang as usize].get_or_init(|| build(lang)).as_ref()
 }
 

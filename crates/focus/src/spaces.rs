@@ -383,7 +383,14 @@ impl SpacesPage {
             self.renaming = false;
             if matches!(
                 self.popover,
-                Some(Popover::Link { .. } | Popover::NoteMenu(_))
+                Some(
+                    Popover::Link { .. }
+                        | Popover::NoteMenu(_)
+                        | Popover::ExportVisual {
+                            anchor: export::ExportAnchor::NoteMenu,
+                            ..
+                        }
+                )
             ) {
                 self.popover = None;
             }
@@ -480,6 +487,7 @@ impl SpacesPage {
         if let Some(editor) = editor
             && (opened || !had)
             && !title_focused
+            && self.popover.is_none()
         {
             window.focus(&editor.focus_handle(cx), cx);
         }
@@ -2142,7 +2150,20 @@ impl SpacesPage {
         let id = space.id();
         let handle = self.controls.handle(Control::NoteMore, cx);
         let passive = self.passive;
-        let open = !passive && matches!(self.popover, Some(Popover::NoteMenu(at)) if at == id);
+        let open_menu = !passive && matches!(self.popover, Some(Popover::NoteMenu(at)) if at == id);
+        let open_export = if !passive {
+            match self.popover {
+                Some(Popover::ExportVisual {
+                    space: at,
+                    format,
+                    anchor: export::ExportAnchor::NoteMenu,
+                }) if at == id => Some(format),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let open = open_menu || open_export.is_some();
         let (hover, accent) = (theme.hover, theme.accent);
         let pdf = space.layout() == Layout::Pdf;
         // Link to a task from the menu opens its picker here, unless a note
@@ -2153,7 +2174,7 @@ impl SpacesPage {
             }) if *at == id && !passive && !self.link_on_sheet(space) => Some(picker.clone()),
             _ => None,
         };
-        let menu = open.then(|| {
+        let menu = open_menu.then(|| {
             let starred = space.is_favorite();
             let canvas = space.layout() == focus_model::Layout::Canvas;
             let library = self.library.read(cx);
@@ -2177,6 +2198,8 @@ impl SpacesPage {
                 (NoteItem::Tags, "note-menu-tags"),
                 (NoteItem::Export, "note-menu-export"),
                 (NoteItem::ExportCanvas, "note-menu-export-canvas"),
+                (NoteItem::ExportSvg, "note-menu-export-svg"),
+                (NoteItem::ExportPng, "note-menu-export-png"),
                 (NoteItem::Beside, "note-menu-beside"),
                 (NoteItem::ClosePane, "note-menu-close-pane"),
                 (NoteItem::Trash, "note-menu-trash"),
@@ -2186,7 +2209,12 @@ impl SpacesPage {
             let items: Vec<AnyElement> = shown
                 .copied()
                 .filter(|(item, _)| *item != NoteItem::Study || cards)
-                .filter(|(item, _)| *item != NoteItem::ExportCanvas || canvas)
+                .filter(|(item, _)| {
+                    !matches!(
+                        item,
+                        NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
+                    ) || canvas
+                })
                 .filter(|(item, _)| *item != NoteItem::ClosePane || split)
                 // A PDF has no Markdown to export.
                 .filter(|(item, _)| *item != NoteItem::Export || !pdf)
@@ -2230,6 +2258,16 @@ impl SpacesPage {
                 |page, window, cx| page.close_popover(false, window, cx),
             ))
         });
+        let export_menu = open_export.map(|format| {
+            let body = self.export_bg_menu(id, format, theme, cx);
+            div().absolute().top_full().right_0().child(popup_frame(
+                body,
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
         let button = div()
             .id("note-more")
             .occlude()
@@ -2256,10 +2294,27 @@ impl SpacesPage {
             .child(platform::GLYPH_MORE)
             .child(probe("note-more", self.nth()))
             .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
-                page.pressed_open = matches!(page.popover, Some(Popover::NoteMenu(at)) if at == id);
+                page.pressed_open = matches!(
+                    page.popover,
+                    Some(Popover::NoteMenu(at))
+                        | Some(Popover::ExportVisual {
+                            space: at,
+                            anchor: export::ExportAnchor::NoteMenu,
+                            ..
+                        }) if at == id
+                );
             }))
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                if matches!(page.popover, Some(Popover::NoteMenu(_))) {
+                if matches!(
+                    page.popover,
+                    Some(
+                        Popover::NoteMenu(_)
+                            | Popover::ExportVisual {
+                                anchor: export::ExportAnchor::NoteMenu,
+                                ..
+                            }
+                    )
+                ) {
                     page.close_popover(true, window, cx);
                     return;
                 }
@@ -2284,6 +2339,7 @@ impl SpacesPage {
             .flex_none()
             .child(button)
             .children(menu)
+            .children(export_menu)
             .children(popup)
             .into_any_element()
     }

@@ -921,6 +921,14 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|shell, menu: &NoteMenu, window, cx| {
                 let (space, item) = (menu.space, menu.item);
+                if matches!(
+                    item,
+                    crate::spaces::NoteItem::ExportSvg
+                        | crate::spaces::NoteItem::ExportPng
+                        | crate::spaces::NoteItem::Rename
+                ) {
+                    shell.close_settings_for_view(cx);
+                }
                 shell
                     .spaces
                     .update(cx, |page, cx| page.pick_note_item(space, item, window, cx));

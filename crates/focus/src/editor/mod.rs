@@ -3,6 +3,7 @@
 //! no copy.
 
 mod canvas;
+mod canvas_export;
 mod capture;
 mod card_face;
 mod code;
@@ -53,6 +54,7 @@ use crate::shell::AppLibrary;
 use crate::theme::Theme;
 use canvas::Canvas;
 use capture::Captures;
+pub use canvas_export::{CanvasBackground, canvas_png, canvas_svg};
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;

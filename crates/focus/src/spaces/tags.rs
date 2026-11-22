@@ -16,6 +16,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use super::export::{ExportAnchor, VisualFormat};
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
@@ -83,6 +84,8 @@ pub(super) enum Control {
     RowMore(SpaceId),
     /// An item of the open row menu.
     RowItem(NoteItem),
+    /// A background choice in the visual canvas export popover.
+    ExportBg(usize),
     /// The close button of an export's notice.
     NoticeDismiss,
     /// The Trash toggle footer at the bottom of the notes bar.
@@ -125,6 +128,7 @@ impl Control {
                 | Control::KeepTag
                 | Control::ConfirmDelete
                 | Control::RowItem(_)
+                | Control::ExportBg(_)
         )
     }
 
@@ -160,6 +164,7 @@ impl Control {
             Control::ConfirmDelete => "confirm-delete".into(),
             Control::RowMore(id) => format!("row-more:{}", space_name(library, id)),
             Control::RowItem(item) => format!("row-item:{}", item.key(false)),
+            Control::ExportBg(k) => format!("export-bg:{k}"),
             Control::NoticeDismiss => "notice-dismiss".into(),
             Control::TrashToggle => "trash-toggle".into(),
             Control::EmptyTrash => "empty-trash".into(),
@@ -266,6 +271,12 @@ pub(super) enum Popover {
     },
     /// The open note's menu, from its `...`.
     NoteMenu(SpaceId),
+    /// Background picker for visual canvas export (SVG or PNG).
+    ExportVisual {
+        space: SpaceId,
+        format: VisualFormat,
+        anchor: ExportAnchor,
+    },
 }
 
 impl Popover {
@@ -285,6 +296,11 @@ impl Popover {
             | Popover::Picker {
                 space,
                 from: PickerFrom::Row,
+                ..
+            }
+            | Popover::ExportVisual {
+                space,
+                anchor: ExportAnchor::RowMenu,
                 ..
             } => Some(*space),
             _ => None,
@@ -324,6 +340,9 @@ impl Popover {
             Popover::Plus => "new".into(),
             Popover::Link { space, .. } => format!("link:{}", space_name(library, *space)),
             Popover::NoteMenu(space) => format!("note-menu:{}", space_name(library, *space)),
+            Popover::ExportVisual { space, format, .. } => {
+                format!("export-{}:{}", format.extension(), space_name(library, *space))
+            }
             Popover::Menu(tag) => format!("menu:{}", name(*tag)),
             Popover::Manage => "manage".into(),
             Popover::Rename { tag, .. } => format!("rename:{}", name(*tag)),
@@ -599,14 +618,23 @@ impl SpacesPage {
             Popover::Plus => Some(Control::Plus),
             Popover::Link { by_key: true, .. } => Some(Control::Link),
             Popover::Link { by_key: false, .. } => None,
-            Popover::NoteMenu(_) => Some(Control::NoteMore),
+            Popover::NoteMenu(_)
+            | Popover::ExportVisual {
+                anchor: ExportAnchor::NoteMenu,
+                ..
+            } => Some(Control::NoteMore),
             Popover::Picker {
                 space,
                 from: PickerFrom::Row,
                 ..
             }
             | Popover::RowMenu(space)
-            | Popover::RowRename { space, .. } => Some(Control::RowMore(*space)),
+            | Popover::RowRename { space, .. }
+            | Popover::ExportVisual {
+                space,
+                anchor: ExportAnchor::RowMenu,
+                ..
+            } => Some(Control::RowMore(*space)),
             Popover::Manage => Some(Control::Manage),
             Popover::Menu(tag) | Popover::Rename { tag, .. } | Popover::Delete(tag) => {
                 Some(Control::Chip(*tag))

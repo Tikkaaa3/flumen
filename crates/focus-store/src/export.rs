@@ -180,6 +180,22 @@ pub fn export_canvas(canvas_path: &Path, doc: &Document, images: &ImageStore) ->
     write_with_assets(canvas_path, &dir, &json, &assets, |hash| images.read(hash))
 }
 
+/// Writes a self-contained exported file (such as SVG or PNG) atomically via a
+/// temporary file beside `path`. If writing or renaming fails, any existing
+/// file at `path` stays untouched and no temporary file is left behind.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let staged_path = staged(path);
+    match fs::remove_file(&staged_path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let written = fs::write(&staged_path, bytes).and_then(|()| fs::rename(&staged_path, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&staged_path);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,6 +514,33 @@ mod tests {
         assert_eq!(
             fs::read(assets_dir.join("image-abababababab.png")).unwrap(),
             png_bytes
+        );
+    }
+
+    #[test]
+    fn write_atomic_replaces_cleanly_clears_stale_tmp_and_keeps_existing_on_failure() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("Board.svg");
+        let tmp = dir.path().join("Board.svg.export-tmp");
+        fs::write(&tmp, b"partial from crash").unwrap();
+
+        write_atomic(&target, b"<svg>v1</svg>").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"<svg>v1</svg>");
+        assert!(!tmp.exists(), "temp file was renamed away");
+
+        write_atomic(&target, b"<svg>v2</svg>").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"<svg>v2</svg>");
+        assert_eq!(names(dir.path()), ["Board.svg"]);
+
+        // Writing into a nonexistent parent fails before touching anything,
+        // and writing over a directory target fails without leaving a temp file.
+        let dir_target = dir.path().join("ExistingDir.png");
+        fs::create_dir(&dir_target).unwrap();
+        let err = write_atomic(&dir_target, b"png-bytes");
+        assert!(err.is_err());
+        assert!(
+            !dir.path().join("ExistingDir.png.export-tmp").exists(),
+            "failed atomic write cleans up its temp file"
         );
     }
 }

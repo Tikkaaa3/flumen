@@ -68,9 +68,9 @@ const CONNECTOR_OTHER: Pixels = px(12.);
 const CONNECTOR_SIZE: Pixels = px(9.);
 const CONNECTOR_REACH: Pixels = px(11.);
 /// A connection's label, in canvas units.
-const LINE_LABEL_SIZE: Pixels = px(12.);
-const LINE_LABEL_HEIGHT: Pixels = px(20.);
-const LINE_LABEL_PAD: Pixels = px(5.);
+pub(super) const LINE_LABEL_SIZE: Pixels = px(12.);
+pub(super) const LINE_LABEL_HEIGHT: Pixels = px(20.);
+pub(super) const LINE_LABEL_PAD: Pixels = px(5.);
 /// How tall the band above a box is where a press takes its grip, in
 /// screen pixels, so it is as easy to grab at any zoom.
 const GRIP_BAND: Pixels = px(14.);
@@ -1098,6 +1098,22 @@ pub struct Overlay {
     pub bare: bool,
 }
 
+/// A card's placed geometry for visual export, in page units.
+pub(super) struct CardExport {
+    pub frame: Bounds<Pixels>,
+    pub divider: Option<Pixels>,
+    pub parts: Vec<CardExportPart>,
+}
+
+/// One part (Question or Answer) of an exported card.
+pub(super) struct CardExportPart {
+    pub letter: &'static str,
+    pub placeholder: &'static str,
+    pub top: Pixels,
+    pub row: usize,
+    pub blank: bool,
+}
+
 impl Frame {
     pub fn len(&self) -> usize {
         self.blocks.len()
@@ -1120,6 +1136,56 @@ impl Frame {
 
     pub fn layout(&self, block: usize) -> Option<&Rc<BlockLayout>> {
         self.blocks.get(block)?.layout()
+    }
+
+    pub(super) fn block_marker(&self, block: usize) -> Marker {
+        self.blocks
+            .get(block)
+            .map_or(Marker::None, |placed| placed.marker)
+    }
+
+    pub(super) fn piece_origin(&self, block: usize) -> Option<Point<Pixels>> {
+        self.pieces_of(block).next().map(|piece| piece.origin)
+    }
+
+    pub(super) fn block_panel(&self, block: usize) -> Option<Bounds<Pixels>> {
+        let piece = self.pieces_of(block).next()?;
+        self.panel(piece).map(|(bounds, _, _)| bounds)
+    }
+
+    pub(super) fn block_checkbox(&self, block: usize) -> Option<Bounds<Pixels>> {
+        self.checkbox(block)
+    }
+
+    pub(super) fn block_card(&self, block: usize) -> Option<CardExport> {
+        let piece = self.pieces_of(block).next()?;
+        let layout = self.blocks[block].layout()?;
+        let card = layout.card?;
+        let (frame, _, _) = self.panel(piece)?;
+        let mut parts = vec![CardExportPart {
+            letter: Part::Question.letter(),
+            placeholder: Part::Question.placeholder(),
+            top: piece.origin.y,
+            row: 0,
+            blank: card.blank_question,
+        }];
+        let mut divider = None;
+        if let Some(answer) = card.answer {
+            let top = piece.origin.y + layout.line_height() * answer.first as f32;
+            divider = Some(top);
+            parts.push(CardExportPart {
+                letter: Part::Answer.letter(),
+                placeholder: Part::Answer.placeholder(),
+                top,
+                row: answer.first,
+                blank: answer.blank,
+            });
+        }
+        Some(CardExport {
+            frame,
+            divider,
+            parts,
+        })
     }
 
     fn sheets(&self) -> Option<&Sheets> {
