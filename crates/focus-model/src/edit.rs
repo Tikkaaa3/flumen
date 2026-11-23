@@ -3,7 +3,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::code_lang::CodeLang;
 use crate::connection::{BoxSide, ConnectionChange, End, EndAt, Head, LineStyle, Tint};
 use crate::document::{
-    Block, BlockKind, Cut, Document, HeadingLevel, Held, Point, Selected, Selection, TextRange, Tx,
+    Block, BlockKind, Cut, Document, HeadingLevel, Held, Layered, Point, Selected, Selection,
+    TextRange, Tx,
 };
 use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
@@ -112,6 +113,11 @@ pub enum Edit {
     MoveImage {
         block: BlockId,
         before: Option<BlockId>,
+    },
+    /// An image's alt text, cleaned; empty clears it.
+    SetAlt {
+        block: BlockId,
+        alt: String,
     },
     /// A new empty paragraph after `after`, the last block of a note page,
     /// so the caret can get below a card, an image, or code that ends it.
@@ -317,11 +323,43 @@ pub enum LookChange {
     All(Look),
 }
 
-/// Which way a paint-order step goes.
+/// Where a paint-order move takes what is picked, among the boxes and the
+/// drawings of the note alike.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reorder {
+    /// One place up.
     Forward,
-    Back,
+    /// One place down.
+    Backward,
+    /// Above everything.
+    ToFront,
+    /// Under everything.
+    ToBack,
+    /// Just above one other thing, as a step forward past what the pick
+    /// overlaps goes.
+    Above(LayerItem),
+    /// Just under one other thing.
+    Below(LayerItem),
+}
+
+/// One box or drawing of a note, by its id, as a paint-order move names it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LayerItem {
+    Box(BoxId),
+    Stroke(StrokeId),
+    Shape(ShapeId),
+    Line(ConnectionId),
+}
+
+impl LayerItem {
+    pub(crate) fn layered(self) -> Layered {
+        match self {
+            LayerItem::Box(id) => Layered::Box(id),
+            LayerItem::Stroke(id) => Layered::Drawn(Held::Stroke(id)),
+            LayerItem::Shape(id) => Layered::Drawn(Held::Shape(id)),
+            LayerItem::Line(id) => Layered::Drawn(Held::Line(id)),
+        }
+    }
 }
 
 /// Copies to add. Objects that shared a group share a new one, by the number
@@ -336,12 +374,15 @@ pub struct Paste {
     pub lines: Vec<PastedLine>,
 }
 
-/// A copy of a box of this note, with its text.
+/// A copy of a box of this note, with its text. Each copy's `order` is
+/// where what it copies sat in the paint order, so the copies stack among
+/// themselves as their sources did, above everything else.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PastedBox {
     pub source: BoxId,
     pub origin: [f32; 2],
     pub group: Option<u32>,
+    pub order: u64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -352,6 +393,7 @@ pub struct PastedStroke {
     pub points: Vec<[f32; 2]>,
     pub look: StrokeLook,
     pub group: Option<u32>,
+    pub order: u64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -359,12 +401,14 @@ pub struct PastedShape {
     pub source: ShapeId,
     pub shape: NewShape,
     pub group: Option<u32>,
+    pub order: u64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct PastedLine {
     pub line: NewLine,
     pub group: Option<u32>,
+    pub order: u64,
 }
 
 /// An image file already stored, and the width it shows at: its own on
@@ -560,7 +604,17 @@ impl Edit {
                 known(&objects).then_some(Edit::SetLook { objects, change })?
             }
             Edit::Reorder { objects, dir } => {
-                known(&objects).then_some(Edit::Reorder { objects, dir })?
+                let target = match dir {
+                    Reorder::Above(item) | Reorder::Below(item) => Some(item),
+                    _ => None,
+                };
+                let target_known = target.is_none_or(|item| match item {
+                    LayerItem::Box(id) => doc.textbox(id).is_some(),
+                    LayerItem::Stroke(id) => doc.stroke(id).is_some(),
+                    LayerItem::Shape(id) => doc.shape(id).is_some(),
+                    LayerItem::Line(id) => doc.connection(id).is_some(),
+                });
+                (known(&objects) && target_known).then_some(Edit::Reorder { objects, dir })?
             }
             Edit::GroupObjects { objects } => {
                 known(&objects).then_some(Edit::GroupObjects { objects })?
@@ -596,6 +650,7 @@ impl Edit {
                         fits.then_some(PastedLine {
                             line: NewLine { anchor, ..p.line },
                             group: p.group,
+                            order: p.order,
                         })
                     })
                     .collect::<Option<_>>()?;
@@ -737,6 +792,11 @@ impl Edit {
                     )
                 });
                 (own && width.is_finite()).then_some(Edit::ResizeImage { block: b, width })?
+            }
+            Edit::SetAlt { block: b, alt } => {
+                let image = doc.block(b).is_some_and(|b| b.kind().is_image());
+                let changes = doc.block(b).is_some_and(|b| b.alt() != crate::clean_alt(&alt));
+                (image && changes).then_some(Edit::SetAlt { block: b, alt })?
             }
             Edit::AddEndLine { after } => {
                 let ix = doc.index_of(after)?;
@@ -990,16 +1050,30 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             standalone(at.clone())
         }
         Edit::Reorder { objects, dir } => {
-            let forward = *dir == Reorder::Forward;
-            let drawn: HashSet<Held> = objects
-                .strokes
+            let picked: HashSet<Layered> = objects
+                .boxes
                 .iter()
-                .map(|id| Held::Stroke(*id))
-                .chain(objects.shapes.iter().map(|id| Held::Shape(*id)))
-                .chain(objects.lines.iter().map(|id| Held::Line(*id)))
+                .map(|id| Layered::Box(*id))
+                .chain(
+                    objects
+                        .strokes
+                        .iter()
+                        .map(|id| Layered::Drawn(Held::Stroke(*id))),
+                )
+                .chain(
+                    objects
+                        .shapes
+                        .iter()
+                        .map(|id| Layered::Drawn(Held::Shape(*id))),
+                )
+                .chain(
+                    objects
+                        .lines
+                        .iter()
+                        .map(|id| Layered::Drawn(Held::Line(*id))),
+                )
                 .collect();
-            tx.reorder(&drawn, forward);
-            tx.reorder_boxes(&objects.boxes.iter().copied().collect(), forward);
+            tx.restack(&picked, *dir);
             standalone(at.clone())
         }
         Edit::GroupObjects { objects } => {
@@ -1109,6 +1183,14 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         }
         Edit::MoveImage { block, before } => {
             tx.move_block(*block, *before);
+            standalone(caret(Point {
+                block: *block,
+                offset: 0,
+            }))
+        }
+        Edit::SetAlt { block, alt } => {
+            let ix = tx.ix(*block);
+            tx.set_alt(ix, alt);
             standalone(caret(Point {
                 block: *block,
                 offset: 0,
@@ -1406,12 +1488,14 @@ fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
     let mut group = |number: Option<u32>| {
         number.map(|number| *groups.entry(number).or_insert_with(GroupId::generate))
     };
+    let mut stack: Vec<(u64, Layered)> = vec![];
     let mut boxes: HashMap<BoxId, BoxId> = HashMap::new();
     for copy in &paste.boxes {
         let id = tx.copy_box(copy.source, copy.origin);
         let group = group(copy.group);
         tx.edit_box(id, |textbox| textbox.set_group(group));
         boxes.insert(copy.source, id);
+        stack.push((copy.order, Layered::Box(id)));
     }
     let mut strokes = vec![];
     for copy in &paste.strokes {
@@ -1419,13 +1503,15 @@ fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
             group: group(copy.group),
             ..copy.look.clone()
         };
-        strokes.push(tx.add_ink(
+        let id = tx.add_ink(
             copy.anchor,
             copy.width,
             copy.color,
             copy.points.clone(),
             look,
-        ));
+        );
+        stack.push((copy.order, Layered::Drawn(Held::Stroke(id))));
+        strokes.push(id);
     }
     let mut shapes: HashMap<ShapeId, ShapeId> = HashMap::new();
     for copy in &paste.shapes {
@@ -1433,6 +1519,7 @@ fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
         let id = tx.add_shape(new.kind, new.anchor, new.at, new.size, new.angle, new.look);
         tx.set_shape_group(id, group(copy.group));
         shapes.insert(copy.source, id);
+        stack.push((copy.order, Layered::Drawn(Held::Shape(id))));
     }
     let landed = |end: End| End {
         at: match end.at {
@@ -1456,8 +1543,11 @@ fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
             let group = group(copy.group);
             tx.edit_line(id, |line| line.set_group(group));
             lines.push(id);
+            stack.push((copy.order, Layered::Drawn(Held::Line(id))));
         }
     }
+    stack.sort_by_key(|(order, _)| *order);
+    tx.put_on_top(&stack.into_iter().map(|(_, held)| held).collect::<Vec<_>>());
     picked_objects(
         boxes.into_values().collect(),
         strokes,

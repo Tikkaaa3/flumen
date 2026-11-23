@@ -5,7 +5,9 @@ use crate::calendar::{Calendar, CalendarEntry, GoogleAccount, TaskEvent};
 use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::connection::Connection;
 use crate::day::Day;
-use crate::document::{Block, BlockKind, Copied, Document, RecordId, Records, Selected, Selection, Tx};
+use crate::document::{
+    Block, BlockKind, Copied, Document, RecordId, Records, Selected, Selection, Tx,
+};
 use crate::edit::{Class, Edit, apply, apply_shortcut, shortcut};
 use crate::fsrs::CardSchedule;
 use crate::history::{History, Step};
@@ -757,13 +759,8 @@ impl<P: Persist> Library<P> {
         if !is_live_card {
             return None;
         }
-        let next = CardSchedule::review(
-            self.card_schedules.get(&block),
-            block,
-            space,
-            grade,
-            today,
-        );
+        let next =
+            CardSchedule::review(self.card_schedules.get(&block), block, space, grade, today);
         self.card_schedules.insert(block, next);
         self.commit(vec![Change::CardSchedule(next)]);
         Some(next)
@@ -1004,6 +1001,7 @@ fn touch(
     }
 }
 
+mod ai;
 mod calendars;
 mod capture;
 mod companion;
@@ -1015,6 +1013,13 @@ mod quick;
 mod repeats;
 mod tags;
 mod tasks;
+
+pub use ai::{
+    AiNoteError, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch,
+    CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec,
+    AddedCards, CreatedCanvas, DEFAULT_AI_TAG, InsertAt, LabelAt, MeasureBox, PageEdits, PageOp, ShapeLabel,
+    Removed, UpdatedCanvas, parse_allowlist_tag, shape_label,
+};
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::{Blocked, Chime};

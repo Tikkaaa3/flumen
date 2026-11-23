@@ -851,7 +851,7 @@ fn instance_name(data_dir: &Path) -> String {
 /// resolved path when the folder exists, the absolute path when it does not
 /// yet, without the `\\?\` prefix, with backslashes, without a trailing
 /// separator, in lower case.
-fn folder_identity(data_dir: &Path) -> String {
+pub(super) fn folder_identity(data_dir: &Path) -> String {
     let full = std::fs::canonicalize(data_dir)
         .or_else(|_| std::path::absolute(data_dir))
         .unwrap_or_else(|_| PathBuf::from(data_dir));

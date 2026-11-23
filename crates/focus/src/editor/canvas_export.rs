@@ -14,9 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use ::image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use base64::Engine as _;
-use focus_model::{
-    Block, BlockKind, CodeLang, Document, ImageHash, Mark, Marker, Shape, Stroke,
-};
+use focus_model::{Block, BlockKind, CodeLang, Document, ImageHash, Mark, Marker, Shape, Stroke};
 use gpui::{Bounds, FontWeight, Hsla, Pixels, TextRun, WindowTextSystem, font};
 use resvg::{tiny_skia, usvg};
 
@@ -123,6 +121,35 @@ pub fn canvas_png(
     svg_to_png_with_bg(&svg, background)
 }
 
+/// A canvas drawn to fit a size: the PNG, its pixel size, the pixels per
+/// canvas unit, and the canvas rectangle it shows (`[x, y, width, height]`).
+pub struct FitPng {
+    pub png: Vec<u8>,
+    pub pixels: [u32; 2],
+    pub scale: f32,
+    pub bounds: [f32; 4],
+}
+
+/// Renders `document` as `canvas_png` does, but with its longest side at
+/// most `max_side` pixels. It is never drawn larger than the 2x export.
+pub fn canvas_png_fit(
+    document: &Document,
+    text_system: &WindowTextSystem,
+    background: CanvasBackground,
+    image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
+    max_side: u32,
+) -> Result<FitPng, String> {
+    let frame = place_document(document, text_system);
+    let (svg, bounds) = svg_and_bounds(document, &frame, text_system, background, image_bytes);
+    let (png, pixels, scale) = svg_to_png_sized(&svg, background, max_side)?;
+    Ok(FitPng {
+        png,
+        pixels,
+        scale,
+        bounds,
+    })
+}
+
 /// Renders an SVG document string produced by `canvas_svg` to PNG bytes at 2x
 /// resolution (capped at `MAX_PNG_SIDE`).
 #[allow(dead_code)]
@@ -131,6 +158,16 @@ pub fn svg_to_png(svg: &str) -> Result<Vec<u8>, String> {
 }
 
 fn svg_to_png_with_bg(svg: &str, background: CanvasBackground) -> Result<Vec<u8>, String> {
+    svg_to_png_sized(svg, background, MAX_PNG_SIDE).map(|(png, _, _)| png)
+}
+
+/// The PNG, its pixel size, and its pixels per SVG unit.
+fn svg_to_png_sized(
+    svg: &str,
+    background: CanvasBackground,
+    max_side: u32,
+) -> Result<(Vec<u8>, [u32; 2], f32), String> {
+    let max_side = max_side.clamp(1, MAX_PNG_SIDE);
     let options = usvg::Options {
         fontdb: system_fontdb(),
         font_family: UI_FONT.to_owned(),
@@ -142,13 +179,13 @@ fn svg_to_png_with_bg(svg: &str, background: CanvasBackground) -> Result<Vec<u8>
     let width_units = size.width().max(1.0);
     let height_units = size.height().max(1.0);
     let longest = width_units.max(height_units);
-    let scale = if longest * PNG_SCALE > MAX_PNG_SIDE as f32 {
-        MAX_PNG_SIDE as f32 / longest
+    let scale = if longest * PNG_SCALE > max_side as f32 {
+        max_side as f32 / longest
     } else {
         PNG_SCALE
     };
-    let width = ((width_units * scale).ceil() as u32).clamp(1, MAX_PNG_SIDE);
-    let height = ((height_units * scale).ceil() as u32).clamp(1, MAX_PNG_SIDE);
+    let width = ((width_units * scale).ceil() as u32).clamp(1, max_side);
+    let height = ((height_units * scale).ceil() as u32).clamp(1, max_side);
     let mut pixmap = tiny_skia::Pixmap::new(width, height)
         .ok_or_else(|| format!("invalid PNG dimensions {width}x{height}"))?;
     // Pre-fill opaque backgrounds so a fractional downscaled `ceil()` pixel on
@@ -166,9 +203,10 @@ fn svg_to_png_with_bg(svg: &str, background: CanvasBackground) -> Result<Vec<u8>
     }
     let transform = tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
-    pixmap
+    let png = pixmap
         .encode_png()
-        .map_err(|err| format!("failed to encode PNG: {err}"))
+        .map_err(|err| format!("failed to encode PNG: {err}"))?;
+    Ok((png, [width, height], scale))
 }
 
 /// Cached system font database so repeated PNG exports don't re-scan Windows
@@ -215,6 +253,17 @@ pub(crate) fn canvas_svg_in_frame(
     background: CanvasBackground,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> String {
+    svg_and_bounds(document, frame, text_system, background, image_bytes).0
+}
+
+/// The SVG, and the canvas rectangle it shows (`[x, y, width, height]`).
+fn svg_and_bounds(
+    document: &Document,
+    frame: &Frame,
+    text_system: &WindowTextSystem,
+    background: CanvasBackground,
+    image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
+) -> (String, [f32; 4]) {
     let theme = background.theme();
     let boxes = frame.boxes();
 
@@ -307,7 +356,8 @@ pub(crate) fn canvas_svg_in_frame(
                 placed,
                 sketch,
             } => {
-                if let Some(rect) = sketch_bounds(sketch, placed.at, shape.look().width.page_units())
+                if let Some(rect) =
+                    sketch_bounds(sketch, placed.at, shape.look().width.page_units())
                 {
                     include(rect);
                 }
@@ -357,10 +407,7 @@ pub(crate) fn canvas_svg_in_frame(
     };
 
     let mut svg = String::with_capacity(8192);
-    let _ = writeln!(
-        svg,
-        r#"<?xml version="1.0" encoding="UTF-8"?>"#
-    );
+    let _ = writeln!(svg, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="0 0 {} {}">"#,
@@ -387,13 +434,18 @@ pub(crate) fn canvas_svg_in_frame(
         fmt_f(-origin_y),
     );
 
-    // 1. Paint text boxes in seq order (oldest first), each with its own
-    //    box-anchored ink strokes and border.
+    // 1. Paint text boxes and bare-canvas ink, roughr shapes, and connectors
+    //    in one seq order (oldest first), as the editor does, each box with
+    //    its own box-anchored ink strokes and border.
     let mut box_order: Vec<usize> = (0..boxes.len()).collect();
     box_order.sort_by_key(|&ix| boxes[ix].seq);
+    let mut overlays = overlays.into_iter().peekable();
 
     for ix in box_order {
         let column = &boxes[ix];
+        while let Some((_, item)) = overlays.next_if(|(seq, _)| *seq < column.seq) {
+            emit_overlay(&mut svg, item, &theme);
+        }
         emit_column(
             &mut svg,
             document,
@@ -422,23 +474,9 @@ pub(crate) fn canvas_svg_in_frame(
         }
     }
 
-    // 2. Paint bare-canvas ink, roughr shapes, and connectors in seq order.
+    // 2. Paint what is drawn above the newest box.
     for (_, item) in overlays {
-        match item {
-            CanvasOverlay::Stroke { stroke, origin } => {
-                emit_stroke(&mut svg, stroke, origin, &theme);
-            }
-            CanvasOverlay::Shape {
-                shape,
-                placed,
-                sketch,
-            } => {
-                emit_shape(&mut svg, shape, &placed, &sketch, &theme);
-            }
-            CanvasOverlay::Line(line) => {
-                emit_line(&mut svg, &line, &theme);
-            }
-        }
+        emit_overlay(&mut svg, item, &theme);
     }
 
     // 3. Paint connector labels on top so they read cleanly over curves & boxes.
@@ -447,7 +485,20 @@ pub(crate) fn canvas_svg_in_frame(
     }
 
     svg.push_str("  </g>\n</svg>\n");
-    svg
+    (svg, [origin_x, origin_y, width, height])
+}
+
+/// One stroke, shape, or connector on the bare canvas.
+fn emit_overlay(svg: &mut String, item: CanvasOverlay<'_>, theme: &Theme) {
+    match item {
+        CanvasOverlay::Stroke { stroke, origin } => emit_stroke(svg, stroke, origin, theme),
+        CanvasOverlay::Shape {
+            shape,
+            placed,
+            sketch,
+        } => emit_shape(svg, shape, &placed, &sketch, theme),
+        CanvasOverlay::Line(line) => emit_line(svg, &line, theme),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -897,7 +948,9 @@ fn emit_text_block(
 
             for pair in cuts.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
-                if a >= b || !text.is_char_boundary(a as usize) || !text.is_char_boundary(b as usize)
+                if a >= b
+                    || !text.is_char_boundary(a as usize)
+                    || !text.is_char_boundary(b as usize)
                 {
                     continue;
                 }
@@ -917,10 +970,8 @@ fn emit_text_block(
                 let seg_italic = mark_set.contains(Mark::Italic);
                 let seg_mono = !style.mono && mark_set.contains(Mark::Code);
 
-                let needs_tspan = seg_weight != base_weight
-                    || seg_italic
-                    || seg_mono
-                    || token_color.is_some();
+                let needs_tspan =
+                    seg_weight != base_weight || seg_italic || seg_mono || token_color.is_some();
                 if needs_tspan {
                     svg.push_str("<tspan");
                     if seg_mono {
@@ -1156,7 +1207,7 @@ fn emit_line_label(
     );
 }
 
-fn measure_label_width(text: &str, text_system: &WindowTextSystem) -> f32 {
+pub(super) fn measure_label_width(text: &str, text_system: &WindowTextSystem) -> f32 {
     measure_text_width(text, LINE_LABEL_SIZE, text_system)
 }
 
@@ -1300,12 +1351,7 @@ fn closed_ring_path(ring: &[[f32; 2]]) -> String {
 
 fn stroke_bounds(stroke: &Stroke, origin: PagePoint) -> Option<PageRect> {
     let [ox, oy] = origin.coords();
-    let widest = stroke
-        .look()
-        .pace
-        .iter()
-        .copied()
-        .fold(1.0f32, f32::max);
+    let widest = stroke.look().pace.iter().copied().fold(1.0f32, f32::max);
     let pad = ink::drawn_width(stroke) * widest * 0.5;
     let rect = PageRect::around(
         stroke
@@ -1363,7 +1409,8 @@ fn is_valid_upright_png(raw: &[u8]) -> bool {
     if focus_model::sniff_ext(raw) != Some("png") {
         return false;
     }
-    let Ok(mut decoder) = ImageReader::with_format(Cursor::new(raw), ImageFormat::Png).into_decoder()
+    let Ok(mut decoder) =
+        ImageReader::with_format(Cursor::new(raw), ImageFormat::Png).into_decoder()
     else {
         return false;
     };
@@ -1518,13 +1565,7 @@ mod tests {
         StrokeId::from_bytes(&[n; 16]).unwrap()
     }
 
-    fn make_block(
-        n: u8,
-        textbox: BoxId,
-        kind: BlockKind,
-        text: &str,
-        spans: &[MarkSpan],
-    ) -> Block {
+    fn make_block(n: u8, textbox: BoxId, kind: BlockKind, text: &str, spans: &[MarkSpan]) -> Block {
         Block::from_stored(
             block_id(n),
             space_id(),
@@ -1727,10 +1768,16 @@ mod tests {
         )
         .unwrap();
 
-        let doc = Document::canvas(space_id(), None, vec![tb1, tb2, tb3], blocks, vec![paced_stroke])
-            .unwrap()
-            .with_shapes(vec![shape])
-            .with_connections(vec![conn]);
+        let doc = Document::canvas(
+            space_id(),
+            None,
+            vec![tb1, tb2, tb3],
+            blocks,
+            vec![paced_stroke],
+        )
+        .unwrap()
+        .with_shapes(vec![shape])
+        .with_connections(vec![conn]);
 
         let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |asked| {
             (asked == hash).then(|| yellow_png.clone())
@@ -1740,7 +1787,10 @@ mod tests {
         assert!(svg.contains("Design &amp; Notes"), "XML-escaped heading");
         assert!(svg.contains(r#"font-weight="700""#), "bold mark");
         assert!(svg.contains(r#"font-style="italic""#), "italic mark");
-        assert!(svg.contains("Consolas, monospace"), "inline/block code font");
+        assert!(
+            svg.contains("Consolas, monospace"),
+            "inline/block code font"
+        );
         assert!(svg.contains("Done task"), "checked checklist text");
         assert!(svg.contains("Open task"), "unchecked checklist text");
         assert!(svg.contains("Bullet item"), "bullet item");
@@ -1753,7 +1803,10 @@ mod tests {
         );
         assert!(svg.contains("What is SVG?"), "card question");
         assert!(svg.contains("Scalable Vector Graphics"), "card answer");
-        assert!(svg.contains(">Q</text>") && svg.contains(">A</text>"), "card Q/A labels");
+        assert!(
+            svg.contains(">Q</text>") && svg.contains(">A</text>"),
+            "card Q/A labels"
+        );
         assert!(
             svg.contains("data:image/png;base64,"),
             "embedded base64 image"
@@ -1768,7 +1821,11 @@ mod tests {
         })
         .expect("PNG renders");
         let img = decode_png(&png);
-        assert!(img.width() > 800 && img.height() > 800, "{:?}", img.dimensions());
+        assert!(
+            img.width() > 800 && img.height() > 800,
+            "{:?}",
+            img.dimensions()
+        );
 
         let yellow_pixels = img
             .pixels()
@@ -1965,16 +2022,34 @@ mod tests {
         let card = make_block(1, box_id(1), BlockKind::Card, "\n", &[]);
         let spare = make_block(2, box_id(1), BlockKind::Paragraph, "", &[]);
 
-        let doc = Document::canvas(space_id(), None, vec![tb], vec![card, spare], vec![dup, fold])
-            .unwrap()
-            .with_shapes(vec![shape])
-            .with_connections(vec![conn]);
+        let doc = Document::canvas(
+            space_id(),
+            None,
+            vec![tb],
+            vec![card, spare],
+            vec![dup, fold],
+        )
+        .unwrap()
+        .with_shapes(vec![shape])
+        .with_connections(vec![conn]);
 
         let svg = canvas_svg(&doc, &text_system, CanvasBackground::Dark, |_| None);
-        assert!(svg.contains("<circle "), "collapsed duplicate paced stroke emits dot");
-        assert!(svg.contains(r#"<g opacity="0.6">"#), "translucent connector grouped");
-        assert!(svg.contains("Question</text>") && svg.contains("Answer</text>"), "blank card placeholders");
-        assert!(svg.contains("a  b</text>"), "connector label spaces preserved");
+        assert!(
+            svg.contains("<circle "),
+            "collapsed duplicate paced stroke emits dot"
+        );
+        assert!(
+            svg.contains(r#"<g opacity="0.6">"#),
+            "translucent connector grouped"
+        );
+        assert!(
+            svg.contains("Question</text>") && svg.contains("Answer</text>"),
+            "blank card placeholders"
+        );
+        assert!(
+            svg.contains("a  b</text>"),
+            "connector label spaces preserved"
+        );
         assert!(!svg.contains("NaN"), "no NaN coordinates in SVG");
 
         // Opaque Dark PNG must have solid alpha=255 even on bottom-right edge pixel.
@@ -1982,7 +2057,11 @@ mod tests {
             .expect("dark PNG renders");
         let img = decode_png(&png);
         let br = img.get_pixel(img.width() - 1, img.height() - 1).0;
-        assert_eq!(br, [0x28, 0x28, 0x2d, 255], "opaque dark PNG has no edge fringe");
+        assert_eq!(
+            br,
+            [0x28, 0x28, 0x2d, 255],
+            "opaque dark PNG has no edge fringe"
+        );
 
         // Large canvas clamps cleanly to MAX_PNG_SIDE without losing opaque edge pixels.
         let huge_stroke = Stroke::from_stored(
@@ -2007,5 +2086,23 @@ mod tests {
             [255, 255, 255, 255],
             "clamped opaque light PNG has solid white right/bottom edge"
         );
+
+        // A fitted render keeps to max_side, says how it maps to the canvas,
+        // and is never drawn larger than the 2x export.
+        let fit = canvas_png_fit(&huge, &text_system, CanvasBackground::Light, |_| None, 1568)
+            .expect("fitted PNG renders");
+        let fit_img = decode_png(&fit.png);
+        assert_eq!([fit_img.width(), fit_img.height()], fit.pixels);
+        assert_eq!(fit.pixels[0], 1568);
+        let [x, y, width, _] = fit.bounds;
+        assert!(x <= -EXPORT_PAD && y <= -EXPORT_PAD, "{x}, {y}");
+        assert!(
+            (width * fit.scale - 1568.0).abs() < 1.0,
+            "{width} * {}",
+            fit.scale
+        );
+        let small = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, |_| None, 4096)
+            .expect("small PNG renders");
+        assert_eq!(small.scale, PNG_SCALE);
     }
 }

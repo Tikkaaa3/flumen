@@ -556,6 +556,113 @@ fn titles_rank_above_text_and_a_space_appears_once_at_its_best_block() {
 }
 
 #[test]
+fn more_gives_the_first_spaces_their_next_best_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, mut library) = open(&dir.path().join("focus.db"));
+    let first = titled(&mut library, "First");
+    let blocks: Vec<BlockId> = (0..5)
+        .map(|n| {
+            append(
+                &mut library,
+                first,
+                BlockKind::Paragraph,
+                &format!("launch step {n}"),
+            )
+        })
+        .collect();
+    let second = titled(&mut library, "Second");
+    let other = append(&mut library, second, BlockKind::Paragraph, "launch day");
+
+    let more = crate::More {
+        spaces: 2,
+        per_space: 3,
+    };
+    let hits = block_on(writer.search_more("launch", 10, more)).unwrap();
+    let at: Vec<(SpaceId, BlockId)> = hits
+        .iter()
+        .filter_map(|hit| match hit {
+            Hit::Space {
+                space,
+                at: HitAt::Block(block),
+                ..
+            } => Some((*space, *block)),
+            _ => None,
+        })
+        .collect();
+    let in_first: Vec<BlockId> = at
+        .iter()
+        .filter(|(s, _)| *s == first)
+        .map(|(_, b)| *b)
+        .collect();
+    let in_second: Vec<BlockId> = at
+        .iter()
+        .filter(|(s, _)| *s == second)
+        .map(|(_, b)| *b)
+        .collect();
+    assert_eq!(in_second, [other], "{hits:?}");
+    assert_eq!(in_first.len(), 3, "{hits:?}");
+    let unique: std::collections::HashSet<_> = in_first.iter().collect();
+    assert_eq!(unique.len(), 3, "no block twice: {hits:?}");
+    assert!(in_first.iter().all(|b| blocks.contains(b)));
+    // A Space's extra hits follow it.
+    let firsts: Vec<SpaceId> = at.iter().map(|(s, _)| *s).collect();
+    let runs = firsts.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(runs, 1, "{firsts:?}");
+
+    // Only the first `spaces` Spaces are deepened.
+    let top = crate::More {
+        spaces: 1,
+        per_space: 3,
+    };
+    let hits = block_on(writer.search_more("launch", 10, top)).unwrap();
+    let Hit::Space { space: best, .. } = hits[0] else {
+        panic!("{hits:?}");
+    };
+    let expected = if best == first { 3 + 1 } else { 1 + 1 };
+    assert_eq!(hits.len(), expected, "{hits:?}");
+    // Without More, each Space once.
+    assert_eq!(search(&writer, "launch").len(), 2);
+}
+
+#[test]
+fn more_hits_include_blocks_that_hold_one_of_the_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, mut library) = open(&dir.path().join("focus.db"));
+    let space = titled(&mut library, "Release");
+    let log = append(
+        &mut library,
+        space,
+        BlockKind::Paragraph,
+        "update the changelog",
+    );
+    let smoke = append(
+        &mut library,
+        space,
+        BlockKind::Paragraph,
+        "run the smoke tests",
+    );
+    let more = crate::More {
+        spaces: 1,
+        per_space: 5,
+    };
+    let hits = block_on(writer.search_more("smoke changelog", 10, more)).unwrap();
+    let blocks: Vec<BlockId> = hits
+        .iter()
+        .filter_map(|hit| match hit {
+            Hit::Space {
+                at: HitAt::Block(block),
+                ..
+            } => Some(*block),
+            _ => None,
+        })
+        .collect();
+    assert!(blocks.contains(&log) && blocks.contains(&smoke), "{hits:?}");
+    // A Space must still hold every word to be found at all.
+    let none = block_on(writer.search_more("smoke rocket", 10, more)).unwrap();
+    assert!(none.is_empty(), "{none:?}");
+}
+
+#[test]
 fn a_snippet_is_a_short_excerpt_around_the_match() {
     let dir = tempfile::tempdir().unwrap();
     let (writer, mut library) = open(&dir.path().join("focus.db"));

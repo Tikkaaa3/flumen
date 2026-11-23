@@ -561,33 +561,102 @@ impl DocumentEditor {
     }
 
     /// What a press at `at` lands on: a box's handle or grip, the box
-    /// around the selection, a box's text, or empty canvas.
+    /// around the selection, what is drawn, a box's text, or empty canvas.
+    /// A box and what is drawn take the press by the one paint order, the
+    /// topmost first, except that a picked or written-in box keeps its own
+    /// handle and grip, which paint over everything.
     fn under(&mut self, frame: &Frame, at: PagePoint, pressed: bool, cx: &App) -> Under {
         if let Some((id, side)) = frame.connector_at(at, &self.view, &self.connectable()) {
             return Under::Connector(id, side);
         }
         let part = frame
             .part_at(at, &self.view)
-            .map(|(ix, part)| (frame.boxes()[ix].id, part));
+            .map(|(ix, part)| (frame.boxes()[ix].id, frame.boxes()[ix].seq, part));
+        let held = |id: BoxId| match self.pointer() {
+            Some(Pointer::Selected { picked }) => picked.boxes.contains(&id),
+            Some(Pointer::Editing { textbox }) => *textbox == id,
+            _ => false,
+        };
         match part {
-            Some((id, BoxPart::Handle(handle))) => return Under::Handle(id, handle),
-            Some((id, BoxPart::Grip)) => return Under::Grip(id),
+            Some((id, _, BoxPart::Handle(handle))) if held(id) => return Under::Handle(id, handle),
+            Some((id, _, BoxPart::Grip)) if held(id) => return Under::Grip(id),
             _ => {}
         }
         if self.in_pick(frame, at, cx) {
             return Under::Picked;
         }
-        match self.drawn_at(frame, at, pressed, cx) {
-            Some(Hit::Line(id)) => return Under::Line(id),
-            Some(hit) => return Under::Drawn(hit),
+        let drawn = self
+            .top_drawn_at(frame, at, pressed, cx)
+            .filter(|(seq, _)| part.is_none_or(|(_, box_seq, _)| *seq > box_seq));
+        match drawn {
+            Some((_, Hit::Line(id))) => return Under::Line(id),
+            Some((_, hit)) => return Under::Drawn(hit),
             None => {}
         }
         match part {
-            Some((id, BoxPart::Text)) => Under::Text(id),
-            _ => self
+            Some((id, _, BoxPart::Handle(handle))) => Under::Handle(id, handle),
+            Some((id, _, BoxPart::Grip)) => Under::Grip(id),
+            Some((id, _, BoxPart::Text)) => Under::Text(id),
+            None => self
                 .line_at(frame, at, cx)
                 .map_or(Under::Empty, Under::Line),
         }
+    }
+
+    /// A right press on a canvas picks what it lands on, keeping the pick
+    /// when it lands on that, and opens the layer menu at the pointer. On
+    /// empty canvas, or in the middle of a gesture, it opens nothing.
+    pub(super) fn canvas_right_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layer_menu = None;
+        cx.notify();
+        if self.draw.is_some() {
+            // In draw mode the lasso's pick is the one to stack.
+            if self.pick_now().is_some() {
+                self.layer_menu = Some(event.position);
+            }
+            return;
+        }
+        let Some(pointer) = self.pointer().cloned() else {
+            return;
+        };
+        let resting = matches!(
+            pointer,
+            Pointer::Idle
+                | Pointer::Pending { .. }
+                | Pointer::Editing { .. }
+                | Pointer::Selected { .. }
+                | Pointer::Line { .. }
+        );
+        if !resting {
+            return;
+        }
+        self.close_label(true, window, cx);
+        let frame = self.fresh_frame(window, cx);
+        let at = self.view.to_page(event.position);
+        let one_box = |editor: &Self, id: BoxId, cx: &App| match editor.pick_now() {
+            Some(picked) if picked.boxes.contains(&id) => picked,
+            _ => editor.with_groups(Picked::single(id), cx),
+        };
+        let picked = match self.under(&frame, at, true, cx) {
+            Under::Picked => self.pick_now(),
+            Under::Drawn(hit) => self.pick_of_hit(hit, cx),
+            Under::Line(id) => self.pick_of_hit(Hit::Line(id), cx),
+            Under::Handle(id, _) | Under::Grip(id) | Under::Text(id) | Under::Connector(id, _) => {
+                Some(one_box(self, id, cx))
+            }
+            Under::Empty => None,
+        };
+        let Some(picked) = picked else {
+            return;
+        };
+        self.leave(&picked.selected(), window, cx);
+        self.set_pointer(picked.rest_pointer());
+        self.layer_menu = Some(event.position);
     }
 
     /// The boxes showing the handles a connection starts from: the one
@@ -1686,7 +1755,8 @@ impl DocumentEditor {
         let shift = modifiers.shift;
         let keeps = !modifiers.platform
             && match keystroke.key.as_str() {
-                "d" | "g" | "]" | "[" => control && !alt,
+                // Windows reports `Shift+]` and `Shift+[` as `}` and `{`.
+                "d" | "g" | "]" | "[" | "}" | "{" => control && !alt,
                 "c" | "x" | "v" if control => true,
                 "delete" | "backspace" | "escape" | "tab" | "enter" => !(control || alt),
                 "left" | "right" | "up" | "down" => !control || (alt && shift),

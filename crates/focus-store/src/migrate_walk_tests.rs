@@ -1058,6 +1058,13 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             &[0x00, 0x00, 0xf0, 0xc1, 0x00, 0x00, 0x00, 0x3f],
         ));
     }
+    // Migration 23 lifts a canvas's strokes above its highest box. A file
+    // seeded at version 23 or later was never lifted.
+    let lift = match v {
+        23.. => 0,
+        11.. => 3,
+        _ => 2,
+    };
     if v >= 4 {
         strokes.push(stroke_row(
             &id(0xc1, 1),
@@ -1068,7 +1075,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             None,
             "medium",
             "blue",
-            0,
+            lift,
             &[0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x40],
         ));
         strokes.push(stroke_row(
@@ -1080,7 +1087,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             Some((900.5, -12.0)),
             "fine",
             "green",
-            1,
+            1 + lift,
             &[
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x60, 0x40, 0x00, 0x00,
                 0x80, 0xbf,
@@ -1097,7 +1104,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             None,
             "fine",
             "blue",
-            2,
+            2 + lift,
             &[0x00, 0x00, 0x80, 0xc0, 0x00, 0x00, 0x00, 0x41],
         ));
     }
@@ -1390,6 +1397,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("tag", tags);
     tables.insert("space_tag", space_tags);
     tables.insert("card_schedule", Vec::new());
+    // Migration 24's alt text, which no seeded image has.
+    tables.insert("block_alt", Vec::new());
 
     tables
 }

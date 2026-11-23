@@ -12,6 +12,7 @@ mod highlight;
 mod images;
 mod keys;
 mod loads;
+mod mcp;
 mod motion;
 mod pdf;
 mod picker;
@@ -62,6 +63,9 @@ struct Args {
     window_size: Option<(f32, f32)>,
     no_activate: bool,
     no_companion: bool,
+    /// `--tray` launches Focus silently in the system tray with the main
+    /// window hidden and without stealing focus (used by the `--mcp` bridge).
+    start_in_tray: bool,
     hotkey_taken: Vec<Hotkey>,
     slow_loads: Option<Duration>,
     replay: Option<Vec<replay::Step>>,
@@ -128,6 +132,7 @@ impl Args {
         let mut window_size = None;
         let mut no_activate = false;
         let mut no_companion = false;
+        let mut start_in_tray = false;
         let mut hotkey_taken = Vec::new();
         let mut slow_loads = None;
         let mut replay = None;
@@ -159,6 +164,7 @@ impl Args {
                 }
                 Some("--no-activate") => no_activate = true,
                 Some("--no-companion") => no_companion = true,
+                Some("--tray") => start_in_tray = true,
                 Some("--hotkey-taken") => {
                     let hotkey = args
                         .next()
@@ -230,6 +236,7 @@ impl Args {
             window_size,
             no_activate,
             no_companion,
+            start_in_tray,
             hotkey_taken,
             slow_loads,
             replay,
@@ -287,6 +294,14 @@ fn restore_still_waiting(pending_before: bool, pending_after: bool) -> bool {
 }
 
 fn main() {
+    // `focus.exe --mcp` is the MCP bridge an AI app starts once the user
+    // connects it in Settings. It speaks MCP on stdin and stdout and never
+    // opens a window, takes the single-instance claim, or opens the store.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+        let rest = std::env::args_os().skip(2).collect();
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("focus.exe"));
+        std::process::exit(focus_mcp::run(rest, platform::default_data_dir(), exe));
+    }
     let started = Instant::now();
     let mut args = Args::from_env().unwrap_or_else(|problem| {
         eprintln!("focus: {problem}");
@@ -333,6 +348,9 @@ fn main() {
                         );
                         std::process::exit(2);
                     }
+                    if args.start_in_tray && args.open.is_empty() {
+                        return;
+                    }
                     println!("focus: second-launch woke={}", running.wake());
                     return;
                 }
@@ -340,9 +358,8 @@ fn main() {
                     "focus: the restore is waiting for another Focus to close on {}",
                     args.data_dir.display()
                 );
-                // A check reads the exit code and the error text; a box
-                // waiting for an OK nobody will press would hang it.
-                if args.replay.is_none() && !args.exit_after_first_frame {
+                // A check or silent tray launch never pops a foreground box.
+                if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
                     platform::show_fatal_error("Focus", RESTORE_STILL_CLOSING);
                 }
                 std::process::exit(1);
@@ -359,6 +376,11 @@ fn main() {
                 std::process::exit(2);
             }
             platform::Instance::Second(running) => {
+                // Silent tray launch while Focus is already running must NOT
+                // pop up the main window or steal focus.
+                if args.start_in_tray && args.open.is_empty() {
+                    return;
+                }
                 // Open with: the running Focus opens the file once woken.
                 pdf::post_open_requests(&args.data_dir, &args.open);
                 println!("focus: second-launch woke={}", running.wake());
@@ -375,9 +397,8 @@ fn main() {
         Ok(None) => false,
         Err(error) => {
             eprintln!("focus: restore failed: {error}");
-            // A check reads the exit code and the error text; a box waiting
-            // for an OK nobody will press would hang it.
-            if args.replay.is_none() && !args.exit_after_first_frame {
+            // A check or silent tray launch never pops a foreground box.
+            if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
                 platform::show_fatal_error("Focus", &restore_failure(&error, &args.data_dir));
             }
             std::process::exit(1);
@@ -388,6 +409,7 @@ fn main() {
         companion: !args.no_companion,
         take_foreground: !args.no_activate,
         system_wide: args.replay.is_none() && !args.exit_after_first_frame,
+        start_in_tray: args.start_in_tray,
         taken: std::mem::take(&mut args.hotkey_taken),
     };
     // The storage thread opens and loads the file while GPUI spends about
@@ -458,7 +480,14 @@ fn main() {
         let app_ready = started.elapsed();
         let (writer, snapshot) = match storage.wait() {
             Ok(opened) => opened,
-            Err(error) => return error_window::open(error, &args.data_dir, cx),
+            Err(error) => {
+                if args.start_in_tray {
+                    eprintln!("focus: failed to open storage in --tray mode: {error:?}");
+                    cx.quit();
+                    return;
+                }
+                return error_window::open(error, &args.data_dir, cx);
+            }
         };
         pdf::init(&args.data_dir, writer.clone(), cx);
         let now = Clock::now(cx);
@@ -492,6 +521,9 @@ fn main() {
                 if let Some(shell) = window.downcast::<Shell>() {
                     let _ = shell.update(cx, |shell, _, cx| shell.before_quit(cx));
                 }
+            }
+            if let Some(bridge) = mcp::get(cx) {
+                bridge.update(cx, |bridge, _| bridge.before_quit());
             }
             let _ = quit_writer.flush(Duration::from_secs(2));
             if let Some(report) = cx.try_global::<Report>() {
@@ -563,6 +595,14 @@ fn main() {
         editor::bind_keys(cx);
         tabs::bind_keys(cx);
         pdf::bind_keys(cx);
+        let mcp_allowed = launch.system_wide;
+        mcp::McpBridge::init(
+            library.clone(),
+            writer.clone(),
+            args.data_dir.clone(),
+            mcp_allowed,
+            cx,
+        );
         calendars::init(library.clone(), args.data_dir.clone(), google, cx);
         shell::bind_navigation(library.clone(), cx);
         let opens = library.clone();
@@ -575,7 +615,8 @@ fn main() {
                 storage_ready,
                 data_dir: args.data_dir.clone(),
                 exit_after_first_frame: args.exit_after_first_frame,
-                activate: !args.no_activate,
+                activate: !args.no_activate && !args.start_in_tray,
+                start_in_tray: args.start_in_tray,
                 window_size: args.window_size,
             },
             launch,

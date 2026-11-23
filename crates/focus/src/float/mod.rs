@@ -151,6 +151,10 @@ pub struct Launch {
     /// and the hotkey are recorded, never registered with Windows, so a
     /// check never takes the hotkey from the user's own Focus.
     pub system_wide: bool,
+    /// True under `--tray`: Focus started silently in the system tray with the
+    /// main window hidden, so a tray icon is kept alive even if the companion
+    /// is disabled until the user opens Focus or quits.
+    pub start_in_tray: bool,
     /// `--hotkey-taken`: the hotkeys a pretended registrar refuses.
     pub taken: Vec<Hotkey>,
 }
@@ -318,6 +322,9 @@ pub struct Float {
     companion_allowed: bool,
     take_foreground: bool,
     system_wide: bool,
+    /// True while Focus is staying silently in the tray from `--tray` before
+    /// the user has opened the main window.
+    launched_hidden: bool,
     events: FloatSender,
     os: OsSender,
     os_events: OsEvents,
@@ -394,7 +401,13 @@ impl Float {
         cx.observe_displays(move |_, _| displays.send(FloatEvent::DisplaysChanged))
             .detach();
         let first = events.clone();
-        window.on_next_frame(move |_, _| first.send(FloatEvent::CompanionChanged));
+        if launch.start_in_tray {
+            // A hidden main window does not paint a frame until shown, so
+            // reconcile via `defer` rather than waiting for `on_next_frame`.
+            cx.defer(move |_| first.send(FloatEvent::CompanionChanged));
+        } else {
+            window.on_next_frame(move |_, _| first.send(FloatEvent::CompanionChanged));
+        }
 
         let replayed = cx.weak_entity();
         replay::on_os_step(
@@ -421,6 +434,7 @@ impl Float {
             companion_allowed: launch.companion,
             take_foreground: launch.take_foreground,
             system_wide: launch.system_wide,
+            launched_hidden: launch.start_in_tray,
             events,
             os,
             os_events,
@@ -501,7 +515,18 @@ impl Float {
                 }
             }
             FloatEvent::Dismiss(how) => self.close_popup(how, &mut out, cx),
-            FloatEvent::TrayClick | FloatEvent::TrayMenu(TrayItem::Toggle) => {
+            FloatEvent::TrayClick => {
+                if self.wanted(cx) == Wanted::Off {
+                    self.show_main(&mut out, cx);
+                } else {
+                    self.library.update(cx, |library, cx| {
+                        let record = library.companion();
+                        library.set_companion(record.with_icon_shown(!record.icon_shown()));
+                        cx.notify();
+                    });
+                }
+            }
+            FloatEvent::TrayMenu(TrayItem::Toggle) => {
                 self.library.update(cx, |library, cx| {
                     let record = library.companion();
                     library.set_companion(record.with_icon_shown(!record.icon_shown()));
@@ -531,6 +556,11 @@ impl Float {
         let off = self.wanted(cx) == Wanted::Off;
         match event {
             FloatEvent::CompanionChanged | FloatEvent::SecondLaunch | FloatEvent::OpenMain => None,
+            FloatEvent::TrayClick | FloatEvent::TrayMenu(TrayItem::Open | TrayItem::Quit)
+                if self.tray.is_some() =>
+            {
+                None
+            }
             _ if off => Some("the companion is off"),
             FloatEvent::TrayClick
             | FloatEvent::TrayMenu(TrayItem::Toggle | TrayItem::Open | TrayItem::Quit)
@@ -564,17 +594,26 @@ impl Float {
                         .handle
                         .update(cx, |_, window, _| window.remove_window());
                 }
-                self.tray = None;
                 let _ = self.hotkeys.set(None);
                 self.hotkey = HotkeyStatus::Off;
-                // A hidden main window with no tray icon could never come
-                // back.
-                if platform::is_hidden(self.main) {
-                    out.push(Effect::BringBack(self.main));
+                if self.launched_hidden && platform::is_hidden(self.main) {
+                    // Focus was launched silently in the tray (e.g. for MCP):
+                    // keep a minimal tray icon (Open Focus / Quit Focus) so the
+                    // user can reach or quit Focus without popping the window.
+                    if self.tray.is_none() {
+                        self.tray = self.new_minimal_tray(cx.global::<Theme>().dark);
+                    }
+                } else {
+                    self.tray = None;
+                    // A hidden main window with no tray icon could never come
+                    // back.
+                    if platform::is_hidden(self.main) {
+                        out.push(Effect::BringBack(self.main));
+                    }
                 }
             }
             Wanted::On { icon_shown, hotkey } => {
-                if self.tray.is_none() {
+                if self.tray.as_ref().is_none_or(Tray::is_minimal) {
                     self.tray = self.new_tray(icon_shown, cx.global::<Theme>().dark);
                 }
                 if let Some(tray) = &self.tray {
@@ -609,6 +648,15 @@ impl Float {
             return Some(Tray::pretend());
         }
         Tray::new(&self.os_events, icon_shown, dark)
+            .inspect_err(|error| eprintln!("focus: no tray icon: {error}"))
+            .ok()
+    }
+
+    fn new_minimal_tray(&self, dark: bool) -> Option<Tray> {
+        if !self.system_wide {
+            return Some(Tray::pretend());
+        }
+        Tray::new_minimal(&self.os_events, dark)
             .inspect_err(|error| eprintln!("focus: no tray icon: {error}"))
             .ok()
     }
@@ -663,12 +711,16 @@ impl Float {
     /// Shows the main window, restored if it was minimized, and gives it
     /// the foreground when this run may take it.
     fn show_main(&mut self, out: &mut Effects, cx: &mut Context<Float>) {
+        self.launched_hidden = false;
         if self.popup().is_some() {
             self.close_popup(Dismiss::OpenMain, out, cx);
         }
         out.push(Effect::BringBack(self.main));
         if self.take_foreground {
             out.push(Effect::Foreground(self.main));
+        }
+        if self.wanted(cx) == Wanted::Off {
+            self.tray = None;
         }
     }
 

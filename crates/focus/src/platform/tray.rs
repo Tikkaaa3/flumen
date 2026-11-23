@@ -137,7 +137,7 @@ pub struct Tray(Option<RealTray>);
 
 struct RealTray {
     icon: TrayIcon,
-    toggle: MenuItem,
+    toggle: Option<MenuItem>,
 }
 
 impl Tray {
@@ -160,10 +160,38 @@ impl Tray {
             .map_err(|error| error.to_string())?;
         let tray = Tray(Some(RealTray {
             icon,
-            toggle: items.into_iter().next().expect("the toggle row is first"),
+            toggle: items.into_iter().next(),
         }));
         tray.set_icon_shown(icon_shown);
         Ok(tray)
+    }
+
+    /// Minimal tray icon for silent `--tray` mode when the floating companion
+    /// is disabled: shows only **Open Focus** and **Quit Focus**.
+    pub fn new_minimal(_: &OsEvents, dark: bool) -> Result<Tray, String> {
+        let items: Vec<MenuItem> = ROWS
+            .iter()
+            .filter(|(item, _, _)| matches!(item, TrayItem::Open | TrayItem::Quit))
+            .map(|(_, name, label)| MenuItem::with_id(*name, *label, true, None))
+            .collect();
+        let rows: Vec<&dyn tray_icon::menu::IsMenuItem> = items
+            .iter()
+            .map(|item| item as &dyn tray_icon::menu::IsMenuItem)
+            .collect();
+        let menu = Menu::with_items(&rows).map_err(|error| error.to_string())?;
+        let icon = TrayIconBuilder::new()
+            .with_tooltip("Focus (Local AI)")
+            .with_icon(tray_image(dark)?)
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(Tray(Some(RealTray { icon, toggle: None })))
+    }
+
+    /// True if this tray icon was created with the minimal (companion-off) menu.
+    pub fn is_minimal(&self) -> bool {
+        self.0.as_ref().is_some_and(|tray| tray.toggle.is_none())
     }
 
     /// Adds nothing to the tray, for replays and checks.
@@ -177,9 +205,10 @@ impl Tray {
 
     /// The toggle row reads "Hide companion" or "Show companion".
     pub fn set_icon_shown(&self, shown: bool) {
-        if let Some(tray) = &self.0 {
-            tray.toggle
-                .set_text(if shown { ROWS[0].2 } else { SHOW_COMPANION });
+        if let Some(tray) = &self.0
+            && let Some(toggle) = &tray.toggle
+        {
+            toggle.set_text(if shown { ROWS[0].2 } else { SHOW_COMPANION });
         }
     }
 

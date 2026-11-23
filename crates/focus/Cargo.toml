@@ -10,6 +10,7 @@ async-channel = "=2.5.0"
 focus-model.workspace = true
 focus-store.workspace = true
 focus-calendar.workspace = true
+focus-mcp = { path = "../focus-mcp" }
 gpui.workspace = true
 gpui_platform.workspace = true
 global-hotkey = "=0.9.0"
@@ -49,9 +50,13 @@ windows = { version = "=0.62.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Speech",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",

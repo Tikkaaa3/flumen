@@ -42,6 +42,13 @@ Source: "{#SourcePath}..\target\release\focus.exe"; DestDir: "{app}"; Flags: ign
 Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
 
+[InstallDelete]
+; Local AI (MCP) is part of focus.exe now (`focus.exe --mcp`), and nothing is set up
+; for it until the user connects an AI app in Settings. An earlier version shipped a
+; separate focus-mcp.exe; an upgrade removes it, and Settings offers to update the
+; apps that still point at it.
+Type: files; Name: "{app}\focus-mcp.exe"
+
 [Registry]
 ; Focus in Explorer's Open with list for .pdf, for the current user. It is never made
 ; the default PDF app: only OpenWithProgids names it, and the .pdf key's own default is
@@ -90,7 +97,7 @@ end;
 function TryCloseFocus(): Boolean;
 var
   Session, Code: Cardinal;
-  Exe: String;
+  Exe, McpExe: String;
 begin
   Result := False;
   Code := RmStartSession(Session, 0, StringOfChar(' ', 64));
@@ -98,8 +105,11 @@ begin
     Exit;
   try
     Exe := ExpandConstant('{app}\focus.exe');
-    if RmFailed('RmRegisterResources', RmRegisterResources(Session, 1, Exe, 0, 0, 0, 0)) then
+    McpExe := ExpandConstant('{app}\focus-mcp.exe');
+    if RmFailed('RmRegisterResources(focus)', RmRegisterResources(Session, 1, Exe, 0, 0, 0, 0)) then
       Exit;
+    if FileExists(McpExe) then
+      RmRegisterResources(Session, 1, McpExe, 0, 0, 0, 0);
     Result := not RmFailed('RmShutdown', RmShutdown(Session, 0, 0));
   finally
     RmEndSession(Session);

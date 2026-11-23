@@ -13,6 +13,19 @@ use crate::replay::probing;
 
 /// A new canvas image is its natural width in units, up to this.
 const CANVAS_WIDTH: f32 = 640.;
+
+/// How wide a Pages image shows when it lands at its own pixel width,
+/// kept inside the sheet's column.
+pub fn page_image_width(image: Image) -> f32 {
+    let own = ImageWidth::clamped(image.size.width.get() as f32).expect("a pixel width");
+    let room = super::surface::Surface::a4().room();
+    f32::from(room.image(image, ImageFit::Own(own)).width)
+}
+
+/// How wide a canvas image box is when it lands.
+pub fn canvas_image_width(image: Image) -> f32 {
+    (image.size.width.get() as f32).min(CANVAS_WIDTH)
+}
 const STACK_GAP: f32 = 24.;
 /// What the foot calls an image from the clipboard, which has no name.
 const PASTED: &str = "the pasted image";

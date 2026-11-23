@@ -305,7 +305,8 @@ fn parse_button(step: &Value) -> Result<MouseButton, String> {
     match step.get("button").map(|b| b.as_str()) {
         None | Some(Some("left")) => Ok(MouseButton::Left),
         Some(Some("middle")) => Ok(MouseButton::Middle),
-        Some(_) => Err("button must be left or middle".into()),
+        Some(Some("right")) => Ok(MouseButton::Right),
+        Some(_) => Err("button must be left, middle, or right".into()),
     }
 }
 
@@ -571,6 +572,10 @@ impl DocumentEditor {
                 };
                 match button {
                     MouseButton::Left => self.mouse_down(&down, window, cx),
+                    MouseButton::Right if self.canvas.is_some() => {
+                        self.canvas_right_press(&down, window, cx)
+                    }
+                    MouseButton::Right => {}
                     _ => self.canvas_middle_down(position, cx),
                 }
             }
@@ -583,6 +588,7 @@ impl DocumentEditor {
                 self.mouse_move(&moved, window, cx);
                 match event {
                     EditorStep::Up(_, MouseButton::Left) => self.mouse_up(window, cx),
+                    EditorStep::Up(_, MouseButton::Right) => {}
                     EditorStep::Up(..) => self.canvas_middle_up(cx),
                     _ => {}
                 }
@@ -690,8 +696,8 @@ mod tests {
             "sheets count from 1"
         );
         assert_eq!(
-            bad(r#"[{"at": 0, "down": {"x": 1, "y": 1}, "button": "right"}]"#),
-            "button must be left or middle"
+            bad(r#"[{"at": 0, "down": {"x": 1, "y": 1}, "button": "side"}]"#),
+            "button must be left, middle, or right"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "pinch": "start"}]"#),

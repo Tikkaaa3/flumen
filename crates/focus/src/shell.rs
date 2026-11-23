@@ -42,6 +42,9 @@ pub struct Startup {
     pub exit_after_first_frame: bool,
     /// Whether the window takes the foreground when it opens.
     pub activate: bool,
+    /// When true (`--tray`), open the main window hidden so Focus starts
+    /// silently in the system tray without popping up or stealing focus.
+    pub start_in_tray: bool,
     /// The main window's size in logical pixels, from `--window-size`.
     pub window_size: Option<(f32, f32)>,
 }
@@ -169,13 +172,14 @@ pub fn open_main_window(
                 traffic_light_position: None,
             }),
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
-            focus: startup.activate,
+            focus: startup.activate && !startup.start_in_tray,
+            show: !startup.start_in_tray,
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Shell::new(library, writer, data_dir, launch, window, cx)),
     )
     .expect("open the main window");
-    let activate = startup.activate;
+    let activate = startup.activate && !startup.start_in_tray;
     report_first_frame(startup, cx);
     if activate {
         cx.activate(true);

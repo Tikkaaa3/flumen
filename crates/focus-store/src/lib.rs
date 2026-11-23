@@ -49,7 +49,7 @@ pub use images::{
 };
 pub use pdfs::{PdfStore, folder_size, hash_bytes};
 pub use search::{
-    Hit, HitAt, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
+    Hit, HitAt, More, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
 };
 use search::{Parsed, Query};
 use writer::Msg;
@@ -269,6 +269,16 @@ impl Writer {
         query: &str,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<Hit>, SearchError>> + 'static {
+        self.search_more(query, limit, More::default())
+    }
+
+    /// `search`, with `more` of the blocks of its first Spaces after each.
+    pub fn search_more(
+        &self,
+        query: &str,
+        limit: usize,
+        more: More,
+    ) -> impl Future<Output = Result<Vec<Hit>, SearchError>> + 'static {
         let asked = match Query::parse(query) {
             _ if limit == 0 => Ok(None),
             Parsed::Nothing => Ok(None),
@@ -278,6 +288,7 @@ impl Writer {
                 self.send(Msg::Search {
                     query,
                     limit,
+                    more,
                     reply,
                 })
                 .map(|()| Some(result))

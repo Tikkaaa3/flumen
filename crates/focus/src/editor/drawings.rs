@@ -292,27 +292,27 @@ fn canvas_drawing(
     frame: &Frame,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Option<Drawing> {
-    // Ink on a box's text paints with that box, under what is on the bare
-    // canvas, and everything keeps its paint order within its layer.
-    let mut art: Vec<((u8, u64, u64), Art)> = document
+    // Ink on a box's text paints with that box, at the box's place in the
+    // one paint order the bare canvas's drawings share with the boxes.
+    let mut art: Vec<((u64, u64), Art)> = document
         .strokes()
         .filter_map(|stroke| {
             let origin = ink::origin_of(frame, stroke.anchor())?;
             let layer = match origin.on {
-                InkOn::Box(ix) => (0, frame.boxes()[ix].seq, stroke.seq()),
-                _ => (1, 0, stroke.seq()),
+                InkOn::Box(ix) => (frame.boxes()[ix].seq, stroke.seq() + 1),
+                _ => (stroke.seq(), 0),
             };
             Some((layer, stroke_art(stroke, origin.at)))
         })
         .collect();
     for shape in document.shapes() {
         if let Some(placed) = placed_shape(frame, shape) {
-            let layer = (1, 0, shape.seq());
+            let layer = (shape.seq(), 0);
             art.extend(shape_art(shape, &placed).into_iter().map(|a| (layer, a)));
         }
     }
     for line in connect::export_lines(frame, document) {
-        let layer = (1, 0, line.seq);
+        let layer = (line.seq, 0);
         art.extend(line_art(line).into_iter().map(|a| (layer, a)));
     }
     if art.is_empty() {

@@ -77,6 +77,11 @@ impl<K> Id<K> {
         Uuid::from_slice(bytes).ok().map(Self::from_uuid)
     }
 
+    /// Parses a hyphenated or 32-hex UUID string.
+    pub fn parse_str(text: &str) -> Option<Self> {
+        Uuid::parse_str(text.trim()).ok().map(Self::from_uuid)
+    }
+
     pub fn to_bytes(self) -> [u8; 16] {
         self.raw.into_bytes()
     }

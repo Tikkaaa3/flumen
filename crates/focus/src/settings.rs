@@ -26,6 +26,7 @@ use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
 use crate::focus_page::{primary, secondary};
 use crate::keys;
+use crate::mcp::LocalAiSettings;
 use crate::picker::Dismissed;
 use crate::platform::{self, PathAnswer, Refusal};
 use crate::replay::{probe, probing};
@@ -382,15 +383,17 @@ pub enum Section {
     General,
     Timer,
     Calendars,
+    LocalAi,
     Backup,
     Storage,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::General,
         Section::Timer,
         Section::Calendars,
+        Section::LocalAi,
         Section::Backup,
         Section::Storage,
     ];
@@ -400,6 +403,7 @@ impl Section {
             Section::General => "General",
             Section::Timer => "Focus timer",
             Section::Calendars => "Calendars",
+            Section::LocalAi => "Local AI (MCP)",
             Section::Backup => "Backup",
             Section::Storage => "Storage",
         }
@@ -411,6 +415,7 @@ impl Section {
             Section::General => crate::focus_page::GLYPH_SETTINGS,
             Section::Timer => "\u{E916}",
             Section::Calendars => platform::GLYPH_CALENDAR,
+            Section::LocalAi => "\u{E99A}",
             Section::Backup => "\u{E895}",
             Section::Storage => "\u{EDA2}",
         }
@@ -427,6 +432,8 @@ pub struct SettingsPage {
     section: Section,
     /// The Calendars section, M18's own block.
     calendars: Option<Entity<CalendarSettings>>,
+    /// The Local AI (MCP) section, M24's own block.
+    local_ai: Option<Entity<LocalAiSettings>>,
     _keys: Subscription,
     /// Around the page, so `Ctrl+,` can give it the keys and `Tab` goes on
     /// to its first control.
@@ -466,6 +473,7 @@ impl SettingsPage {
             let library = library.clone();
             cx.new(|cx| CalendarSettings::new(calendars, library, window, cx))
         });
+        let local_ai = crate::mcp::get(cx).map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, window, cx)));
         SettingsPage {
             library,
             float,
@@ -473,6 +481,7 @@ impl SettingsPage {
             recorder: Recorder::Idle,
             section,
             calendars,
+            local_ai,
             _keys: Self::watch_keys(window.window_handle(), cx),
             focus: cx.focus_handle(),
             confirm_keys: cx.focus_handle(),
@@ -539,7 +548,11 @@ impl SettingsPage {
             let typing = self
                 .calendars
                 .as_ref()
-                .is_some_and(|calendars| calendars.read(cx).typing(window, cx));
+                .is_some_and(|calendars| calendars.read(cx).typing(window, cx))
+                || self
+                    .local_ai
+                    .as_ref()
+                    .is_some_and(|ai| ai.read(cx).typing(window, cx));
             let escape = escape && self.focus.contains_focused(window, cx) && !typing;
             if escape {
                 cx.emit(Dismissed);
@@ -1522,6 +1535,11 @@ impl Render for SettingsPage {
                 );
                 rows
             }
+            (Section::LocalAi, None) => self
+                .local_ai
+                .clone()
+                .map(|ai| vec![ai.into_any_element()])
+                .unwrap_or_default(),
             (Section::Backup, None) => self.backup(&theme, cx),
             (Section::Storage, None) => vec![self.storage_section(&theme, cx)],
         };

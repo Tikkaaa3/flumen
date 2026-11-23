@@ -18,6 +18,7 @@ mod image;
 mod ink;
 mod library;
 mod link;
+mod markdown_import;
 mod marks;
 mod order;
 mod pdf;
@@ -56,19 +57,19 @@ pub use connection::{
 };
 pub use day::{Day, Weekday};
 pub use document::{
-    Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel, Marker, Point,
-    Rev, Selected, Selection, TextRange,
+    ALT_MAX, Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel,
+    Marker, Point, Rev, Selected, Selection, TextRange, clean_alt,
 };
 pub use edit::{
-    BoxPlacement, DeleteBy, Edit, ImageAt, InsertBy, LinePlacement, LookChange, NewImage, NewLine,
-    NewShape, ObjectIds, Paste, PastedBox, PastedLine, PastedShape, PastedStroke, Reorder,
-    ShapePlacement, StrokeCut, StrokeOrigin, StrokePlacement,
+    BoxPlacement, DeleteBy, Edit, ImageAt, InsertBy, LayerItem, LinePlacement, LookChange,
+    NewImage, NewLine, NewShape, ObjectIds, Paste, PastedBox, PastedLine, PastedShape,
+    PastedStroke, Reorder, ShapePlacement, StrokeCut, StrokeOrigin, StrokePlacement,
 };
 pub use estimate::Estimate;
 pub use export::{
-    Asset, AssetSource, Drawing, canvas_file_name, canvas_files_dir_name, file_name, file_stem,
-    files_dir_name, is_asset_name, json_canvas, markdown, png_file_name, sanitize_file_stem,
-    sniff_ext, svg_file_name,
+    Asset, AssetSource, Cards, Drawing, box_markdown, canvas_file_name, canvas_files_dir_name,
+    file_name, file_stem, files_dir_name, is_asset_name, json_canvas, markdown, markdown_with,
+    png_file_name, sanitize_file_stem, sniff_ext, svg_file_name,
 };
 pub use fsrs::{CardSchedule, format_interval};
 pub use id::{
@@ -81,12 +82,20 @@ pub use ink::{
     parse_hex,
 };
 pub use library::{
-    Added, Blocked, CaptureFrom, Captured, Change, Chime, FIRST_LINE_MAX, Library, MoveError,
-    NeedsDocument, NoteFilter, NoteSort, Persist, Purged, Quick, QuickRefused, QuickTo,
-    RECENT_WINDOW_MS, Refused, Renamed, SCRATCH_TAG, Snapshot, SpaceFilter, SpacesView,
-    TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, ToTask, code_text, file_title, first_line,
+    Added, AddedCards, AiNoteError, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
+    CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
+    CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, Change, Chime, CreatedCanvas,
+    DEFAULT_AI_TAG, FIRST_LINE_MAX, InsertAt, LabelAt, Library, MeasureBox, MoveError,
+    NeedsDocument, NoteFilter, NoteSort, PageEdits, PageOp, Persist, Purged, Quick, QuickRefused,
+    QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG, ShapeLabel, Snapshot,
+    SpaceFilter, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, ToTask, UpdatedCanvas,
+    code_text, file_title, first_line, parse_allowlist_tag, shape_label,
 };
 pub use link::{Link, LinkFrom};
+pub use markdown_import::{
+    ImportNote, ParsedBlock, WEB_IMAGE_BECAME, parse_canvas_markdown, parse_code_lang,
+    parse_inline_markdown, parse_markdown, parse_markdown_report,
+};
 pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
 pub use order::OrderKey;
 pub use pdf::{

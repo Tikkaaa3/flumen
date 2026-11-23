@@ -14,7 +14,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
 use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
-use crate::search::{Hit, Query, SearchError, is_corrupt, rebuild, search};
+use crate::search::{Hit, More, Query, SearchError, is_corrupt, rebuild, search};
 use crate::{AUTOSAVE_WINDOW, Batches, LoadError, StoreEvent};
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -44,6 +44,7 @@ pub(crate) enum Msg {
     Search {
         query: Query,
         limit: usize,
+        more: More,
         reply: async_channel::Sender<Result<Vec<Hit>, SearchError>>,
     },
     /// Commit what is pending, then copy the database to `dest` and read the
@@ -397,6 +398,7 @@ impl Storage {
             Msg::Search {
                 query,
                 limit,
+                more,
                 reply,
             } => {
                 // While a commit is failing, the retry keeps its backoff and
@@ -404,9 +406,9 @@ impl Storage {
                 if matches!(self.health, Health::Saving) {
                     let _ = self.commit();
                 }
-                let mut hits = search(&self.conn, &query, limit);
+                let mut hits = search(&self.conn, &query, limit, more);
                 if hits.as_ref().is_err_and(is_corrupt) && rebuild(&self.conn).is_ok() {
-                    hits = search(&self.conn, &query, limit);
+                    hits = search(&self.conn, &query, limit, more);
                 }
                 let _ = reply.try_send(hits.unwrap_or_else(|error| {
                     Err(SearchError::Failed {

@@ -392,6 +392,19 @@ impl DocumentElement {
             }
         });
         let editor = self.editor.clone();
+        let right = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Right
+                && right.is_hovered(window)
+                && editor.read(cx).canvas.is_some()
+            {
+                editor.update(cx, |editor, cx| {
+                    editor.canvas_right_press(event, window, cx)
+                });
+            }
+        });
+        let editor = self.editor.clone();
         let middle = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble

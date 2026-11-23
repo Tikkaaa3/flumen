@@ -112,7 +112,8 @@ fn a_pages_image_and_a_canvas_image_box_come_back_from_the_writer() {
             0x81,
             image(PAGES_HASH, 1920, 1080, own(642)),
             "",
-        ),
+        )
+        .with_alt("A wide chart"),
         block(p, 3, None, 0x82, BlockKind::Paragraph, "below"),
     ];
     let pages_ink = vec![stroke(p, 1, pages_blocks[1].id(), 0)];
@@ -211,17 +212,35 @@ fn a_pages_image_and_a_canvas_image_box_come_back_from_the_writer() {
         "an image row names its file and size, and only on Pages its width"
     );
 
-    let (writer, _) = start(path).wait().unwrap();
+    let alts = |path: &Path| -> Vec<String> {
+        Connection::open(path)
+            .unwrap()
+            .prepare("SELECT alt FROM block_alt")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(alts(&path), vec!["A wide chart".to_owned()]);
+
+    let (mut writer, _) = start(path.clone()).wait().unwrap();
     assert_eq!(
         block_on(writer.load_document(p, Layout::Pages)),
-        Ok(written_pages),
-        "the Pages document comes back with its image between the lines and its ink"
+        Ok(written_pages.clone()),
+        "the Pages document comes back with its image between the lines, its alt text, and its ink"
     );
     assert_eq!(
         block_on(writer.load_document(c, Layout::Canvas)),
         Ok(written_canvas),
         "the canvas comes back with its image box beside the text box and its ink"
     );
+    // Clearing the alt text drops its row.
+    let image_block = written_pages.block(id(0xb0, 2)).unwrap().clone().with_alt("");
+    writer.persist(vec![Change::Block(image_block)]);
+    assert_eq!(writer.flush(Duration::from_secs(5)), Ok(()));
+    drop(writer);
+    assert!(alts(&path).is_empty());
 }
 
 fn from_fixture(path: &Path, version: u32) {
@@ -250,10 +269,14 @@ fn a_version_10_file_keeps_every_block_with_its_rowid_and_every_stroke() {
     from_fixture(&path, 10);
     let blocks = "SELECT rowid, id, space, ord, kind, lang, done, text, marks, textbox, created_at
                   FROM block ORDER BY rowid";
-    let strokes = "SELECT id, space, block, anchor, at, x, y, width, color, seq, points
+    // Migration 23 lifts a canvas's strokes over its boxes, so each stroke's
+    // seq is checked apart from the rest of its row.
+    let strokes = "SELECT id, space, block, anchor, at, x, y, width, color, points
                    FROM stroke ORDER BY id";
+    let seqs = "SELECT seq FROM stroke ORDER BY id";
     let conn = Connection::open(&path).unwrap();
     let before = (rows(&conn, blocks), rows(&conn, strokes));
+    let seqs_before = rows(&conn, seqs);
     drop(conn);
 
     let (writer, _) = start(path.clone()).wait().unwrap();
@@ -269,6 +292,19 @@ fn a_version_10_file_keeps_every_block_with_its_rowid_and_every_stroke() {
         (rows(&conn, blocks), rows(&conn, strokes)),
         before,
         "every block keeps its rowid and columns, and every stroke its row"
+    );
+    let lifted: Vec<Vec<rusqlite::types::Value>> = seqs_before
+        .iter()
+        .zip([0, 0, 2, 2])
+        .map(|(row, by)| match &row[0] {
+            rusqlite::types::Value::Integer(seq) => vec![rusqlite::types::Value::Integer(seq + by)],
+            other => vec![other.clone()],
+        })
+        .collect();
+    assert_eq!(
+        rows(&conn, seqs),
+        lifted,
+        "the page's strokes keep their seq, and the canvas's rise over its two boxes"
     );
     assert_eq!(
         rows(
@@ -353,7 +389,8 @@ fn fixture_v11_loads_its_canvas_image_box_beside_the_text_boxes_with_its_ink() {
         .collect();
     assert_eq!(
         on_image,
-        vec![(InkColor::Blue, 2, vec![[-4.0, 8.0]])],
+        // Migration 23 lifts it over the canvas's three boxes.
+        vec![(InkColor::Blue, 5, vec![[-4.0, 8.0]])],
         "the stroke drawn on the image"
     );
 }

@@ -4,13 +4,14 @@
 //! a note page the draw row's lasso does.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use focus_model::{
-    BoxId, BoxPlacement, ConnectionId, Document, Edit, End, EndAt, GroupId, Head, LinePlacement,
-    LineStyle, Look, LookChange, NewLine, NewShape, ObjectIds, Paste, Reorder, Selected, Shape,
-    ShapeId, ShapeKind, ShapePlacement, Stroke, StrokeId, StrokeLook, StrokePlacement,
+    BoxId, BoxPlacement, ConnectionId, Document, Edit, End, EndAt, GroupId, Head, LayerItem,
+    LinePlacement, LineStyle, Look, LookChange, NewLine, NewShape, ObjectIds, Paste, Reorder,
+    Selected, Shape, ShapeId, ShapeKind, ShapePlacement, Stroke, StrokeId, StrokeLook,
+    StrokePlacement,
 };
 use gpui::{App, ClipboardItem, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Window, px};
 
@@ -273,7 +274,8 @@ pub struct PickFrame {
 /// copied.
 #[derive(Clone)]
 pub struct Clip {
-    boxes: Vec<(BoxId, [f32; 2])>,
+    /// Each box, where it sits from the copy's corner, and its paint order.
+    boxes: Vec<(BoxId, [f32; 2], u64)>,
     strokes: Vec<ClipStroke>,
     shapes: Vec<ClipShape>,
     lines: Vec<ClipLine>,
@@ -283,6 +285,7 @@ pub struct Clip {
 
 #[derive(Clone)]
 struct ClipStroke {
+    order: u64,
     points: Vec<[f32; 2]>,
     width: focus_model::InkWidth,
     color: focus_model::InkColor,
@@ -292,6 +295,7 @@ struct ClipStroke {
 
 #[derive(Clone)]
 struct ClipShape {
+    order: u64,
     source: ShapeId,
     kind: ShapeKind,
     at: [f32; 2],
@@ -303,6 +307,7 @@ struct ClipShape {
 
 #[derive(Clone)]
 struct ClipLine {
+    order: u64,
     from: End,
     to: End,
     line: LineStyle,
@@ -614,31 +619,47 @@ impl DocumentEditor {
     /// What a line's end dropped at `at` lands on, leaving out what its other
     /// end sits on.
     fn end_target(&self, frame: &Frame, at: PagePoint, other: EndAt, cx: &App) -> Option<EndAt> {
+        // The topmost box or shape under the end, by the one paint order.
         let doc = self.document(cx);
         let spot = at.coords();
-        let mut shapes: Vec<&Shape> = doc.shapes().collect();
-        shapes.sort_by_key(|shape| shape.seq());
-        for shape in shapes.iter().rev() {
-            let Some(placed) = placed_shape(frame, shape) else {
-                continue;
-            };
-            if placed.holds(shape.kind(), spot, 8.)
-                && !matches!(other, EndAt::Shape { shape: id, .. } if id == shape.id())
-            {
-                return Some(EndAt::Shape {
-                    shape: shape.id(),
-                    side: placed.nearest_side(spot),
-                });
-            }
+        let shape = doc
+            .shapes()
+            .filter(|shape| !matches!(other, EndAt::Shape { shape: id, .. } if id == shape.id()))
+            .filter_map(|shape| {
+                let placed = placed_shape(frame, shape)?;
+                placed.holds(shape.kind(), spot, 8.).then(|| {
+                    let end = EndAt::Shape {
+                        shape: shape.id(),
+                        side: placed.nearest_side(spot),
+                    };
+                    (shape.seq(), end)
+                })
+            })
+            .max_by_key(|(seq, _)| *seq);
+        let column = frame
+            .boxes()
+            .iter()
+            .filter(|column| {
+                PageRect::of(column.bounds).grow(8.).contains(at)
+                    && !matches!(other, EndAt::Box { textbox, .. } if textbox == column.id)
+            })
+            .max_by_key(|column| column.seq)
+            .map(|column| {
+                let side = super::connect::nearest_side(super::connect::edges(column.bounds), spot);
+                let end = EndAt::Box {
+                    textbox: column.id,
+                    side,
+                };
+                (column.seq, end)
+            });
+        match (shape, column) {
+            (Some(shape), Some(column)) => Some(if shape.0 > column.0 {
+                shape.1
+            } else {
+                column.1
+            }),
+            (shape, column) => shape.or(column).map(|(_, end)| end),
         }
-        let column = frame.boxes().iter().rev().find(|column| {
-            PageRect::of(column.bounds).grow(8.).contains(at)
-                && !matches!(other, EndAt::Box { textbox, .. } if textbox == column.id)
-        })?;
-        Some(EndAt::Box {
-            textbox: column.id,
-            side: super::connect::nearest_side(super::connect::edges(column.bounds), spot),
-        })
     }
 
     /// Gives `picked` the place `xform` takes it to, as one undo step.
@@ -784,6 +805,19 @@ impl DocumentEditor {
         strokes: bool,
         cx: &App,
     ) -> Option<Hit> {
+        self.top_drawn_at(frame, at, strokes, cx)
+            .map(|(_, hit)| hit)
+    }
+
+    /// The topmost thing drawn under the pointer, as `drawn_at` finds it,
+    /// with its place in the paint order.
+    pub(super) fn top_drawn_at(
+        &mut self,
+        frame: &Frame,
+        at: PagePoint,
+        strokes: bool,
+        cx: &App,
+    ) -> Option<(u64, Hit)> {
         let reach = f32::from(self.view.page_length(px(HIT_REACH)));
         let spot = at.coords();
         let doc = self
@@ -846,7 +880,7 @@ impl DocumentEditor {
                 }
             }
         }
-        best.map(|(_, hit)| hit)
+        best
     }
 
     /// `hit` with everything grouped with it.
@@ -1122,6 +1156,7 @@ impl DocumentEditor {
             out.push((
                 line.seq,
                 PlacedInk {
+                    seq: line.seq,
                     on: line.on,
                     origin: PagePoint::new(0., 0.),
                     mark: InkMark::Path(line.drawn.path.clone()),
@@ -1183,6 +1218,7 @@ impl DocumentEditor {
         out.push((
             top,
             PlacedInk {
+                seq: top,
                 on,
                 origin: PagePoint::new(0., 0.),
                 mark: InkMark::Path(drawn.path.clone()),
@@ -1469,8 +1505,9 @@ impl DocumentEditor {
             .boxes()
             .iter()
             .filter_map(|id| {
-                let [x, y] = doc.textbox(*id)?.origin();
-                Some((*id, PagePoint::new(x, y).from(corner)))
+                let textbox = doc.textbox(*id)?;
+                let [x, y] = textbox.origin();
+                Some((*id, PagePoint::new(x, y).from(corner), textbox.seq()))
             })
             .collect();
         let strokes = picked
@@ -1480,6 +1517,7 @@ impl DocumentEditor {
                 let stroke = doc.stroke(*id)?;
                 let origin = ink::origin_of(frame, stroke.anchor())?;
                 Some(ClipStroke {
+                    order: stroke.seq(),
                     points: stroke
                         .points()
                         .iter()
@@ -1499,6 +1537,7 @@ impl DocumentEditor {
                 let shape = doc.shape(*id)?;
                 let placed = placed_shape(frame, shape)?;
                 Some(ClipShape {
+                    order: shape.seq(),
                     source: *id,
                     kind: shape.kind(),
                     at: PagePoint::new(placed.at[0], placed.at[1]).from(corner),
@@ -1533,6 +1572,7 @@ impl DocumentEditor {
                     head: end.head,
                 };
                 Some(ClipLine {
+                    order: line.seq(),
                     from: copied(line.from(), shown.drawn.start()),
                     to: copied(line.to(), shown.drawn.end()),
                     line: line.line(),
@@ -1576,10 +1616,11 @@ impl DocumentEditor {
             boxes: clip
                 .boxes
                 .iter()
-                .map(|(id, spot)| focus_model::PastedBox {
+                .map(|(id, spot, order)| focus_model::PastedBox {
                     source: *id,
                     origin: at.offset(*spot).coords(),
                     group: None,
+                    order: *order,
                 })
                 .collect(),
             strokes: clip
@@ -1592,6 +1633,7 @@ impl DocumentEditor {
                     points: stroke.points.iter().map(|p| from(*p)).collect(),
                     look: stroke.look.clone(),
                     group: stroke.group,
+                    order: stroke.order,
                 })
                 .collect(),
             shapes: clip
@@ -1608,6 +1650,7 @@ impl DocumentEditor {
                         look: shape.look,
                     },
                     group: shape.group,
+                    order: shape.order,
                 })
                 .collect(),
             lines: clip
@@ -1630,6 +1673,7 @@ impl DocumentEditor {
                             look: line.look,
                         },
                         group: line.group,
+                        order: line.order,
                     }
                 })
                 .collect(),
@@ -1670,16 +1714,71 @@ impl DocumentEditor {
         }
     }
 
-    /// Bring forward and send back.
+    /// Bring to front, bring forward, send backward, and send to back. On a
+    /// canvas a step forward or back passes the nearest thing the pick
+    /// overlaps, so every step changes what shows, and with nothing there to
+    /// pass it does nothing.
     pub(super) fn reorder_pick(
         &mut self,
         dir: Reorder,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(objects) = self.pick_ids() {
-            self.edit_ink(Edit::Reorder { objects, dir }, window, cx);
+        let Some(picked) = self.pick_now() else {
+            return;
+        };
+        let step = matches!(dir, Reorder::Forward | Reorder::Backward);
+        let dir = match (step, self.canvas.is_some()) {
+            (true, true) => {
+                let frame = self.fresh_frame(window, cx);
+                let items = self.layer_items(&frame, cx);
+                let mine: HashSet<LayerItem> = layer_items_of(&picked);
+                match step_past(&items, &mine, dir == Reorder::Forward) {
+                    Some(item) if dir == Reorder::Forward => Reorder::Above(item),
+                    Some(item) => Reorder::Below(item),
+                    None => return,
+                }
+            }
+            _ => dir,
+        };
+        let objects = picked.ids();
+        self.edit_ink(Edit::Reorder { objects, dir }, window, cx);
+    }
+
+    /// Everything on the canvas with a place in the paint order, with its
+    /// `seq` and the box it shows in. Ink on a box's text rides the box, so
+    /// it is left out.
+    fn layer_items(&self, frame: &Frame, cx: &App) -> Vec<(u64, LayerItem, PageRect)> {
+        let doc = self.document(cx);
+        let mut items: Vec<(u64, LayerItem, PageRect)> = frame
+            .boxes()
+            .iter()
+            .map(|column| {
+                let rect = PageRect::of(column.outline());
+                (column.seq, LayerItem::Box(column.id), rect)
+            })
+            .collect();
+        let origin = PagePoint::new(0., 0.);
+        for shape in doc.shapes() {
+            if let Some(placed) = placed_shape(frame, shape) {
+                let rect = PageRect::from_edges(origin, placed.bounds());
+                items.push((shape.seq(), LayerItem::Shape(shape.id()), rect));
+            }
         }
+        for line in self.lines_now(frame, cx).iter() {
+            let rect = PageRect::from_edges(origin, line.drawn.bounds);
+            items.push((line.seq, LayerItem::Line(line.id), rect));
+        }
+        for stroke in doc.strokes() {
+            let Some(at) = ink::origin_of(frame, stroke.anchor()) else {
+                continue;
+            };
+            if !matches!(at.on, InkOn::Box(_)) {
+                let rect = ink::reach(stroke, at.at);
+                items.push((stroke.seq(), LayerItem::Stroke(stroke.id()), rect));
+            }
+        }
+        items
     }
 
     /// `Ctrl+G` groups what is picked.
@@ -1977,6 +2076,41 @@ fn members(doc: &Document, group: GroupId) -> Picked {
     Picked::with(boxes, strokes, shapes, lines).expect("a group has members")
 }
 
+/// What `picked` holds, as paint-order items.
+fn layer_items_of(picked: &Picked) -> HashSet<LayerItem> {
+    let boxes = picked.boxes().iter().map(|id| LayerItem::Box(*id));
+    let strokes = picked.strokes().iter().map(|id| LayerItem::Stroke(*id));
+    let shapes = picked.shapes().iter().map(|id| LayerItem::Shape(*id));
+    let lines = picked.lines().iter().map(|id| LayerItem::Line(*id));
+    boxes.chain(strokes).chain(shapes).chain(lines).collect()
+}
+
+/// What a step forward (or back) of `picked` passes: the nearest thing
+/// above its topmost member (or under its lowest) whose box meets one of
+/// its members' boxes. `None` when nothing overlapping lies that way.
+pub(super) fn step_past(
+    items: &[(u64, LayerItem, PageRect)],
+    picked: &HashSet<LayerItem>,
+    forward: bool,
+) -> Option<LayerItem> {
+    let mine: Vec<&(u64, LayerItem, PageRect)> = items
+        .iter()
+        .filter(|(_, item, _)| picked.contains(item))
+        .collect();
+    let top = mine.iter().map(|(seq, _, _)| *seq).max()?;
+    let bottom = mine.iter().map(|(seq, _, _)| *seq).min()?;
+    let passable = items.iter().filter(|(seq, item, rect)| {
+        let beyond = if forward { *seq > top } else { *seq < bottom };
+        beyond && !picked.contains(item) && mine.iter().any(|(_, _, own)| own.meets(*rect))
+    });
+    let next = if forward {
+        passable.min_by_key(|(seq, _, _)| *seq)
+    } else {
+        passable.max_by_key(|(seq, _, _)| *seq)
+    };
+    next.map(|(_, item, _)| *item)
+}
+
 /// Pushes the paths that paint a shape, its inside under its outline.
 fn push_marks(
     out: &mut Vec<(u64, PlacedInk)>,
@@ -1992,6 +2126,7 @@ fn push_marks(
         out.push((
             seq,
             PlacedInk {
+                seq,
                 on,
                 origin,
                 mark: InkMark::Path(path.clone()),
@@ -2129,6 +2264,48 @@ mod tests {
         assert!(
             ((angle / step).round() * step - angle).abs() < 1e-5,
             "{angle}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    fn rect(l: f32, t: f32, r: f32, b: f32) -> PageRect {
+        PageRect::from_edges(PagePoint::new(0., 0.), [l, t, r, b])
+    }
+
+    #[test]
+    fn a_step_passes_the_nearest_overlapping_thing_and_skips_the_rest() {
+        let shape = |n: u8| LayerItem::Shape(ShapeId::from_bytes(&[n; 16]).unwrap());
+        // a at the bottom, far off to the side f, then b and c over a.
+        let items = vec![
+            (0, shape(1), rect(0., 0., 200., 200.)),
+            (1, shape(2), rect(1000., 0., 1100., 100.)),
+            (2, shape(3), rect(100., 100., 300., 300.)),
+            (3, shape(4), rect(150., 150., 350., 350.)),
+        ];
+        let only = |item| HashSet::from([item]);
+        assert_eq!(
+            step_past(&items, &only(shape(1)), true),
+            Some(shape(3)),
+            "forward skips the far shape and passes b"
+        );
+        assert_eq!(
+            step_past(&items, &only(shape(4)), true),
+            None,
+            "nothing above c"
+        );
+        assert_eq!(
+            step_past(&items, &only(shape(4)), false),
+            Some(shape(3)),
+            "back passes b, the nearest under c"
+        );
+        assert_eq!(
+            step_past(&items, &only(shape(2)), false),
+            None,
+            "the far shape overlaps nothing under it"
         );
     }
 }

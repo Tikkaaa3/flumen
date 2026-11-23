@@ -776,18 +776,26 @@ impl DocumentEditor {
             .flex_wrap()
             .gap(px(3.))
             .child(
-                command("panel-forward", "\u{2191}", "Bring forward (Ctrl+])", theme).on_click(
-                    cx.listener(|editor, _, window, cx| {
-                        editor.reorder_pick(Reorder::Forward, window, cx)
-                    }),
-                ),
+                command(
+                    "panel-front",
+                    "\u{21C8}",
+                    "Bring to front (Ctrl+Shift+])",
+                    theme,
+                )
+                .on_click(cx.listener(|editor, _, window, cx| {
+                    editor.reorder_pick(Reorder::ToFront, window, cx)
+                })),
             )
             .child(
-                command("panel-back", "\u{2193}", "Send back (Ctrl+[)", theme).on_click(
-                    cx.listener(|editor, _, window, cx| {
-                        editor.reorder_pick(Reorder::Back, window, cx)
-                    }),
-                ),
+                command(
+                    "panel-bottom",
+                    "\u{21CA}",
+                    "Send to back (Ctrl+Shift+[)",
+                    theme,
+                )
+                .on_click(cx.listener(|editor, _, window, cx| {
+                    editor.reorder_pick(Reorder::ToBack, window, cx)
+                })),
             )
             .child(
                 command("panel-group", "\u{25A3}", "Group (Ctrl+G)", theme)

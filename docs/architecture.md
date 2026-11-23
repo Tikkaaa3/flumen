@@ -109,7 +109,7 @@ An image is a block of kind `Image`, so a copy, undo, `Change::Block`, ink ancho
 
 ### Text boxes
 
-On a canvas every block belongs to one `TextBox`, which has an origin, a width, and a paint order `seq`. See [decision 0006](decisions/0006-text-box-holds-many-blocks.md).
+On a canvas every block belongs to one `TextBox`, which has an origin, a width, and a paint order `seq`. Boxes, strokes, shapes, and lines on one note take `seq` from one counter, so the newest paints on top of any kind. See [decision 0006](decisions/0006-text-box-holds-many-blocks.md) and [decision 0012](decisions/0012-one-paint-order-for-a-canvas.md).
 
 - Canvas units are page units. One unit is one CSS px at 96 dpi.
 - Each box's blocks are one contiguous, non-empty run in the Space's block order. `Tx::insert_after` and `Tx::insert_before` copy the box of the block they insert beside, so a split stays in its box.
@@ -615,7 +615,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 - **Lasso.** It picks strokes with at least half their points inside the loop, by the even-odd rule. On a canvas it also picks each box with at least half its area inside.
 - A stroke on Pages belongs to the sheet where it started and is clipped to it. A stroke on a canvas is not clipped.
 - **Painting.** Each stroke's path is tessellated once at zoom 1 and cached. Each frame culls by cached bounds and maps the visible vertices through `ViewMap`. Consecutive strokes of one colour are joined into one path. Ink paints over text and under the caret, in `seq` order.
-- **On a canvas,** ink on a box's text paints with its box, and ink on the bare canvas paints over every box. Each frame counts the vertices of the visible strokes. Over `VERTEX_BUDGET`, 60,000, it paints coarse paths, simplified per zoom step, and the smallest strokes paint as dots.
+- **On a canvas,** ink on a box's text paints with its box, and ink, shapes, and lines on the bare canvas paint between the boxes by `seq`. A press goes to the topmost item under it, except a picked box's handles, which paint over everything. Each frame counts the vertices of the visible strokes. Over `VERTEX_BUDGET`, 60,000, it paints coarse paths, simplified per zoom step, and the smallest strokes paint as dots.
 - Hit tests for the erasers and the lasso always use full paths and ignore the budgets.
 
 ### The editor toolbar

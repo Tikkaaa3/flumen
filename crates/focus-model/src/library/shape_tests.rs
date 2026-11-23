@@ -4,8 +4,8 @@ use super::fixture::*;
 use super::*;
 use crate::connection::{BoxSide, End, EndAt, Head, LineStyle, Tint};
 use crate::edit::{
-    LinePlacement, LookChange, NewLine, NewShape, ObjectIds, Paste, PastedLine, PastedShape,
-    PastedStroke, Reorder, ShapePlacement, StrokePlacement,
+    LayerItem, LinePlacement, LookChange, NewLine, NewShape, ObjectIds, Paste, PastedBox,
+    PastedLine, PastedShape, PastedStroke, Reorder, ShapePlacement, StrokePlacement,
 };
 use crate::ink::{InkAnchor, InkColor, InkWidth, PenKind, StrokeLook};
 use crate::shape::{Dash, Fill, Look, Rough, ShapeKind};
@@ -389,7 +389,7 @@ fn a_step_forward_passes_the_next_thing_and_back_undoes_it() {
             shapes: vec![c],
             ..ObjectIds::default()
         },
-        dir: Reorder::Back,
+        dir: Reorder::Backward,
     };
     edit(&mut lib, back);
     assert_eq!(order(&lib), [b, c, a]);
@@ -447,11 +447,13 @@ fn a_paste_copies_a_shape_with_its_arrow_onto_the_copy_and_keeps_the_group_apart
             points: vec![[1., 1.], [2., 2.]],
             look: StrokeLook::default(),
             group: Some(7),
+            order: 0,
         }],
         shapes: vec![PastedShape {
             source: shape,
             shape: new_shape(anchor),
             group: Some(7),
+            order: 1,
         }],
         lines: vec![PastedLine {
             line: NewLine {
@@ -462,6 +464,7 @@ fn a_paste_copies_a_shape_with_its_arrow_onto_the_copy_and_keeps_the_group_apart
                 look: Look::default(),
             },
             group: None,
+            order: 2,
         }],
     };
     let picked = edit(&mut lib, Edit::PasteObjects(paste));
@@ -648,4 +651,127 @@ fn the_first_mark_on_an_empty_note_changes_its_revisions() {
     };
     apply_at(&mut lib, Selected::Nothing, Edit::AddLine(line)).expect("the line applies");
     assert_ne!(doc(&lib).rev(), rev, "the first line changes the note");
+}
+
+#[test]
+fn boxes_and_drawings_share_one_paint_order_the_newest_on_top() {
+    let mut lib = canvas_with(&[&[(P, "a")], &[(P, "b")]]);
+    let band = add_shape(&mut lib, InkAnchor::Canvas { origin: [0., 0.] });
+    let boxed = |lib: &Lib, n| doc(lib).textbox(bx(n)).unwrap().seq();
+    let shape = |lib: &Lib| doc(lib).shape(band).unwrap().seq();
+    let reorder = |shapes: Vec<ShapeId>, boxes: Vec<BoxId>, dir| Edit::Reorder {
+        objects: ObjectIds {
+            shapes,
+            boxes,
+            ..ObjectIds::default()
+        },
+        dir,
+    };
+    assert!(
+        shape(&lib) > boxed(&lib, 2),
+        "a new shape paints over the boxes before it"
+    );
+
+    edit(&mut lib, reorder(vec![band], vec![], Reorder::ToBack));
+    assert!(
+        shape(&lib) < boxed(&lib, 1),
+        "sent to the back it goes under every box"
+    );
+    edit(&mut lib, reorder(vec![band], vec![], Reorder::Forward));
+    assert!(
+        boxed(&lib, 1) < shape(&lib) && shape(&lib) < boxed(&lib, 2),
+        "one step up passes one box"
+    );
+    edit(&mut lib, reorder(vec![], vec![bx(1)], Reorder::ToFront));
+    assert!(
+        boxed(&lib, 1) > shape(&lib).max(boxed(&lib, 2)),
+        "a box brought to the front goes over the shape"
+    );
+    edit(&mut lib, reorder(vec![], vec![bx(1)], Reorder::Backward));
+    assert!(
+        shape(&lib) < boxed(&lib, 1) && boxed(&lib, 1) < boxed(&lib, 2),
+        "one step down passes the nearest thing, the other box"
+    );
+    lib.undo(space_id(), NOW);
+    assert!(boxed(&lib, 1) > boxed(&lib, 2), "undo puts it back on top");
+}
+
+#[test]
+fn a_paste_stacks_its_copies_as_their_sources_were_above_everything() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let canvas = InkAnchor::Canvas { origin: [0., 0.] };
+    let band = add_shape(&mut lib, canvas);
+    let top = doc(&lib).shape(band).unwrap().seq();
+    // The box's source sat over the shape's, though boxes are copied first.
+    let paste = Paste {
+        boxes: vec![PastedBox {
+            source: bx(1),
+            origin: [600., 0.],
+            group: None,
+            order: 9,
+        }],
+        shapes: vec![PastedShape {
+            source: band,
+            shape: new_shape(canvas),
+            group: None,
+            order: 3,
+        }],
+        ..Paste::default()
+    };
+    let Selected::Objects { boxes, shapes, .. } = edit(&mut lib, Edit::PasteObjects(paste)) else {
+        panic!("the copies are picked");
+    };
+    let copied_box = doc(&lib).textbox(*boxes.first().unwrap()).unwrap().seq();
+    let copied_shape = doc(&lib).shape(*shapes.first().unwrap()).unwrap().seq();
+    assert!(
+        copied_shape > top,
+        "the copies land over everything already there"
+    );
+    assert!(
+        copied_box > copied_shape,
+        "and keep their sources' order among themselves"
+    );
+}
+
+#[test]
+fn a_targeted_step_lands_just_above_or_under_what_it_names() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let canvas = InkAnchor::Canvas { origin: [0., 0.] };
+    let (a, b, c) = (
+        add_shape(&mut lib, canvas),
+        add_shape(&mut lib, canvas),
+        add_shape(&mut lib, canvas),
+    );
+    let order = |lib: &Lib| {
+        let mut all = vec![
+            (doc(lib).textbox(bx(1)).unwrap().seq(), "box"),
+            (doc(lib).shape(a).unwrap().seq(), "a"),
+            (doc(lib).shape(b).unwrap().seq(), "b"),
+            (doc(lib).shape(c).unwrap().seq(), "c"),
+        ];
+        all.sort();
+        all.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+    };
+    let step = |dir| Edit::Reorder {
+        objects: ObjectIds {
+            shapes: vec![a],
+            ..ObjectIds::default()
+        },
+        dir,
+    };
+    assert_eq!(order(&lib), ["box", "a", "b", "c"]);
+    edit(&mut lib, step(Reorder::Above(LayerItem::Shape(c))));
+    assert_eq!(
+        order(&lib),
+        ["box", "b", "c", "a"],
+        "past b, straight over c"
+    );
+    edit(&mut lib, step(Reorder::Below(LayerItem::Box(bx(1)))));
+    assert_eq!(order(&lib), ["a", "box", "b", "c"], "under the box");
+    edit(&mut lib, step(Reorder::Above(LayerItem::Shape(a))));
+    assert_eq!(
+        order(&lib),
+        ["a", "box", "b", "c"],
+        "naming itself moves nothing"
+    );
 }

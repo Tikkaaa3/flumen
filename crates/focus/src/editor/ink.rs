@@ -2270,8 +2270,9 @@ mod tests {
         let view = CanvasView::open(Viewport::new([400., -50.], 1.)).map(viewport);
         let mut inks = InkCache::default();
         assert_eq!(
+            // The two boxes took paint orders 0 and 1, which strokes share.
             seqs(&mut OnScreen::new(&doc, &frame, &view, &mut inks)),
-            [0],
+            [2],
             "the view from x 400 to 800 shows the stroke at 600 and not the one at 5000"
         );
 
@@ -2284,7 +2285,7 @@ mod tests {
         let doc = library.document(space).unwrap().clone();
         assert_eq!(
             seqs(&mut OnScreen::new(&doc, &frame, &view, &mut inks)),
-            [0, 2],
+            [2, 4],
             "a stroke on the first box's text reaches into view past the box's edge at x 320, \
              though the box's ink bounds were kept from before it"
         );

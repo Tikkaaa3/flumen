@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::code_lang::CodeLang;
-use crate::connection::{Connection, Tint};
+use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel};
-use crate::id::{BlockId, BoxId};
+use crate::id::{BlockId, BoxId, ShapeId};
 use crate::image::ImageHash;
+use crate::ink::InkAnchor;
 use crate::marks::{Mark, MarkSet, Marks};
+use crate::shape::Shape;
 use crate::space::{Layout, Space};
 use crate::tag::TagColor;
 use crate::textbox::TextBox;
@@ -38,6 +40,13 @@ enum ListKind {
     Bullet,
     Numbered,
     Check,
+}
+
+/// Bullets and checklist items both start with `-`, so the Local AI form
+/// keeps them in one list; a numbered list keeps a blank line around it,
+/// so it reads back as its own list.
+fn dash_list(kind: Option<ListKind>) -> bool {
+    matches!(kind, Some(ListKind::Bullet | ListKind::Check))
 }
 
 /// The default file stem (`<name>` without `.md`) for a Space: `"Inbox"` for
@@ -141,6 +150,18 @@ pub fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// How a Q&A card goes out as Markdown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cards {
+    /// `**Q:** question` and `**A:** answer`, as the app exports them.
+    Labelled,
+    /// `?? question` with the answer on the lines below, as the Local AI
+    /// tools write them, where that reads back as the same card. The Local
+    /// AI form also keeps list items of different kinds together, with no
+    /// blank line between, as an agent writes them.
+    Shorthand,
+}
+
 /// Exports `doc` and `drawings` as UTF-8 Markdown with LF line endings and a
 /// trailing newline, returning the Markdown text and the assets to write into
 /// `<stem> files/`.
@@ -148,7 +169,21 @@ pub fn markdown<'a, E>(
     doc: &Document,
     stem: &str,
     drawings: Vec<Drawing>,
+    ext_of: impl FnMut(ImageHash) -> E,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    markdown_with(doc, stem, drawings, ext_of, Cards::Labelled)
+}
+
+/// `markdown`, with Q&A cards written as `cards` says.
+pub fn markdown_with<'a, E>(
+    doc: &Document,
+    stem: &str,
+    drawings: Vec<Drawing>,
     mut ext_of: impl FnMut(ImageHash) -> E,
+    cards: Cards,
 ) -> (String, Vec<Asset>)
 where
     E: Into<Option<&'a str>>,
@@ -189,13 +224,17 @@ where
             &mut image_names,
             &mut assets,
             &mut ext_of,
+            cards,
         ) {
             match prev_item {
                 None => {}
                 Some((prev_box, prev_list))
                     if prev_box == block.textbox()
                         && list_kind.is_some()
-                        && prev_list == list_kind =>
+                        && (prev_list == list_kind
+                            || (cards == Cards::Shorthand
+                                && dash_list(prev_list)
+                                && dash_list(list_kind))) =>
                 {
                     out.push('\n');
                 }
@@ -304,6 +343,7 @@ where
                         &mut image_names,
                         &mut assets,
                         &mut ext_of,
+                        Cards::Labelled,
                     );
                     let height = text_node_height(&blocks, width);
                     (
@@ -328,20 +368,34 @@ where
             )
         })
         .collect();
+    let mut shapes: Vec<&Shape> = doc
+        .shapes()
+        .filter(|shape| matches!(shape.anchor(), InkAnchor::Canvas { .. }))
+        .collect();
+    shapes.sort_by_key(|shape| (shape.seq(), shape.id()));
+    let shape_items: Vec<String> = shapes.into_iter().map(shape_json).collect();
+
     let mut connections: Vec<&Connection> = doc.connections().collect();
     connections.sort_by_key(|connection| (connection.seq(), connection.id()));
-    // A `.canvas` edge joins two nodes, so a line with a free end or an end
-    // on a shape has no place in the file.
     let edges: Vec<String> = connections.into_iter().filter_map(edge).collect();
     let list = |items: &[String]| match items {
         [] => "[]".to_owned(),
         items => format!("[\n\t\t{}\n\t]", items.join(",\n\t\t")),
     };
-    let json = format!(
-        "{{\n\t\"nodes\":{},\n\t\"edges\":{}\n}}\n",
-        list(&nodes),
-        list(&edges)
-    );
+    let json = if shape_items.is_empty() {
+        format!(
+            "{{\n\t\"nodes\":{},\n\t\"edges\":{}\n}}\n",
+            list(&nodes),
+            list(&edges)
+        )
+    } else {
+        format!(
+            "{{\n\t\"nodes\":{},\n\t\"shapes\":{},\n\t\"edges\":{}\n}}\n",
+            list(&nodes),
+            list(&shape_items),
+            list(&edges)
+        )
+    };
     (json, assets)
 }
 
@@ -350,10 +404,57 @@ fn node_id(id: BoxId) -> String {
     id.to_string().replace('-', "")
 }
 
+/// A shape's id in a `.canvas` file.
+fn shape_id(id: ShapeId) -> String {
+    id.to_string().replace('-', "")
+}
+
+fn shape_json(shape: &Shape) -> String {
+    let origin = match shape.anchor() {
+        InkAnchor::Canvas { origin } => origin,
+        _ => [0., 0.],
+    };
+    let at = shape.at();
+    let size = shape.size();
+    let look = shape.look();
+    let x = origin[0] + at[0];
+    let y = origin[1] + at[1];
+    let angle = if shape.angle().abs() < 1e-6 {
+        String::new()
+    } else {
+        format!(",\"angle\":{:.4}", shape.angle())
+    };
+    let round = if look.round { ",\"round\":true" } else { "" };
+    let opacity = if look.opacity == 100 {
+        String::new()
+    } else {
+        format!(",\"opacity\":{}", look.opacity)
+    };
+    format!(
+        "{{\"id\":{},\"kind\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}{angle},\"strokeColor\":{},\"fill\":{},\"fillColor\":{},\"strokeWidth\":{},\"dash\":{},\"rough\":{}{round}{opacity}}}",
+        json_string(&shape_id(shape.id())),
+        json_string(shape.kind().key()),
+        x.round() as i64,
+        y.round() as i64,
+        size[0].round() as i64,
+        size[1].round() as i64,
+        json_string(&look.stroke.key()),
+        json_string(look.fill.key()),
+        json_string(&look.fill_color.key()),
+        json_string(look.width.key()),
+        json_string(look.dash.key()),
+        json_string(look.rough.key()),
+    )
+}
+
 fn edge(connection: &Connection) -> Option<String> {
+    let origin = match connection.anchor() {
+        InkAnchor::Canvas { origin } => origin,
+        _ => return None,
+    };
     let (from, to) = (connection.from(), connection.to());
-    let (from_box, from_side) = (from.textbox()?, from.side()?);
-    let (to_box, to_side) = (to.textbox()?, to.side()?);
+    let from_fields = edge_end_fields("from", from, origin);
+    let to_fields = edge_end_fields("to", to, origin);
     let color = canvas_color(connection.tint()).map_or(String::new(), |color| {
         format!(",\"color\":{}", json_string(&color))
     });
@@ -361,16 +462,35 @@ fn edge(connection: &Connection) -> Option<String> {
         "" => String::new(),
         label => format!(",\"label\":{}", json_string(label)),
     };
+    let line = match connection.line() {
+        LineStyle::Curve => String::new(),
+        other => format!(",\"lineStyle\":{}", json_string(other.key())),
+    };
     Some(format!(
-        "{{\"id\":{},\"fromNode\":{},\"fromSide\":{},\"fromEnd\":{},\"toNode\":{},\"toSide\":{},\"toEnd\":{}{color}{label}}}",
+        "{{\"id\":{},{from_fields},{to_fields}{color}{label}{line}}}",
         json_string(&connection.id().to_string().replace('-', "")),
-        json_string(&node_id(from_box)),
-        json_string(from_side.key()),
-        json_string(from.head.key()),
-        json_string(&node_id(to_box)),
-        json_string(to_side.key()),
-        json_string(to.head.key()),
     ))
+}
+
+fn edge_end_fields(prefix: &str, end: End, origin: [f32; 2]) -> String {
+    let head = json_string(end.head.key());
+    match end.at {
+        EndAt::Box { textbox, side } => format!(
+            "\"{prefix}Node\":{},\"{prefix}Side\":{},\"{prefix}End\":{head}",
+            json_string(&node_id(textbox)),
+            json_string(side.key()),
+        ),
+        EndAt::Shape { shape, side } => format!(
+            "\"{prefix}Shape\":{},\"{prefix}Side\":{},\"{prefix}End\":{head}",
+            json_string(&shape_id(shape)),
+            json_string(side.key()),
+        ),
+        EndAt::Free { at } => format!(
+            "\"{prefix}Point\":[{},{}],\"{prefix}End\":{head}",
+            (origin[0] + at[0]).round() as i64,
+            (origin[1] + at[1]).round() as i64,
+        ),
+    }
 }
 
 /// A tint as a `.canvas` colour: the format's six numbered presets where one
@@ -395,6 +515,29 @@ fn canvas_color(tint: Tint) -> Option<String> {
     )
 }
 
+/// Renders a Canvas text box's blocks as Markdown, preserving inline marks,
+/// paragraph breaks, lists, checklists, widened code fences, and flashcards,
+/// as the Local AI tools read them (Q&A cards in the `??` form).
+pub fn box_markdown(doc: &Document, id: BoxId) -> String {
+    let blocks: Vec<&Block> = doc
+        .box_blocks(id)
+        .into_iter()
+        .flatten()
+        .filter_map(|ix| doc.get(ix))
+        .collect();
+    let mut image_names = HashMap::new();
+    let mut assets = Vec::new();
+    let mut ext_of = |_: ImageHash| "png";
+    box_text(
+        &blocks,
+        "files",
+        &mut image_names,
+        &mut assets,
+        &mut ext_of,
+        Cards::Shorthand,
+    )
+}
+
 /// A text box's blocks as Markdown, with list items on neighbouring lines.
 fn box_text<'a, E>(
     blocks: &[&Block],
@@ -402,6 +545,7 @@ fn box_text<'a, E>(
     image_names: &mut HashMap<ImageHash, String>,
     assets: &mut Vec<Asset>,
     ext_of: &mut impl FnMut(ImageHash) -> E,
+    cards: Cards,
 ) -> String
 where
     E: Into<Option<&'a str>>,
@@ -416,7 +560,7 @@ where
             0
         };
         let Some((rendered, list)) =
-            format_block(block, number, files_dir, image_names, assets, ext_of)
+            format_block(block, number, files_dir, image_names, assets, ext_of, cards)
         else {
             continue;
         };
@@ -518,6 +662,7 @@ fn format_block<'a, E>(
     image_names: &mut HashMap<ImageHash, String>,
     assets: &mut Vec<Asset>,
     ext_of: &mut impl FnMut(ImageHash) -> E,
+    cards: Cards,
 ) -> Option<(String, Option<ListKind>)>
 where
     E: Into<Option<&'a str>>,
@@ -538,7 +683,8 @@ where
                 HeadingLevel::Two => "##",
                 HeadingLevel::Three => "###",
             };
-            let body = format_inline(text, marks, full);
+            // A heading's text isn't at a line start: `# 1. Intro` stays.
+            let body = format_inline_at(text, marks, full, false);
             Some((prefixed(hashes, &body), None))
         }
         BlockKind::Bulleted => {
@@ -551,7 +697,8 @@ where
         }
         BlockKind::Check { done } => {
             let box_mark = if done { "- [x]" } else { "- [ ]" };
-            let body = format_inline(text, marks, full);
+            // Nor is a checklist item's, after its `[ ]`: `- [ ] 1. Ship` stays.
+            let body = format_inline_at(text, marks, full, false);
             Some((format!("{box_mark} {body}"), Some(ListKind::Check)))
         }
         BlockKind::Code(lang) => {
@@ -567,12 +714,26 @@ where
             };
             Some((rendered, None))
         }
-        BlockKind::Card => Some((format_card(text, marks), None)),
+        BlockKind::Card => Some((format_card(text, marks, cards), None)),
         BlockKind::Image { image, .. } => {
             let file_name = image_file_name(image.hash, image_names, assets, ext_of);
-            Some((format!("![](<{files_dir}/{file_name}>)"), None))
+            let alt = escape_alt(block.alt());
+            Some((format!("![{alt}](<{files_dir}/{file_name}>)"), None))
         }
     }
+}
+
+/// Alt text as a Markdown image's brackets hold it, its brackets and
+/// backslashes escaped.
+fn escape_alt(alt: &str) -> String {
+    let mut out = String::with_capacity(alt.len());
+    for c in alt.chars() {
+        if matches!(c, '\\' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The name an image is exported under, adding it to `assets` the first time
@@ -610,11 +771,36 @@ fn prefixed(prefix: &str, body: &str) -> String {
     }
 }
 
-fn format_card(text: &str, marks: &Marks) -> String {
+fn format_card(text: &str, marks: &Marks, cards: Cards) -> String {
+    // A cloze card has no answer side: its text is the card, so it goes out
+    // in the `?? ` form the importer reads back as one card.
+    if crate::cloze::has_clozes(text) {
+        let mut lines = line_ranges(text, 0..text.len() as u32);
+        let first = lines.next().map_or_else(String::new, |range| {
+            format_inline_at(text, marks, range, false)
+        });
+        let mut out = prefixed("??", &first);
+        for range in lines {
+            out.push('\n');
+            out.push_str(&format_inline(text, marks, range));
+        }
+        return out;
+    }
     let parts = CardParts::of(text);
     let question = format_inline(text, marks, parts.question);
-    let mut out = prefixed("**Q:**", &question);
     let answer_range = parts.answer.unwrap_or(0..0);
+    let answer: Vec<String> = line_ranges(text, answer_range.clone())
+        .map(|range| format_inline(text, marks, range))
+        .collect();
+    if cards == Cards::Shorthand && shorthand_reads_back(&answer) {
+        let mut out = prefixed("??", &question);
+        for line in answer.iter().filter(|line| !line.is_empty()) {
+            out.push('\n');
+            out.push_str(line);
+        }
+        return out;
+    }
+    let mut out = prefixed("**Q:**", &question);
     let mut lines = line_ranges(text, answer_range);
     let first_answer = lines
         .next()
@@ -626,6 +812,23 @@ fn format_card(text: &str, marks: &Marks) -> String {
         out.push_str(&format_inline(text, marks, range));
     }
     out
+}
+
+/// Whether a Q&A card's answer lines, under `?? question`, read back as
+/// that answer: none blank between others, and none the importer would
+/// take for an answer label or the start of another block.
+fn shorthand_reads_back(answer: &[String]) -> bool {
+    let kept = answer
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |last| last + 1);
+    answer[..kept].iter().all(|line| {
+        let line = line.trim_start();
+        !line.is_empty()
+            && !["A:", "**A:**", "**Q:**", "??", "#", "```", "~~~"]
+                .iter()
+                .any(|start| line.starts_with(start))
+    })
 }
 
 fn line_ranges(text: &str, range: Range<u32>) -> impl Iterator<Item = Range<u32>> + '_ {
@@ -640,6 +843,12 @@ fn line_ranges(text: &str, range: Range<u32>) -> impl Iterator<Item = Range<u32>
 }
 
 fn format_inline(text: &str, marks: &Marks, slice: Range<u32>) -> String {
+    format_inline_at(text, marks, slice, true)
+}
+
+/// Inline Markdown for `slice`; `line_start` says whether it begins a line,
+/// where `#`, `-`, or `1.` would start a block and so are escaped.
+fn format_inline_at(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) -> String {
     let runs: Vec<(Range<u32>, MarkSet)> = marks
         .runs()
         .filter_map(|(r, set)| {
@@ -683,7 +892,7 @@ fn format_inline(text: &str, marks: &Marks, slice: Range<u32>) -> String {
         if set.contains(Mark::Code) {
             out.push_str(&format_code_span(run_text));
         } else {
-            let at_line_start = ix == 0 && stack.is_empty();
+            let at_line_start = line_start && ix == 0 && stack.is_empty();
             escape_plain(run_text, at_line_start, &mut out);
         }
     }
@@ -1123,6 +1332,13 @@ interruption
 - b3
 ";
         assert_eq!(md, expected);
+        // The Local AI form keeps bullets and checklist items together, as
+        // an agent writes them, and a numbered list apart.
+        let (md, _) = markdown_with(&doc, "Notes", vec![], |_| "png", Cards::Shorthand);
+        assert_eq!(
+            md,
+            "- b1\n- b2\n- [ ] c1\n- [x] c2\n\n1. n1\n2. n2\n\n- b3\n"
+        );
     }
 
     #[test]
@@ -1158,6 +1374,86 @@ Third step
 **A:**
 ";
         assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn shorthand_cards_read_back_as_the_same_cards() {
+        let multi = block_with_marks(
+            1,
+            None,
+            BlockKind::Card,
+            "What are the steps?\nFirst step\nSecond step",
+            &[span(Mark::Bold, 13, 18)],
+        );
+        let empty = block(2, BlockKind::Card, "Draft question?");
+        // An answer line the importer would take for a label stays labelled.
+        let labelled = block(3, BlockKind::Card, "Which prefix?\nA: the answer label");
+        let doc = Document::pages(space(), vec![multi, empty, labelled], vec![]).unwrap();
+        let (md, _) = markdown_with(&doc, "Cards", vec![], |_| "png", Cards::Shorthand);
+        assert_eq!(
+            md,
+            "\
+?? What are the **steps**?
+First step
+Second step
+
+?? Draft question?
+
+**Q:** Which prefix?
+**A:** A: the answer label
+"
+        );
+        let parsed = crate::markdown_import::parse_markdown(&md);
+        let texts: Vec<&str> = parsed.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "What are the steps?\nFirst step\nSecond step",
+                "Draft question?",
+                "Which prefix?\nA: the answer label",
+            ]
+        );
+        assert!(parsed.iter().all(|b| b.kind == BlockKind::Card));
+        // The app's own export keeps its labels.
+        let (exported, _) = markdown(&doc, "Cards", vec![], |_| "png");
+        assert!(exported.starts_with("**Q:** What are the **steps**?\n**A:** First step"));
+    }
+
+    #[test]
+    fn cloze_cards_export_as_one_card_and_come_back_the_same() {
+        let cloze = block_with_marks(
+            1,
+            None,
+            BlockKind::Card,
+            "The capital of {{c1::France}} is {{c2::Paris}}\nIt sits on the Seine",
+            &[span(Mark::Bold, 4, 11)],
+        );
+        let qa = block(2, BlockKind::Card, "What is Focus?\nA notes app.");
+        let doc = Document::pages(space(), vec![cloze, qa], vec![]).unwrap();
+        let (md, _) = markdown(&doc, "Cards", vec![], |_| "png");
+        assert_eq!(
+            md,
+            "\
+?? The **capital** of {{c1::France}} is {{c2::Paris}}
+It sits on the Seine
+
+**Q:** What is Focus?
+**A:** A notes app.
+"
+        );
+        let parsed = crate::markdown_import::parse_markdown(&md);
+        let texts: Vec<(&BlockKind, &str)> =
+            parsed.iter().map(|b| (&b.kind, b.text.as_str())).collect();
+        assert_eq!(
+            texts,
+            [
+                (
+                    &BlockKind::Card,
+                    "The capital of {{c1::France}} is {{c2::Paris}}\nIt sits on the Seine"
+                ),
+                (&BlockKind::Card, "What is Focus?\nA notes app."),
+            ]
+        );
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0020_reminders.sql"),
     include_str!("../migrations/0021_due_reminders.sql"),
     include_str!("../migrations/0022_card_schedule.sql"),
+    include_str!("../migrations/0023_one_paint_order.sql"),
+    include_str!("../migrations/0024_image_alt.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -268,7 +270,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=22 => {
+            11..=24 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -356,7 +358,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=22 => {
+            11..=24 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -378,7 +380,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=22 => vec![
+            6..=24 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -702,19 +704,26 @@ mod tests {
             // Migration 22 adds per-card FSRS scheduling state.
             22 => {
                 let mut snapshot = expected(21);
-                snapshot.card_schedules = vec![focus_model::CardSchedule::from_stored(
-                    row(0xb0, 5),
-                    id(0x0a),
-                    Day::from_days(20770),
-                    Some(Day::from_days(20767)),
-                    3.125,
-                    7.25,
-                    1,
-                    0,
-                )
-                .unwrap()];
+                snapshot.card_schedules = vec![
+                    focus_model::CardSchedule::from_stored(
+                        row(0xb0, 5),
+                        id(0x0a),
+                        Day::from_days(20770),
+                        Some(Day::from_days(20767)),
+                        3.125,
+                        7.25,
+                        1,
+                        0,
+                    )
+                    .unwrap(),
+                ];
                 snapshot
             }
+            // Migration 23 renumbers the trashed canvas's strokes, which no
+            // snapshot holds.
+            23 => expected(22),
+            // Migration 24 adds alt text to images, which no seeded image has.
+            24 => expected(23),
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }

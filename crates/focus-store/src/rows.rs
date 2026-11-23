@@ -409,6 +409,9 @@ commit_statements! {
                      image_h = excluded.image_h,
                      width = excluded.width";
     BLOCK_DELETE = "DELETE FROM block WHERE id = ?1";
+    BLOCK_ALT_UPSERT = "INSERT INTO block_alt (block, alt) VALUES (?1, ?2)
+                 ON CONFLICT (block) DO UPDATE SET alt = excluded.alt";
+    BLOCK_ALT_DELETE = "DELETE FROM block_alt WHERE block = ?1";
     STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points,
                      pen, opacity, pace, grp)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -717,8 +720,18 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 image_h,
                 width,
             ])?;
+            match block.alt() {
+                "" => conn
+                    .prepare_cached(BLOCK_ALT_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+                alt => conn
+                    .prepare_cached(BLOCK_ALT_UPSERT)?
+                    .execute(params![block.id().to_bytes(), alt])?,
+            };
         }
         Change::BlockRemoved { id, .. } => {
+            conn.prepare_cached(BLOCK_ALT_DELETE)?
+                .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
@@ -2034,7 +2047,8 @@ pub(crate) fn load_document(
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, ord, kind, lang, done, text, marks, textbox, created_at,
-                 image, image_w, image_h, width
+                 image, image_w, image_h, width,
+                 (SELECT alt FROM block_alt WHERE block_alt.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -2333,6 +2347,10 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         marks,
         created_at.map(Timestamp::from_millis),
     )
+    .map(|block| {
+        let alt: Option<String> = row.get(13).ok().flatten();
+        block.with_alt(alt.as_deref().unwrap_or(""))
+    })
     .map_err(|e| bad(format!("{e:?}")))
 }
 

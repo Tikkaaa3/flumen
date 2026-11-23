@@ -109,6 +109,25 @@ pub struct Block {
     /// block stored before blocks had a time, and for a new document's
     /// first paragraph until it has text.
     created_at: Option<Timestamp>,
+    /// An image's alt text: what it shows, in a line. Empty for none, and
+    /// always for any other kind.
+    alt: String,
+}
+
+/// The most characters an image's alt text keeps.
+pub const ALT_MAX: usize = 1000;
+
+/// Alt text as it is kept: one line, trimmed, at most `ALT_MAX` characters.
+pub fn clean_alt(text: &str) -> String {
+    let line: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(ALT_MAX)
+        .collect();
+    line.trim().to_owned()
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -157,7 +176,23 @@ impl Block {
             text,
             marks,
             created_at,
+            alt: String::new(),
         })
+    }
+
+    /// The block with `alt` as its alt text, cleaned. Only an image keeps
+    /// any.
+    pub fn with_alt(mut self, alt: &str) -> Block {
+        self.alt = match self.kind.is_image() {
+            true => clean_alt(alt),
+            false => String::new(),
+        };
+        self
+    }
+
+    /// An image's alt text, empty when it has none.
+    pub fn alt(&self) -> &str {
+        &self.alt
     }
 
     pub fn id(&self) -> BlockId {
@@ -231,6 +266,7 @@ impl Block {
             text: String::new(),
             marks: Marks::default(),
             created_at,
+            alt: String::new(),
         }
     }
 }
@@ -302,6 +338,16 @@ impl Block {
         }
     }
 
+    /// Replaces the block's marks whole when they tile its text. A code block
+    /// keeps plain marks.
+    fn set_marks(&mut self, marks: Marks) {
+        if self.kind.is_code() || marks.len() as usize != self.text.len() {
+            self.marks = Marks::plain(self.len());
+        } else {
+            self.marks = marks;
+        }
+    }
+
     /// Takes everything a copy holds. The block is empty, so no anchor in
     /// it has to move.
     fn put(&mut self, copy: Copied) {
@@ -309,11 +355,21 @@ impl Block {
             self.text.is_empty(),
             "a copy is written into an empty block"
         );
-        let (kind, text, marks, created_at) = copy.into_parts();
+        let (kind, text, marks, created_at, alt) = copy.into_parts();
         self.kind = kind;
         self.text = text;
         self.marks = marks;
         self.created_at = created_at;
+        self.alt = match kind.is_image() {
+            true => alt,
+            false => String::new(),
+        };
+    }
+
+    fn set_alt(&mut self, alt: &str) {
+        if self.kind.is_image() {
+            self.alt = clean_alt(alt);
+        }
     }
 }
 
@@ -427,7 +483,6 @@ pub struct Document {
     /// The empty paragraph of a Pages document with no stored blocks.
     unsaved: Option<BlockId>,
     boxes: BTreeMap<BoxId, TextBox>,
-    next_box_seq: u64,
     /// The lines of a note. An end on a box or a shape names one this
     /// document holds.
     connections: BTreeMap<ConnectionId, Connection>,
@@ -438,7 +493,8 @@ pub struct Document {
     /// What is anchored in each block, so an edit touches only the strokes,
     /// shapes, and lines of the blocks it changes.
     anchored: HashMap<BlockId, Anchored>,
-    /// The next paint order for a stroke, a shape, or a line.
+    /// The next paint order for a box, a stroke, a shape, or a line. They
+    /// share one order, so whatever is newest paints on top, of any kind.
     next_seq: u64,
     /// Changes whenever any stroke is added, removed, or moved.
     ink_rev: Rev,
@@ -456,6 +512,14 @@ pub(crate) enum Held {
     Stroke(StrokeId),
     Shape(ShapeId),
     Line(ConnectionId),
+}
+
+/// Something with a place in a note's one paint order: a box, or what is
+/// drawn.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) enum Layered {
+    Box(BoxId),
+    Drawn(Held),
 }
 
 /// What is anchored in one block, and a revision that changes whenever one
@@ -581,7 +645,6 @@ impl Document {
                 slots,
                 unsaved: None,
                 boxes: BTreeMap::new(),
-                next_box_seq: 0,
                 connections: BTreeMap::new(),
                 shapes: BTreeMap::new(),
                 view: None,
@@ -600,7 +663,7 @@ impl Document {
             if doc.boxes.contains_key(&id) {
                 return Err(DocumentError::DuplicateBox(id));
             }
-            doc.next_box_seq = doc.next_box_seq.max(textbox.seq() + 1);
+            doc.next_seq = doc.next_seq.max(textbox.seq() + 1);
             doc.boxes.insert(id, textbox);
         }
         doc.check_layout()?;
@@ -660,7 +723,6 @@ impl Document {
             next_rev: start.0 + 1,
             slots,
             boxes: BTreeMap::new(),
-            next_box_seq: 0,
             connections: BTreeMap::new(),
             shapes: BTreeMap::new(),
             view: None,
@@ -810,11 +872,11 @@ impl Document {
     }
 
     /// Where a new box goes so that it touches nothing on the canvas: its
-    /// left edge `BESIDE_GAP` right of the rightmost edge of every text box
-    /// and every stroke placed on the canvas, and its top level with the
-    /// topmost of them. The origin on an empty canvas. A box's height comes
-    /// from its text, so only tops are compared, and ink drawn over a box's
-    /// text isn't counted.
+    /// left edge `BESIDE_GAP` right of the rightmost edge of every text box,
+    /// shape, and stroke placed on the canvas, and its top level with the
+    /// topmost of them; a turned shape counts by the box around it. The
+    /// origin on an empty canvas. A box's height comes from its text, so only
+    /// tops are compared, and ink drawn over a box's text isn't counted.
     pub(crate) fn beside_everything(&self) -> [f32; 2] {
         let boxes = self.boxes.values().map(|textbox| {
             let [x, y] = textbox.origin();
@@ -830,7 +892,24 @@ impl Document {
                 }
                 InkAnchor::Text { .. } | InkAnchor::Margin { .. } => None,
             });
+        let shapes = self
+            .shapes
+            .values()
+            .filter_map(|shape| match shape.anchor() {
+                InkAnchor::Canvas { origin: [x, y] } => {
+                    let [at_x, at_y] = shape.at();
+                    let [w, h] = shape.size();
+                    let (sin, cos) = shape.angle().sin_cos();
+                    // The box around the turned shape, about its centre.
+                    let half_w = (w * cos.abs() + h * sin.abs()) / 2.;
+                    let half_h = (w * sin.abs() + h * cos.abs()) / 2.;
+                    let [cx, cy] = [x + at_x + w / 2., y + at_y + h / 2.];
+                    Some((cx + half_w, cy - half_h))
+                }
+                InkAnchor::Text { .. } | InkAnchor::Margin { .. } => None,
+            });
         boxes
+            .chain(shapes)
             .chain(ink)
             .reduce(|(right, top), (r, t)| (right.max(r), top.min(t)))
             .map_or([0.0, 0.0], |(right, top)| [right + BESIDE_GAP, top])
@@ -1339,11 +1418,6 @@ impl Document {
         self.next_seq - 1
     }
 
-    fn take_box_seq(&mut self) -> u64 {
-        self.next_box_seq += 1;
-        self.next_box_seq - 1
-    }
-
     fn box_mut(&mut self, id: BoxId) -> Option<&mut TextBox> {
         self.boxes.get_mut(&id)
     }
@@ -1735,7 +1809,7 @@ mod tests {
             (Some(0..2), Some(2..3), None),
             "each box's run of blocks"
         );
-        assert_eq!(doc.next_box_seq, 3, "new boxes paint above stored ones");
+        assert_eq!(doc.next_seq, 3, "new boxes paint above stored ones");
     }
 
     #[test]

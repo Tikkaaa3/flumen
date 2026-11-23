@@ -5,8 +5,9 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use super::{Block, BlockKind, Document, Held, Point};
+use super::{Block, BlockKind, Document, Held, Layered, Point};
 use crate::connection::{BoxSide, Connection, ConnectionChange, End, EndAt, LineStyle, Tint};
+use crate::edit::Reorder;
 use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook};
@@ -129,6 +130,8 @@ pub(crate) struct Copied {
     text: String,
     marks: Marks,
     created_at: Option<Timestamp>,
+    /// An image's alt text.
+    alt: String,
 }
 
 impl Copied {
@@ -141,6 +144,7 @@ impl Copied {
             marks: Marks::plain(text.len() as u32),
             text,
             created_at: Some(created_at),
+            alt: String::new(),
         }
     }
 
@@ -173,11 +177,24 @@ impl Copied {
             marks,
             text,
             created_at: Some(created_at),
+            alt: String::new(),
         }
     }
 
-    pub(super) fn into_parts(self) -> (BlockKind, String, Marks, Option<Timestamp>) {
-        (self.kind, self.text, self.marks, self.created_at)
+    /// An image block, already stored, with `alt` text.
+    pub(crate) fn image(kind: BlockKind, alt: &str, created_at: Timestamp) -> Copied {
+        debug_assert!(kind.is_image(), "only an image");
+        Copied {
+            kind,
+            text: String::new(),
+            marks: Marks::default(),
+            created_at: Some(created_at),
+            alt: crate::clean_alt(alt),
+        }
+    }
+
+    pub(super) fn into_parts(self) -> (BlockKind, String, Marks, Option<Timestamp>, String) {
+        (self.kind, self.text, self.marks, self.created_at, self.alt)
     }
 }
 
@@ -188,6 +205,7 @@ impl Block {
             text: self.text().to_owned(),
             marks: self.marks().clone(),
             created_at: self.created_at(),
+            alt: self.alt().to_owned(),
         }
     }
 }
@@ -367,7 +385,7 @@ impl<'d> Tx<'d> {
     }
 
     fn add_box_holding(&mut self, origin: [f32; 2], width: f32, kind: BlockKind) -> usize {
-        let seq = self.doc.take_box_seq();
+        let seq = self.doc.take_seq();
         let textbox = TextBox::new(self.doc.space(), origin, width, seq);
         let id = textbox.id();
         self.touch_box(id);
@@ -525,97 +543,128 @@ impl<'d> Tx<'d> {
         }
     }
 
-    /// Moves the drawn objects `objects` one place forward or back among all
-    /// the strokes, shapes, and lines of the note, each past the nearest
-    /// thing not moving with it. Paint orders are spaced again only as far
-    /// as the move needs, so the rows of everything else stay as they were.
-    pub(crate) fn reorder(&mut self, picked: &HashSet<Held>, forward: bool) {
-        let mut order: Vec<(u64, Held)> = self
+    /// Everything in the note with a place in its paint order, oldest first.
+    fn paint_order(&self) -> Vec<(u64, Layered)> {
+        let mut order: Vec<(u64, Layered)> = self
             .doc
-            .strokes()
-            .map(|stroke| (stroke.seq(), Held::Stroke(stroke.id())))
+            .boxes()
+            .map(|textbox| (textbox.seq(), Layered::Box(textbox.id())))
+            .chain(
+                self.doc
+                    .strokes()
+                    .map(|stroke| (stroke.seq(), Layered::Drawn(Held::Stroke(stroke.id())))),
+            )
             .chain(
                 self.doc
                     .shapes()
-                    .map(|shape| (shape.seq(), Held::Shape(shape.id()))),
+                    .map(|shape| (shape.seq(), Layered::Drawn(Held::Shape(shape.id())))),
             )
             .chain(
                 self.doc
                     .connections()
-                    .map(|line| (line.seq(), Held::Line(line.id()))),
+                    .map(|line| (line.seq(), Layered::Drawn(Held::Line(line.id())))),
             )
             .collect();
         order.sort();
+        order
+    }
+
+    /// Moves `picked` in the paint order of everything in the note, boxes
+    /// and drawings alike: one place forward or back, each past the nearest
+    /// thing not moving with it, or all the way to the front or the back,
+    /// keeping their order among themselves. Paint orders are spaced again
+    /// only as far as the move needs, so the rows of everything else stay
+    /// as they were where they can.
+    pub(crate) fn restack(&mut self, picked: &HashSet<Layered>, to: Reorder) {
+        let mut order = self.paint_order();
         let n = order.len();
-        match forward {
-            true => {
+        let floor = order.first().map_or(0, |(seq, _)| *seq);
+        match to {
+            Reorder::Forward => {
                 for ix in (0..n.saturating_sub(1)).rev() {
                     if picked.contains(&order[ix].1) && !picked.contains(&order[ix + 1].1) {
                         order.swap(ix, ix + 1);
                     }
                 }
             }
-            false => {
+            Reorder::Backward => {
                 for ix in 1..n {
                     if picked.contains(&order[ix].1) && !picked.contains(&order[ix - 1].1) {
                         order.swap(ix, ix - 1);
                     }
                 }
             }
+            Reorder::ToFront => {
+                let (moving, staying): (Vec<_>, Vec<_>) = order
+                    .into_iter()
+                    .partition(|(_, held)| picked.contains(held));
+                order = staying.into_iter().chain(moving).collect();
+            }
+            Reorder::Above(item) | Reorder::Below(item) => {
+                let target = item.layered();
+                if picked.contains(&target) {
+                    return;
+                }
+                let (moving, mut staying): (Vec<_>, Vec<_>) = order
+                    .into_iter()
+                    .partition(|(_, held)| picked.contains(held));
+                let Some(at) = staying.iter().position(|(_, held)| *held == target) else {
+                    return;
+                };
+                let at = match to {
+                    Reorder::Above(_) => at + 1,
+                    _ => at,
+                };
+                let rest = staying.split_off(at);
+                order = staying.into_iter().chain(moving).chain(rest).collect();
+            }
+            Reorder::ToBack => {
+                let (moving, staying): (Vec<_>, Vec<_>) = order
+                    .into_iter()
+                    .partition(|(_, held)| picked.contains(held));
+                // With room under the bottom, only what moves changes.
+                let below = staying.first().map_or(floor, |(seq, _)| *seq);
+                if let Some(start) = below.checked_sub(moving.len() as u64)
+                    && !staying.is_empty()
+                {
+                    for (ix, (seq, held)) in moving.into_iter().enumerate() {
+                        let want = start + ix as u64;
+                        if want != seq {
+                            self.set_seq(held, want);
+                        }
+                    }
+                    return;
+                }
+                order = moving.into_iter().chain(staying).collect();
+            }
         }
-        let mut last: Option<u64> = None;
+        let mut next = floor;
         for (seq, held) in order {
-            let want = last.map_or(seq, |last| seq.max(last + 1));
-            last = Some(want);
+            let want = seq.max(next);
+            next = want + 1;
             if want != seq {
                 self.set_seq(held, want);
             }
         }
-        self.doc.next_seq = self.doc.next_seq.max(last.map_or(0, |last| last + 1));
+        self.doc.next_seq = self.doc.next_seq.max(next);
     }
 
-    fn set_seq(&mut self, held: Held, seq: u64) {
+    /// Puts `items` above everything else in the note, in the order given,
+    /// as though each were made just now.
+    pub(crate) fn put_on_top(&mut self, items: &[Layered]) {
+        for held in items {
+            let seq = self.doc.take_seq();
+            self.set_seq(*held, seq);
+        }
+    }
+
+    fn set_seq(&mut self, held: Layered, seq: u64) {
         match held {
-            Held::Stroke(id) => self.edit_stroke(id, |stroke| stroke.set_seq(seq)),
-            Held::Shape(id) => self.set_shape_seq(id, seq),
-            Held::Line(id) => self.edit_line(id, |line| line.set_seq(seq)),
+            Layered::Box(id) => self.edit_box(id, |textbox| textbox.set_seq(seq)),
+            Layered::Drawn(Held::Stroke(id)) => self.edit_stroke(id, |stroke| stroke.set_seq(seq)),
+            Layered::Drawn(Held::Shape(id)) => self.set_shape_seq(id, seq),
+            Layered::Drawn(Held::Line(id)) => self.edit_line(id, |line| line.set_seq(seq)),
         }
-    }
-
-    /// Moves the boxes `picked` one place forward or back among the boxes.
-    pub(crate) fn reorder_boxes(&mut self, picked: &HashSet<BoxId>, forward: bool) {
-        let mut order: Vec<(u64, BoxId)> = self
-            .doc
-            .boxes()
-            .map(|textbox| (textbox.seq(), textbox.id()))
-            .collect();
-        order.sort();
-        let n = order.len();
-        match forward {
-            true => {
-                for ix in (0..n.saturating_sub(1)).rev() {
-                    if picked.contains(&order[ix].1) && !picked.contains(&order[ix + 1].1) {
-                        order.swap(ix, ix + 1);
-                    }
-                }
-            }
-            false => {
-                for ix in 1..n {
-                    if picked.contains(&order[ix].1) && !picked.contains(&order[ix - 1].1) {
-                        order.swap(ix, ix - 1);
-                    }
-                }
-            }
-        }
-        let mut last: Option<u64> = None;
-        for (seq, id) in order {
-            let want = last.map_or(seq, |last| seq.max(last + 1));
-            last = Some(want);
-            if want != seq {
-                self.edit_box(id, |textbox| textbox.set_seq(want));
-            }
-        }
-        self.doc.next_box_seq = self.doc.next_box_seq.max(last.map_or(0, |last| last + 1));
     }
 
     pub(crate) fn change_connection(&mut self, id: ConnectionId, change: &ConnectionChange) {
@@ -688,6 +737,16 @@ impl<'d> Tx<'d> {
         let to = textbox.width();
         if let Some(block) = image {
             self.scale_ink(block, from, to);
+        }
+    }
+
+    /// Sets a shape label's box to `width`, below the narrowest a box may
+    /// be dragged to, so a short label's box fits its text and centres on
+    /// the shape the way its text does.
+    pub(crate) fn fit_label_box(&mut self, id: BoxId, width: f32) {
+        self.touch_box(id);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            textbox.resize(width, 1.0..=TextBox::MAX_WIDTH);
         }
     }
 
@@ -932,6 +991,195 @@ impl<'d> Tx<'d> {
         self.write(first, copies);
     }
 
+    /// Writes `copies` into a new text box at `origin` with clamped `width`
+    /// and optional `border`, returning the new box's id.
+    pub(crate) fn add_box_with_width(
+        &mut self,
+        origin: [f32; 2],
+        width: f32,
+        border: Option<Tint>,
+        copies: Vec<Copied>,
+    ) -> BoxId {
+        let widths = TextBox::widths(false);
+        let width = width.clamp(*widths.start(), *widths.end());
+        let first = self.add_box_holding(origin, width, BlockKind::Paragraph);
+        let id = self.block(first).textbox().expect("the box just made");
+        if border.is_some() {
+            self.set_border(id, border);
+        }
+        if !copies.is_empty() {
+            self.write(first, copies);
+        }
+        id
+    }
+
+    /// Inserts `copies` right after `ix` in the same text box (or on Pages),
+    /// returning the inserted block ids in order.
+    pub(crate) fn insert_copies_after(&mut self, ix: usize, copies: Vec<Copied>) -> Vec<BlockId> {
+        let mut cursor = ix;
+        let mut ids = Vec::with_capacity(copies.len());
+        for copy in copies {
+            cursor = self.insert_after(cursor, BlockKind::Paragraph);
+            let id = self.block(cursor).id();
+            self.timed.insert(id);
+            self.block_mut(cursor).put(copy);
+            ids.push(id);
+        }
+        ids
+    }
+
+    /// Inserts `copies` right before `ix` in the same text box (or on Pages),
+    /// returning the inserted block ids in order.
+    pub(crate) fn insert_copies_before(&mut self, ix: usize, copies: Vec<Copied>) -> Vec<BlockId> {
+        let mut ids = Vec::with_capacity(copies.len());
+        let mut iter = copies.into_iter();
+        let Some(first) = iter.next() else {
+            return ids;
+        };
+        let mut cursor = self.insert_before(ix, BlockKind::Paragraph);
+        let id = self.block(cursor).id();
+        self.timed.insert(id);
+        self.block_mut(cursor).put(first);
+        ids.push(id);
+        for copy in iter {
+            cursor = self.insert_after(cursor, BlockKind::Paragraph);
+            let id = self.block(cursor).id();
+            self.timed.insert(id);
+            self.block_mut(cursor).put(copy);
+            ids.push(id);
+        }
+        ids
+    }
+
+    /// Replaces a non-image block's kind, text, and marks in place while
+    /// keeping the exact same `BlockId` and shifting hand-drawn ink anchors
+    /// via a minimal char-boundary prefix/suffix diff.
+    pub(crate) fn replace_block_in_place(
+        &mut self,
+        ix: usize,
+        kind: BlockKind,
+        text: String,
+        marks: Marks,
+    ) {
+        debug_assert!(!self.block(ix).kind().is_image() && !kind.is_image());
+        let old = self.block(ix).text().to_owned();
+        if old != text {
+            let prefix = common_prefix_chars(&old, &text);
+            let suffix = common_suffix_chars(&old[prefix..], &text[prefix..]);
+            let old_end = old.len() - suffix;
+            let new_end = text.len() - suffix;
+            if prefix < old_end {
+                self.remove_text(ix, prefix as u32..old_end as u32);
+            }
+            if prefix < new_end {
+                // Temporarily allow multiline insertion if switching to Code/Card.
+                if kind.is_multiline() && !self.block(ix).kind().is_multiline() {
+                    self.set_kind(ix, kind);
+                }
+                self.insert_text(ix, prefix as u32, &text[prefix..new_end], MarkSet::EMPTY);
+            }
+        }
+        if self.block(ix).kind() != kind {
+            self.set_kind(ix, kind);
+        }
+        self.block_mut(ix).set_marks(marks);
+    }
+
+    /// Replaces a text box's blocks in place, keeping existing `BlockId`s and
+    /// ink anchors wherever possible. Refuses image boxes so `ImageNotAlone`
+    /// can never be violated.
+    pub(crate) fn replace_box_blocks(&mut self, id: BoxId, copies: Vec<Copied>) {
+        let Some(run) = self.doc.box_blocks(id) else {
+            return;
+        };
+        let existing_ids: Vec<BlockId> = run.map(|ix| self.block(ix).id()).collect();
+        if existing_ids.is_empty()
+            || existing_ids
+                .iter()
+                .any(|bid| self.block(self.ix(*bid)).kind().is_image())
+        {
+            return;
+        }
+        let copies = if copies.is_empty() {
+            vec![Copied::paragraph(String::new(), self.now)]
+        } else {
+            copies
+        };
+        let reuse = existing_ids.len().min(copies.len());
+        let mut iter = copies.into_iter();
+        for &bid in &existing_ids[..reuse] {
+            let copy = iter.next().unwrap();
+            let ix = self.ix(bid);
+            if self.block(ix).kind().is_image() {
+                continue;
+            }
+            let (kind, text, marks, _, _) = copy.into_parts();
+            self.replace_block_in_place(ix, kind, text, marks);
+        }
+        // Append extra blocks after the last reused block.
+        let extra: Vec<Copied> = iter.collect();
+        if !extra.is_empty() {
+            let last_ix = self.ix(existing_ids[reuse - 1]);
+            self.insert_copies_after(last_ix, extra);
+        }
+        // Remove any surplus trailing blocks, reanchoring their ink to the last kept block.
+        if existing_ids.len() > reuse {
+            let keep_id = existing_ids[reuse - 1];
+            for &bid in existing_ids[reuse..].iter().rev() {
+                let ix = self.ix(bid);
+                let landing = Point {
+                    block: keep_id,
+                    offset: self.block(self.ix(keep_id)).len(),
+                };
+                for (held, _) in self.remove(ix).anchors {
+                    self.reanchor(held, landing);
+                }
+            }
+        }
+    }
+
+    /// Pins any strokes, shapes, or lines anchored inside `id`'s blocks to the
+    /// canvas at the box's origin, then removes the box so deleting text never
+    /// deletes hand-drawn ink.
+    pub(crate) fn remove_box_pinning_ink(&mut self, id: BoxId) {
+        let origin = self.doc.textbox(id).map_or([0., 0.], TextBox::origin);
+        let block_ids: Vec<BlockId> = self
+            .doc
+            .box_blocks(id)
+            .map(|run| run.map(|ix| self.block(ix).id()).collect())
+            .unwrap_or_default();
+        for bid in block_ids {
+            let anchored = self.doc.anchored_in(bid);
+            for (held, _) in anchored {
+                match held {
+                    Held::Stroke(sid) => self.pin_to_canvas(sid, origin),
+                    Held::Shape(shid) => {
+                        if let Some(shape) = self.doc.shape(shid).cloned() {
+                            self.place_shape(
+                                shid,
+                                InkAnchor::Canvas { origin },
+                                shape.at(),
+                                shape.size(),
+                                shape.angle(),
+                            );
+                        }
+                    }
+                    Held::Line(lid) => {
+                        if let Some(line) = self.doc.connection(lid).cloned() {
+                            self.place_line(
+                                lid,
+                                InkAnchor::Canvas { origin },
+                                line.from().at,
+                                line.to().at,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.remove_box(id);
+    }
+
     /// A new box at `origin` holding a copy of the text of `source`, at its
     /// width, above every other box. An image box copies its image. Ink on
     /// the source stays with the source.
@@ -968,6 +1216,11 @@ impl<'d> Tx<'d> {
 
     pub(crate) fn set_kind(&mut self, ix: usize, kind: BlockKind) {
         self.block_mut(ix).set_kind(kind);
+    }
+
+    /// Gives an image its alt text, cleaned; empty clears it.
+    pub(crate) fn set_alt(&mut self, ix: usize, alt: &str) {
+        self.block_mut(ix).set_alt(alt);
     }
 
     pub(crate) fn set_mark(&mut self, ix: usize, range: Range<u32>, mark: Mark, on: bool) {
@@ -1103,6 +1356,49 @@ impl<'d> Tx<'d> {
         }
     }
 
+    /// Reverts every mutation recorded by this transaction back to its exact
+    /// pre-transaction state, leaving the document untouched if a fallible
+    /// batch errors partway through.
+    pub(crate) fn rollback(self) {
+        let Tx { doc, before, .. } = self;
+        for record in before.into_iter().rev() {
+            match record {
+                Record::Block(id, state) => {
+                    if let Some(ix) = doc.index_of(id) {
+                        doc.remove_slot(ix);
+                    }
+                    if let Some(block) = state {
+                        doc.insert_slot(block);
+                    }
+                }
+                Record::Stroke(id, state) => {
+                    doc.take_stroke(id);
+                    if let Some(stroke) = state {
+                        doc.put_stroke(stroke);
+                    }
+                }
+                Record::TextBox(id, state) => {
+                    doc.take_box(id);
+                    if let Some(textbox) = state {
+                        doc.put_box(textbox);
+                    }
+                }
+                Record::Connection(id, state) => {
+                    doc.take_line(id);
+                    if let Some(connection) = state {
+                        doc.put_line(connection);
+                    }
+                }
+                Record::Shape(id, state) => {
+                    doc.take_shape(id);
+                    if let Some(shape) = state {
+                        doc.put_shape(shape);
+                    }
+                }
+            }
+        }
+    }
+
     /// The before-states of the records that really changed, in first-touch
     /// order. Gives each changed block a fresh `Rev`, and each block that
     /// went from empty to text the transaction's time. Panics when the
@@ -1159,4 +1455,23 @@ impl<'d> Tx<'d> {
         }
         changed
     }
+}
+
+/// Byte length of the longest common UTF-8 prefix of `a` and `b`.
+fn common_prefix_chars(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(ca, cb)| ca == cb)
+        .map(|(c, _)| c.len_utf8())
+        .sum()
+}
+
+/// Byte length of the longest common UTF-8 suffix of `a` and `b`.
+fn common_suffix_chars(a: &str, b: &str) -> usize {
+    a.chars()
+        .rev()
+        .zip(b.chars().rev())
+        .take_while(|(ca, cb)| ca == cb)
+        .map(|(c, _)| c.len_utf8())
+        .sum()
 }

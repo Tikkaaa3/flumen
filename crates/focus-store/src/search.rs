@@ -9,7 +9,17 @@ use focus_model::{BlockId, Id, SpaceId, TagKey, TagName, TagNameError, TaskId};
 use rusqlite::{Connection, Row, params};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
-/// One result row. A Space appears at most once, at its best match.
+/// How many more of its blocks a search gives for each of its first Spaces
+/// that it found at its title or a block: `per_space` hits in all, for at
+/// most `spaces` Spaces. The default adds none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct More {
+    pub spaces: usize,
+    pub per_space: usize,
+}
+
+/// One result row. A Space appears at most once, at its best match, unless
+/// a `More` asks for more of its blocks, which then follow it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Hit {
     Space {
@@ -390,9 +400,13 @@ pub(crate) fn search(
     conn: &Connection,
     query: &Query,
     limit: usize,
+    more: More,
 ) -> rusqlite::Result<Result<Vec<Hit>, SearchError>> {
     Ok(Ok(match query {
-        Query::Words(words) => matching(conn, words, None, limit)?,
+        Query::Words(words) => {
+            let hits = matching(conn, words, None, limit)?;
+            more_of_each(conn, words, hits, more)?
+        }
         Query::Tagged { tags, words } => {
             let carrying = match carrying(conn, tags)? {
                 Ok(carrying) => carrying,
@@ -400,10 +414,82 @@ pub(crate) fn search(
             };
             match words {
                 None => carriers(conn, &carrying)?,
-                Some(words) => matching(conn, words, Some(&carrying), limit)?,
+                Some(words) => {
+                    let hits = matching(conn, words, Some(&carrying), limit)?;
+                    more_of_each(conn, words, hits, more)?
+                }
             }
         }
     }))
+}
+
+/// `hits`, each of the first `more.spaces` Spaces found at its title or a
+/// block followed by its next best blocks that hold any of the words, up
+/// to `more.per_space` hits for it in all. The Space holds every word
+/// between its title and blocks, but a block may hold only some, so a
+/// caller can show where each word is.
+fn more_of_each(
+    conn: &Connection,
+    query: &Words,
+    hits: Vec<Hit>,
+    more: More,
+) -> rusqlite::Result<Vec<Hit>> {
+    if more.per_space <= 1 || more.spaces == 0 {
+        return Ok(hits);
+    }
+    let of = query.words.len();
+    let mut blocks = conn.prepare_cached(
+        "SELECT block_fts.rowid, block.id, bm25(block_fts) AS score
+         FROM block_fts JOIN block ON block.rowid = block_fts.rowid
+         WHERE block_fts MATCH ?1 AND block.space = ?2
+         ORDER BY score, block_fts.rowid LIMIT ?3",
+    )?;
+    let mut out = Vec::with_capacity(hits.len());
+    let mut deepened = 0;
+    for hit in hits {
+        let shown = match &hit {
+            Hit::Space {
+                space,
+                at: HitAt::Title,
+                ..
+            } => Some((*space, None)),
+            Hit::Space {
+                space,
+                at: HitAt::Block(block),
+                ..
+            } => Some((*space, Some(*block))),
+            _ => None,
+        };
+        out.push(hit);
+        let Some((space, shown)) = shown.filter(|_| deepened < more.spaces) else {
+            continue;
+        };
+        deepened += 1;
+        let found: Vec<(i64, BlockId, f64)> = blocks
+            .query_map(
+                params![query.any(), space.to_bytes(), more.per_space as i64],
+                |row| Ok((row.get(0)?, id(row, 1)?, row.get(2)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        for (rowid, block, score) in found
+            .into_iter()
+            .filter(|(_, block, _)| Some(*block) != shown)
+            .take(more.per_space - 1)
+        {
+            let candidate = Candidate {
+                source: Source::Block(space),
+                rowid,
+                words: of,
+                score,
+            };
+            out.push(Hit::Space {
+                space,
+                at: HitAt::Block(block),
+                snippet: snippet(conn, query, &candidate)?,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Tags a found Space must carry every one of, as a JSON list of their ids

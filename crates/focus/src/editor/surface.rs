@@ -890,8 +890,11 @@ impl fmt::Display for PageNumber {
 /// A stroke resolved for one frame: what it sits on, its anchor's origin,
 /// and its path at zoom 1 in page units from that origin. Painted in the
 /// order given: over a sheet's text and clipped to the sheet, over a box's
-/// text and under newer boxes, or over every box.
+/// text and under newer boxes, or on the bare canvas among the boxes by
+/// `seq`.
 pub struct PlacedInk {
+    /// Where it paints among the note's boxes and drawings.
+    pub seq: u64,
     pub on: InkOn,
     pub origin: PagePoint,
     pub mark: InkMark,
@@ -2507,13 +2510,15 @@ impl Frame {
         Some((ink_took.get(), text_took.get(), images_took))
     }
 
-    /// The connections, under every box, then each box in view, a newer one
-    /// over an older one, each with the ink on its text over it in the order
-    /// given, then the ink on the bare canvas over every box. A box has no
-    /// fill, so what lies under it shows through, and an image box paints
-    /// its image at every zoom. A box out of view still
-    /// paints the ink on its text that `ink` holds, in its place among the
-    /// boxes. The viewport is the only edge.
+    /// Every box in view and everything drawn on the bare canvas in one
+    /// paint order, a newer one over an older one of any kind, so a box made
+    /// after a shape paints over it. Each box carries the ink on its text
+    /// over it in the order given. A box has no fill, so what lies under it
+    /// shows through, and an image box paints its image at every zoom. A
+    /// box out of view still paints the ink on its text that `ink` holds, in
+    /// its place among the boxes. The outlines and handles of picked and
+    /// hovered boxes go over everything, so nothing hides what is picked.
+    /// The viewport is the only edge.
     fn paint_canvas(
         &self,
         view: &ViewMap,
@@ -2540,6 +2545,9 @@ impl Frame {
                 _ => layers[boxes.len()].push(ink),
             }
         }
+        // Already in order as the editor gives it; a stable sort keeps the
+        // marks of one stroke or shape together.
+        layers[boxes.len()].sort_by_key(|ink| ink.seq);
         let mut order: Vec<usize> = (0..boxes.len())
             .filter(|&ix| shown[ix] || !layers[ix].is_empty())
             .collect();
@@ -2590,7 +2598,13 @@ impl Frame {
                 bounds: view.viewport,
             }),
             |window| {
-                for ix in order {
+                let bare = &layers[boxes.len()];
+                let mut painted = 0;
+                for &ix in &order {
+                    let under =
+                        painted + bare[painted..].partition_point(|ink| ink.seq < boxes[ix].seq);
+                    paint_ink(&bare[painted..under], window);
+                    painted = under;
                     if shown[ix] {
                         let _took = TookInto(&text_took, Instant::now());
                         let pieces: Vec<&Piece> = self.pieces[boxes[ix].blocks.clone()]
@@ -2601,11 +2615,14 @@ impl Frame {
                         images_took = add(images_took, took);
                     }
                     paint_ink(&layers[ix], window);
+                    if let Some(tint) = boxes[ix].border {
+                        paint_border(view.rect(boxes[ix].outline()), theme.tint(tint), window);
+                    }
+                }
+                paint_ink(&bare[painted..], window);
+                for ix in order {
                     let (id, bounds) = (boxes[ix].id, boxes[ix].bounds);
                     let outline = boxes[ix].outline();
-                    if let Some(tint) = boxes[ix].border {
-                        paint_border(view.rect(outline), theme.tint(tint), window);
-                    }
                     if overlay.marks.outlined.contains(&id) {
                         paint_border(view.rect(outline), theme.muted.opacity(0.45), window);
                     }
@@ -2629,7 +2646,6 @@ impl Frame {
                         }
                     }
                 }
-                paint_ink(&layers[boxes.len()], window);
                 paint_line_labels(view, &overlay.lines, text, theme, window);
                 if let Some(preview) = &overlay.preview {
                     window.paint_path(view.path(Point::default(), &preview.path), theme.accent);
@@ -2948,7 +2964,13 @@ impl Frame {
                         zoom: view.zoom,
                         text_zoom: view.text_zoom,
                     };
-                    paint_label(&tick, px(12.), place, theme.surface.opacity(tick_alpha), window);
+                    paint_label(
+                        &tick,
+                        px(12.),
+                        place,
+                        theme.surface.opacity(tick_alpha),
+                        window,
+                    );
                 } else {
                     window.paint_quad(
                         fill(screen, theme.surface)
@@ -3898,6 +3920,7 @@ mod tests {
         let dot = || InkMark::Dot(rect(20., 20., 23., 23.));
         let (black, red) = (gpui::black(), gpui::red());
         let ink = |mark, color| PlacedInk {
+            seq: 0,
             on: InkOn::Canvas,
             origin: at(0., 0.),
             mark,

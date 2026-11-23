@@ -35,6 +35,9 @@ const SEGMENTS: usize = 24;
 const REACH: std::ops::RangeInclusive<f32> = 30.0..=160.0;
 /// An arrowhead's length and half its width, in canvas units.
 const HEAD_LENGTH: f32 = 11.;
+/// How far an arrowhead's tip stops outside a box's border, so it never
+/// touches the text inside.
+pub const HEAD_GAP: f32 = 2.;
 const HEAD_HALF: f32 = 5.;
 /// How near a press must land to a connection, in screen pixels.
 const HIT_REACH: Pixels = px(6.);
@@ -45,7 +48,7 @@ const LABEL_HEIGHT: f32 = 20.;
 const BAR_WIDTH: Pixels = px(372.);
 const BAR_HEIGHT: Pixels = px(36.);
 /// Clears a connection's label.
-const BAR_GAP: Pixels = px(20.);
+pub(super) const BAR_GAP: Pixels = px(20.);
 /// Clears the grip and the top handle of a picked box.
 const BOX_BAR_GAP: Pixels = px(40.);
 const BAR_EDGE: Pixels = px(8.);
@@ -74,6 +77,25 @@ pub type Edges = [f32; 4];
 
 pub fn edges(bounds: Bounds<Pixels>) -> Edges {
     [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(f32::from)
+}
+
+/// Where lines attach on a box: its drawn border, the outline its border
+/// and pick outline follow, not the text inside it.
+pub fn box_edges(column: &super::surface::Column) -> Edges {
+    edges(column.outline())
+}
+
+/// Where a line's end on a box's `side` sits: the middle of that side of
+/// its border, with an arrowhead's tip `HEAD_GAP` out from it.
+pub fn box_end(edges: Edges, side: BoxSide, head: Head) -> [f32; 2] {
+    let [x, y] = side_point(edges, side);
+    match head {
+        Head::Arrow => {
+            let [dx, dy] = side.outward();
+            [x + dx * HEAD_GAP, y + dy * HEAD_GAP]
+        }
+        Head::None => [x, y],
+    }
 }
 
 /// The middle of a box's side.
@@ -235,6 +257,21 @@ fn elbow_points(from: EndSpot, to: EndSpot) -> Vec<[f32; 2]> {
     points
 }
 
+/// The points a line from `from` to `to` runs through in `style`.
+fn route(from: EndSpot, to: EndSpot, style: LineStyle) -> Vec<[f32; 2]> {
+    match style {
+        LineStyle::Straight => vec![from.at, to.at],
+        LineStyle::Elbow => elbow_points(from, to),
+        LineStyle::Curve => Curve::new(
+            from.at,
+            from.side.unwrap_or_else(|| free_side(from.at, to.at)),
+            to.at,
+            to.side.unwrap_or_else(|| free_side(to.at, from.at)),
+        )
+        .samples(),
+    }
+}
+
 /// The middle of a line along its length.
 fn halfway(points: &[[f32; 2]]) -> [f32; 2] {
     let total: f32 = points
@@ -264,17 +301,7 @@ impl Drawn {
 
     /// A line from `from` to `to` in `look`, with `heads` at its ends.
     fn line(from: EndSpot, to: EndSpot, heads: (Head, Head), look: LineLook) -> Drawn {
-        let samples: Vec<[f32; 2]> = match look.line {
-            LineStyle::Straight => vec![from.at, to.at],
-            LineStyle::Elbow => elbow_points(from, to),
-            LineStyle::Curve => Curve::new(
-                from.at,
-                from.side.unwrap_or_else(|| free_side(from.at, to.at)),
-                to.at,
-                to.side.unwrap_or_else(|| free_side(to.at, from.at)),
-            )
-            .samples(),
-        };
+        let samples = route(from, to, look.line);
         let full = focus_model::Look {
             width: look.width,
             dash: look.dash,
@@ -341,7 +368,7 @@ pub fn export_lines(frame: &Frame, doc: &Document) -> Vec<ExportLine> {
     let boxes: HashMap<BoxId, Edges> = frame
         .boxes()
         .iter()
-        .map(|column| (column.id, edges(column.bounds)))
+        .map(|column| (column.id, box_edges(column)))
         .collect();
     let shapes: HashMap<ShapeId, Placed> = doc
         .shapes()
@@ -380,6 +407,57 @@ pub fn export_lines(frame: &Frame, doc: &Document) -> Vec<ExportLine> {
                 opacity: look.opacity,
                 label: line.label().to_owned(),
                 middle: drawn.middle,
+            })
+        })
+        .collect()
+}
+
+/// One line of a note as `frame` routes it, for checking a layout.
+pub struct Route {
+    pub id: ConnectionId,
+    /// The boxes its ends sit on, which it may touch.
+    pub ends: [Option<BoxId>; 2],
+    /// The shapes its ends sit on.
+    pub shapes: [Option<ShapeId>; 2],
+    /// The points it runs through, on the page.
+    pub samples: Vec<[f32; 2]>,
+    /// Where its label sits.
+    pub middle: [f32; 2],
+    pub label: String,
+}
+
+/// Every line of `doc` where `frame` puts it, routed as the editor draws it.
+pub fn line_routes(frame: &Frame, doc: &Document) -> Vec<Route> {
+    let boxes: HashMap<BoxId, Edges> = frame
+        .boxes()
+        .iter()
+        .map(|column| (column.id, box_edges(column)))
+        .collect();
+    let shapes: HashMap<ShapeId, Placed> = doc
+        .shapes()
+        .filter_map(|shape| Some((shape.id(), super::picks::placed_shape(frame, shape)?)))
+        .collect();
+    let on_box = |end: End| match end.at {
+        EndAt::Box { textbox, .. } => Some(textbox),
+        _ => None,
+    };
+    let on_shape = |end: End| match end.at {
+        EndAt::Shape { shape, .. } => Some(shape),
+        _ => None,
+    };
+    doc.connections()
+        .filter_map(|line| {
+            let origin = ink::origin_of(frame, line.anchor())?.at.coords();
+            let from = end_spot(line.from(), origin, &boxes, &shapes)?;
+            let to = end_spot(line.to(), origin, &boxes, &shapes)?;
+            let samples = route(from, to, line.line());
+            Some(Route {
+                id: line.id(),
+                ends: [on_box(line.from()), on_box(line.to())],
+                shapes: [on_shape(line.from()), on_shape(line.to())],
+                middle: halfway(&samples),
+                samples,
+                label: line.label().to_owned(),
             })
         })
         .collect()
@@ -489,7 +567,7 @@ fn end_spot(
 ) -> Option<EndSpot> {
     Some(match end.at {
         EndAt::Box { textbox, side } => EndSpot {
-            at: side_point(*boxes.get(&textbox)?, side),
+            at: box_end(*boxes.get(&textbox)?, side, end.head),
             side: Some(side),
         },
         EndAt::Shape { shape, side } => EndSpot {
@@ -526,7 +604,7 @@ impl Curves {
         let boxes: HashMap<BoxId, Edges> = frame
             .boxes()
             .iter()
-            .map(|column| (column.id, edges(column.bounds)))
+            .map(|column| (column.id, box_edges(column)))
             .collect();
         let shapes: HashMap<ShapeId, Placed> = doc
             .shapes()
@@ -697,7 +775,7 @@ impl DocumentEditor {
                 .boxes()
                 .iter()
                 .find(|column| column.id == id)
-                .map(|column| edges(column.bounds))
+                .map(box_edges)
         };
         let (from, out, to, back) = match self.canvas.as_ref()?.pointer {
             Pointer::Connecting {
@@ -706,10 +784,11 @@ impl DocumentEditor {
                 to,
                 over,
             } => {
-                let start = side_point(bounds_of(from)?, side);
+                let start = box_end(bounds_of(from)?, side, Head::None);
                 match over {
                     Some((target, back)) => {
-                        (start, side, side_point(bounds_of(target)?, back), back)
+                        let end = box_end(bounds_of(target)?, back, Head::Arrow);
+                        (start, side, end, back)
                     }
                     None => (start, side, to.coords(), opposite(side)),
                 }
@@ -720,7 +799,8 @@ impl DocumentEditor {
             } => {
                 let (a, b) = (bounds_of(from)?, bounds_of(target)?);
                 let (out, back) = facing(a, b);
-                (side_point(a, out), out, side_point(b, back), back)
+                let ends = (box_end(a, out, Head::None), box_end(b, back, Head::Arrow));
+                (ends.0, out, ends.1, back)
             }
             _ => return None,
         };
@@ -991,11 +1071,14 @@ impl DocumentEditor {
         cx.notify();
     }
 
-    /// Whether a label is being typed, when the keys belong to its field.
+    /// Whether a label or an image's alt text is being typed, when the keys
+    /// belong to its field.
     pub(super) fn labelling(&self) -> bool {
-        self.canvas
-            .as_ref()
-            .is_some_and(|canvas| canvas.label.is_some())
+        self.writing_alt()
+            || self
+                .canvas
+                .as_ref()
+                .is_some_and(|canvas| canvas.label.is_some())
     }
 
     /// Closes the label's field, keeping what it says when `keep`, and gives
@@ -1018,6 +1101,7 @@ impl DocumentEditor {
     /// Keeps what the label's field says and closes it, without moving the
     /// keys: they have left the field, or its note is closing.
     pub fn keep_label(&mut self, cx: &mut App) {
+        self.keep_alt(cx);
         let Some(edit) = self.canvas.as_mut().and_then(|canvas| canvas.label.take()) else {
             return;
         };
@@ -1107,6 +1191,9 @@ impl DocumentEditor {
                 .chain([divider(theme), label, delete.into_any_element()]);
             return Some(self.place_bar(at, BAR_GAP, "Connection settings", row, theme));
         }
+        if self.canvas.is_none() {
+            return self.page_image_bar(&frame, theme, cx);
+        }
         let id = self.lone_box()?;
         let column = frame.boxes().iter().find(|column| column.id == id)?;
         let [x, top] = side_point(edges(column.bounds), BoxSide::Top);
@@ -1143,9 +1230,13 @@ impl DocumentEditor {
                 }
                 editor.delete_picked(window, cx);
             }));
+        let alt = self
+            .picked_image_block(cx)
+            .map(|block| [divider(theme), self.alt_control(block, theme, cx)]);
         let row = [none]
             .into_iter()
             .chain(swatches)
+            .chain(alt.into_iter().flatten())
             .chain([divider(theme), delete.into_any_element()]);
         let at = PagePoint::new(x, top);
         Some(self.place_bar(at, BOX_BAR_GAP, "Box settings", row, theme))
@@ -1153,7 +1244,7 @@ impl DocumentEditor {
 
     /// The bar centred above `at`, kept inside the view, and below `at` when
     /// there is no room above it.
-    fn place_bar(
+    pub(super) fn place_bar(
         &self,
         at: PagePoint,
         gap: Pixels,
@@ -1255,7 +1346,7 @@ fn tint_name(tint: Tint) -> &'static str {
     }
 }
 
-fn text_button(
+pub(super) fn text_button(
     probe_name: &'static str,
     ix: usize,
     text: &'static str,

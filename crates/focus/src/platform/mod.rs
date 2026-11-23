@@ -14,11 +14,13 @@ use windows::core::HSTRING;
 
 mod backdrop;
 mod desk;
+mod pipe;
 mod shortcuts;
 mod speech;
 mod tray;
 
 pub use backdrop::acrylic;
+pub use pipe::PipeServer;
 
 pub use desk::{set_window_icon, start_drag};
 pub use shortcuts::sync_app_icon_shortcuts;

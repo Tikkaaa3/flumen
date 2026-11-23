@@ -331,7 +331,7 @@ fn an_old_connection_keeps_its_colour_word_through_the_migration() {
     assert_eq!(colors, ["text", "tag-purple"]);
     let (width, rough, x): (String, String, f64) = conn
         .query_row(
-            "SELECT width, rough, x FROM connection WHERE seq = 1",
+            "SELECT width, rough, x FROM connection ORDER BY seq LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )

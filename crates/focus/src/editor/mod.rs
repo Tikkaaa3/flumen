@@ -2,7 +2,9 @@
 //! whole document. It reads the blocks from `Library` every frame and keeps
 //! no copy.
 
+mod alt_text;
 mod canvas;
+mod canvas_check;
 mod canvas_export;
 mod capture;
 mod card_face;
@@ -16,6 +18,7 @@ mod image;
 mod ink;
 mod input;
 mod intake;
+mod layer_menu;
 mod layout;
 mod line_control;
 mod motion;
@@ -53,15 +56,18 @@ use crate::report::{CanvasPaint, InkLine, InkReport, Measured, PageReport, PageS
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
 use canvas::Canvas;
+pub use canvas_check::{ALONG, Crossing, NEAR, check_canvas, measure_box};
+pub use canvas_export::{CanvasBackground, canvas_png, canvas_png_fit, canvas_svg};
 use capture::Captures;
-pub use canvas_export::{CanvasBackground, canvas_png, canvas_svg};
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;
-pub(crate) use image::decode as decode_image;
 pub use drawings::{ArtKind, ArtPaint, MarkArt, Record, drawings, pdf_art};
 use element::DocumentElement;
 pub use image::ImageFiles;
+pub(crate) use image::decode as decode_image;
+pub(crate) use image::upright as upright_image;
+pub use intake::{canvas_image_width, page_image_width};
 use ink::{
     Done, Draw, DrawStyle, Drawing as InkDrawing, Gesture, InkCache, Live, OnScreen,
     SIMPLIFY_TOLERANCE, Tool,
@@ -210,6 +216,8 @@ actions!(
         SelectArrow,
         BringForward,
         SendBack,
+        BringToFront,
+        SendToBack,
         GroupPick,
         UngroupPick,
         CopyStyle,
@@ -304,6 +312,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("b", StepBorder, Some("Editor && BoxPicked")),
         KeyBinding::new("ctrl-]", BringForward, context),
         KeyBinding::new("ctrl-[", SendBack, context),
+        // Windows reports `Shift+]` as `}`, and other platforms as `shift-]`.
+        KeyBinding::new("ctrl-shift-]", BringToFront, context),
+        KeyBinding::new("ctrl-}", BringToFront, context),
+        KeyBinding::new("ctrl-shift-[", SendToBack, context),
+        KeyBinding::new("ctrl-{", SendToBack, context),
         KeyBinding::new("ctrl-g", GroupPick, context),
         KeyBinding::new("ctrl-shift-g", UngroupPick, context),
         KeyBinding::new("ctrl-alt-c", CopyStyle, context),
@@ -389,6 +402,8 @@ pub struct DocumentEditor {
     resizing: Option<pick::ImageResize>,
     /// A Pages image pressed on, which a drag moves in the flow.
     image_move: Option<pick::ImageMove>,
+    /// A picked image's alt text, while it is typed.
+    alt_edit: Option<alt_text::AltEdit>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
     /// Whether the toolbar shows its text row. Draw mode shows the draw
@@ -427,6 +442,8 @@ pub struct DocumentEditor {
     check_pops: HashMap<BlockId, Instant>,
     /// Code blocks' colours and the language picker.
     code: code::Code,
+    /// Where the open layer menu sits in the window, if one is open.
+    layer_menu: Option<Point<Pixels>>,
     images: image::Images,
     intakes: intake::Intakes,
     answered_pick: Option<Vec<std::path::PathBuf>>,
@@ -555,6 +572,7 @@ impl DocumentEditor {
             drag: None,
             resizing: None,
             image_move: None,
+            alt_edit: None,
             draw: None,
             text_row: false,
             hand: false,
@@ -572,6 +590,7 @@ impl DocumentEditor {
             cards: CardFaces::default(),
             check_pops: HashMap::new(),
             code: code::Code::default(),
+            layer_menu: None,
             images,
             intakes: intake::Intakes::default(),
             answered_pick: None,
@@ -772,8 +791,9 @@ impl DocumentEditor {
             return false;
         }
         let now = Instant::now();
-        self.check_pops
-            .retain(|_, started| now.saturating_duration_since(*started) < crate::motion::CHECK_POP);
+        self.check_pops.retain(|_, started| {
+            now.saturating_duration_since(*started) < crate::motion::CHECK_POP
+        });
         !self.check_pops.is_empty()
     }
 
@@ -1335,6 +1355,7 @@ impl DocumentEditor {
                             (
                                 seq,
                                 PlacedInk {
+                                    seq,
                                     on: shown.origin.on,
                                     origin: shown.origin.at,
                                     mark: InkMark::Path(Rc::new(ink::tessellate_at(piece, width))),
@@ -1361,6 +1382,7 @@ impl DocumentEditor {
                     return vec![(
                         seq,
                         PlacedInk {
+                            seq,
                             on: shown.origin.on,
                             origin: PagePoint::new(0., 0.),
                             mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
@@ -1386,6 +1408,7 @@ impl DocumentEditor {
                 vec![(
                     seq,
                     PlacedInk {
+                        seq,
                         on,
                         origin,
                         mark: shown.mark.offset(origin.from(shown.origin.at)),
@@ -1473,6 +1496,7 @@ impl DocumentEditor {
                 points.push([0., 0.]);
             }
             ink.push(PlacedInk {
+                seq: u64::MAX,
                 on: live.on.into(),
                 origin: first,
                 mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
@@ -1897,9 +1921,10 @@ impl DocumentEditor {
             (None, true) => toolbar::State::Text {
                 at: match self.selection {
                     Some(at) => toolbar::Target::read(self.document(cx), at, self.typing_marks),
-                    None if self.can_preset_canvas_text() => {
-                        Some(toolbar::Target::pending(self.pending_kind, self.typing_marks))
-                    }
+                    None if self.can_preset_canvas_text() => Some(toolbar::Target::pending(
+                        self.pending_kind,
+                        self.typing_marks,
+                    )),
                     None => None,
                 },
             },
@@ -2884,7 +2909,8 @@ impl DocumentEditor {
         let drawn_pick = self.pick_now().is_some_and(|picked| picked.has_drawn());
         let pick_key = match keystroke.key.as_str() {
             "left" | "right" | "up" | "down" | "tab" => drawn_pick,
-            "d" | "g" | "c" | "x" | "v" | "]" | "[" => keystroke.modifiers.control,
+            // Windows reports `Shift+]` and `Shift+[` as `}` and `{`.
+            "d" | "g" | "c" | "x" | "v" | "]" | "[" | "}" | "{" => keystroke.modifiers.control,
             _ => false,
         };
         if (modified || !ink_key)
@@ -3095,6 +3121,7 @@ impl Render for DocumentEditor {
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
+        let layer_menu = self.layer_menu(&theme, cx);
         // The popups sit outside the div that holds the key context, so a
         // key their field doesn't bind never reaches an editor action.
         // GPUI dispatches deferred content from where it was declared.
@@ -3251,14 +3278,24 @@ impl Render for DocumentEditor {
                 e.reorder_pick(focus_model::Reorder::Forward, w, cx)
             }))
             .on_action(cx.listener(|e, _: &SendBack, w, cx| {
-                e.reorder_pick(focus_model::Reorder::Back, w, cx)
+                e.reorder_pick(focus_model::Reorder::Backward, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &BringToFront, w, cx| {
+                e.reorder_pick(focus_model::Reorder::ToFront, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &SendToBack, w, cx| {
+                e.reorder_pick(focus_model::Reorder::ToBack, w, cx)
             }))
             .on_action(cx.listener(|e, _: &GroupPick, w, cx| e.group_pick(w, cx)))
             .on_action(cx.listener(|e, _: &UngroupPick, w, cx| e.ungroup_pick(w, cx)))
             .on_action(cx.listener(|e, _: &CopyStyle, _, cx| e.copy_style(cx)))
             .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
-            .on_action(cx.listener(|e, _: &LineMenu, window, cx| e.press_caret_control(window, cx)))
+            .on_action(cx.listener(|e, _: &LineMenu, window, cx| {
+                if !e.open_layer_menu_by_keys(window, cx) {
+                    e.press_caret_control(window, cx)
+                }
+            }))
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
             .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
                 if !e.move_image_by(*down, w, cx) {
@@ -3284,6 +3321,12 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &StepHeads, w, cx| e.step_heads(w, cx)))
             .on_action(cx.listener(|e, _: &StepBorder, w, cx| e.step_border(w, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| {
+                if e.layer_menu.is_some() && event.keystroke.key == "escape" {
+                    e.layer_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if !e.card_key(event, cx) {
                     e.canvas_key_down(event, cx)
                 }
@@ -3338,7 +3381,8 @@ impl Render for DocumentEditor {
                 .children(floating_bar)
                 .children(foot_status)
                 .children(capture_menu)
-                .children(lang_menu),
+                .children(lang_menu)
+                .children(layer_menu),
         )
     }
 }
