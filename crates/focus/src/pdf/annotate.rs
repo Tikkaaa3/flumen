@@ -473,7 +473,11 @@ impl PdfView {
                     }
                     let over = bounds.contains(&event.position);
                     moved.update(cx, |view, cx| {
-                        if over || view.editor_pressed || view.selecting {
+                        if over
+                            || view.editor_pressed
+                            || view.selecting
+                            || view.middle_pan.is_some()
+                        {
                             view.mouse_move(event, window, cx);
                         }
                     });

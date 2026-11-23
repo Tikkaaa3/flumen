@@ -4,6 +4,7 @@ mod calendars;
 mod capture;
 mod chime;
 mod clock;
+mod context_menu;
 mod editor;
 mod error_window;
 mod float;

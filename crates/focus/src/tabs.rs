@@ -28,8 +28,7 @@ use focus_store::Writer;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString, Task,
-    WeakEntity, Window, WindowControlArea, actions, anchored, canvas, deferred, div, point,
-    prelude::*, px, relative,
+    WeakEntity, Window, WindowControlArea, actions, canvas, div, point, prelude::*, px, relative,
 };
 
 pub use state::{Pane, Shows, Tab, Tabs};
@@ -1766,7 +1765,6 @@ impl Workspace {
         let menu = self.menu.as_ref()?;
         let ix = menu.tab;
         let tab = *self.tabs.tabs().get(ix)?;
-        let hover = theme.hover;
         let library = self.library.read(cx);
         let starred = tab
             .note()
@@ -1781,115 +1779,76 @@ impl Workspace {
             .note()
             .and_then(|note| library.space(note))
             .is_some_and(|space| space.layout() == Layout::Canvas);
-        let item = |id: &'static str, label: &'static str| {
-            keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
-                .relative()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(4.))
-                .text_size(px(13.))
-                .hover(move |s| s.bg(hover))
-                .child(label)
-                .child(probe(id, 0))
-        };
-        let beside = item("tab-menu-beside", "Open beside").on_click(cx.listener(
-            move |workspace, _, window, cx| {
-                workspace.menu = None;
-                workspace.tab_beside(ix, false, window, cx)
-            },
-        ));
-        let other = self.tabs.is_split().then(|| {
-            item("tab-menu-other", "Move to the other pane").on_click(cx.listener(
-                move |workspace, _, window, cx| {
-                    workspace.menu = None;
-                    workspace.tab_beside(ix, true, window, cx)
-                },
-            ))
-        });
-        let note_items: Vec<AnyElement> = tab
-            .note()
-            .map(|note| {
-                let items: &[(NoteItem, &'static str)] = &[
-                    (NoteItem::Rename, "tab-menu-rename"),
-                    (NoteItem::Star, "tab-menu-star"),
-                    (NoteItem::Export, "tab-menu-export"),
-                    (NoteItem::ExportCanvas, "tab-menu-export-canvas"),
-                    (NoteItem::ExportSvg, "tab-menu-export-svg"),
-                    (NoteItem::ExportPng, "tab-menu-export-png"),
-                    (NoteItem::ExportCards, "tab-menu-export-cards"),
-                    (NoteItem::Study, "tab-menu-study"),
-                    (NoteItem::Trash, "tab-menu-trash"),
-                ];
-                items
-                    .iter()
-                    .filter(|(each, _)| !matches!(each, NoteItem::Study | NoteItem::ExportCards) || cards)
-                    .filter(|(each, _)| *each != NoteItem::Export || !pdf)
-                    .filter(|(each, _)| {
-                        !matches!(
-                            each,
-                            NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
-                        ) || canvas
-                    })
-                    .map(|&(each, id)| {
-                        item(id, each.label(starred))
-                            .on_click(cx.listener(move |workspace, _, window, cx| {
-                                workspace.menu = None;
-                                cx.notify();
-                                window.dispatch_action(
-                                    NoteMenu {
-                                        space: note,
-                                        item: each,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let close = item("tab-menu-close", "Close tab").on_click(cx.listener(
-            move |workspace, _, window, cx| {
-                workspace.menu = None;
-                workspace.close(ix, window, cx)
-            },
-        ));
-        let menu_body = crate::motion::popover_enter(
-            div()
-                .id("tab-menu")
-                .role(Role::Menu)
-                .aria_label("Tab")
-                .key_context(keys::ITEMS)
-                .occlude()
-                .min_w(px(200.))
-                .p(px(4.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.raised)
-                .text_color(theme.text)
-                .shadow_md()
-                .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
-                    workspace.menu = None;
-                    cx.notify();
-                }))
-                .child(beside)
-                .children(other)
-                .children(note_items)
-                .child(close),
-            ("tab-menu-enter", ix),
-            -4.,
-        );
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu_body),
+        use crate::context_menu::{MenuRow, menu as context_menu};
+        let at = menu.at;
+        let mut rows = vec![MenuRow::new(
+            "tab-menu-beside",
+            "Open beside",
+            move |workspace: &mut Self, window, cx| workspace.tab_beside(ix, false, window, cx),
+        )];
+        if self.tabs.is_split() {
+            rows.push(MenuRow::new(
+                "tab-menu-other",
+                "Move to the other pane",
+                move |workspace: &mut Self, window, cx| workspace.tab_beside(ix, true, window, cx),
+            ));
+        }
+        if let Some(note) = tab.note() {
+            let items: &[(NoteItem, &'static str)] = &[
+                (NoteItem::Rename, "tab-menu-rename"),
+                (NoteItem::Star, "tab-menu-star"),
+                (NoteItem::Export, "tab-menu-export"),
+                (NoteItem::ExportCanvas, "tab-menu-export-canvas"),
+                (NoteItem::ExportSvg, "tab-menu-export-svg"),
+                (NoteItem::ExportPng, "tab-menu-export-png"),
+                (NoteItem::ExportCards, "tab-menu-export-cards"),
+                (NoteItem::Study, "tab-menu-study"),
+                (NoteItem::Trash, "tab-menu-trash"),
+            ];
+            let shown = items
+                .iter()
+                .filter(|(each, _)| {
+                    !matches!(each, NoteItem::Study | NoteItem::ExportCards) || cards
+                })
+                .filter(|(each, _)| *each != NoteItem::Export || !pdf)
+                .filter(|(each, _)| {
+                    !matches!(
+                        each,
+                        NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
+                    ) || canvas
+                });
+            for (k, &(each, id)) in shown.enumerate() {
+                let row = MenuRow::new(id, each.label(starred), move |_: &mut Self, window, cx| {
+                    window.dispatch_action(
+                        NoteMenu {
+                            space: note,
+                            item: each,
+                        }
+                        .boxed_clone(),
+                        cx,
+                    );
+                });
+                rows.push(if k == 0 { row.rule() } else { row });
+            }
+        }
+        rows.push(
+            MenuRow::new(
+                "tab-menu-close",
+                "Close tab",
+                move |workspace: &mut Self, window, cx| workspace.close(ix, window, cx),
             )
-            .into_any_element(),
-        )
+            .keys("Ctrl+W")
+            .rule(),
+        );
+        Some(context_menu(
+            "tab-menu",
+            "Tab",
+            at,
+            rows,
+            theme,
+            |workspace, _| workspace.menu = None,
+            cx,
+        ))
     }
 
     /// The content area while a tab shows: each pane as the shell drew it,

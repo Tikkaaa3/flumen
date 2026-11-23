@@ -397,11 +397,8 @@ impl DocumentElement {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Right
                 && right.is_hovered(window)
-                && editor.read(cx).canvas.is_some()
             {
-                editor.update(cx, |editor, cx| {
-                    editor.canvas_right_press(event, window, cx)
-                });
+                editor.update(cx, |editor, cx| editor.right_press(event, window, cx));
             }
         });
         let editor = self.editor.clone();

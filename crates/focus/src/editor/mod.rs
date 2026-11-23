@@ -14,6 +14,7 @@ mod draw_prefs;
 mod drawings;
 mod drawn;
 mod element;
+mod find;
 mod image;
 mod ink;
 mod input;
@@ -336,6 +337,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", PickNext, Some(DRAW_ROW)),
         KeyBinding::new("shift-tab", PickPrev, Some(DRAW_ROW)),
     ]);
+    find::bind_keys(cx);
 }
 
 /// Paint may spend the measuring budgets and take a drag-scroll step. A
@@ -404,6 +406,8 @@ pub struct DocumentEditor {
     image_move: Option<pick::ImageMove>,
     /// A picked image's alt text, while it is typed.
     alt_edit: Option<alt_text::AltEdit>,
+    /// The find bar, while it is open.
+    find: Option<find::NoteFind>,
     /// Set while draw mode is on.
     draw: Option<Draw>,
     /// Whether the toolbar shows its text row. Draw mode shows the draw
@@ -442,8 +446,10 @@ pub struct DocumentEditor {
     check_pops: HashMap<BlockId, Instant>,
     /// Code blocks' colours and the language picker.
     code: code::Code,
-    /// Where the open layer menu sits in the window, if one is open.
-    layer_menu: Option<Point<Pixels>>,
+    /// The open right-click menu, if one is open.
+    layer_menu: Option<layer_menu::EditorMenu>,
+    /// While the middle button pans a note page: where the pointer was.
+    page_pan: Option<Point<Pixels>>,
     images: image::Images,
     intakes: intake::Intakes,
     answered_pick: Option<Vec<std::path::PathBuf>>,
@@ -573,6 +579,7 @@ impl DocumentEditor {
             resizing: None,
             image_move: None,
             alt_edit: None,
+            find: None,
             draw: None,
             text_row: false,
             hand: false,
@@ -591,6 +598,7 @@ impl DocumentEditor {
             check_pops: HashMap::new(),
             code: code::Code::default(),
             layer_menu: None,
+            page_pan: None,
             images,
             intakes: intake::Intakes::default(),
             answered_pick: None,
@@ -1525,6 +1533,7 @@ impl DocumentEditor {
             .filter(|selection| !selection.is_caret())
             .and_then(|selection| self.document(cx).range(selection.anchor, selection.head))
             .and_then(|range| Some((spot(range.start())?, spot(range.end())?)));
+        let (found, found_current) = self.found_spots(frame);
         let composition = self.marked.and_then(|(start, end)| {
             Some((frame.index_of(start.block)?, start.offset..end.offset))
         });
@@ -1544,6 +1553,8 @@ impl DocumentEditor {
         Overlay {
             caret,
             selection,
+            found,
+            found_current,
             composition,
             tint: self.pinned_capture(cx),
             marks: self.canvas_marks(frame, cx),
@@ -2502,6 +2513,9 @@ impl DocumentEditor {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cards.pointer_moved(event.position);
+        if self.page_pan_move(event, cx) {
+            return;
+        }
         if self.drag_grip(event, window, cx) {
             return;
         }
@@ -2611,6 +2625,7 @@ impl DocumentEditor {
     /// mode.
     fn leave_draw(&mut self, _: &LeaveDraw, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_capture_menu(window, cx)
+            || (self.draw.is_none() && self.close_find(window, cx))
             || (self.draw.is_none() && self.stop_writing_card(cx))
             || self.canvas_escape(window, cx)
         {
@@ -3096,16 +3111,22 @@ impl DocumentEditor {
             });
             return;
         }
+        let wheel = event.delta.pixel_delta(WHEEL_LINE);
+        let (dx, dy) = wheel_across(event.modifiers.shift, wheel);
+        self.pan_page_by(f32::from(dx), f32::from(dy), cx);
+    }
+
+    /// Moves a note page's content by `dx` and `dy` window pixels, as the
+    /// wheel and a middle-button drag do: down shows what is above.
+    fn pan_page_by(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         let Some(frame) = &self.frame else {
             return;
         };
         let top = frame.resolve(self.scroll).unwrap_or_default();
-        let wheel = event.delta.pixel_delta(WHEEL_LINE);
-        let (dx, dy) = wheel_across(event.modifiers.shift, wheel);
         if self.view.left_edge().is_some() {
-            self.page_left -= self.view.page_length(dx);
+            self.page_left -= self.view.page_length(px(dx));
         }
-        let delta = self.view.page_length(dy);
+        let delta = self.view.page_length(px(dy));
         self.scroll = frame.capture(top - delta);
         self.wheeled = Some(Wheeled::Scroll);
         cx.notify();
@@ -3122,6 +3143,8 @@ impl Render for DocumentEditor {
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
         let layer_menu = self.layer_menu(&theme, cx);
+        self.refresh_find(cx);
+        let find_bar = self.find_bar(&theme, cx);
         // The popups sit outside the div that holds the key context, so a
         // key their field doesn't bind never reaches an editor action.
         // GPUI dispatches deferred content from where it was declared.
@@ -3320,6 +3343,9 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &StepTint, w, cx| e.step_tint(w, cx)))
             .on_action(cx.listener(|e, _: &StepHeads, w, cx| e.step_heads(w, cx)))
             .on_action(cx.listener(|e, _: &StepBorder, w, cx| e.step_border(w, cx)))
+            .on_action(cx.listener(|e, _: &find::FindInNote, w, cx| e.open_find(true, w, cx)))
+            .on_action(cx.listener(|e, _: &find::FindNext, w, cx| e.step_find(true, w, cx)))
+            .on_action(cx.listener(|e, _: &find::FindPrev, w, cx| e.step_find(false, w, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| {
                 if e.layer_menu.is_some() && event.keystroke.key == "escape" {
                     e.layer_menu = None;
@@ -3379,6 +3405,7 @@ impl Render for DocumentEditor {
                 .bottom_0()
                 .children(settings_panel)
                 .children(floating_bar)
+                .children(find_bar)
                 .children(foot_status)
                 .children(capture_menu)
                 .children(lang_menu)

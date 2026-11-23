@@ -1,37 +1,44 @@
-//! The layer menu a right press on a canvas opens: where what is picked
-//! sits among the note's boxes and drawings, which share one paint order.
+//! The editor's right-click menu, built on the app's one context menu.
+//! On text or a selection it offers Cut, Copy, Paste, and Select all. On
+//! an image it offers Copy image, Save image as..., Alt text, and Delete.
+//! On a note space's pick it offers where the pick sits among the note's
+//! boxes and drawings, which share one paint order, then Cut, Copy, Paste,
+//! Duplicate, and Delete. On empty canvas it offers Paste, there.
 
-use focus_model::Reorder;
-use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
-};
+use focus_model::{BlockId, BlockKind, Point as Caret, Reorder};
+use gpui::{AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
 
-use super::DocumentEditor;
-use crate::keys;
-use crate::replay::probe;
+use super::layout::Affinity;
+use super::motion::{Dir, Unit};
+use super::{Copy, Cut, DocumentEditor, Paste, SelectAll};
+use crate::context_menu::{MenuRow, menu};
+use crate::images::Images;
+use crate::replay;
 use crate::theme::Theme;
 
-/// Each row of the menu: its probe, its words, its keys, and the move.
-/// Stepping one place at a time stays on `Ctrl+]` and `Ctrl+[`.
-const ROWS: [(&str, &str, &str, Reorder); 2] = [
-    (
-        "layer-front",
-        "Bring to front",
-        "Ctrl+Shift+]",
-        Reorder::ToFront,
-    ),
-    (
-        "layer-back",
-        "Send to back",
-        "Ctrl+Shift+[",
-        Reorder::ToBack,
-    ),
-];
+/// The open right-click menu: where it opened and what it offers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct EditorMenu {
+    pub at: Point<Pixels>,
+    pub kind: MenuKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum MenuKind {
+    /// The caret or the selection, which the press left where it was.
+    Text,
+    /// An image: a Pages image under the caret, or a note space's image
+    /// box picked alone.
+    Image(BlockId),
+    /// What is picked on a note space.
+    Items,
+    /// Empty canvas, where a paste lands.
+    Paste,
+}
 
 impl DocumentEditor {
     /// `Shift+F10` or the menu key on a canvas pick with no caret opens the
-    /// layer menu beside the pick. False when there is nothing to stack.
+    /// pick's menu beside it. False when there is nothing picked.
     pub(super) fn open_layer_menu_by_keys(
         &mut self,
         window: &mut Window,
@@ -48,69 +55,249 @@ impl DocumentEditor {
             return false;
         };
         let corner = self.view.to_screen(bounds);
-        self.layer_menu = Some(gpui::point(corner.right(), corner.top()));
+        let at = gpui::point(corner.right(), corner.top());
+        let kind = match self.picked_image_block(cx) {
+            Some(block) => MenuKind::Image(block),
+            None => MenuKind::Items,
+        };
+        self.layer_menu = Some(EditorMenu { at, kind });
         cx.notify();
         true
     }
 
-    /// The open layer menu, at the pointer that opened it, while there is
-    /// still a pick for it to move.
-    pub(super) fn layer_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.layer_menu?;
-        self.pick_now()?;
-        let hover = theme.hover;
-        let muted = theme.muted;
-        let rows = ROWS.map(|(id, label, keys_hint, dir)| {
-            keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
-                .relative()
-                .flex()
-                .justify_between()
-                .gap(px(24.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(4.))
-                .text_size(px(13.))
-                .hover(move |s| s.bg(hover))
-                .child(label)
-                .child(div().text_color(muted).child(keys_hint))
-                .child(probe(id, 0))
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    editor.layer_menu = None;
-                    editor.reorder_pick(dir, window, cx);
-                    cx.notify();
-                }))
+    /// A right press on the editor: on a note space it picks what is under
+    /// the pointer, as `canvas_right_press` says, and on a note page it
+    /// picks an image under it, or keeps a selection it lands in, or puts
+    /// the caret there. Then the menu for what it landed on opens.
+    pub(super) fn right_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas.is_some() {
+            self.canvas_right_press(event, window, cx);
+            return;
+        }
+        self.layer_menu = None;
+        cx.notify();
+        if self.draw.is_some() {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let at = self.view.to_page(event.position);
+        if let Some(ix) = frame.image_at(at) {
+            let block = frame.id(ix);
+            self.move_head(Caret { block, offset: 0 }, false, Affinity::Downstream, cx);
+            self.layer_menu = Some(EditorMenu {
+                at: event.position,
+                kind: MenuKind::Image(block),
+            });
+            return;
+        }
+        let Some((spot, affinity)) = frame.hit(at) else {
+            return;
+        };
+        let caret = Caret {
+            block: frame.id(spot.block),
+            offset: spot.offset,
+        };
+        if !self.selection_holds(caret, cx) {
+            self.move_head(caret, false, affinity, cx);
+        }
+        self.layer_menu = Some(EditorMenu {
+            at: event.position,
+            kind: MenuKind::Text,
         });
-        let body = crate::motion::popover_enter(
-            div()
-                .id("layer-menu")
-                .role(Role::Menu)
-                .aria_label("Layer")
-                .key_context(keys::ITEMS)
-                .occlude()
-                .min_w(px(220.))
-                .p(px(4.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.raised)
-                .text_color(theme.text)
-                .shadow_md()
-                .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                    editor.layer_menu = None;
-                    cx.notify();
-                }))
-                .children(rows),
-            "layer-menu-enter",
-            -4.,
-        );
-        Some(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(body),
-            )
-            .into_any_element(),
-        )
     }
+
+    /// Whether `at` lies in the selection, ends included, so a right press
+    /// there keeps it. A bare caret holds nothing.
+    pub(super) fn selection_holds(&self, at: Caret, cx: &Context<Self>) -> bool {
+        let Some(selection) = self.selection.filter(|s| !s.is_caret()) else {
+            return false;
+        };
+        let doc = self.document(cx);
+        let order = |caret: Caret| doc.index_of(caret.block).map(|ix| (ix, caret.offset));
+        let (Some(a), Some(b), Some(at)) =
+            (order(selection.anchor), order(selection.head), order(at))
+        else {
+            return false;
+        };
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        start <= at && at <= end
+    }
+
+    /// The open right-click menu, while what it acts on is still there.
+    pub(super) fn layer_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let EditorMenu { at, kind } = self.layer_menu?;
+        let rows = match kind {
+            MenuKind::Text => {
+                let spans = self.selection.is_some_and(|s| !s.is_caret());
+                self.selection?;
+                vec![
+                    MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
+                        .keys("Ctrl+X")
+                        .enabled(spans),
+                    MenuRow::new("menu-copy", "Copy", |e: &mut Self, w, cx| {
+                        e.copy(&Copy, w, cx)
+                    })
+                    .keys("Ctrl+C")
+                    .enabled(spans),
+                    MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
+                        e.paste(&Paste, w, cx)
+                    })
+                    .keys("Ctrl+V")
+                    .enabled(cx.read_from_clipboard().is_some()),
+                    MenuRow::new("menu-select-all", "Select all", |e: &mut Self, w, cx| {
+                        e.select_all(&SelectAll, w, cx)
+                    })
+                    .keys("Ctrl+A")
+                    .rule(),
+                ]
+            }
+            MenuKind::Image(block) => {
+                if self.picked_image_block(cx) != Some(block) {
+                    return None;
+                }
+                let mut rows = vec![
+                    MenuRow::new("menu-copy-image", "Copy image", |e: &mut Self, w, cx| {
+                        e.copy(&Copy, w, cx)
+                    })
+                    .keys("Ctrl+C"),
+                    MenuRow::new(
+                        "menu-save-image",
+                        "Save image as\u{2026}",
+                        move |e: &mut Self, w, cx| e.save_image_as(block, w, cx),
+                    ),
+                    MenuRow::new(
+                        "menu-alt-text",
+                        "Alt text\u{2026}",
+                        move |e: &mut Self, w, cx| e.open_alt(block, w, cx),
+                    ),
+                ];
+                if self.canvas.is_some() {
+                    rows.extend(layer_rows());
+                }
+                rows.push(
+                    MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
+                        e.delete_from_menu(w, cx)
+                    })
+                    .keys("Del")
+                    .rule(),
+                );
+                rows
+            }
+            MenuKind::Items => {
+                self.pick_now()?;
+                let mut rows = layer_rows();
+                rows.extend([
+                    MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
+                        .keys("Ctrl+X")
+                        .rule(),
+                    MenuRow::new("menu-copy", "Copy", |e: &mut Self, w, cx| {
+                        e.copy(&Copy, w, cx)
+                    })
+                    .keys("Ctrl+C"),
+                    MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
+                        e.paste(&Paste, w, cx)
+                    })
+                    .keys("Ctrl+V")
+                    .enabled(cx.read_from_clipboard().is_some()),
+                    MenuRow::new("menu-duplicate", "Duplicate", |e: &mut Self, w, cx| {
+                        e.duplicate_pick(w, cx);
+                    })
+                    .keys("Ctrl+D"),
+                    MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
+                        e.delete_from_menu(w, cx)
+                    })
+                    .keys("Del")
+                    .rule(),
+                ]);
+                rows
+            }
+            MenuKind::Paste => vec![
+                MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
+                    e.paste(&Paste, w, cx)
+                })
+                .keys("Ctrl+V")
+                .enabled(cx.read_from_clipboard().is_some()),
+            ],
+        };
+        let (id, label) = match kind {
+            MenuKind::Items => ("layer-menu", "Layer"),
+            MenuKind::Image(_) => ("image-menu", "Image"),
+            MenuKind::Text | MenuKind::Paste => ("edit-menu", "Edit"),
+        };
+        Some(menu(
+            id,
+            label,
+            at,
+            rows,
+            theme,
+            |editor, _| editor.layer_menu = None,
+            cx,
+        ))
+    }
+
+    /// The menu's Delete: the pick, or a Pages image under the caret.
+    fn delete_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.delete_picked(window, cx) {
+            self.delete(Dir::Forward, Unit::Grapheme, window, cx);
+        }
+    }
+
+    /// Asks where to save the image of `block` and writes its file there,
+    /// in its own format. A replay never opens the picker.
+    fn save_image_as(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let image = match self.document(cx).block(block).map(|block| block.kind()) {
+            Some(BlockKind::Image { image, .. }) => image,
+            _ => return,
+        };
+        let Some(store) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
+            return;
+        };
+        let ext = store.sniff_ext(image.hash).unwrap_or("png");
+        let name = format!("image.{ext}");
+        if replay::probing(cx) {
+            eprintln!("replay: Save image as opens its picker only by hand");
+            return;
+        }
+        let source = store.path(image.hash);
+        let picked = cx.prompt_for_new_path(&crate::platform::documents_dir(), Some(&name));
+        cx.spawn_in(window, async move |_, _| {
+            if let Some(Ok(mut path)) = crate::platform::dialog_answer(picked.await) {
+                if path.extension().is_none() {
+                    path.set_extension(ext);
+                }
+                if let Err(error) = std::fs::copy(&source, &path) {
+                    eprintln!("focus: the image was not saved: {error}");
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// Bring to front and Send to back. Stepping one place at a time stays on
+/// `Ctrl+]` and `Ctrl+[`.
+fn layer_rows() -> Vec<MenuRow<DocumentEditor>> {
+    vec![
+        MenuRow::new(
+            "layer-front",
+            "Bring to front",
+            |e: &mut DocumentEditor, w, cx| e.reorder_pick(Reorder::ToFront, w, cx),
+        )
+        .keys("Ctrl+Shift+]")
+        .rule(),
+        MenuRow::new(
+            "layer-back",
+            "Send to back",
+            |e: &mut DocumentEditor, w, cx| e.reorder_pick(Reorder::ToBack, w, cx),
+        )
+        .keys("Ctrl+Shift+["),
+    ]
 }

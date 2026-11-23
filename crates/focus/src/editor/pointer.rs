@@ -20,6 +20,7 @@ use gpui::{
 };
 
 use super::ink::{OnScreen, Strokes};
+use super::layer_menu::MenuKind;
 use super::layout::BlockStyle;
 use super::motion::Dir;
 use super::picks::{Hit, Xform};
@@ -614,10 +615,14 @@ impl DocumentEditor {
     ) {
         self.layer_menu = None;
         cx.notify();
+        let menu = |kind| super::layer_menu::EditorMenu {
+            at: event.position,
+            kind,
+        };
         if self.draw.is_some() {
             // In draw mode the lasso's pick is the one to stack.
             if self.pick_now().is_some() {
-                self.layer_menu = Some(event.position);
+                self.layer_menu = Some(menu(MenuKind::Items));
             }
             return;
         }
@@ -638,11 +643,30 @@ impl DocumentEditor {
         self.close_label(true, window, cx);
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
+        let under = self.under(&frame, at, true, cx);
+        // A press inside the box being typed in keeps its caret or
+        // selection, and offers what acts on text.
+        if let (Pointer::Editing { textbox }, Under::Text(id)) = (&pointer, &under)
+            && textbox == id
+            && self.selection.is_some()
+        {
+            if let Some((spot, affinity)) = frame.hit(at) {
+                let caret = Caret {
+                    block: frame.id(spot.block),
+                    offset: spot.offset,
+                };
+                if !self.selection_holds(caret, cx) {
+                    self.move_head(caret, false, affinity, cx);
+                }
+            }
+            self.layer_menu = Some(menu(MenuKind::Text));
+            return;
+        }
         let one_box = |editor: &Self, id: BoxId, cx: &App| match editor.pick_now() {
             Some(picked) if picked.boxes.contains(&id) => picked,
             _ => editor.with_groups(Picked::single(id), cx),
         };
-        let picked = match self.under(&frame, at, true, cx) {
+        let picked = match under {
             Under::Picked => self.pick_now(),
             Under::Drawn(hit) => self.pick_of_hit(hit, cx),
             Under::Line(id) => self.pick_of_hit(Hit::Line(id), cx),
@@ -652,11 +676,20 @@ impl DocumentEditor {
             Under::Empty => None,
         };
         let Some(picked) = picked else {
+            // Empty canvas: a paste from the menu lands where it opened.
+            self.leave(&Selected::Nothing, window, cx);
+            self.selection = None;
+            self.set_pointer(Pointer::Pending { at });
+            self.layer_menu = Some(menu(MenuKind::Paste));
             return;
         };
         self.leave(&picked.selected(), window, cx);
         self.set_pointer(picked.rest_pointer());
-        self.layer_menu = Some(event.position);
+        let kind = match self.picked_image_block(cx) {
+            Some(block) => MenuKind::Image(block),
+            None => MenuKind::Items,
+        };
+        self.layer_menu = Some(menu(kind));
     }
 
     /// The boxes showing the handles a connection starts from: the one
@@ -1825,6 +1858,13 @@ impl DocumentEditor {
     /// The middle button pans at any time, and the pointer goes back to the
     /// caret or the pick when it goes up.
     pub(super) fn canvas_middle_down(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.canvas.is_none() {
+            // A note page pans by the middle button too.
+            if !self.pdf {
+                self.page_pan = Some(at);
+            }
+            return;
+        }
         self.cancel_camera_tween();
         let Some(pointer) = self.pointer() else {
             return;
@@ -1854,7 +1894,26 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    /// While the middle button is down on a note page, the page follows
+    /// the pointer. False when no such pan is under way.
+    pub(super) fn page_pan_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let Some(last) = self.page_pan else {
+            return false;
+        };
+        if event.pressed_button != Some(MouseButton::Middle) {
+            self.page_pan = None;
+            return false;
+        }
+        self.page_pan = Some(event.position);
+        let moved = event.position - last;
+        self.pan_page_by(f32::from(moved.x), f32::from(moved.y), cx);
+        true
+    }
+
     pub(super) fn canvas_middle_up(&mut self, cx: &mut Context<Self>) {
+        if self.page_pan.take().is_some() {
+            return;
+        }
         if let Some(Pointer::Panning {
             by: PanBy::Middle,
             then,

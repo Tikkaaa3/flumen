@@ -1083,6 +1083,10 @@ pub struct ImagePiece {
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
     pub selection: Option<(Spot, Spot)>,
+    /// The find bar's matches, by block index, and the current one, which
+    /// paints stronger.
+    pub found: Vec<(Spot, Spot)>,
+    pub found_current: Option<(Spot, Spot)>,
     /// The IME composition, inside one block.
     pub composition: Option<(usize, Range<u32>)>,
     /// Blocks tinted whole behind their text, so they show as one thing:
@@ -2788,10 +2792,30 @@ impl Frame {
                 window.paint_quad(fill(view.rect(rows), theme.selection).corner_radii(px(4.)));
             }
         }
+        for piece in pieces {
+            let from = overlay
+                .found
+                .partition_point(|(start, _)| start.block < piece.block);
+            let found = overlay.found[from..]
+                .iter()
+                .take_while(|(start, _)| start.block == piece.block);
+            for &(start, end) in found {
+                for rect in self.selection_rects(piece, start, end) {
+                    window.paint_quad(fill(view.rect(rect), theme.selection));
+                }
+            }
+        }
         if let Some((start, end)) = overlay.selection {
             for piece in pieces {
                 for rect in self.selection_rects(piece, start, end) {
                     window.paint_quad(fill(view.rect(rect), theme.selection));
+                }
+            }
+        }
+        if let Some((start, end)) = overlay.found_current {
+            for piece in pieces {
+                for rect in self.selection_rects(piece, start, end) {
+                    window.paint_quad(fill(view.rect(rect), theme.accent.opacity(0.3)));
                 }
             }
         }

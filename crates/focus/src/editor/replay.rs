@@ -572,10 +572,7 @@ impl DocumentEditor {
                 };
                 match button {
                     MouseButton::Left => self.mouse_down(&down, window, cx),
-                    MouseButton::Right if self.canvas.is_some() => {
-                        self.canvas_right_press(&down, window, cx)
-                    }
-                    MouseButton::Right => {}
+                    MouseButton::Right => self.right_press(&down, window, cx),
                     _ => self.canvas_middle_down(position, cx),
                 }
             }

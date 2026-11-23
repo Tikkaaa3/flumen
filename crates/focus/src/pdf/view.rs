@@ -28,6 +28,8 @@ use super::annots::Foreign;
 use super::engine::{DocKey, Engine, OpenFailed, PageSize, Rendered, TextChar, Want, Wanted};
 use super::marks::Pages;
 use super::{PdfFiles, PdfReport, read_file};
+use gpui::prelude::FluentBuilder;
+
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
 use crate::keys;
@@ -252,6 +254,10 @@ pub struct PdfView {
     /// While split, the pane the PDF shows in and whether it holds the
     /// keys, whose icon stands before the zoom.
     pub pane_mark: Option<(crate::tabs::Pane, bool)>,
+    /// Where the right-click menu opened, while it is open.
+    menu: Option<Point<Pixels>>,
+    /// While the middle button pans the pages: where the pointer was.
+    middle_pan: Option<Point<Pixels>>,
 }
 
 impl Drop for PdfView {
@@ -305,6 +311,8 @@ impl PdfView {
             keep_file_marks: false,
             restore: None,
             pane_mark: None,
+            menu: None,
+            middle_pan: None,
         };
         view.load(window, cx);
         crate::report::LIVE_PDF_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1045,8 +1053,50 @@ impl PdfView {
         cx.notify();
     }
 
+    /// The middle button pans the pages, as on a note space.
+    fn middle_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.menu = None;
+        self.middle_pan = Some(event.position);
+        cx.notify();
+    }
+
+    /// A right press opens the menu of Copy and Select all, and keeps the
+    /// selection it lands in.
+    fn right_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.menu = Some(event.position);
+        cx.notify();
+    }
+
+    /// The open right-click menu.
+    fn context_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use crate::context_menu::{MenuRow, menu};
+        let at = self.menu?;
+        let any = self.selection.is_some_and(|(a, b)| a != b);
+        let rows = vec![
+            MenuRow::new("pdf-menu-copy", "Copy", |view: &mut Self, _, cx| view.copy(cx))
+                .keys("Ctrl+C")
+                .enabled(any),
+            MenuRow::new("pdf-menu-select-all", "Select all", |view: &mut Self, _, cx| {
+                view.select_all(cx)
+            })
+            .keys("Ctrl+A"),
+        ];
+        Some(menu(
+            "pdf-menu",
+            "Edit",
+            at,
+            rows,
+            theme,
+            |view, _| view.menu = None,
+            cx,
+        ))
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         crate::report::ToolbarReport::pressed(cx, "pdf");
+        self.menu = None;
         if event.button != MouseButton::Left {
             window.focus(&self.focus, cx);
             return;
@@ -1075,6 +1125,16 @@ impl PdfView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(last) = self.middle_pan {
+            if event.pressed_button == Some(MouseButton::Middle) {
+                let moved = event.position - last;
+                self.middle_pan = Some(event.position);
+                self.scroll.x -= f32::from(moved.x);
+                self.scroll_by(-f32::from(moved.y), cx);
+                return;
+            }
+            self.middle_pan = None;
+        }
         if let Some(editor) = self.editor.clone()
             && (self.editor_pressed || !self.selecting)
         {
@@ -1096,6 +1156,10 @@ impl PdfView {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Middle {
+            self.middle_pan = None;
+            return;
+        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -1786,11 +1850,17 @@ impl PdfView {
                 view.scroll_by(-f32::from(dy), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
+            .when(self.middle_pan.is_some(), |pages| {
+                pages.cursor(gpui::CursorStyle::ClosedHand)
+            })
             .child(surface)
             .child(self.follow_pointer(cx))
             .children(self.marks_layer())
             .child(self.sideways_bar(cx))
             .child(probe("pdf-view", 0))
+            .children(self.context_menu(&theme, cx))
             .children(ready.then(|| probe("pdf-ready", 0)))
             .child(self.column(&theme, cx))
             .child(
