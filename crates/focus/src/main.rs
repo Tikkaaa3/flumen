@@ -15,6 +15,7 @@ mod keys;
 mod loads;
 mod mcp;
 mod motion;
+mod open_file;
 mod pdf;
 mod picker;
 mod platform;

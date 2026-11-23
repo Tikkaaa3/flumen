@@ -14,12 +14,14 @@ use windows::core::HSTRING;
 
 mod backdrop;
 mod desk;
+mod pick;
 mod pipe;
 mod shortcuts;
 mod speech;
 mod tray;
 
 pub use backdrop::acrylic;
+pub use pick::{FileKind, pick_files};
 pub use pipe::PipeServer;
 
 pub use desk::{set_window_icon, start_drag};

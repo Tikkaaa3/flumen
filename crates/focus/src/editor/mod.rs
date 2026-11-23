@@ -3374,14 +3374,16 @@ impl Render for DocumentEditor {
                     })
                     // A bare element can't read what a drop carries.
                     .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
-                        // A PDF dropped on a note opens as a PDF note of its own.
-                        let (pdfs, files): (Vec<_>, Vec<_>) = paths
+                        // A PDF or a Markdown or text file dropped on a note
+                        // opens as a note of its own. Images go into the note.
+                        use crate::open_file::{Kind, kind_of};
+                        let (notes, files): (Vec<_>, Vec<_>) = paths
                             .paths()
                             .iter()
                             .cloned()
-                            .partition(|p| crate::pdf::is_pdf(p));
-                        for path in pdfs {
-                            crate::pdf::open_path(path, false, editor.library.clone(), cx);
+                            .partition(|p| matches!(kind_of(p), Some(Kind::Pdf | Kind::Text)));
+                        if !notes.is_empty() {
+                            crate::open_file::open_paths(notes, editor.library.clone(), cx);
                         }
                         if !files.is_empty() {
                             let at = window.mouse_position();

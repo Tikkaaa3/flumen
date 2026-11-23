@@ -993,12 +993,12 @@ impl SpacesPage {
         let page = item(self, 1, "new-pages", "New note page", Layout::Pages, cx);
         let pdf = {
             let handle = self.controls.handle(Control::MenuItem(2), cx);
-            tags::menu_item("new-pdf", "Open a PDF\u{2026}", &handle, theme)
-                .child(probe("new-pdf", 0))
+            tags::menu_item("new-open", "Open a file\u{2026}", &handle, theme)
+                .child(probe("new-open", 0))
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popover = None;
                     page.filter.trash = false;
-                    crate::pdf::pick_and_open(page.library.clone(), window, cx);
+                    crate::open_file::pick_and_open(page.library.clone(), window, cx);
                     cx.notify();
                 }))
                 .into_any_element()

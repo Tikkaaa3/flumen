@@ -211,17 +211,6 @@ pub fn pick_pdf(_window: &mut Window, cx: &mut App) -> gpui::Task<Option<PathAns
     })
 }
 
-/// **Open a PDF…** from the new tab page or the notes bar's `+`.
-pub fn pick_and_open(library: Entity<AppLibrary>, window: &mut Window, cx: &mut App) {
-    let picked = pick_pdf(window, cx);
-    cx.spawn(async move |cx| {
-        if let Some(Ok(path)) = picked.await {
-            cx.update(|cx| open_path(path, false, library, cx));
-        }
-    })
-    .detach();
-}
-
 /// Whether a path names a PDF, by its extension, as a drop and Open with
 /// pass them.
 pub fn is_pdf(path: &Path) -> bool {
@@ -481,20 +470,13 @@ pub fn post_open_requests(data_dir: &Path, paths: &[PathBuf]) {
 }
 
 /// Opens the files the command line named, and any a second launch left,
-/// each as a PDF note. Anything but a PDF gets a notice.
+/// as **Open** does: a PDF as a PDF note, an image or a Markdown or text
+/// file as a new note. Anything else gets a notice.
 pub fn open_on_launch(mut paths: Vec<PathBuf>, library: Entity<AppLibrary>, cx: &mut App) {
     let dir = cx.global::<PdfDataDir>().0.clone();
     paths.extend(take_open_requests(&dir));
-    for path in paths {
-        if is_pdf(&path) {
-            open_path(path, false, library.clone(), cx);
-        } else {
-            cx.global_mut::<PdfNotice>().0 = Some(format!(
-                "Focus opens PDFs, and {} isn't one.",
-                file_name(&path)
-            ));
-            cx.refresh_windows();
-        }
+    if !paths.is_empty() {
+        crate::open_file::open_paths(paths, library, cx);
     }
 }
 

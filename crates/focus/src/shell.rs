@@ -552,6 +552,9 @@ impl Shell {
         }
         match event {
             SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
+            SearchEvent::Open(Target::Browse, _) => {
+                crate::open_file::pick_and_open(self.library.clone(), window, cx);
+            }
             SearchEvent::Open(Target::Task(task), _) => {
                 self.tasks.update(cx, |page, cx| page.show_task(*task, cx));
                 window.focus(&self.tasks.focus_handle(cx), cx);
@@ -1079,9 +1082,8 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(UI_FONT)
             .on_drop(cx.listener(|shell, paths: &gpui::ExternalPaths, _, cx| {
-                for path in paths.paths().iter().filter(|p| crate::pdf::is_pdf(p)) {
-                    crate::pdf::open_path(path.clone(), false, shell.library.clone(), cx);
-                }
+                let paths = paths.paths().to_vec();
+                crate::open_file::open_paths(paths, shell.library.clone(), cx);
             }))
             .child(replay::frame_start())
             .child(title_bar)

@@ -2299,11 +2299,6 @@ impl Workspace {
                 button("new-tab-page", "New note page")
                     .on_click(cx.listener(create(Layout::Pages))),
             )
-            .child(button("new-tab-pdf", "Open a PDF…").on_click(cx.listener(
-                |workspace, _, window, cx| {
-                    crate::pdf::pick_and_open(workspace.library.clone(), window, cx)
-                },
-            )))
             .into_any_element()
     }
 }

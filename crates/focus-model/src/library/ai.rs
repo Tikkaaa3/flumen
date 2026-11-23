@@ -468,6 +468,52 @@ impl<P: Persist> Library<P> {
     ) -> Result<(SpaceId, Vec<BlockId>), AiNoteError> {
         let allow_name = parse_allowlist_tag(allowlist_tag)
             .ok_or_else(|| AiNoteError::InvalidOp("invalid allowlist tag".into()))?;
+        let (id, block_ids, mut batch) = self.build_page(title, blocks, now);
+        self.apply_ai_tags(id, &allow_name, extra_tags, now, &mut batch);
+        self.commit(batch);
+        self.sink.commit_now();
+        Ok((id, block_ids))
+    }
+
+    /// Makes a note page of `blocks`, untagged, as **Open** does with a
+    /// Markdown or text file, commits it, and opens it in the tabs.
+    pub fn import_page(
+        &mut self,
+        title: Option<&str>,
+        blocks: Vec<ParsedBlock>,
+        now: Timestamp,
+    ) -> SpaceId {
+        let (id, _, batch) = self.build_page(title, blocks, now);
+        self.commit(batch);
+        self.sink.commit_now();
+        self.open_space(id, now);
+        id
+    }
+
+    /// Makes a note space from `spec`, untagged, as **Open** does with an
+    /// image, commits it, and opens it in the tabs.
+    pub fn import_canvas(
+        &mut self,
+        title: Option<&str>,
+        spec: CanvasSpec,
+        measure: MeasureBox<'_>,
+        now: Timestamp,
+    ) -> Result<SpaceId, AiNoteError> {
+        let (created, batch) = self.build_canvas(title, spec, measure, now)?;
+        self.commit(batch);
+        self.sink.commit_now();
+        self.open_space(created.space_id, now);
+        Ok(created.space_id)
+    }
+
+    /// A new note page holding `blocks`, with one undo step, and the
+    /// changes that store it, not yet committed.
+    fn build_page(
+        &mut self,
+        title: Option<&str>,
+        blocks: Vec<ParsedBlock>,
+        now: Timestamp,
+    ) -> (SpaceId, Vec<BlockId>, Vec<Change>) {
         let mut space = Space::new(Layout::Pages, now);
         if let Some(title) = title.and_then(Title::parse) {
             space.set_title(Some(title), now);
@@ -511,11 +557,7 @@ impl<P: Persist> Library<P> {
             );
             ids
         };
-
-        self.apply_ai_tags(id, &allow_name, extra_tags, now, &mut batch);
-        self.commit(batch);
-        self.sink.commit_now();
-        Ok((id, block_ids))
+        (id, block_ids, batch)
     }
 
     /// Creates a new Note Space (Canvas) silently from a `CanvasSpec` (nodes,
@@ -532,6 +574,23 @@ impl<P: Persist> Library<P> {
     ) -> Result<CreatedCanvas, AiNoteError> {
         let allow_name = parse_allowlist_tag(allowlist_tag)
             .ok_or_else(|| AiNoteError::InvalidOp("invalid allowlist tag".into()))?;
+        let (created, mut batch) = self.build_canvas(title, spec, measure, now)?;
+        self.apply_ai_tags(created.space_id, &allow_name, extra_tags, now, &mut batch);
+        self.commit(batch);
+        self.sink.commit_now();
+        Ok(created)
+    }
+
+    /// A new note space built from `spec`, with one undo step, and the
+    /// changes that store it, not yet committed. Nothing is added when the
+    /// spec is refused.
+    fn build_canvas(
+        &mut self,
+        title: Option<&str>,
+        spec: CanvasSpec,
+        measure: MeasureBox<'_>,
+        now: Timestamp,
+    ) -> Result<(CreatedCanvas, Vec<Change>), AiNoteError> {
         validate_canvas_additions(&spec.nodes, &spec.shapes)?;
 
         let mut space = Space::new(Layout::Canvas, now);
@@ -574,17 +633,14 @@ impl<P: Persist> Library<P> {
             );
         }
         self.documents.insert(id, loaded);
-
-        self.apply_ai_tags(id, &allow_name, extra_tags, now, &mut batch);
-        self.commit(batch);
-        self.sink.commit_now();
-        Ok(CreatedCanvas {
+        let created = CreatedCanvas {
             space_id: id,
             node_ids,
             shape_ids,
             edge_ids,
             shape_labels,
-        })
+        };
+        Ok((created, batch))
     }
 
     /// Marks an allowlist-tagged note changed at `now`, as a Local AI tag

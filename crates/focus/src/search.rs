@@ -49,6 +49,8 @@ const GLYPH_PAGES: &str = "\u{E8A5}";
 const GLYPH_CANVAS: &str = "\u{E8A9}";
 const GLYPH_TASK: &str = "\u{E739}";
 const GLYPH_TASK_DONE: &str = "\u{E73A}";
+/// An open folder, for **Browse files...**.
+const GLYPH_BROWSE: &str = "\u{E838}";
 
 /// `Ctrl+K` toggles the search wherever the keys are in the main window.
 /// The companion's windows stop it at their roots, as they stop `Navigate`.
@@ -67,6 +69,8 @@ pub fn bind_keys(cx: &mut App) {
 pub enum Target {
     Space { space: SpaceId, at: HitAt },
     Task(TaskId),
+    /// **Browse files...**, the list's last row: the open dialog.
+    Browse,
 }
 
 pub enum SearchEvent {
@@ -311,7 +315,7 @@ impl SearchOverlay {
             self.open_on_answer = true;
             return false;
         }
-        match self.rows(cx).get(self.selected) {
+        match self.listed(cx).get(self.selected) {
             Some(row) => {
                 self.open(row.target, cx);
                 true
@@ -381,11 +385,25 @@ impl SearchOverlay {
                 self.tag_scroll.scroll_to_item(selected);
             }
             _ => {
-                self.selected = step(self.selected, self.rows(cx).len());
+                self.selected = step(self.selected, self.listed(cx).len());
                 self.scroll.scroll_to_item(self.selected);
             }
         }
         cx.notify();
+    }
+
+    /// The rows the list shows, then **Browse files...**.
+    fn listed(&self, cx: &App) -> Vec<Row> {
+        let mut rows = self.rows(cx);
+        rows.push(Row {
+            kind: Kind::Browse,
+            target: Target::Browse,
+            id: "browse".into(),
+            title: Marked::plain("Browse files\u{2026}".into()),
+            detail: Marked::plain("A PDF, an image, or a Markdown or text file".into()),
+            snippet: None,
+        });
+        rows
     }
 
     /// The rows the list shows now, read from the library so a Space
@@ -590,6 +608,7 @@ enum Kind {
     Canvas,
     Pdf,
     Task { done: bool },
+    Browse,
 }
 
 impl Kind {
@@ -607,6 +626,7 @@ impl Kind {
             Kind::Canvas => "canvas",
             Kind::Pdf => "pdf",
             Kind::Task { .. } => "task",
+            Kind::Browse => "browse",
         }
     }
 
@@ -618,6 +638,7 @@ impl Kind {
             Kind::Task { done: false } => GLYPH_TASK,
 
             Kind::Task { done: true } => GLYPH_TASK_DONE,
+            Kind::Browse => GLYPH_BROWSE,
         }
     }
 }
@@ -746,12 +767,15 @@ impl Render for SearchOverlay {
             names,
         };
         let rows = if tags.names.is_empty() {
-            self.rows(cx)
+            self.listed(cx)
         } else {
             vec![]
         };
         self.selected = self.selected.min(rows.len().saturating_sub(1));
-        let empty = (rows.is_empty() && tags.names.is_empty()).then(|| self.empty_text());
+        // Browse files... always ends the list, so it says why it holds
+        // nothing else.
+        let found = rows.iter().any(|row| row.target != Target::Browse);
+        let empty = (!found && tags.names.is_empty()).then(|| self.empty_text());
         self.observe(&rows, empty.as_deref(), &tags, cx);
         self.time_answer(window, cx);
         let highlight = HighlightStyle {
@@ -766,7 +790,7 @@ impl Render for SearchOverlay {
         let pitch = ROW_HEIGHT + ROW_GAP;
         let fits = ((f32::from(viewport.height) - TOP - CHROME) / pitch).floor();
         let list_height = px(fits.clamp(2., 8.) * pitch - ROW_GAP);
-        let recent = self.searches.shown == Shown::Recent && !rows.is_empty();
+        let recent = self.searches.shown == Shown::Recent && found;
         // A replay waits on this to read the answer to the text it typed:
         // it paints, numbered by the field's length in characters, once
         // the list answers what the field holds.

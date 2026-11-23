@@ -66,7 +66,7 @@ $dataDir = Join-Path $Data 'data'
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dataDir | Out-Null
 
-$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name", "PdfProgId=$progId" | Select-Object -Last 1
+$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name", "PdfProgId=$progId", "FileProgId=FocusInstallerCheck$PID.File" | Select-Object -Last 1
 "setup $setup $('{0:N1}' -f ((Get-Item $setup).Length / 1MB)) MB"
 
 function Get-Entries {
