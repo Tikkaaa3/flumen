@@ -20,7 +20,7 @@ use super::export::{ExportAnchor, VisualFormat};
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{CAPTION_FONT, GLYPH_CHECK, GLYPH_MORE};
+use crate::platform::{CAPTION_FONT, GLYPH_CHECK, GLYPH_DOWN, GLYPH_MORE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -81,6 +81,12 @@ pub(super) enum Control {
     MenuDelete,
     ManageRename(TagId),
     ManageDelete(TagId),
+    /// A tag's colour in Manage tags, which shows the colours to pick.
+    ManageColor(TagId),
+    /// A saved filter at the top of the bar, by its place.
+    Saved(usize),
+    /// The filter panel's Save filter.
+    SaveFilter,
     KeepTag,
     ConfirmDelete,
     /// A row's `...`.
@@ -102,9 +108,10 @@ pub(super) enum Control {
 impl Control {
     fn tag(self) -> Option<TagId> {
         match self {
-            Control::Chip(tag) | Control::ManageRename(tag) | Control::ManageDelete(tag) => {
-                Some(tag)
-            }
+            Control::Chip(tag)
+            | Control::ManageRename(tag)
+            | Control::ManageDelete(tag)
+            | Control::ManageColor(tag) => Some(tag),
             _ => None,
         }
     }
@@ -129,6 +136,7 @@ impl Control {
                 | Control::Swatch(_)
                 | Control::ManageRename(_)
                 | Control::ManageDelete(_)
+                | Control::ManageColor(_)
                 | Control::KeepTag
                 | Control::ConfirmDelete
                 | Control::RowItem(_)
@@ -166,6 +174,9 @@ impl Control {
             Control::MenuDelete => "menu-delete".into(),
             Control::ManageRename(id) => format!("manage-rename:{}", tag(id)),
             Control::ManageDelete(id) => format!("manage-delete:{}", tag(id)),
+            Control::ManageColor(id) => format!("manage-colour:{}", tag(id)),
+            Control::Saved(k) => format!("saved-filter:{k}"),
+            Control::SaveFilter => "save-filter".into(),
             Control::KeepTag => "confirm-keep".into(),
             Control::ConfirmDelete => "confirm-delete".into(),
             Control::RowMore(id) => format!("row-more:{}", space_name(library, id)),
@@ -277,6 +288,13 @@ pub(super) enum Popover {
     },
     /// The open note's menu, from its `...`.
     NoteMenu(SpaceId),
+    /// The name field of a new saved filter, `at: None`, or of the saved
+    /// filter at `at`, which stands in for its row.
+    SaveFilter {
+        at: Option<usize>,
+        field: Entity<TextField>,
+        _blur: Subscription,
+    },
     /// Background picker for visual canvas export (SVG or PNG).
     ExportVisual {
         space: SpaceId,
@@ -317,7 +335,9 @@ impl Popover {
     /// none.
     pub(super) fn field(&self) -> Option<&Entity<TextField>> {
         match self {
-            Popover::Rename { field, .. } | Popover::RowRename { field, .. } => Some(field),
+            Popover::Rename { field, .. }
+            | Popover::RowRename { field, .. }
+            | Popover::SaveFilter { field, .. } => Some(field),
             _ => None,
         }
     }
@@ -365,6 +385,8 @@ impl Popover {
             Popover::RowRename { space, .. } => {
                 format!("row-rename:{}", space_name(library, *space))
             }
+            Popover::SaveFilter { at: None, .. } => "save-filter".into(),
+            Popover::SaveFilter { at: Some(k), .. } => format!("saved-filter-name:{k}"),
         }
     }
 }
@@ -662,6 +684,8 @@ impl SpacesPage {
                 ..
             } => Some(Control::RowMore(*space)),
             Popover::Manage => Some(Control::Manage),
+            Popover::SaveFilter { at: None, .. } => Some(Control::SaveFilter),
+            Popover::SaveFilter { at: Some(k), .. } => Some(Control::Saved(*k)),
             Popover::Menu(tag) | Popover::Rename { tag, .. } | Popover::Delete(tag) => {
                 Some(Control::Chip(*tag))
             }
@@ -856,6 +880,7 @@ impl SpacesPage {
                             return;
                         }
                         page.popover = Some(Popover::Manage);
+                        page.manage_color = None;
                         page.notice = None;
                         let first = page.library.read(cx).tags().next().map(|tag| tag.id());
                         if let Some(first) = first {
@@ -866,6 +891,7 @@ impl SpacesPage {
                     })),
             )
             .children(manage_popup);
+        let save = self.save_filter_button(theme, cx);
         let study_filtered = (!self.filter.tags.is_empty() && !self.filter.trash).then(|| {
             let picked_tags: Vec<TagId> = self.filter.tags.iter().copied().collect();
             let (title, spaces): (String, Vec<SpaceId>) = {
@@ -950,7 +976,16 @@ impl SpacesPage {
                         .child(more),
                 )
             })
-            .children(study_filtered)
+            .when(study_filtered.is_some() || save.is_some(), |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(study_filtered)
+                        .children(save),
+                )
+            })
             .into_any_element()
     }
 
@@ -1031,6 +1066,37 @@ impl SpacesPage {
                     })
                     .child(probe("filter-tag", k))
                     .child(div().max_w(px(140.)).truncate().child(name))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("filter-tag-menu-{tag}")))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(16.))
+                            .w(px(14.))
+                            .mr(px(-4.))
+                            .rounded(px(4.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(7.))
+                            .opacity(0.7)
+                            .hover(|s| s.opacity(1.).bg(gpui::black().opacity(0.08)))
+                            .child(GLYPH_DOWN)
+                            .child(probe("filter-tag-menu", k))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                // Or the press would focus the chip after the
+                                // menu took the keys.
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(move |page, _, window, cx| {
+                                cx.stop_propagation();
+                                if matches!(page.popover, Some(Popover::Menu(at)) if at == tag) {
+                                    page.close_popover(true, window, cx);
+                                } else {
+                                    page.open_menu(tag, window, cx);
+                                }
+                            })),
+                    )
                     .on_click(cx.listener(move |page, _, _, cx| {
                         if !page.filter.tags.remove(&tag) {
                             page.filter.tags.insert(tag);
@@ -1082,49 +1148,7 @@ impl SpacesPage {
         let study = self.controls.handle(Control::MenuStudy, cx);
         let rename = self.controls.handle(Control::MenuRename, cx);
         let delete = self.controls.handle(Control::MenuDelete, cx);
-        let accent = theme.accent;
-        let swatches: Vec<AnyElement> = TagColor::ALL
-            .into_iter()
-            .map(Some)
-            .chain([None])
-            .enumerate()
-            .map(|(k, color)| {
-                let handle = self.controls.handle(Control::Swatch(k), cx);
-                let shown = color.unwrap_or(auto);
-                let (fill, text) = theme.tag(shown);
-                let on = picked == color;
-                let label = match color {
-                    Some(color) => color.label(),
-                    None => "From its name",
-                };
-                div()
-                    .id(SharedString::from(format!("tag-swatch-{k}")))
-                    .track_focus(&handle)
-                    .role(Role::RadioButton)
-                    .aria_label(label)
-                    .aria_selected(on)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(20.))
-                    .rounded(px(10.))
-                    .bg(fill)
-                    .border_2()
-                    .border_color(if on { text } else { fill })
-                    .focus_visible(move |s| s.border_color(accent))
-                    .text_size(px(9.))
-                    .text_color(text)
-                    .when(color.is_none(), |swatch| swatch.child("A"))
-                    .child(probe("tag-swatch", k))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.edit(cx, |library, _| {
-                            let _ = library.set_tag_color(tag, color);
-                        });
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let swatches = self.swatches(tag, picked, auto, theme, cx);
         div()
             .flex()
             .flex_col()
@@ -1179,18 +1203,73 @@ impl SpacesPage {
                     .text_color(theme.muted)
                     .child("Colour"),
             )
-            .child(
+            .child(swatches)
+            .into_any_element()
+    }
+
+    /// A swatch per colour and one for the colour its name gives, which
+    /// recolour `tag`. `picked` is its picked colour, and `auto` its name's.
+    fn swatches(
+        &mut self,
+        tag: TagId,
+        picked: Option<TagColor>,
+        auto: TagColor,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let accent = theme.accent;
+        let swatches: Vec<AnyElement> = TagColor::ALL
+            .into_iter()
+            .map(Some)
+            .chain([None])
+            .enumerate()
+            .map(|(k, color)| {
+                let handle = self.controls.handle(Control::Swatch(k), cx);
+                let shown = color.unwrap_or(auto);
+                let (fill, text) = theme.tag(shown);
+                let on = picked == color;
+                let label = match color {
+                    Some(color) => color.label(),
+                    None => "From its name",
+                };
                 div()
-                    .id("tag-swatches")
-                    .role(Role::RadioGroup)
-                    .aria_label("Colour")
+                    .id(SharedString::from(format!("tag-swatch-{k}")))
+                    .track_focus(&handle)
+                    .role(Role::RadioButton)
+                    .aria_label(label)
+                    .aria_selected(on)
+                    .relative()
                     .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .children(swatches),
-            )
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(10.))
+                    .bg(fill)
+                    .border_2()
+                    .border_color(if on { text } else { fill })
+                    .focus_visible(move |s| s.border_color(accent))
+                    .text_size(px(9.))
+                    .text_color(text)
+                    .when(color.is_none(), |swatch| swatch.child("A"))
+                    .child(probe("tag-swatch", k))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.edit(cx, |library, _| {
+                            let _ = library.set_tag_color(tag, color);
+                        });
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("tag-swatches")
+            .role(Role::RadioGroup)
+            .aria_label("Colour")
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(6.))
+            .children(swatches)
             .into_any_element()
     }
 
@@ -1200,7 +1279,15 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tags: Vec<(TagId, SharedString, usize)> = self
+        type Row = (
+            TagId,
+            SharedString,
+            usize,
+            TagColor,
+            Option<TagColor>,
+            TagColor,
+        );
+        let tags: Vec<Row> = self
             .library
             .read(cx)
             .tags()
@@ -1209,15 +1296,55 @@ impl SpacesPage {
                     tag.id(),
                     tag.name().as_str().to_owned().into(),
                     carried.active(tag.id()),
+                    tag.color(),
+                    tag.picked_color(),
+                    TagColor::from_name(&tag.key()),
                 )
             })
             .collect();
+        if self
+            .manage_color
+            .is_some_and(|open| !tags.iter().any(|row| row.0 == open))
+        {
+            self.manage_color = None;
+        }
         let rows: Vec<AnyElement> = tags
             .into_iter()
             .enumerate()
-            .map(|(k, (tag, name, count))| {
+            .map(|(k, (tag, name, count, color, picked, auto))| {
                 let rename = self.controls.handle(Control::ManageRename(tag), cx);
                 let delete = self.controls.handle(Control::ManageDelete(tag), cx);
+                let colour = self.controls.handle(Control::ManageColor(tag), cx);
+                let open = self.manage_color == Some(tag);
+                let swatches = open.then(|| {
+                    let swatches = self.swatches(tag, picked, auto, theme, cx);
+                    div().pl(px(22.)).child(swatches)
+                });
+                let (fill, text) = theme.tag(color);
+                let accent = theme.accent;
+                let dot = div()
+                    .id(SharedString::from(format!("manage-colour-{tag}")))
+                    .track_focus(&colour)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!(
+                        "Colour of {name}: {}",
+                        color.label()
+                    )))
+                    .aria_expanded(open)
+                    .relative()
+                    .flex_none()
+                    .size(px(16.))
+                    .rounded(px(8.))
+                    .bg(fill)
+                    .border_2()
+                    .border_color(if open { text } else { fill })
+                    .focus_visible(move |s| s.border_color(accent))
+                    .cursor_pointer()
+                    .child(probe("manage-colour", k))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.manage_color = (page.manage_color != Some(tag)).then_some(tag);
+                        cx.notify();
+                    }));
                 let link = |id: String, label, handle: &FocusHandle| {
                     let (hover, accent) = (theme.hover, theme.accent);
                     div()
@@ -1238,13 +1365,14 @@ impl SpacesPage {
                         .focus_visible(move |s| s.border_color(accent))
                         .child(label)
                 };
-                div()
+                let line = div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .h(px(30.))
                     .pl(px(8.))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(dot)
+                    .child(div().flex_1().min_w_0().pl(px(4.)).truncate().child(name))
                     .child(
                         div()
                             .flex_none()
@@ -1270,7 +1398,12 @@ impl SpacesPage {
                             .on_click(cx.listener(move |page, _, window, cx| {
                                 page.ask_delete(tag, window, cx)
                             })),
-                    )
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(line)
+                    .children(swatches)
                     .into_any_element()
             })
             .collect();
@@ -1278,8 +1411,8 @@ impl SpacesPage {
             .id("manage-tags")
             .flex()
             .flex_col()
-            .w(px(300.))
-            .max_h(px(320.))
+            .w(px(320.))
+            .max_h(px(360.))
             .overflow_y_scroll()
             .child(
                 div()
@@ -1365,6 +1498,9 @@ impl SpacesPage {
         self.filter.tags.remove(&tag);
         let mut deleted = Err(focus_model::Refused);
         self.edit(cx, |library, _| deleted = library.delete_tag(tag));
+        if deleted.is_ok() {
+            self.saved_tag_gone(tag, None, cx);
+        }
         self.notice = deleted
             .is_ok()
             .then(|| Notice::Brief(format!("Deleted the tag {}.", quoted(name))));
@@ -1459,6 +1595,7 @@ impl SpacesPage {
                 if self.filter.tags.remove(&tag) {
                     self.filter.tags.insert(into);
                 }
+                self.saved_tag_gone(tag, Some(into), cx);
                 self.notice = Some(Notice::Brief(format!(
                     "Merged {} into {}.",
                     quoted(old.as_deref().unwrap_or_default()),

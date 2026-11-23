@@ -16,7 +16,8 @@ use focus_model::{
 };
 use focus_store::Writer;
 use gpui::{
-    Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Role,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
+    Focusable, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -47,7 +48,10 @@ mod export;
 mod review;
 mod review_card;
 mod row_menu;
+pub(crate) mod saved;
 mod tags;
+
+pub use saved::SavedFilter;
 
 pub use review::ReviewMode;
 pub use row_menu::{NoteItem, NoteMenu};
@@ -78,8 +82,22 @@ const CHIPS_RIGHT: f32 = 48.;
 /// The heading's text size on a note page's first sheet, at 100%.
 const HEADING_SIZE: f32 = 24.;
 
-/// The notes bar's width.
+/// The notes bar's width until its edge is dragged.
 pub const BAR_WIDTH: f32 = 232.;
+/// The notes bar's right edge, which drags to set its width.
+const BAR_EDGE: f32 = 6.;
+
+/// The bar's edge, while it is dragged.
+struct BarDrag;
+
+/// What the pointer carries while the bar's edge is dragged: nothing.
+struct EdgeGhost;
+
+impl Render for EdgeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 const ROW_HEIGHT: f32 = 32.;
 /// Each row in the Trash view shows title, deletion time, and Restore/Delete.
 const TRASH_ROW_HEIGHT: f32 = 58.;
@@ -184,6 +202,10 @@ pub struct SpacesPage {
     search: Option<Entity<TextField>>,
     /// Whether the bar shows its filter panel.
     filter_open: bool,
+    /// The saved filter under the pointer, which shows its `x`.
+    saved_hover: Option<usize>,
+    /// The tag whose colours Manage tags shows.
+    manage_color: Option<TagId>,
     popover: Option<Popover>,
     /// The rows the bar drew in its last frame. A row's popover and its
     /// `...` keep the keys only while their row draws.
@@ -318,6 +340,8 @@ impl SpacesPage {
             filter: NoteFilter::default(),
             search: None,
             filter_open: false,
+            saved_hover: None,
+            manage_color: None,
             popover: None,
             drawn: Vec::new(),
             row_keys: HashMap::new(),
@@ -674,6 +698,9 @@ impl SpacesPage {
         }
         self.observe_list(&ids, empty, &carried, window, cx);
         let top = self.bar_top(&theme, cx);
+        let saved = self.saved_rows(&theme, window, cx);
+        let width = self.workspace.read(cx).bar_width();
+        let edge = self.bar_edge(&theme, cx);
         let search = self.search.clone().map(|field| {
             div()
                 .relative()
@@ -708,19 +735,52 @@ impl SpacesPage {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(BAR_WIDTH))
+            .w(px(width))
             .h_full()
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
+            .on_drag_move(cx.listener(|page, event: &DragMoveEvent<BarDrag>, _, cx| {
+                let width = f32::from(event.event.position.x - event.bounds.left());
+                page.workspace
+                    .update(cx, |workspace, cx| workspace.set_bar_width(width, cx));
+                cx.notify();
+            }))
             .child(probe("notes-bar", 0))
             .child(top)
+            .children(saved)
             .children(search)
             .children(panel)
             .children(trash_header)
             .children(notice)
             .child(list)
             .child(trash_footer)
+            .child(edge)
+            .into_any_element()
+    }
+
+    /// The bar's right edge, which drags to widen or narrow it, and whose
+    /// double-click puts it back to its first width.
+    fn bar_edge(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let accent = theme.accent;
+        div()
+            .id("notes-bar-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-1.))
+            .w(px(BAR_EDGE))
+            .cursor_col_resize()
+            .hover(move |s| s.bg(accent.opacity(0.5)))
+            .child(probe("notes-bar-edge", 0))
+            .on_drag(BarDrag, |_, _, _, cx| cx.new(|_| EdgeGhost))
+            .on_click(cx.listener(|page, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    page.workspace
+                        .update(cx, |workspace, cx| workspace.set_bar_width(BAR_WIDTH, cx));
+                    cx.notify();
+                }
+            }))
             .into_any_element()
     }
 

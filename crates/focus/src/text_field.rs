@@ -389,6 +389,15 @@ impl TextField {
         cx.notify();
     }
 
+    /// Selects the whole text, so what is typed next replaces it.
+    pub fn select_whole(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.caret_moved();
+        cx.notify();
+    }
+
     /// The caret is where an edit or a plain move put it, on the later row
     /// at a wrap, and Up and Down start from its own x again.
     fn caret_moved(&mut self) {

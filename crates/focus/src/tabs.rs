@@ -46,7 +46,7 @@ use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
 use crate::search::ToggleSearch;
 use crate::session::blocked_message;
 use crate::shell::AppLibrary;
-use crate::spaces::{BAR_WIDTH, NoteItem, NoteMenu, display_title};
+use crate::spaces::{BAR_WIDTH, NoteItem, NoteMenu, SavedFilter, display_title, saved};
 use crate::theme::Theme;
 use crate::titlebar;
 
@@ -96,6 +96,10 @@ const FILE: &str = "tabs.json";
 const NOTES_BAR: &str = "notes_bar";
 /// The key in the tabs file that holds each open note's zoom.
 const ZOOMS: &str = "zooms";
+/// The keys in the tabs file for the notes bar's width and its saved
+/// filters, which are kept with whether it is open.
+const NOTES_BAR_WIDTH: &str = "notes_bar_width";
+const SAVED_FILTERS: &str = "saved_filters";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -268,6 +272,10 @@ pub struct Workspace {
     zooms: HashMap<SpaceId, f32>,
     /// Whether the notes bar shows beside the content.
     bar_open: bool,
+    /// The notes bar's width, which its right edge drags.
+    bar_width: f32,
+    /// The notes bar's saved filters, in the order they were saved.
+    saved_filters: Vec<SavedFilter>,
     menu: Option<Menu>,
     /// The tab under the pointer, which shows its `x`.
     hovered_tab: Option<usize>,
@@ -324,6 +332,18 @@ impl Workspace {
             .and_then(|value| value.get(NOTES_BAR))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let bar_width = saved
+            .as_ref()
+            .and_then(|value| value.get(NOTES_BAR_WIDTH))
+            .and_then(serde_json::Value::as_f64)
+            .map_or(BAR_WIDTH, |width| saved::bar_width(width as f32));
+        let saved_filters = {
+            let lib = library.read(cx);
+            saved::from_json(
+                saved.as_ref().and_then(|value| value.get(SAVED_FILTERS)),
+                |tag| lib.tag(tag).is_some(),
+            )
+        };
         // With no tabs to bring back and no note left open, the app opens on
         // a new scratch note with the caret in it, so typing at once lands
         // in a note.
@@ -370,6 +390,8 @@ impl Workspace {
             moves,
             zooms,
             bar_open,
+            bar_width,
+            saved_filters,
             menu: None,
             hovered_tab: None,
             dragging: false,
@@ -442,6 +464,37 @@ impl Workspace {
         }
     }
 
+    pub fn bar_width(&self) -> f32 {
+        self.bar_width
+    }
+
+    /// Sets the notes bar's width, held between its least and its most,
+    /// which the next start brings back.
+    pub fn set_bar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let width = saved::bar_width(width);
+        if (self.bar_width - width).abs() > 0.25 {
+            self.bar_width = width;
+            self.changed(cx);
+        }
+    }
+
+    pub fn saved_filters(&self) -> &[SavedFilter] {
+        &self.saved_filters
+    }
+
+    /// Changes the saved filters, which are written with the tabs.
+    pub fn edit_saved_filters(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Vec<SavedFilter>),
+    ) {
+        let before = self.saved_filters.clone();
+        edit(&mut self.saved_filters);
+        if self.saved_filters != before {
+            self.changed(cx);
+        }
+    }
+
     /// The editor of `note`, once its document is in memory.
     pub fn editor(&self, note: SpaceId) -> Option<Entity<DocumentEditor>> {
         self.editors.get(&note).cloned()
@@ -488,7 +541,7 @@ impl Workspace {
     /// window but the rail and the notes bar, so a note opened beside
     /// another looks as it would in a tab of its own.
     fn content_width(&self, window: &Window) -> Pixels {
-        let bar = if self.bar_open { BAR_WIDTH } else { 0. };
+        let bar = if self.bar_open { self.bar_width } else { 0. };
         window.viewport_size().width - px(MARK_WIDTH + bar)
     }
 
@@ -1066,6 +1119,8 @@ impl Workspace {
         self.zooms.retain(|note, _| open.contains(note));
         let mut value = self.tabs.to_json();
         value[NOTES_BAR] = self.bar_open.into();
+        value[NOTES_BAR_WIDTH] = f64::from(self.bar_width).into();
+        value[SAVED_FILTERS] = saved::to_json(&self.saved_filters);
         value[ZOOMS] = state::zooms_to_json(&self.zooms);
         let text = value.to_string();
         if text == self.written {
