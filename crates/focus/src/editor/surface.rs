@@ -757,6 +757,11 @@ impl PageRect {
     }
 
     /// A box in page units, such as a text box's bounds.
+    /// The rectangle as GPUI bounds, in page units.
+    pub fn bounds(self) -> Bounds<Pixels> {
+        self.0
+    }
+
     pub fn of(bounds: Bounds<Pixels>) -> PageRect {
         PageRect(bounds)
     }

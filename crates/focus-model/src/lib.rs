@@ -44,8 +44,9 @@ pub use cards_tsv::{
     cards_tsv_file_name, export_cards_tsv, group_cards_tsv_file_name, parse_cards_tsv,
 };
 pub use cloze::{
-    ClozeFace, ClozeSpan, RenderedCloze, cloze_indices, has_clozes, normalize_clozes_for_anki,
-    parse_clozes, render_cloze_card, render_cloze_slice, slice_marks,
+    ClozeFace, ClozeSpan, NoteFace, RenderedCloze, cloze_indices, has_clozes,
+    normalize_clozes_for_anki, note_face, parse_clozes, render_cloze_card, render_cloze_slice,
+    slice_marks,
 };
 pub use code_lang::CodeLang;
 pub use companion::{

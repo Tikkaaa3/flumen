@@ -1349,6 +1349,38 @@ fn closed_ring_path(ring: &[[f32; 2]]) -> String {
     d
 }
 
+/// Everything a canvas holds, as zoom to fit shows it: its boxes, strokes,
+/// shapes, and lines. `None` for an empty canvas.
+pub(super) fn content_bounds(document: &Document, frame: &Frame) -> Option<PageRect> {
+    let mut all: Option<PageRect> = None;
+    let mut include = |rect: PageRect| all = Some(all.map_or(rect, |acc| acc.union(rect)));
+    for column in frame.boxes() {
+        include(PageRect::of(column.outline()));
+    }
+    for stroke in document.strokes() {
+        if let Some(origin) = ink::origin_of(frame, stroke.anchor())
+            && let Some(rect) = stroke_bounds(stroke, origin.at)
+        {
+            include(rect);
+        }
+    }
+    for shape in document.shapes() {
+        if let Some(placed) = placed_shape(frame, shape) {
+            let half = shape.look().width.page_units() * 0.5;
+            let [l, t, r, b] = placed.bounds();
+            if let Some(rect) = PageRect::around([PagePoint::new(l, t), PagePoint::new(r, b)]) {
+                include(rect.grow(half));
+            }
+        }
+    }
+    for line in connect::export_lines(frame, document) {
+        if let Some(rect) = line_bounds(&line) {
+            include(rect);
+        }
+    }
+    all
+}
+
 fn stroke_bounds(stroke: &Stroke, origin: PagePoint) -> Option<PageRect> {
     let [ox, oy] = origin.coords();
     let widest = stroke.look().pace.iter().copied().fold(1.0f32, f32::max);

@@ -5,7 +5,7 @@
 //! The bar's controls take the keys by `Tab` and `Shift+Tab` and act on
 //! `Enter` or `Space`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use focus_model::{
     Layout, Renamed, Space, SpaceId, TAG_NAME_MAX, Tag, TagColor, TagId, TagName, TagNameError,
@@ -402,6 +402,11 @@ impl Carried {
         }
     }
 
+    /// How many active notes carry the tag.
+    pub(super) fn active(&self, tag: TagId) -> usize {
+        self.0.get(&tag).map_or(0, |(active, _)| *active)
+    }
+
     pub(super) fn all(&self, tag: TagId) -> usize {
         self.0.get(&tag).map_or(0, |(_, all)| *all)
     }
@@ -448,6 +453,14 @@ fn tag_rows(library: &AppLibrary, space: SpaceId, query: &str) -> Listed {
     let Some(on) = library.space(space).map(Space::tags) else {
         return vec![].into();
     };
+    // A tag that only notes in the Trash carry stays out of the list, as
+    // it is out of the bar, unless this note carries it or its name is
+    // typed in full.
+    let in_use: HashSet<TagId> = library
+        .active()
+        .flat_map(|space| space.tags().iter().copied())
+        .collect();
+    let listed = |tag: &&Tag| in_use.contains(&tag.id()) || on.contains(&tag.id());
     let row = |tag: &Tag| PickRow {
         key: PickKey::Tag(tag.id()),
         title: tag.name().as_str().to_owned().into(),
@@ -455,13 +468,20 @@ fn tag_rows(library: &AppLibrary, space: SpaceId, query: &str) -> Listed {
         checked: on.contains(&tag.id()),
     };
     let Ok(typed) = TagName::parse(query) else {
-        return library.tags().map(row).collect::<Vec<_>>().into();
+        return library
+            .tags()
+            .filter(listed)
+            .map(row)
+            .collect::<Vec<_>>()
+            .into();
     };
     let (key, needle) = (typed.key(), query.trim().to_lowercase());
     let named = |tag: &Tag| tag.key() == key;
     let (mut to_add, carried): (Vec<&Tag>, Vec<&Tag>) = library
         .tags()
-        .filter(|tag| named(tag) || tag.name().as_str().to_lowercase().contains(&needle))
+        .filter(|tag| {
+            named(tag) || (listed(tag) && tag.name().as_str().to_lowercase().contains(&needle))
+        })
         .partition(|tag| !on.contains(&tag.id()));
     to_add.sort_by_key(|tag| !named(tag));
     let create = (!library.tags().any(named)).then(|| PickRow {
@@ -690,8 +710,9 @@ impl SpacesPage {
     }
 
     /// The tags the filter panel has a chip for: the ones a note the bar
-    /// can list carries, and the one being renamed or deleted from the tag
-    /// list, whose field or confirm stands at its chip.
+    /// can list carries, the picked ones, so a filter always has a chip to
+    /// clear it by, and the one being renamed or deleted from the tag list,
+    /// whose field or confirm stands at its chip.
     pub(super) fn chip_tags<'a>(
         &self,
         library: &'a AppLibrary,
@@ -699,9 +720,10 @@ impl SpacesPage {
     ) -> impl Iterator<Item = &'a Tag> {
         let open = self.popover.as_ref().and_then(Popover::chip);
         let trash = self.filter.trash;
-        library
-            .tags()
-            .filter(move |tag| carried.on(tag.id(), trash) || open == Some(tag.id()))
+        let picked = self.filter.tags.clone();
+        library.tags().filter(move |tag| {
+            carried.on(tag.id(), trash) || open == Some(tag.id()) || picked.contains(&tag.id())
+        })
     }
 
     /// The filter panel under the bar's top row: a toggle for each kind,
@@ -1186,7 +1208,7 @@ impl SpacesPage {
                 (
                     tag.id(),
                     tag.name().as_str().to_owned().into(),
-                    carried.all(tag.id()),
+                    carried.active(tag.id()),
                 )
             })
             .collect();
@@ -1230,6 +1252,7 @@ impl SpacesPage {
                             .text_size(px(12.))
                             .text_color(theme.muted)
                             .child(match count {
+                                0 => "In the Trash".to_owned(),
                                 1 => "1 note".to_owned(),
                                 n => format!("{n} notes"),
                             }),

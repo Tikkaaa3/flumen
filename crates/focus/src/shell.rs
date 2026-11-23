@@ -5,7 +5,8 @@ use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
 use focus_store::{HitAt, StoreEvent, Writer};
 use gpui::{
     Action, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
+    size,
 };
 
 use crate::clock::Clock;
@@ -150,6 +151,7 @@ pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &NewScratch, _, _| {})
         .on_action(|_: &ToggleNotes, _, _| {})
         .on_action(|_: &ShowNotes, _, _| {})
+        .on_action(|_: &ToggleSettings, _, _| {})
         .on_action(|_: &ToggleSearch, _, _| {})
 }
 
@@ -394,14 +396,48 @@ impl Shell {
         // the companion's roots can stop it. The key's dispatch holds this
         // window, so the search opens once that dispatch is over.
         let (shell, main) = (cx.weak_entity(), window.window_handle());
+        let searching = shell.clone();
         App::on_action(cx, move |_: &ToggleSearch, cx| {
-            let shell = shell.clone();
+            let shell = searching.clone();
             cx.defer(move |cx| {
                 let _ = main.update(cx, |_, window, cx| {
                     shell.update(cx, |shell, cx| shell.toggle_search(window, cx))
                 });
             });
         });
+        // The shell's own keys, app-level too, for when the control that had
+        // the keys has left the screen: GPUI then dispatches from the root,
+        // above the shell's listeners, and the key would do nothing. While
+        // the shell is on the dispatch path its listeners take the key first.
+        fn on_shell<A: gpui::Action>(
+            shell: WeakEntity<Shell>,
+            main: gpui::AnyWindowHandle,
+            run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+            cx: &mut App,
+        ) {
+            App::on_action(cx, move |_: &A, cx| {
+                let shell = shell.clone();
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| run(shell, window, cx))
+                    });
+                });
+            });
+        }
+        on_shell::<ToggleNotes>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.toggle_notes(false, w, cx),
+            cx,
+        );
+        on_shell::<ShowNotes>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.toggle_notes(true, w, cx),
+            cx,
+        );
+        on_shell::<NewScratch>(shell.clone(), main, Shell::scratch_from_anywhere, cx);
+        on_shell::<ToggleSettings>(shell.clone(), main, Shell::settings_from_anywhere, cx);
         let store = writer.clone();
         let settings_jobs = cx.new(|_| SettingsJobs::new(writer.clone(), data_dir.clone()));
         let closing = workspace.clone();
@@ -689,6 +725,22 @@ impl Shell {
             )
     }
 
+    /// **Scratch**, `Ctrl+1`, and `Ctrl+N` from wherever the keys are: a
+    /// study session in front closes first.
+    fn scratch_from_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces
+            .update(cx, |page, cx| page.close_multi_review(window, cx));
+        self.new_scratch(window, cx)
+    }
+
+    /// The gear and `Ctrl+,` from wherever the keys are: a study session in
+    /// front closes first.
+    fn settings_from_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces
+            .update(cx, |page, cx| page.close_multi_review(window, cx));
+        self.toggle_settings(window, cx)
+    }
+
     /// `Ctrl+1` and `Ctrl+N`: a new note page tagged scratch, in a new tab,
     /// with the caret in it. If an empty scratch tab is already open, focuses
     /// it rather than leaving duplicate empty `Untitled` scratch notes behind.
@@ -814,14 +866,17 @@ impl Shell {
                                             .bg(theme.link),
                                     )
                             })
-                            .on_click(move |_, window, cx| {
-                                let action = match entry {
-                                    Rail::Scratch => NewScratch.boxed_clone(),
-                                    Rail::Notes => ToggleNotes.boxed_clone(),
-                                    Rail::Page(page) => Navigate(page).boxed_clone(),
-                                };
-                                window.dispatch_action(action, cx)
-                            })
+                            // Straight to the shell, not through an action,
+                            // which starts from the control that last had
+                            // the keys and is lost once that control has
+                            // left the screen.
+                            .on_click(cx.listener(move |shell, _, window, cx| match entry {
+                                Rail::Scratch => shell.scratch_from_anywhere(window, cx),
+                                Rail::Notes => shell.toggle_notes(false, window, cx),
+                                Rail::Page(page) => {
+                                    window.dispatch_action(Navigate(page).boxed_clone(), cx)
+                                }
+                            }))
                             .child(glyph)
                     }),
             )
@@ -919,16 +974,10 @@ impl Render for Shell {
         };
         keys::walk(div())
             .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
-                shell
-                    .spaces
-                    .update(cx, |page, cx| page.close_multi_review(window, cx));
-                shell.toggle_settings(window, cx)
+                shell.settings_from_anywhere(window, cx)
             }))
             .on_action(cx.listener(|shell, _: &NewScratch, window, cx| {
-                shell
-                    .spaces
-                    .update(cx, |page, cx| page.close_multi_review(window, cx));
-                shell.new_scratch(window, cx)
+                shell.scratch_from_anywhere(window, cx)
             }))
             .on_action(cx.listener(|shell, _: &ToggleNotes, window, cx| {
                 shell.toggle_notes(false, window, cx)

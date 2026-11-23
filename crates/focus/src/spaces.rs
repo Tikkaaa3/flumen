@@ -112,6 +112,27 @@ pub fn layout_glyph(layout: Layout) -> &'static str {
     }
 }
 
+/// How wide the rename field is for `name`: its text at the field's size
+/// with the field's padding, border, and room for the caret, and at least
+/// as wide as the field's placeholder needs.
+fn rename_width(name: &str, window: &Window) -> gpui::Pixels {
+    let style = window.text_style();
+    let run = gpui::TextRun {
+        len: name.len(),
+        font: style.font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = window
+        .text_system()
+        .shape_line(name.to_owned().into(), px(20.), &[run], None)
+        .width;
+    // 10 px of padding and a 1 px border each side, and the caret.
+    (text + px(26.)).max(px(160.))
+}
+
 /// A note's name, or "Untitled" while it has none.
 pub fn display_title(space: &Space) -> SharedString {
     match space.title() {
@@ -342,6 +363,23 @@ impl SpacesPage {
         });
         window.focus(&self.title.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// A click on a note page's name. In the pane without the keys it
+    /// gives that pane its note first, as a press anywhere else in it
+    /// does, and renames once the panes have followed, so it is always the
+    /// clicked note that is renamed.
+    fn rename_from_heading(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.read(cx).ui().open_space() == Some(id) {
+            self.start_note_rename(window, cx);
+            return;
+        }
+        self.edit(cx, |library, now| library.open_space(id, now));
+        cx.defer_in(window, move |page, window, cx| {
+            if page.library.read(cx).ui().open_space() == Some(id) {
+                page.start_note_rename(window, cx);
+            }
+        });
     }
 
     /// Where the keys go back to when the header lets them go: the review
@@ -1455,6 +1493,18 @@ impl SpacesPage {
         }
         let shown = row.tags.len().min(ROW_CHIPS);
         let more = row.tags.len() - shown;
+        // On hover, what a narrow row cuts off: the whole name and every tag.
+        let tip = RowTip {
+            title: row.title.clone(),
+            tags: (!row.tags.is_empty()).then(|| {
+                row.tags
+                    .iter()
+                    .map(|(name, _)| format!("#{name}"))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+                    .into()
+            }),
+        };
         let chips = div()
             .flex()
             .flex_none()
@@ -1525,6 +1575,9 @@ impl SpacesPage {
             .pr(px(2.))
             .rounded(px(6.))
             .when(open, |line| line.bg(theme.selected))
+            .when(renaming.is_none(), |line| {
+                line.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            })
             .child(
                 div()
                     .flex_none()
@@ -1817,7 +1870,7 @@ impl SpacesPage {
         // A single-note review covers the sheet, and its name with it.
         let heading = match &self.reviewing {
             Some(reviewing) if !passive && !reviewing.is_multi() => None,
-            _ => self.heading(space, head, link, theme, cx),
+            _ => self.heading(space, head, link, theme, window, cx),
         };
         // Over the whole pane, whose top left is the body's, so the heading
         // places itself from there, as the editor's own floating parts do.
@@ -1893,15 +1946,22 @@ impl SpacesPage {
         head: Option<(Entity<DocumentEditor>, gpui::Pixels, f32)>,
         link: Option<AnyElement>,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let named = !space.auto_title() && space.title().is_some();
-        let field = (self.renaming && !self.passive).then(|| {
+        // Only the pane with the keys renames; the other keeps its name.
+        let renaming = self.renaming && !self.passive;
+        let field = renaming.then(|| {
+            // As wide as the name, and no wider than the room there is,
+            // where a longer name scrolls.
+            let wide = rename_width(self.title.read(cx).text(), window);
             div()
                 .relative()
                 .flex_shrink(1.)
                 .min_w(px(160.))
-                .w(px(420.))
+                .max_w_full()
+                .w(wide)
                 .child(self.title.clone())
                 .child(probe("note-rename", 0))
                 .into_any_element()
@@ -1909,11 +1969,14 @@ impl SpacesPage {
         let Some((editor, width, zoom)) = head else {
             // A note space or a PDF, or a page still opening.
             if let Some(field) = field {
+                // Across the pane, so a long name stops at its far side.
                 return Some(
                     div()
                         .absolute()
                         .top(px(CORNER_TOP))
                         .left(px(12.))
+                        .right(px(12.))
+                        .flex()
                         .child(field)
                         .into_any_element(),
                 );
@@ -1972,7 +2035,8 @@ impl SpacesPage {
             }
             return None;
         };
-        let name = (!self.renaming).then(|| {
+        let space_id = space.id();
+        let name = (!renaming).then(|| {
             let title: SharedString = if named {
                 display_title(space)
             } else {
@@ -2000,7 +2064,9 @@ impl SpacesPage {
                 .cursor_text()
                 .child(title)
                 .child(probe("note-heading", self.nth()))
-                .on_click(cx.listener(|page, _, window, cx| page.start_note_rename(window, cx)))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.rename_from_heading(space_id, window, cx)
+                }))
                 .into_any_element()
         });
         let id = space.id();
@@ -2030,7 +2096,15 @@ impl SpacesPage {
             .children(link)
             .child(painted)
             .into_any_element();
-        Some(SheetHead { editor, row }.into_any_element())
+        Some(
+            SheetHead {
+                editor,
+                row,
+                drawn: (width, zoom),
+                page: cx.weak_entity(),
+            }
+            .into_any_element(),
+        )
     }
 
     /// The link icon beside the name: the task picker, with a new task
@@ -2697,6 +2771,35 @@ fn deleted_when(at: Timestamp, today: focus_model::Day) -> String {
 }
 
 /// A row of the bar, read from its note.
+/// A notes-bar row's hover text: its whole name, and its tags under it.
+#[derive(Clone)]
+struct RowTip {
+    title: SharedString,
+    tags: Option<SharedString>,
+}
+
+impl Render for RowTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .max_w(px(360.))
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.title.clone())
+            .children(
+                self.tags
+                    .clone()
+                    .map(|tags| div().text_color(theme.muted).child(tags)),
+            )
+    }
+}
+
 struct RowData {
     id: SpaceId,
     title: SharedString,
@@ -3016,6 +3119,12 @@ impl Render for SpacesPage {
 struct SheetHead {
     editor: Entity<DocumentEditor>,
     row: AnyElement,
+    /// The sheet's width and zoom the row was built at, from the frame
+    /// before. When the sheet has since changed, as it does while the pane
+    /// narrows or widens with the notes bar, the page draws again next
+    /// frame, so the name never keeps a stale size.
+    drawn: (gpui::Pixels, f32),
+    page: gpui::WeakEntity<SpacesPage>,
 }
 
 impl IntoElement for SheetHead {
@@ -3068,6 +3177,13 @@ impl gpui::Element for SheetHead {
         let Some((at, width, zoom)) = self.editor.read(cx).sheet_head() else {
             return false;
         };
+        let (drawn_width, drawn_zoom) = self.drawn;
+        if (zoom - drawn_zoom).abs() > 1e-4 || (width - drawn_width).abs() > px(0.5) {
+            let page = self.page.clone();
+            window.on_next_frame(move |_, cx| {
+                let _ = page.update(cx, |_, cx| cx.notify());
+            });
+        }
         let space = gpui::size(
             gpui::AvailableSpace::Definite(width),
             gpui::AvailableSpace::Definite(px(32. * zoom)),

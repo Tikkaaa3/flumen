@@ -144,6 +144,9 @@ pub struct BlockLayout {
     /// Set only for a card's face.
     pub face: Option<FaceRows>,
     image: Option<ImageRow>,
+    /// A cloze card's two faces, shaped from the text each shows, with
+    /// their offsets in the card's own text. `None` for any other block.
+    cloze: Option<Box<[BlockLayout; 2]>>,
 }
 
 /// The fewest rows a card's face takes, so a short question still reads as
@@ -229,6 +232,7 @@ impl BlockLayout {
     #[cfg(test)]
     pub fn from_rows(rows: Vec<Row>, style: BlockStyle) -> BlockLayout {
         BlockLayout {
+            cloze: None,
             ink: vec![RowInk::default(); rows.len()],
             rows,
             muted: false,
@@ -244,6 +248,18 @@ impl BlockLayout {
     /// in the card's text, so a click on a face lands where it points.
     pub fn face(&self, side: Side) -> Option<BlockLayout> {
         let card = self.card?;
+        // A cloze card shows its sentence with the clozes blanked, then
+        // filled in, each shaped on its own.
+        if let Some(faces) = &self.cloze {
+            let [question, answer] = &**faces;
+            let count = question.rows.len().max(answer.rows.len()).max(FACE_ROWS);
+            let shown = if side == Side::Question {
+                question
+            } else {
+                answer
+            };
+            return Some(shown.face_rows(0..shown.rows.len(), count, side, false));
+        }
         let split = card.answer.map_or(self.rows.len(), |answer| answer.first);
         let (shown, blank) = match side {
             Side::Question => (0..split, card.blank_question),
@@ -254,6 +270,17 @@ impl BlockLayout {
         };
         let answer_rows = (self.rows.len() - split).max(1);
         let count = split.max(answer_rows).max(FACE_ROWS);
+        Some(self.face_rows(shown, count, side, blank))
+    }
+
+    /// The `shown` rows centred in `count`, as one side's face.
+    fn face_rows(
+        &self,
+        shown: std::ops::Range<usize>,
+        count: usize,
+        side: Side,
+        blank: bool,
+    ) -> BlockLayout {
         let first = (count - shown.len().max(1)) / 2;
         let end_of_text = self.rows.last().map_or(0, |row| row.bytes.end);
         let start = self
@@ -285,7 +312,7 @@ impl BlockLayout {
                 }
             }
         }
-        Some(BlockLayout {
+        BlockLayout {
             rows,
             ink,
             muted: false,
@@ -293,7 +320,8 @@ impl BlockLayout {
             card: None,
             face: Some(FaceRows { side, first, blank }),
             image: None,
-        })
+            cloze: None,
+        }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -349,6 +377,48 @@ pub fn shape(block: &Block, width: Pixels, window: &Window) -> BlockLayout {
 }
 
 pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> BlockLayout {
+    let mut layout = shape_text(block, width, text_system);
+    if block.kind() == BlockKind::Card && focus_model::has_clozes(block.text()) {
+        let face = |revealed| cloze_face(block, revealed, width, text_system);
+        layout.cloze = face(false).zip(face(true)).map(|(q, a)| Box::new([q, a]));
+    }
+    layout
+}
+
+/// One side of a cloze card's face, shaped from the text it shows, with its
+/// rows' offsets turned back into the card's own text so a click on it
+/// lands where it points. `None` when that text can't make a block.
+fn cloze_face(
+    block: &Block,
+    revealed: bool,
+    width: Pixels,
+    text_system: &WindowTextSystem,
+) -> Option<BlockLayout> {
+    let face = focus_model::note_face(block.text(), block.marks(), revealed);
+    let shown = Block::from_stored(
+        block.id(),
+        block.space(),
+        None,
+        block.order().clone(),
+        BlockKind::Card,
+        face.text,
+        face.marks,
+        None,
+    )
+    .ok()?;
+    let mut layout = shape_text(&shown, width, text_system);
+    let source = |at: u32| face.source.get(at as usize).copied().unwrap_or(at);
+    for row in &mut layout.rows {
+        row.bytes = source(row.bytes.start)..source(row.bytes.end);
+        for (at, _) in &mut row.stops {
+            *at = source(*at);
+        }
+    }
+    Some(layout)
+}
+
+/// A block's text shaped at `width`, without a cloze card's faces.
+fn shape_text(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> BlockLayout {
     let style = BlockStyle::of(block.kind());
     let text = SharedString::from(block.text().to_owned());
     let runs = text_runs(block, &style);
@@ -396,6 +466,7 @@ pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) 
         card,
         face: None,
         image: None,
+        cloze: None,
     }
 }
 
@@ -444,6 +515,7 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
             hash: image.hash,
             size,
         }),
+        cloze: None,
     }
 }
 
@@ -992,6 +1064,32 @@ pub(crate) mod tests {
 
     fn bytes(layout: &BlockLayout) -> Vec<Range<u32>> {
         layout.rows().iter().map(|row| row.bytes.clone()).collect()
+    }
+
+    #[test]
+    fn a_cloze_card_faces_with_its_own_rows_at_one_height() {
+        let mut full = card_layout("{{c1::a}} b", vec![row(0, &[(0, 0.), (11, 50.)])]);
+        let question = BlockLayout::from_rows(
+            vec![row(0, &[(6, 0.), (13, 40.)])],
+            BlockStyle::of(BlockKind::Card),
+        );
+        let answer = BlockLayout::from_rows(
+            vec![
+                row(0, &[(6, 0.), (7, 10.)]),
+                row(0, &[(7, 0.), (11, 20.)]),
+                row(0, &[(11, 0.)]),
+                row(0, &[(11, 0.)]),
+            ],
+            BlockStyle::of(BlockKind::Card),
+        );
+        full.cloze = Some(Box::new([question, answer]));
+        let question = full.face(Side::Question).unwrap();
+        let answer = full.face(Side::Answer).unwrap();
+        assert_eq!(question.rows().len(), 4, "as tall as the longer side");
+        assert_eq!(answer.rows().len(), 4, "so a flip moves nothing");
+        let face = question.face.unwrap();
+        assert!(!face.blank && face.side == Side::Question);
+        assert_eq!(question.rows()[face.first].bytes, 6..13);
     }
 
     #[test]

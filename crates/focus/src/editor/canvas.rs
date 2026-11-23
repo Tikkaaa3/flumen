@@ -801,8 +801,9 @@ impl DocumentEditor {
         });
     }
 
-    /// The pane column's Fit: shows every box at the largest step that
-    /// holds them all, never above 100%. An empty canvas goes to 100%.
+    /// The pane column's Fit: shows everything on the canvas (boxes,
+    /// drawings, shapes, and lines) at the largest step that holds it all,
+    /// never above 100%. An empty canvas goes to 100%.
     pub(super) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
         if self.canvas.is_none() {
             // A note page goes back to fit width. In a pane narrower than
@@ -818,12 +819,9 @@ impl DocumentEditor {
             cx.notify();
             return;
         }
+        let document = self.document(cx);
         let bounds = self.frame.as_ref().and_then(|frame| {
-            frame
-                .boxes()
-                .iter()
-                .map(|column| column.bounds)
-                .reduce(|all, bounds| all.union(&bounds))
+            super::canvas_export::content_bounds(document, frame).map(|rect| rect.bounds())
         });
         self.tween_canvas(cx, |view, viewport| match bounds {
             Some(bounds) => view.fit(bounds, viewport),

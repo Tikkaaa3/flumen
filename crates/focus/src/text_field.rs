@@ -116,6 +116,28 @@ fn scrolled(first: usize, caret_row: usize, shown: usize, total: usize) -> usize
     }
 }
 
+/// How far a one-line field's text is scrolled left, from how far it was:
+/// the least change that keeps the caret, at `caret` from the text's start,
+/// inside a box `width` wide, and no more than the text needs, so a text
+/// that fits never scrolls and the end of a long one meets the box's edge.
+fn scrolled_x(scroll: Pixels, caret: Pixels, text: Pixels, width: Pixels) -> Pixels {
+    // Room for the caret itself past the last letter.
+    let room = (width - CARET_ROOM).max(px(0.));
+    let most = (text - room).max(px(0.));
+    let scroll = if caret < scroll {
+        caret
+    } else if caret > scroll + room {
+        caret - room
+    } else {
+        scroll
+    };
+    scroll.clamp(px(0.), most)
+}
+
+/// The caret's width plus a pixel, kept free at a one-line field's right
+/// edge so the caret shows at the end of a text that fills the field.
+const CARET_ROOM: Pixels = px(2.5);
+
 /// The part of each row a selection covers, as x from the row's left edge.
 /// A row whose line break is selected shows 4 px more, so an empty line
 /// in a selection shows too.
@@ -224,6 +246,9 @@ pub struct TextField {
     affinity: Affinity,
     /// The x Up and Down keep to across rows of different lengths.
     goal_x: Option<Pixels>,
+    /// How far a one-line field's text is scrolled left, so the caret
+    /// stays in view in a text longer than the field.
+    scroll_x: Pixels,
     /// No frame, at this text size and line height, for a field that sits
     /// in a bar of its own, such as the companion's.
     in_bar: Option<(f32, f32)>,
@@ -241,6 +266,15 @@ struct Laid {
     font: Font,
     font_size: Pixels,
     wrap: Option<Pixels>,
+    /// How far the text was scrolled left; zero on a multi-line field.
+    scroll_x: Pixels,
+}
+
+impl Laid {
+    /// Where x zero of the text sits in the window.
+    fn left(&self) -> Pixels {
+        self.bounds.left() - self.scroll_x
+    }
 }
 
 impl Laid {
@@ -271,6 +305,7 @@ impl TextField {
             first_row: 0,
             affinity: Affinity::Downstream,
             goal_x: None,
+            scroll_x: px(0.),
             in_bar: None,
             mono: false,
         }
@@ -587,7 +622,7 @@ impl TextField {
         }
         let over = ((position.y - bounds.top()) / laid.line_height).floor() as usize;
         let row = (laid.first_row + over).min(laid.rows.len() - 1);
-        let (offset, affinity) = offset_at(&laid.rows, row, position.x - bounds.left());
+        let (offset, affinity) = offset_at(&laid.rows, row, position.x - laid.left());
         (offset as usize, affinity)
     }
 
@@ -775,15 +810,10 @@ impl EntityInputHandler for TextField {
         let row = row_of(&laid.rows, range.start as u32, Affinity::Downstream);
         let end = (range.end as u32).min(laid.rows[row].bytes.end);
         let top = bounds.top() + laid.line_height * (row as f32 - laid.first_row as f32);
+        let left = bounds.left() - laid.scroll_x;
         Some(Bounds::from_corners(
-            point(
-                bounds.left() + x_for(&laid.rows, row, range.start as u32),
-                top,
-            ),
-            point(
-                bounds.left() + x_for(&laid.rows, row, end),
-                top + laid.line_height,
-            ),
+            point(left + x_for(&laid.rows, row, range.start as u32), top),
+            point(left + x_for(&laid.rows, row, end), top + laid.line_height),
         ))
     }
 
@@ -919,8 +949,22 @@ impl Element for TextElement {
         let first_row = scrolled(field.first_row, caret_row, shown, rows.len());
         let row_top = |row: usize| bounds.top() + line_height * (row as f32 - first_row as f32);
         let visible = first_row..first_row + shown;
+        // A one-line text longer than the field scrolls left to keep the
+        // caret in view; the placeholder never does.
+        let scroll_x = if wrap.is_none() && !field.content.is_empty() {
+            let end = field.content.len() as u32;
+            scrolled_x(
+                field.scroll_x,
+                x_for(&rows, caret_row, cursor),
+                x_for(&rows, 0, end),
+                bounds.size.width,
+            )
+        } else {
+            px(0.)
+        };
+        let left = bounds.left() - scroll_x;
         let (selection, cursor) = if selected_range.is_empty() {
-            let x = bounds.left() + x_for(&rows, caret_row, cursor);
+            let x = left + x_for(&rows, caret_row, cursor);
             let caret = Bounds::new(point(x, row_top(caret_row)), size(px(1.5), line_height));
             (vec![], Some(fill(caret, theme.accent)))
         } else {
@@ -930,8 +974,8 @@ impl Element for TextElement {
                 .filter(|(row, _)| visible.contains(row))
                 .map(|(row, span)| {
                     let area = Bounds::from_corners(
-                        point(bounds.left() + span.start, row_top(row)),
-                        point(bounds.left() + span.end, row_top(row) + line_height),
+                        point(left + span.start, row_top(row)),
+                        point(left + span.end, row_top(row) + line_height),
                     );
                     fill(area, theme.selection)
                 })
@@ -947,6 +991,7 @@ impl Element for TextElement {
             font: style.font(),
             font_size,
             wrap,
+            scroll_x,
         };
         PrepaintState {
             lines,
@@ -972,16 +1017,28 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.field.clone()),
             cx,
         );
-        for selection in prepaint.selection.drain(..) {
-            window.paint_quad(selection)
-        }
         let laid = prepaint.laid.take().expect("prepaint laid the text out");
         let line_height = laid.line_height;
-        let paint_lines = |window: &mut Window, cx: &mut App| {
+        // A multi-line field clips the rows scrolled out of its box; a
+        // one-line field clips only at its sides, where a long text
+        // scrolls, so tall letters never lose their tops.
+        let mask = if laid.wrap.is_some() {
+            bounds
+        } else {
+            Bounds::from_corners(
+                point(bounds.left(), bounds.top() - line_height),
+                point(bounds.right(), bounds.bottom() + line_height),
+            )
+        };
+        let left = laid.left();
+        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+            for selection in prepaint.selection.drain(..) {
+                window.paint_quad(selection)
+            }
             let mut top = bounds.top() - line_height * laid.first_row as f32;
             for line in &prepaint.lines {
                 let _ = line.paint(
-                    point(bounds.left(), top),
+                    point(left, top),
                     line_height,
                     gpui::TextAlign::Left,
                     None,
@@ -990,21 +1047,12 @@ impl Element for TextElement {
                 );
                 top += line_height * (line.wrap_boundaries().len() + 1) as f32;
             }
-        };
-        // Only a multi-line field has rows scrolled out of its box. A
-        // single line paints unclipped, as it always has.
-        if laid.wrap.is_some() {
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint_lines(window, cx)
-            });
-        } else {
-            paint_lines(window, cx);
-        }
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+        });
         // Whoever holds a multi-line field reads its height in rows, which
         // is only known now, so it draws again when that changes. A notify
         // during a frame is dropped, so it waits for the next.
@@ -1014,6 +1062,7 @@ impl Element for TextElement {
         }
         self.field.update(cx, |field, _| {
             field.first_row = laid.first_row;
+            field.scroll_x = laid.scroll_x;
             field.laid = Some(laid);
         });
     }
@@ -1223,6 +1272,31 @@ mod tests {
             "rows deleted from the end leave no room under the last row"
         );
         assert_eq!(scrolled(3, 0, 1, 1), 0, "a single line never scrolls");
+    }
+
+    #[test]
+    fn a_long_line_scrolls_just_enough_to_keep_the_caret_in_view() {
+        let x = |scroll: f32, caret: f32, text: f32| {
+            f32::from(scrolled_x(px(scroll), px(caret), px(text), px(100.)))
+        };
+        assert_eq!(x(0., 50., 80.), 0., "a text that fits never scrolls");
+        assert_eq!(
+            x(0., 300., 300.),
+            202.5,
+            "the caret at the end shows at the edge"
+        );
+        assert_eq!(x(202.5, 250., 300.), 202.5, "a caret in view moves nothing");
+        assert_eq!(
+            x(202.5, 100., 300.),
+            100.,
+            "one left of the box pulls it back"
+        );
+        assert_eq!(x(202.5, 0., 300.), 0., "Home shows the start");
+        assert_eq!(
+            x(202.5, 120., 150.),
+            52.5,
+            "deleting from the end leaves no room past the text"
+        );
     }
 
     #[test]

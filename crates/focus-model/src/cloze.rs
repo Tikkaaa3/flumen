@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::marks::{MarkSpan, Marks};
+use crate::marks::{Mark, MarkSpan, Marks};
 
 /// One cloze deletion found in a card's text, as byte offsets into the source.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -254,6 +254,82 @@ pub fn render_cloze_slice(
     }
 }
 
+/// A cloze card's face where it sits in a note: on the question side every
+/// cloze blanked, as `[...]` or `[hint]`, and on the answer side every
+/// cloze's words, in bold, followed by any extra lines (as
+/// `render_cloze_card` takes them).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NoteFace {
+    pub text: String,
+    pub marks: Marks,
+    /// For each byte offset of `text`, `0..=text.len()`, the offset in the
+    /// card's own text it stands for: a blank stands for the start of the
+    /// words it hides.
+    pub source: Vec<u32>,
+}
+
+/// The face a cloze card shows in a note, on the answer side when
+/// `revealed`. A card without clozes shows its text as it is.
+pub fn note_face(text: &str, marks: &Marks, revealed: bool) -> NoteFace {
+    let spans = parse_clozes(text);
+    // Lines after the first that hold no cloze are extra, shown only once
+    // the card is turned, as in Study.
+    let main_end = match text.find('\n') {
+        Some(nl) if spans.iter().all(|span| span.full.end <= nl) => nl,
+        _ => text.len(),
+    };
+    let src_spans = marks.spans();
+    let mut out = String::with_capacity(text.len());
+    let mut out_spans: Vec<MarkSpan> = Vec::new();
+    let mut source: Vec<u32> = Vec::with_capacity(text.len() + 1);
+    let copy = |out: &mut String,
+                out_spans: &mut Vec<MarkSpan>,
+                source: &mut Vec<u32>,
+                range: Range<usize>| {
+        source.extend(range.start as u32..range.end as u32);
+        append_mapped(out, out_spans, text, &src_spans, range);
+    };
+    let mut cursor = 0;
+    for cloze in spans {
+        copy(
+            &mut out,
+            &mut out_spans,
+            &mut source,
+            cursor..cloze.full.start,
+        );
+        if revealed {
+            let start = out.len() as u32;
+            copy(&mut out, &mut out_spans, &mut source, cloze.content.clone());
+            let end = out.len() as u32;
+            if end > start {
+                out_spans.push(MarkSpan {
+                    start,
+                    end,
+                    mark: Mark::Bold,
+                });
+            }
+        } else {
+            let blank = match &cloze.hint {
+                Some(hint) => format!("[{}]", text[hint.clone()].trim()),
+                None => "[...]".to_owned(),
+            };
+            source.extend(std::iter::repeat_n(cloze.content.start as u32, blank.len()));
+            out.push_str(&blank);
+        }
+        cursor = cloze.full.end;
+    }
+    let end = if revealed { text.len() } else { main_end };
+    copy(&mut out, &mut out_spans, &mut source, cursor..end);
+    source.push(end as u32);
+    let marks =
+        Marks::from_spans(&out, &out_spans).unwrap_or_else(|_| Marks::plain(out.len() as u32));
+    NoteFace {
+        text: out,
+        marks,
+        source,
+    }
+}
+
 /// Normalizes shorthand cloze deletions (`{{answer}}` / `{{answer::hint}}`)
 /// into Anki's explicit `{{c1::answer}}` / `{{c1::answer::hint}}` form while
 /// leaving explicit `{{cN::...}}` markers untouched.
@@ -327,6 +403,49 @@ fn append_mapped(
 mod tests {
     use super::*;
     use crate::marks::Mark;
+
+    #[test]
+    fn a_note_face_blanks_every_cloze_and_turns_to_show_them_in_bold() {
+        let text = "{{c1::Paris}} is in {{c2::France::country}}\nCapital since 508";
+        let plain = Marks::plain(text.len() as u32);
+        let question = note_face(text, &plain, false);
+        assert_eq!(question.text, "[...] is in [country]");
+        assert_eq!(question.source.len(), question.text.len() + 1);
+        assert_eq!(question.source[0], 6, "a blank stands for its hidden words");
+        assert_eq!(question.source[5], 13, "the text after it, for itself");
+        assert_eq!(question.source[12], 26, "the second blank, for France");
+
+        let answer = note_face(text, &plain, true);
+        assert_eq!(answer.text, "Paris is in France\nCapital since 508");
+        assert_eq!(answer.source.len(), answer.text.len() + 1);
+        assert_eq!(answer.source[0], 6);
+        assert_eq!(answer.source[12], 26);
+        assert_eq!(*answer.source.last().unwrap(), text.len() as u32);
+        assert!(answer.marks.covers(0..5, Mark::Bold));
+        assert!(answer.marks.covers(12..18, Mark::Bold));
+        assert!(!answer.marks.covers(5..12, Mark::Bold));
+    }
+
+    #[test]
+    fn a_note_face_keeps_the_marks_around_its_clozes() {
+        let text = "x {{c1::y}} z";
+        let marks = Marks::from_spans(
+            text,
+            &[MarkSpan {
+                start: 0,
+                end: 1,
+                mark: Mark::Italic,
+            }],
+        )
+        .unwrap();
+        let face = note_face(text, &marks, false);
+        assert_eq!(face.text, "x [...] z");
+        assert!(face.marks.covers(0..1, Mark::Italic));
+        assert_eq!(
+            note_face("no clozes", &Marks::plain(9), true).text,
+            "no clozes"
+        );
+    }
 
     #[test]
     fn parses_anki_and_shorthand_clozes_with_hints() {
