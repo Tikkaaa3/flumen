@@ -447,6 +447,8 @@ pub enum Tool {
     Rectangle,
     Diamond,
     Ellipse,
+    /// Drags out a frame, on a note space only.
+    Frame,
     Line,
     Arrow,
 }
@@ -467,6 +469,7 @@ impl Tool {
             Tool::Rectangle => Some(ShapeKind::Rectangle),
             Tool::Diamond => Some(ShapeKind::Diamond),
             Tool::Ellipse => Some(ShapeKind::Ellipse),
+            Tool::Frame => Some(ShapeKind::Frame),
             _ => None,
         }
     }

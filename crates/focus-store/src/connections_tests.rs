@@ -112,6 +112,51 @@ fn a_connection_and_a_border_come_back_as_they_were_saved() {
 }
 
 #[test]
+fn a_locked_box_and_line_come_back_locked_and_unlocking_clears_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let space = seeded(&path);
+    let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let document = load_note(&writer, space);
+    library.attach_document(document, Timestamp::now());
+    let note = library.document(space).unwrap();
+    let line = note.connections().next().unwrap().id();
+    let textbox = note.connections().next().unwrap().from().textbox().unwrap();
+    let objects = ObjectIds {
+        boxes: vec![textbox],
+        lines: vec![line],
+        ..ObjectIds::default()
+    };
+    let lock = |locked| Edit::LockObjects {
+        objects: objects.clone(),
+        locked,
+    };
+    library.edit(space, Selected::Nothing, lock(true), Timestamp::now());
+    writer.flush(SAVE).unwrap();
+    drop((library, writer));
+
+    let document = reopen(&path, space);
+    assert!(document.textbox(textbox).unwrap().locked());
+    assert!(document.connection(line).unwrap().locked());
+    let other = document.boxes().find(|b| b.id() != textbox).unwrap();
+    assert!(!other.locked(), "only what was locked");
+
+    let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    library.attach_document(load_note(&writer, space), Timestamp::now());
+    library.edit(space, Selected::Nothing, lock(false), Timestamp::now());
+    writer.flush(SAVE).unwrap();
+    drop((library, writer));
+    let rows: i64 = Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM locked", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "an unlocked object has no row");
+    assert!(!reopen(&path, space).textbox(textbox).unwrap().locked());
+}
+
+#[test]
 fn a_stored_connection_naming_a_missing_box_is_dropped_and_the_note_still_opens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.db");
@@ -174,6 +219,7 @@ fn every_setting_of_a_drawing_comes_back_as_it_was_saved() {
         rough: Rough::Full,
         round: true,
         opacity: 55,
+        gradient: None,
     };
     let shape = NewShape {
         kind: ShapeKind::Diamond,
@@ -182,6 +228,7 @@ fn every_setting_of_a_drawing_comes_back_as_it_was_saved() {
         size: [30., 40.],
         angle: 0.75,
         look,
+        title: String::new(),
     };
     let Some(Selected::Objects { shapes, .. }) =
         library.edit(space, Selected::Nothing, Edit::AddShape(shape), now)

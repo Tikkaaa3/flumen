@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use focus_model::{
-    Block, BlockKind, BoxId, BoxSide, ConnectionId, Edit, InkAnchor, InsertBy, MarkSet, ObjectIds,
-    Point as Caret, Rev, Selected, Selection, ShapeId, Stroke, StrokeId, StrokeOrigin,
-    StrokePlacement, TextBox,
+    Block, BlockKind, BoxId, BoxSide, ConnectionId, Document, Edit, InkAnchor, InsertBy, LayerItem,
+    MarkSet, ObjectIds, Point as Caret, Rev, Selected, Selection, ShapeId, Stroke, StrokeId,
+    StrokeOrigin, StrokePlacement, TextBox,
 };
 use gpui::{
     App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -71,6 +71,9 @@ pub enum Pointer {
         to: PagePoint,
         down: Point<Pixels>,
         moved: bool,
+        /// The pick to hold once the move ends, when the move carries more
+        /// than the pick: what lies inside a dragged frame.
+        keep: Option<Picked>,
     },
     /// A box's handle follows the pointer: a text box's right edge, or an
     /// image box's corner, whose height follows its width. `width` is what
@@ -284,6 +287,28 @@ impl Picked {
         (self.count() == 1).then_some(id)
     }
 
+    /// The same pick without what is locked, or `None` when all of it is.
+    pub fn unlocked(self, doc: &Document) -> Option<Picked> {
+        Picked::with(
+            self.boxes
+                .into_iter()
+                .filter(|id| !doc.textbox(*id).is_some_and(TextBox::locked))
+                .collect(),
+            self.strokes
+                .into_iter()
+                .filter(|id| !doc.stroke(*id).is_some_and(|stroke| stroke.locked()))
+                .collect(),
+            self.shapes
+                .into_iter()
+                .filter(|id| !doc.shape(*id).is_some_and(|shape| shape.locked()))
+                .collect(),
+            self.lines
+                .into_iter()
+                .filter(|id| !doc.connection(*id).is_some_and(|line| line.locked()))
+                .collect(),
+        )
+    }
+
     /// Everything in this pick and in `other`.
     pub fn union(mut self, other: Picked) -> Picked {
         self.boxes.extend(other.boxes);
@@ -377,8 +402,9 @@ impl Pointer {
     pub fn rest(&self) -> Rest {
         match self {
             Pointer::Editing { textbox } => Rest::Editing(*textbox),
-            Pointer::Selected { picked } | Pointer::Moving { picked, .. } => {
-                Rest::Selected(picked.clone())
+            Pointer::Selected { picked } => Rest::Selected(picked.clone()),
+            Pointer::Moving { picked, keep, .. } => {
+                Rest::Selected(keep.clone().unwrap_or_else(|| picked.clone()))
             }
             Pointer::Resizing { then, .. } | Pointer::Panning { then, .. } => then.clone(),
             Pointer::Line { id } => Rest::Line(*id),
@@ -467,9 +493,13 @@ impl DocumentEditor {
         self.canvas.as_ref().map(|canvas| &canvas.pointer)
     }
 
-    fn set_pointer(&mut self, pointer: Pointer) {
+    pub(super) fn set_pointer(&mut self, pointer: Pointer) {
+        let dragging = matches!(pointer, Pointer::Moving { .. } | Pointer::Resizing { .. });
         if let Some(canvas) = &mut self.canvas {
             canvas.pointer = pointer;
+        }
+        if !dragging && self.pick_drag.is_none() {
+            self.end_snap();
         }
     }
 
@@ -547,12 +577,25 @@ impl DocumentEditor {
         } else {
             self.typing_marks.unwrap_or(MarkSet::EMPTY)
         };
-        let edit = Edit::AddBox {
-            origin: row.origin().coords(),
-            text: text.into(),
-            kind,
-            marks,
-            by,
+        let label = self
+            .pending_label
+            .take()
+            .filter(|(_, at)| self.pending() == Some(*at))
+            .map(|(shape, _)| shape);
+        let edit = match label {
+            Some(shape) => Edit::AddLabel {
+                shape,
+                text: text.into(),
+                marks,
+                by,
+            },
+            None => Edit::AddBox {
+                origin: row.origin().coords(),
+                text: text.into(),
+                kind,
+                marks,
+                by,
+            },
         };
         let committed = self.commit(Selected::Nothing, edit, window, cx);
         if committed {
@@ -566,13 +609,25 @@ impl DocumentEditor {
     /// A box and what is drawn take the press by the one paint order, the
     /// topmost first, except that a picked or written-in box keeps its own
     /// handle and grip, which paint over everything.
-    fn under(&mut self, frame: &Frame, at: PagePoint, pressed: bool, cx: &App) -> Under {
+    /// `locked` also finds what is locked, which only a right press reaches:
+    /// for a left press or a hover a locked object isn't there, and what is
+    /// under it is found instead.
+    fn under(
+        &mut self,
+        frame: &Frame,
+        at: PagePoint,
+        pressed: bool,
+        locked: bool,
+        cx: &App,
+    ) -> Under {
         if let Some((id, side)) = frame.connector_at(at, &self.view, &self.connectable()) {
             return Under::Connector(id, side);
         }
+        let doc = self.document(cx);
         let part = frame
             .part_at(at, &self.view)
-            .map(|(ix, part)| (frame.boxes()[ix].id, frame.boxes()[ix].seq, part));
+            .map(|(ix, part)| (frame.boxes()[ix].id, frame.boxes()[ix].seq, part))
+            .filter(|(id, ..)| locked || !doc.textbox(*id).is_some_and(TextBox::locked));
         let held = |id: BoxId| match self.pointer() {
             Some(Pointer::Selected { picked }) => picked.boxes.contains(&id),
             Some(Pointer::Editing { textbox }) => *textbox == id,
@@ -587,7 +642,7 @@ impl DocumentEditor {
             return Under::Picked;
         }
         let drawn = self
-            .top_drawn_at(frame, at, pressed, cx)
+            .top_drawn_at(frame, at, pressed, locked, cx)
             .filter(|(seq, _)| part.is_none_or(|(_, box_seq, _)| *seq > box_seq));
         match drawn {
             Some((_, Hit::Line(id))) => return Under::Line(id),
@@ -598,9 +653,15 @@ impl DocumentEditor {
             Some((id, _, BoxPart::Handle(handle))) => Under::Handle(id, handle),
             Some((id, _, BoxPart::Grip)) => Under::Grip(id),
             Some((id, _, BoxPart::Text)) => Under::Text(id),
-            None => self
-                .line_at(frame, at, cx)
-                .map_or(Under::Empty, Under::Line),
+            None => match self.line_at(frame, at, locked, cx) {
+                Some(line) => Under::Line(line),
+                None => self
+                    .frame_at(frame, at, cx)
+                    .filter(|(id, _)| {
+                        locked || !self.document(cx).shape(*id).is_some_and(|s| s.locked())
+                    })
+                    .map_or(Under::Empty, |(id, _)| Under::Drawn(Hit::Shape(id))),
+            },
         }
     }
 
@@ -643,7 +704,7 @@ impl DocumentEditor {
         self.close_label(true, window, cx);
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
-        let under = self.under(&frame, at, true, cx);
+        let under = self.under(&frame, at, true, true, cx);
         // A press inside the box being typed in keeps its caret or
         // selection, and offers what acts on text.
         if let (Pointer::Editing { textbox }, Under::Text(id)) = (&pointer, &under)
@@ -666,6 +727,13 @@ impl DocumentEditor {
             Some(picked) if picked.boxes.contains(&id) => picked,
             _ => editor.with_groups(Picked::single(id), cx),
         };
+        // A locked object isn't picked: its menu unlocks it.
+        if let Some(item) = self.locked_item(under, cx) {
+            self.leave(&Selected::Nothing, window, cx);
+            self.set_pointer(Pointer::Idle);
+            self.layer_menu = Some(menu(MenuKind::Locked(item)));
+            return;
+        }
         let picked = match under {
             Under::Picked => self.pick_now(),
             Under::Drawn(hit) => self.pick_of_hit(hit, cx),
@@ -709,12 +777,166 @@ impl DocumentEditor {
         held.into_iter().chain(canvas.near).collect()
     }
 
+    /// The locked object a right press landed on, which its menu unlocks.
+    fn locked_item(&self, under: Under, cx: &App) -> Option<LayerItem> {
+        let doc = self.document(cx);
+        let item = match under {
+            Under::Handle(id, _) | Under::Grip(id) | Under::Text(id) | Under::Connector(id, _) => {
+                LayerItem::Box(id)
+            }
+            Under::Drawn(Hit::Shape(id)) => LayerItem::Shape(id),
+            Under::Drawn(Hit::Stroke(id)) => LayerItem::Stroke(id),
+            Under::Drawn(Hit::Line(id)) | Under::Line(id) => LayerItem::Line(id),
+            Under::Picked | Under::Empty => return None,
+        };
+        let locked = match item {
+            LayerItem::Box(id) => doc.textbox(id).is_some_and(TextBox::locked),
+            LayerItem::Stroke(id) => doc.stroke(id).is_some_and(|s| s.locked()),
+            LayerItem::Shape(id) => doc.shape(id).is_some_and(|s| s.locked()),
+            LayerItem::Line(id) => doc.connection(id).is_some_and(|l| l.locked()),
+        };
+        locked.then_some(item)
+    }
+
     /// Whether `at` is inside the box around the pick, if there is one.
+    /// A pick that holds a frame takes a press only on what it holds, so a
+    /// click inside a picked frame reaches what lies in it.
     fn in_pick(&self, frame: &Frame, at: PagePoint, cx: &App) -> bool {
+        let doc = self.document(cx);
         self.pointer()
             .and_then(Pointer::picked)
+            .filter(|picked| {
+                !picked
+                    .shapes()
+                    .iter()
+                    .any(|id| doc.shape(*id).is_some_and(|shape| shape.kind().is_frame()))
+            })
             .and_then(|picked| self.pick_bounds(frame, picked, [0., 0.], cx))
             .is_some_and(|group| group.contains(at))
+    }
+
+    /// `picked` with what lies wholly inside each frame it holds, which a
+    /// drag of the frame carries, and the pick to hold once the drag ends:
+    /// `picked` itself, when the drag carries more.
+    fn carry_frames(&mut self, picked: Picked, cx: &App) -> (Picked, Option<Picked>) {
+        let Some(frame) = self.frame.clone() else {
+            return (picked, None);
+        };
+        let doc = self
+            .library
+            .read(cx)
+            .document(self.space)
+            .expect("the editor's document stays loaded");
+        let rects: Vec<PageRect> = picked
+            .shapes()
+            .iter()
+            .filter_map(|id| doc.shape(*id).filter(|shape| shape.kind().is_frame()))
+            .filter_map(|shape| {
+                let [l, t, r, b] = super::picks::placed_shape(&frame, shape)?.bounds();
+                PageRect::around([PagePoint::new(l, t), PagePoint::new(r, b)])
+            })
+            .collect();
+        if rects.is_empty() {
+            return (picked, None);
+        }
+        let mut carried = picked.clone();
+        for rect in rects {
+            let boxes = frame
+                .boxes()
+                .iter()
+                .filter(|column| rect.holds(column.bounds))
+                .map(|column| column.id)
+                .collect();
+            let strokes = OnScreen::new(doc, &frame, &self.view, &mut self.inks)
+                .held_by(rect)
+                .into_iter()
+                .collect();
+            let (shapes, lines) = self.drawn_in(&frame, rect, cx);
+            // What is locked stays where it is.
+            let inside = Picked::with(boxes, strokes, shapes, lines).and_then(|p| p.unlocked(doc));
+            if let Some(inside) = inside {
+                carried = carried.union(inside);
+            }
+        }
+        match carried == picked {
+            true => (picked, None),
+            false => (carried, Some(picked)),
+        }
+    }
+
+    /// A double click on what is drawn: on a frame's title it opens the
+    /// title's field, and inside a shape it writes the shape's label. A box
+    /// over the shape, other than its label, takes the click instead. False
+    /// when it lands on neither.
+    fn press_twice(
+        &mut self,
+        frame: &Frame,
+        at: PagePoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.draw.is_some() {
+            return false;
+        }
+        if let Some((id, true)) = self.frame_at(frame, at, cx) {
+            self.open_frame_title(id, window, cx);
+            return true;
+        }
+        let Some((seq, id)) = self.shape_inside(frame, at, cx) else {
+            return false;
+        };
+        let label = focus_model::shape_label(self.document(cx), id);
+        let over = frame
+            .part_at(at, &self.view)
+            .map(|(ix, _)| &frame.boxes()[ix])
+            .filter(|column| column.seq > seq && Some(column.id) != label);
+        if over.is_some() {
+            return false;
+        }
+        self.write_label(frame, id, window, cx);
+        true
+    }
+
+    /// Puts the caret at the end of shape `id`'s label, or, when it has
+    /// none, waits for typing to start one in the middle of the shape, as a
+    /// click on empty canvas waits to start a box.
+    fn write_label(
+        &mut self,
+        frame: &Frame,
+        id: ShapeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.document(cx);
+        if let Some(label) = focus_model::shape_label(doc, id) {
+            let Some(last) = doc
+                .box_blocks(label)
+                .and_then(|blocks| doc.get(blocks.end.checked_sub(1)?))
+            else {
+                return;
+            };
+            let end = Caret {
+                block: last.id(),
+                offset: last.text().len() as u32,
+            };
+            let to = Selected::Text(Selection::caret(end));
+            self.leave(&to, window, cx);
+            self.land_canvas(to, cx);
+            self.reveal = true;
+            window.notify_text_input_changed(&self.focus);
+            return;
+        }
+        let Some(placed) = doc
+            .shape(id)
+            .and_then(|shape| super::picks::placed_shape(frame, shape))
+        else {
+            return;
+        };
+        let [x, y] = placed.centre();
+        let at = PagePoint::new(x, y);
+        self.leave(&Selected::Nothing, window, cx);
+        self.set_pointer(Pointer::Pending { at });
+        self.pending_label = Some((id, at));
     }
 
     /// The pick a press on what is drawn takes, whole groups and all.
@@ -933,7 +1155,7 @@ impl DocumentEditor {
         }
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
-        let under = self.under(&frame, at, true, cx);
+        let under = self.under(&frame, at, true, false, cx);
         if !matches!(under, Under::Empty) {
             self.mouse_down(event, window, cx);
             return true;
@@ -992,7 +1214,7 @@ impl DocumentEditor {
         self.drag = None;
         let frame = self.fresh_frame(window, cx);
         let at = self.view.to_page(event.position);
-        let under = self.under(&frame, at, true, cx);
+        let under = self.under(&frame, at, true, false, cx);
         let pointer = self.pointer().cloned().unwrap_or(Pointer::Idle);
         let caret = frame.hit(at).map(|(spot, _)| Caret {
             block: frame.id(spot.block),
@@ -1016,6 +1238,10 @@ impl DocumentEditor {
                 }
             }
             (Under::Drawn(hit), _) => {
+                if event.click_count >= 2 && self.press_twice(&frame, at, window, cx) {
+                    cx.notify();
+                    return;
+                }
                 self.pick_hit(hit, window, cx);
                 // The press goes on to drag what it picked.
                 if let Some(Pointer::Selected { picked }) = self.pointer().cloned() {
@@ -1025,6 +1251,7 @@ impl DocumentEditor {
                         to: at,
                         down: event.position,
                         moved: false,
+                        keep: None,
                     });
                 }
             }
@@ -1057,6 +1284,13 @@ impl DocumentEditor {
                     self.canvas_enter(window, cx);
                     return;
                 }
+                if event.click_count >= 2
+                    && matches!(under, Under::Picked)
+                    && self.press_twice(&frame, at, window, cx)
+                {
+                    cx.notify();
+                    return;
+                }
                 let picked = match (under, pointer) {
                     (Under::Picked, Pointer::Selected { picked }) => picked,
                     (Under::Grip(id), Pointer::Selected { picked })
@@ -1081,6 +1315,7 @@ impl DocumentEditor {
                     to: at,
                     down: event.position,
                     moved: false,
+                    keep: None,
                 });
             }
             (Under::Text(id), Some(caret)) => {
@@ -1099,6 +1334,10 @@ impl DocumentEditor {
                 self.set_pointer(Pointer::Selected { picked });
             }
             (Under::Empty, _) => {
+                if event.click_count >= 2 && self.press_twice(&frame, at, window, cx) {
+                    cx.notify();
+                    return;
+                }
                 self.leave(&Selected::Nothing, window, cx);
                 self.set_pointer(Pointer::Pressed {
                     at,
@@ -1185,16 +1424,27 @@ impl DocumentEditor {
                 picked,
                 from,
                 down,
-                moved,
+                moved: was_moved,
+                keep,
                 ..
             } => {
-                let moved = moved || far(down, event.position);
+                let moved = was_moved || far(down, event.position);
+                let (picked, keep) = match moved && !was_moved {
+                    true => self.carry_frames(picked, cx),
+                    false => (picked, keep),
+                };
+                let free = event.modifiers.alt;
+                let to = match moved {
+                    true => self.snapped_move(&picked, from, at, free, cx),
+                    false => from,
+                };
                 Pointer::Moving {
                     picked,
                     from,
-                    to: if moved { at } else { from },
+                    to,
                     down,
                     moved,
+                    keep,
                 }
             }
             Pointer::Resizing {
@@ -1202,16 +1452,35 @@ impl DocumentEditor {
                 handle,
                 from,
                 start,
+                width: was,
                 then,
-                ..
             } => {
                 let widths = handle.widths();
+                let column = self.frame.as_ref().and_then(|frame| {
+                    let column = frame.boxes().iter().find(|column| column.id == textbox)?;
+                    Some(super::connect::edges(column.bounds))
+                });
+                let origin = self.document(cx).textbox(textbox).map(TextBox::origin);
+                let mut width =
+                    (start + at.coords()[0] - from).clamp(*widths.start(), *widths.end());
+                // The right edge snaps, as `snap_targets` takes boxes.
+                if let (Some([l, t, r, b]), Some([x, _])) = (column, origin) {
+                    let pad = r - (x + was);
+                    let one = Picked::single(textbox);
+                    let edge = PagePoint::new(x + width + pad, (t + b) / 2.);
+                    let free = event.modifiers.alt;
+                    let snapped = self.snapped_handle(&one, edge, [true, false], free, cx);
+                    width = (snapped.coords()[0] - pad - x).clamp(*widths.start(), *widths.end());
+                    if !free {
+                        self.guide_rect([l, t, x + width + pad, b]);
+                    }
+                }
                 Pointer::Resizing {
                     textbox,
                     handle,
                     from,
                     start,
-                    width: (start + at.coords()[0] - from).clamp(*widths.start(), *widths.end()),
+                    width,
                     then,
                 }
             }
@@ -1237,7 +1506,7 @@ impl DocumentEditor {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        let under = self.under(&frame, at, false, cx);
+        let under = self.under(&frame, at, false, false, cx);
         let view = self.view;
         let Some(canvas) = &mut self.canvas else {
             return;
@@ -1305,6 +1574,7 @@ impl DocumentEditor {
                             .collect();
                         let (shapes, lines) = self.drawn_in(&frame, rect, cx);
                         Picked::with(boxes, strokes, shapes, lines)
+                            .and_then(|picked| picked.unlocked(doc))
                             .map_or(Pointer::Idle, |picked| {
                                 self.with_groups(picked, cx).rest_pointer()
                             })
@@ -1313,7 +1583,11 @@ impl DocumentEditor {
                 }
             }
             Pointer::Moving {
-                picked, from, to, ..
+                picked,
+                from,
+                to,
+                keep,
+                ..
             } => {
                 let by = to.from(from);
                 let placed = if by == [0., 0.] {
@@ -1323,7 +1597,7 @@ impl DocumentEditor {
                     self.placements(&frame, &picked, by, cx)
                 };
                 self.set_pointer(Pointer::Selected {
-                    picked: picked.clone(),
+                    picked: keep.unwrap_or_else(|| picked.clone()),
                 });
                 if by != [0., 0.] && picked.has_drawn() {
                     self.commit_xform(&picked, Xform::Move(by), window, cx);
@@ -1452,6 +1726,7 @@ impl DocumentEditor {
                     to: at,
                     down: event.position,
                     moved: false,
+                    keep: None,
                 });
                 cx.notify();
                 return;
@@ -1537,7 +1812,8 @@ impl DocumentEditor {
         let strokes = doc.strokes().map(|stroke| stroke.id()).collect();
         let shapes = doc.shapes().map(|shape| shape.id()).collect();
         let lines = doc.connections().map(|line| line.id()).collect();
-        let Some(picked) = Picked::with(boxes, strokes, shapes, lines) else {
+        let picked = Picked::with(boxes, strokes, shapes, lines).and_then(|p| p.unlocked(doc));
+        let Some(picked) = picked else {
             self.set_pointer(Pointer::Idle);
             cx.notify();
             return true;
@@ -1589,12 +1865,14 @@ impl DocumentEditor {
             Some(Pointer::Selected { picked }) => {
                 let step = if far { NUDGE_FAR } else { NUDGE };
                 let from = PagePoint::new(0., 0.);
+                let (picked, keep) = self.carry_frames(picked, cx);
                 self.set_pointer(Pointer::Moving {
                     picked,
                     from,
                     to: from.offset([dir[0] * step, dir[1] * step]),
                     down: Point::default(),
                     moved: true,
+                    keep,
                 });
                 self.canvas_release(window, cx);
             }
@@ -2120,6 +2398,7 @@ mod tests {
                 to: PagePoint::new(5., 5.),
                 down: point(px(0.), px(0.)),
                 moved: true,
+                keep: None,
             }
             .rest(),
             Rest::Selected(picked),
@@ -2150,6 +2429,7 @@ mod tests {
             to: PagePoint::new(-15., 30.5),
             down: point(px(0.), px(0.)),
             moved: true,
+            keep: None,
         };
         assert_eq!(moving.reshape().shown(&textbox).origin, [-5., 50.5]);
         let other = Pointer::Moving {
@@ -2158,6 +2438,7 @@ mod tests {
             to: PagePoint::new(-15., 30.5),
             down: point(px(0.), px(0.)),
             moved: true,
+            keep: None,
         };
         assert_eq!(
             other.reshape().shown(&textbox).origin,

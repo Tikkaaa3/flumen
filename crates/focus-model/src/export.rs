@@ -6,7 +6,7 @@ use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel};
 use crate::id::{BlockId, BoxId, ShapeId};
 use crate::image::ImageHash;
-use crate::ink::InkAnchor;
+use crate::ink::{InkAnchor, InkColor};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::shape::Shape;
 use crate::space::{Layout, Space};
@@ -292,10 +292,14 @@ const NODE_CHAR: f32 = 8.;
 const NODE_MIN_HEIGHT: f32 = 60.;
 
 /// Exports a note space as a JSON Canvas 1.0 file, the open format of
-/// Obsidian's canvas: a text node for each text box, a file node for each
-/// image, and an edge for each connection. Returns the file's text and the
-/// images to write into `<stem>.canvas files/`, which file nodes name by
-/// relative path.
+/// Obsidian's canvas: a group node for each frame, first so it lies under
+/// the rest, a text node for each text box, a file node for each image, and
+/// an edge for each connection. A node's colour is its box's background,
+/// or its border's when it has none. JSON Canvas has no gradients, so a
+/// gradient gives its first colour, the one it starts from, and a shape's
+/// `fillColor` is that colour too. Returns the file's text and the images
+/// to write into `<stem>.canvas files/`, which file nodes name by relative
+/// path.
 pub fn json_canvas<'a, E>(
     doc: &Document,
     stem: &str,
@@ -352,12 +356,11 @@ where
                     )
                 }
             };
-            let color = textbox
-                .border()
-                .map_or(String::new(), |tint| match canvas_color(tint) {
-                    Some(color) => format!(",\"color\":{}", json_string(&color)),
-                    None => String::new(),
-                });
+            let tint = textbox.fill().map(|fill| fill.color).or(textbox.border());
+            let color = tint.map_or(String::new(), |tint| match canvas_color(tint) {
+                Some(color) => format!(",\"color\":{}", json_string(&color)),
+                None => String::new(),
+            });
             format!(
                 "{{\"id\":{},{kind},\"x\":{},\"y\":{},\"width\":{},\"height\":{}{color}}}",
                 json_string(&node_id(textbox.id())),
@@ -373,6 +376,10 @@ where
         .filter(|shape| matches!(shape.anchor(), InkAnchor::Canvas { .. }))
         .collect();
     shapes.sort_by_key(|shape| (shape.seq(), shape.id()));
+    let (frames, shapes): (Vec<&Shape>, Vec<&Shape>) = shapes
+        .into_iter()
+        .partition(|shape| shape.kind().is_frame());
+    let nodes: Vec<String> = frames.into_iter().map(group_json).chain(nodes).collect();
     let shape_items: Vec<String> = shapes.into_iter().map(shape_json).collect();
 
     let mut connections: Vec<&Connection> = doc.connections().collect();
@@ -407,6 +414,32 @@ fn node_id(id: BoxId) -> String {
 /// A shape's id in a `.canvas` file.
 fn shape_id(id: ShapeId) -> String {
     id.to_string().replace('-', "")
+}
+
+/// A frame as a JSON Canvas group node, titled with its label and coloured
+/// with its edge.
+fn group_json(shape: &Shape) -> String {
+    let origin = match shape.anchor() {
+        InkAnchor::Canvas { origin } => origin,
+        _ => [0., 0.],
+    };
+    let ([x, y], [w, h]) = (shape.at(), shape.size());
+    let color = match shape.look().stroke {
+        InkColor::Tint(tint) => canvas_color(tint),
+        _ => None,
+    }
+    .map_or(String::new(), |color| {
+        format!(",\"color\":{}", json_string(&color))
+    });
+    format!(
+        "{{\"id\":{},\"type\":\"group\",\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"label\":{}{color}}}",
+        json_string(&shape_id(shape.id())),
+        (origin[0] + x).round() as i64,
+        (origin[1] + y).round() as i64,
+        w.round() as i64,
+        h.round() as i64,
+        json_string(shape.title()),
+    )
 }
 
 fn shape_json(shape: &Shape) -> String {

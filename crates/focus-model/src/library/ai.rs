@@ -17,7 +17,7 @@ use crate::markdown_import::{
     ParsedBlock, parse_canvas_markdown, parse_inline_markdown, parse_markdown,
 };
 use crate::marks::{MarkSet, Marks};
-use crate::shape::{Dash, Fill, Look, Rough, ShapeKind, check_box, within_reach};
+use crate::shape::{Dash, Fill, Look, Rough, Shape, ShapeKind, check_box, within_reach};
 use crate::space::{Layout, Space, Title};
 use crate::tag::{Tag, TagName};
 use crate::textbox::TextBox;
@@ -2061,9 +2061,13 @@ fn shape_rect(doc: &Document, shape: ShapeId) -> Option<([f32; 2], [f32; 2])> {
 }
 
 /// The text node that labels `shape`: the box grouped with it whose corner
-/// lies inside it, the nearest its middle when there are several.
+/// lies inside it, the nearest its middle when there are several. A frame
+/// has a title instead.
 pub fn shape_label(doc: &Document, shape: ShapeId) -> Option<BoxId> {
-    let group = doc.shape(shape)?.group()?;
+    let group = doc
+        .shape(shape)
+        .filter(|shape| !shape.kind().is_frame())?
+        .group()?;
     let ([l, t], [w, h]) = shape_rect(doc, shape)?;
     let middle = [l + w / 2., t + h / 2.];
     doc.boxes()
@@ -2085,11 +2089,22 @@ pub fn shape_label(doc: &Document, shape: ShapeId) -> Option<BoxId> {
 /// How far below the top inside edge a top label sits.
 const LABEL_TOP: f32 = 12.;
 
+/// The shape `label` labels, as `shape_label` finds a label: the shape in
+/// its group whose label it is.
+pub fn label_shape(doc: &Document, label: BoxId) -> Option<ShapeId> {
+    let group = doc.textbox(label)?.group()?;
+    doc.shapes()
+        .filter(|shape| shape.group() == Some(group) && !shape.kind().is_frame())
+        .find(|shape| shape_label(doc, shape.id()) == Some(label))
+        .map(Shape::id)
+}
+
 /// How wide a label may run on a shape `width` wide: inside its edge on a
-/// rectangle, and inside its narrower middle on an ellipse or a diamond.
-fn label_room(kind: ShapeKind, width: f32) -> f32 {
+/// rectangle or a frame, and inside its narrower middle on an ellipse or a
+/// diamond.
+pub(crate) fn label_room(kind: ShapeKind, width: f32) -> f32 {
     let room = match kind {
-        ShapeKind::Rectangle => width - 2. * LABEL_TOP,
+        ShapeKind::Rectangle | ShapeKind::Frame => width - 2. * LABEL_TOP,
         ShapeKind::Ellipse => width * 0.7,
         ShapeKind::Diamond => width * 0.5,
     };
@@ -2158,6 +2173,50 @@ fn place_label(
     };
     tx.move_box(id, [l + (w - wide) / 2., top]);
     Some(id)
+}
+
+impl<P: Persist> Library<P> {
+    /// Sizes the label `label` to its text again and centres it on its
+    /// shape, where it sits now, in the middle or along the top, as the Local
+    /// AI tools place a label. The change joins the latest undo step, the
+    /// typing that grew the label. False when `label` labels no shape or
+    /// nothing moved.
+    pub fn centre_label(
+        &mut self,
+        space: SpaceId,
+        label: BoxId,
+        measure: MeasureBox<'_>,
+        now: Timestamp,
+    ) -> bool {
+        if !self.is_active(space) {
+            return false;
+        }
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            sink,
+            ..
+        } = self;
+        let Some(loaded) = documents.get_mut(&space) else {
+            return false;
+        };
+        let Some(shape) = label_shape(&loaded.document, label) else {
+            return false;
+        };
+        let at = label_at(&loaded.document, shape, label, measure);
+        let mut tx = Tx::new(&mut loaded.document, now);
+        place_label(&mut tx, shape, Some(label), None, at, measure);
+        let records = tx.finish();
+        if records.is_empty() {
+            return false;
+        }
+        let mut batch = changes(&loaded.document, &records, tasks, now);
+        notes::touched(spaces, &loaded.document, now, &mut batch);
+        sink.persist(batch);
+        loaded.history.join_latest(records);
+        true
+    }
 }
 
 /// Sends to the back, then brings to the front, what a call asked to move,
@@ -2967,6 +3026,7 @@ mod tests {
                     rough: Rough::Some,
                     round: false,
                     opacity: 90,
+                    gradient: None,
                 },
                 layer: None,
                 label: None,
@@ -3208,6 +3268,7 @@ mod tests {
                             rough: Rough::Full,
                             round: true,
                             opacity: 80,
+                            gradient: None,
                         },
                         layer: None,
                         label: None,

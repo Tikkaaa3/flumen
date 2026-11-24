@@ -765,6 +765,18 @@ impl Document {
         }
     }
 
+    /// This document with each box and stroke whose id `locked` holds
+    /// locked, as the stored rows say.
+    pub fn with_locked(mut self, locked: &dyn Fn([u8; 16]) -> bool) -> Document {
+        for textbox in self.boxes.values_mut() {
+            textbox.set_locked(locked(textbox.id().to_bytes()));
+        }
+        for stroke in self.strokes.values_mut() {
+            stroke.set_locked(locked(stroke.id().to_bytes()));
+        }
+        self
+    }
+
     /// This document with its stored shapes. One whose anchor doesn't fit
     /// the document, belongs to another Space, or repeats an id is dropped,
     /// so a damaged row costs that shape and never the note.

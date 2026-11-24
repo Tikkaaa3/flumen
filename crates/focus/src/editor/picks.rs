@@ -8,12 +8,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use focus_model::{
-    BoxId, BoxPlacement, ConnectionId, Document, Edit, End, EndAt, GroupId, Head, LayerItem,
-    LinePlacement, LineStyle, Look, LookChange, NewLine, NewShape, ObjectIds, Paste, Reorder,
-    Selected, Shape, ShapeId, ShapeKind, ShapePlacement, Stroke, StrokeId, StrokeLook,
-    StrokePlacement,
+    BoxId, BoxPlacement, ConnectionId, Document, Edit, End, EndAt, FRAME_TITLE, Fill, GroupId,
+    Head, InkAnchor, LayerItem, Layout, LinePlacement, LineStyle, Look, LookChange, NewLine,
+    NewShape, ObjectIds, Paste, Reorder, Selected, Shape, ShapeId, ShapeKind, ShapePlacement,
+    Stroke, StrokeId, StrokeLook, StrokePlacement,
 };
-use gpui::{App, ClipboardItem, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Window, px};
+use gpui::{
+    App, ClipboardItem, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Window,
+    point, px,
+};
 
 use super::DocumentEditor;
 use super::connect::{Drawn, EndSpot, LineLook};
@@ -21,7 +24,10 @@ use super::drawn::{self, Placed, ShapeMarks};
 use super::ink::{self, Draft, Gesture, Tool};
 use super::pointer::{Picked, Pointer};
 use super::sketch;
-use super::surface::{Drawable, Frame, InkMark, InkOn, PagePoint, PageRect, PlacedInk};
+use super::surface::{
+    self, Drawable, FRAME_FILL_ALPHA, FRAME_TITLE_SIZE, Frame, FramePaint, InkMark, InkOn,
+    PagePoint, PageRect, PlacedInk,
+};
 use crate::clock::Clock;
 use crate::theme::Theme;
 
@@ -302,6 +308,7 @@ struct ClipShape {
     size: [f32; 2],
     angle: f32,
     look: Look,
+    title: String,
     group: Option<u32>,
 }
 
@@ -320,6 +327,16 @@ thread_local! {
     static CLIP: RefCell<Option<Clip>> = const { RefCell::new(None) };
     /// The look `Ctrl+Alt+C` copied last.
     static STYLE: RefCell<Option<Look>> = const { RefCell::new(None) };
+}
+
+/// The room "Frame selection" leaves around what it frames, in page units.
+const FRAME_PAD: f32 = 24.;
+
+/// About how wide a frame's title shows, in page units, which a press on it
+/// is measured against: the label's glyphs average a little over half its
+/// size.
+fn title_width(title: &str) -> Pixels {
+    FRAME_TITLE_SIZE * 0.56 * title.chars().count() as f32
 }
 
 /// Numbers the groups among `groups`, so copies of one group share a new one.
@@ -455,9 +472,14 @@ impl DocumentEditor {
             let line = lines.iter().find(|line| line.id == id)?;
             Some((id, line.drawn.start(), line.drawn.end()))
         });
+        let doc = self.document(cx);
+        let framed = picked
+            .shapes()
+            .iter()
+            .any(|id| doc.shape(*id).is_some_and(|shape| shape.kind().is_frame()));
         Some(PickFrame {
             rect,
-            turns: picked.boxes().is_empty(),
+            turns: picked.boxes().is_empty() && !framed,
             ends,
         })
     }
@@ -553,9 +575,34 @@ impl DocumentEditor {
             return true;
         }
         let at = self.view.to_page(event.position);
+        let Some((picked, grip)) = self.pick_drag.as_ref().map(|d| (d.picked.clone(), d.grip))
+        else {
+            return true;
+        };
+        let moves = match grip {
+            Grip::Corner(_) => [true, true],
+            Grip::Side(0 | 2) => [false, true],
+            Grip::Side(_) => [true, false],
+            Grip::Turn | Grip::End(..) => [false, false],
+        };
+        let at = self.snapped_handle(&picked, at, moves, event.modifiers.alt, cx);
         if let Some(drag) = &mut self.pick_drag {
             drag.to = at;
             drag.shift = event.modifiers.shift;
+        }
+        if moves != [false, false]
+            && let Some(drag) = &self.pick_drag
+        {
+            let xform = drag.xform();
+            let [l, t, r, b] = edges(drag.start);
+            let corners = [[l, t], [r, b]].map(|corner| xform.point(corner));
+            let rect = [
+                corners[0][0].min(corners[1][0]),
+                corners[0][1].min(corners[1][1]),
+                corners[0][0].max(corners[1][0]),
+                corners[0][1].max(corners[1][1]),
+            ];
+            self.guide_rect(rect);
         }
         cx.notify();
         true
@@ -567,6 +614,7 @@ impl DocumentEditor {
         let Some(drag) = self.pick_drag.take() else {
             return false;
         };
+        self.end_snap();
         cx.notify();
         if drag.from == drag.to {
             return true;
@@ -805,17 +853,134 @@ impl DocumentEditor {
         strokes: bool,
         cx: &App,
     ) -> Option<Hit> {
-        self.top_drawn_at(frame, at, strokes, cx)
+        self.top_drawn_at(frame, at, strokes, false, cx)
             .map(|(_, hit)| hit)
+    }
+
+    /// The newest frame whose edge or title is under `at`, and whether it is
+    /// the title. A frame's inside is the canvas under it, which a press
+    /// goes through.
+    pub(super) fn frame_at(
+        &self,
+        frame: &Frame,
+        at: PagePoint,
+        cx: &App,
+    ) -> Option<(ShapeId, bool)> {
+        let reach = f32::from(self.view.page_length(px(HIT_REACH)));
+        let spot = at.coords();
+        let doc = self.document(cx);
+        doc.shapes()
+            .filter(|shape| shape.kind().is_frame())
+            .filter_map(|shape| {
+                let placed = placed_shape(frame, shape)?;
+                let rect = rect_of(placed.bounds())?;
+                let band = surface::frame_title_band(rect.bounds(), title_width(shape.title()));
+                let title = band.contains(&point(px(spot[0]), px(spot[1])));
+                let edge = placed.on_outline(ShapeKind::Frame, spot, reach);
+                (title || edge).then_some((shape.seq(), shape.id(), title))
+            })
+            .max_by_key(|(seq, ..)| *seq)
+            .map(|(_, id, title)| (id, title))
+    }
+
+    /// The newest shape, other than a frame, whose inside holds `at`, filled
+    /// or not, with its place in the paint order.
+    pub(super) fn shape_inside(
+        &self,
+        frame: &Frame,
+        at: PagePoint,
+        cx: &App,
+    ) -> Option<(u64, ShapeId)> {
+        self.document(cx)
+            .shapes()
+            .filter(|shape| !shape.kind().is_frame())
+            .filter_map(|shape| {
+                let placed = placed_shape(frame, shape)?;
+                let inside = placed.holds(shape.kind(), at.coords(), 0.);
+                inside.then_some((shape.seq(), shape.id()))
+            })
+            .max_by_key(|(seq, _)| *seq)
+    }
+
+    /// The frames as the canvas paints them, where a drag in progress
+    /// carries them, oldest first.
+    pub(super) fn frames_now(&self, frame: &Frame, theme: &Theme, cx: &App) -> Vec<FramePaint> {
+        let doc = self.document(cx);
+        let preview = self.pick_preview(cx);
+        let renaming = self.renaming_frame();
+        let mut frames: Vec<(u64, FramePaint)> = doc
+            .shapes()
+            .filter(|shape| shape.kind().is_frame())
+            .filter_map(|shape| {
+                let placed = placed_shape(frame, shape)?;
+                let placed = preview
+                    .as_ref()
+                    .map_or(placed, |preview| preview.shape(shape.id(), placed));
+                let rect = rect_of(placed.bounds())?;
+                let look = shape.look();
+                let alpha = f32::from(look.opacity) / 100.;
+                let inside = |color| theme.ink(color).opacity(alpha * FRAME_FILL_ALPHA);
+                let size = [rect.width(), rect.height()].map(f32::from);
+                let fill = (look.fill != Fill::None).then(|| match look.shown_gradient() {
+                    Some(g) => {
+                        surface::gradient(g.dir, size, inside(look.fill_color), inside(g.to))
+                    }
+                    None => inside(look.fill_color).into(),
+                });
+                Some((
+                    shape.seq(),
+                    FramePaint {
+                        rect: rect.bounds(),
+                        title: shape.title().to_owned().into(),
+                        edge: theme.ink(look.stroke).opacity(alpha),
+                        fill,
+                        renaming: renaming == Some(shape.id()),
+                    },
+                ))
+            })
+            .collect();
+        frames.sort_by_key(|(seq, _)| *seq);
+        frames.into_iter().map(|(_, paint)| paint).collect()
+    }
+
+    /// Puts a frame around what is picked, with room to spare, and picks
+    /// the frame. A note space only.
+    pub(super) fn frame_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document(cx).layout() != Layout::Canvas {
+            return;
+        }
+        let Some(picked) = self.pick_now() else {
+            return;
+        };
+        let frame = self.fresh_frame(window, cx);
+        let Some(rect) = self.pick_rect(&frame, &picked, None, cx) else {
+            return;
+        };
+        let rect = rect.grow(FRAME_PAD);
+        let edit = Edit::AddShape(NewShape {
+            kind: ShapeKind::Frame,
+            anchor: InkAnchor::Canvas { origin: [0., 0.] },
+            at: rect.origin().coords(),
+            size: [f32::from(rect.width()), f32::from(rect.height())],
+            angle: 0.,
+            look: Look::frame(),
+            title: FRAME_TITLE.to_owned(),
+        });
+        if let Some(framed) = self.adding(edit, window, cx) {
+            self.hold_pick(framed, cx);
+        }
     }
 
     /// The topmost thing drawn under the pointer, as `drawn_at` finds it,
     /// with its place in the paint order.
+    /// `locked` also looks at what is locked, which only a right press
+    /// reaches.
     pub(super) fn top_drawn_at(
         &mut self,
         frame: &Frame,
         at: PagePoint,
         strokes: bool,
+        locked: bool,
         cx: &App,
     ) -> Option<(u64, Hit)> {
         let reach = f32::from(self.view.page_length(px(HIT_REACH)));
@@ -831,7 +996,11 @@ impl DocumentEditor {
                 best = Some((seq, hit));
             }
         };
-        for shape in doc.shapes() {
+        let shapes = doc
+            .shapes()
+            .filter(|shape| !shape.kind().is_frame())
+            .filter(|shape| locked || !shape.locked());
+        for shape in shapes {
             let Some(placed) = placed_shape(frame, shape) else {
                 continue;
             };
@@ -856,12 +1025,13 @@ impl DocumentEditor {
                 && spot[0] <= r + reach
                 && spot[1] >= t - reach
                 && spot[1] <= b + reach;
-            if near && super::connect::distance_to(&line.drawn.samples, spot) <= reach {
+            let open = locked || doc.connection(line.id).is_none_or(|line| !line.locked());
+            if open && near && super::connect::distance_to(&line.drawn.samples, spot) <= reach {
                 offer(line.seq, Hit::Line(line.id));
             }
         }
         if strokes {
-            for stroke in doc.strokes() {
+            for stroke in doc.strokes().filter(|stroke| locked || !stroke.locked()) {
                 let Some(origin) = ink::origin_of(frame, stroke.anchor()) else {
                     continue;
                 };
@@ -912,7 +1082,13 @@ impl DocumentEditor {
     }
 
     /// `picked` with the whole of every group it touches.
+    /// What is locked stays out, unless all of it is.
     pub(super) fn with_groups(&self, picked: Picked, cx: &App) -> Picked {
+        let whole = self.whole_groups(picked, cx);
+        whole.clone().unlocked(self.document(cx)).unwrap_or(whole)
+    }
+
+    fn whole_groups(&self, picked: Picked, cx: &App) -> Picked {
         let doc = self.document(cx);
         let groups: BTreeSet<GroupId> = picked
             .boxes()
@@ -1091,9 +1267,10 @@ impl DocumentEditor {
         };
         let meets =
             |[l, t, r, b]: [f32; 4]| r >= view[0] && l <= view[2] && b >= view[1] && t <= view[3];
+        // Frames paint on their own, under everything, from the overlay.
         let shown: Vec<(&Shape, Placed, InkOn)> = doc
             .shapes()
-            .filter(|shape| !erased.0.contains(&shape.id()))
+            .filter(|shape| !erased.0.contains(&shape.id()) && !shape.kind().is_frame())
             .filter_map(|shape| {
                 let origin = ink::origin_of(frame, shape.anchor())?;
                 let placed = placed_shape(frame, shape)?;
@@ -1129,6 +1306,7 @@ impl DocumentEditor {
                 origin,
                 &marks,
                 &shape.look(),
+                placed.size,
                 theme,
             );
         }
@@ -1161,6 +1339,7 @@ impl DocumentEditor {
                     origin: PagePoint::new(0., 0.),
                     mark: InkMark::Path(line.drawn.path.clone()),
                     color,
+                    gradient: None,
                 },
             ));
         }
@@ -1183,13 +1362,17 @@ impl DocumentEditor {
         let top = u64::MAX;
         let on = InkOn::from(draft.on);
         if let Some(kind) = draft.tool.shape() {
+            let look = match kind.is_frame() {
+                true => Look::frame(),
+                false => look,
+            };
             let Some(rect) = draft.rect() else {
                 return;
             };
             let size = [f32::from(rect.width()), f32::from(rect.height())];
             let sketched = sketch::shape_sketch(kind, size, 0., &look, 7, false);
             let marks = drawn::make_marks(&sketched, &look);
-            push_marks(out, top, on, rect.origin(), &marks, &look, theme);
+            push_marks(out, top, on, rect.origin(), &marks, &look, size, theme);
             return;
         }
         let end = draft.end();
@@ -1225,6 +1408,7 @@ impl DocumentEditor {
                 color: theme
                     .ink(look.stroke)
                     .opacity(f32::from(look.opacity) / 100.),
+                gradient: None,
             },
         ));
     }
@@ -1246,6 +1430,10 @@ impl DocumentEditor {
             let Some((anchor, origin)) = ink::anchor_box(&frame, draft.on, rect) else {
                 return;
             };
+            let (look, title) = match kind.is_frame() {
+                true => (Look::frame(), FRAME_TITLE.to_owned()),
+                false => (look, String::new()),
+            };
             Edit::AddShape(NewShape {
                 kind,
                 anchor,
@@ -1253,6 +1441,7 @@ impl DocumentEditor {
                 size: [f32::from(rect.width()), f32::from(rect.height())].map(|side| side.max(4.)),
                 angle: 0.,
                 look,
+                title,
             })
         } else {
             let end = draft.end();
@@ -1544,6 +1733,7 @@ impl DocumentEditor {
                     size: placed.size,
                     angle: placed.angle,
                     look: shape.look(),
+                    title: shape.title().to_owned(),
                     group: group_number(&mut numbers, shape.group()),
                 })
             })
@@ -1648,6 +1838,7 @@ impl DocumentEditor {
                         size: shape.size,
                         angle: shape.angle,
                         look: shape.look,
+                        title: shape.title.clone(),
                     },
                     group: shape.group,
                     order: shape.order,
@@ -1788,6 +1979,75 @@ impl DocumentEditor {
         };
         let objects = picked.ids();
         self.edit_ink(Edit::GroupObjects { objects }, window, cx);
+    }
+
+    /// `Ctrl+Shift+L` locks what is picked in place, whole groups and all,
+    /// and lets go of it, since a locked object can't be picked.
+    pub(super) fn lock_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_none() {
+            return;
+        }
+        let Some(picked) = self.pick_now() else {
+            return;
+        };
+        let objects = self.whole_groups(picked, cx).ids();
+        self.edit_ink(
+            Edit::LockObjects {
+                objects,
+                locked: true,
+            },
+            window,
+            cx,
+        );
+        self.set_pointer(Pointer::Idle);
+        cx.notify();
+    }
+
+    /// Unlocks a locked object and the rest of its group, and picks them.
+    pub(super) fn unlock_item(
+        &mut self,
+        item: LayerItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (boxes, strokes, shapes, lines) = match item {
+            LayerItem::Box(id) => (
+                BTreeSet::from([id]),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            ),
+            LayerItem::Stroke(id) => (
+                BTreeSet::new(),
+                BTreeSet::from([id]),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            ),
+            LayerItem::Shape(id) => (
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::from([id]),
+                BTreeSet::new(),
+            ),
+            LayerItem::Line(id) => (
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::from([id]),
+            ),
+        };
+        let Some(one) = Picked::with(boxes, strokes, shapes, lines) else {
+            return;
+        };
+        let picked = self.whole_groups(one, cx);
+        let edit = Edit::LockObjects {
+            objects: picked.ids(),
+            locked: false,
+        };
+        self.begin_input();
+        self.commit(picked.selected(), edit, window, cx);
+        self.set_pointer(picked.rest_pointer());
+        cx.notify();
     }
 
     /// `Ctrl+Shift+G` takes what is picked out of its groups.
@@ -2111,7 +2371,9 @@ pub(super) fn step_past(
     next.map(|(_, item, _)| *item)
 }
 
-/// Pushes the paths that paint a shape, its inside under its outline.
+/// Pushes the paths that paint a shape of `size`, its inside under its
+/// outline.
+#[expect(clippy::too_many_arguments, reason = "one argument per part of a mark")]
 fn push_marks(
     out: &mut Vec<(u64, PlacedInk)>,
     seq: u64,
@@ -2119,10 +2381,13 @@ fn push_marks(
     origin: PagePoint,
     marks: &ShapeMarks,
     look: &Look,
+    size: [f32; 2],
     theme: &Theme,
 ) {
     let alpha = f32::from(look.opacity) / 100.;
-    let mut push = |path: &std::rc::Rc<gpui::Path<gpui::Pixels>>, color: gpui::Hsla| {
+    let mut push = |path: &std::rc::Rc<gpui::Path<gpui::Pixels>>,
+                    color: gpui::Hsla,
+                    gradient: Option<gpui::Background>| {
         out.push((
             seq,
             PlacedInk {
@@ -2131,17 +2396,22 @@ fn push_marks(
                 origin,
                 mark: InkMark::Path(path.clone()),
                 color: color.opacity(alpha),
+                gradient,
             },
         ));
     };
     let fill = theme.ink(look.fill_color);
     if let Some(solid) = &marks.solid {
-        push(solid, fill);
+        let gradient = look.shown_gradient().map(|g| {
+            let to = theme.ink(g.to).opacity(alpha);
+            surface::gradient(g.dir, size, fill.opacity(alpha), to)
+        });
+        push(solid, fill, gradient);
     }
     if let Some(hatch) = &marks.hatch {
-        push(hatch, fill);
+        push(hatch, fill, None);
     }
-    push(&marks.outline, theme.ink(look.stroke));
+    push(&marks.outline, theme.ink(look.stroke), None);
 }
 
 #[cfg(test)]

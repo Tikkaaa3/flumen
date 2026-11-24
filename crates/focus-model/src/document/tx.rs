@@ -16,7 +16,7 @@ use crate::order::OrderKey;
 use crate::shape::{Look, Shape, ShapeKind};
 use crate::space::Layout;
 use crate::tag::TagColor;
-use crate::textbox::TextBox;
+use crate::textbox::{BoxFill, TextBox};
 use crate::time::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -512,10 +512,56 @@ impl<'d> Tx<'d> {
         }
     }
 
+    /// A frame's title, cleaned. Another shape keeps none.
+    pub(crate) fn set_shape_title(&mut self, id: ShapeId, title: &str) {
+        self.touch_shape(id);
+        if let Some(shape) = self.doc.shapes.get_mut(&id) {
+            shape.set_title(title);
+        }
+    }
+
+    /// A new empty box for `shape`'s label, as wide as a label has room for,
+    /// across the shape's middle and down from its middle line, so it reads as
+    /// a label in the middle. It joins the shape's group, which gets one if
+    /// it has none. The index of its block. `None` for a shape not on the
+    /// canvas.
+    pub(crate) fn add_label_box(&mut self, shape: ShapeId) -> Option<usize> {
+        let on = self.doc.shape(shape)?;
+        let InkAnchor::Canvas { origin } = on.anchor() else {
+            return None;
+        };
+        let [x, y] = on.at();
+        let [w, h] = on.size();
+        let room = crate::library::label_room(on.kind(), w);
+        let at = [
+            origin[0] + x + ((w - room) / 2.).max(0.),
+            origin[1] + y + h / 2.,
+        ];
+        let group = match on.group() {
+            Some(group) => group,
+            None => {
+                let group = GroupId::generate();
+                self.set_shape_group(shape, Some(group));
+                group
+            }
+        };
+        let ix = self.add_box_holding(at, room, BlockKind::Paragraph);
+        let id = self.block(ix).textbox()?;
+        self.edit_box(id, |textbox| textbox.set_group(Some(group)));
+        Some(ix)
+    }
+
     pub(crate) fn set_shape_group(&mut self, id: ShapeId, group: Option<GroupId>) {
         self.touch_shape(id);
         if let Some(shape) = self.doc.shapes.get_mut(&id) {
             shape.set_group(group);
+        }
+    }
+
+    pub(crate) fn set_shape_locked(&mut self, id: ShapeId, locked: bool) {
+        self.touch_shape(id);
+        if let Some(shape) = self.doc.shapes.get_mut(&id) {
+            shape.set_locked(locked);
         }
     }
 
@@ -706,6 +752,13 @@ impl<'d> Tx<'d> {
         self.touch_box(id);
         if let Some(textbox) = self.doc.box_mut(id) {
             textbox.set_border(border);
+        }
+    }
+
+    pub(crate) fn set_box_fill(&mut self, id: BoxId, fill: Option<BoxFill>) {
+        self.touch_box(id);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            textbox.set_fill(fill);
         }
     }
 
@@ -1204,13 +1257,17 @@ impl<'d> Tx<'d> {
     }
 
     /// A new box at `origin` holding a copy of the text of `source`, at its
-    /// width, above every other box. An image box copies its image. Ink on
-    /// the source stays with the source.
+    /// width, with its border and background, above every other box. An
+    /// image box copies its image. Ink on the source stays with the source.
     pub(crate) fn copy_box(&mut self, source: BoxId, origin: [f32; 2]) -> BoxId {
         let width = self
             .doc
             .textbox(source)
             .map_or(TextBox::NEW_WIDTH, TextBox::width);
+        let (border, fill) = self
+            .doc
+            .textbox(source)
+            .map_or((None, None), |textbox| (textbox.border(), textbox.fill()));
         let copies: Vec<Copied> = self
             .doc
             .box_blocks(source)
@@ -1219,6 +1276,10 @@ impl<'d> Tx<'d> {
         let first = self.add_box_holding(origin, width, BlockKind::Paragraph);
         let id = self.block(first).textbox().expect("the box just made");
         self.write(first, copies);
+        self.edit_box(id, |textbox| {
+            textbox.set_border(border);
+            textbox.set_fill(fill);
+        });
         id
     }
 

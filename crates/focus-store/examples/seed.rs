@@ -600,6 +600,7 @@ fn draw_dense_shapes<P: Persist>(library: &mut Library<P>, id: SpaceId, n: usize
                 width: InkWidth::Fine,
                 ..Look::default()
             },
+            title: String::new(),
         };
         library.edit(
             id,
@@ -626,6 +627,7 @@ fn add_shape<P: Persist>(
         size,
         angle: 0.,
         look,
+        title: String::new(),
     };
     let picked = library
         .edit(
@@ -668,6 +670,7 @@ fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize)
                 rough: roughs[row % roughs.len()],
                 round: col % 2 == 1,
                 opacity: if col == 3 { 60 } else { 100 },
+                gradient: None,
             };
             let origin = [60. + col as f32 * 220., 80. + row as f32 * 170.];
             let shape = add_shape(library, id, kind, origin, [170., 120.], look);
@@ -850,6 +853,7 @@ fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize)
             size,
             angle: 0.,
             look: Look::default(),
+            title: String::new(),
         };
         library.edit(
             page,
@@ -949,6 +953,7 @@ fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
                     stroke: focus_model::InkColor::Blue,
                     ..focus_model::Look::default()
                 },
+                title: String::new(),
             }),
             now,
         )

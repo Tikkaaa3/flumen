@@ -96,6 +96,10 @@ pub struct Canvas {
     /// Each connection's curve, kept until a box at its end moves.
     /// The label being typed in the floating bar.
     pub label: Option<LabelEdit>,
+    /// What a move or a resize under way snaps against.
+    pub snap: Option<super::snap::SnapFrom>,
+    /// The lines what is being dragged meets other items on.
+    pub guides: Vec<super::snap::Guide>,
 }
 
 impl Canvas {
@@ -113,6 +117,8 @@ impl Canvas {
             placed: None,
             pick_ink: RefCell::new(None),
             label: None,
+            snap: None,
+            guides: vec![],
         }
     }
 

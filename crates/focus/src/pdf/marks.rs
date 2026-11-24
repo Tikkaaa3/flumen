@@ -134,7 +134,9 @@ pub fn annots(
                 Kind::Ink(points.iter().map(to_page).collect()),
                 String::new(),
             ),
-            ArtKind::Shape(ShapeKind::Rectangle) => (Kind::Square, String::new()),
+            ArtKind::Shape(ShapeKind::Rectangle | ShapeKind::Frame) => {
+                (Kind::Square, String::new())
+            }
             ArtKind::Shape(ShapeKind::Ellipse) => (Kind::Circle, String::new()),
             ArtKind::Shape(ShapeKind::Diamond) => (Kind::Polygon, String::new()),
             ArtKind::Line => (Kind::PolyLine, line_label(mark, document)),
@@ -320,6 +322,7 @@ fn unlook(text: &str) -> Option<Look> {
         rough: Rough::from_key(f[5])?,
         round: f[6] == "1",
         opacity: f[7].parse().ok()?,
+        gradient: None,
     })
 }
 
@@ -562,7 +565,7 @@ pub fn decode(payloads: &[(u32, String)], space: SpaceId, pages: &Pages) -> Deco
                     let shape = Shape::from_stored(
                         ShapeId::from_bytes(&unhex(f[2])?)?,
                         space,
-                        ShapeKind::from_key(f[3])?,
+                        ShapeKind::from_key(f[3]).filter(|kind| !kind.is_frame())?,
                         InkAnchor::Canvas { origin: at(f[4])? },
                         unpair(f[5])?,
                         unpair(f[6])?,
@@ -733,6 +736,7 @@ mod tests {
             rough: Rough::Full,
             round: true,
             opacity: 70,
+            gradient: None,
         };
         let shape = Shape::from_stored(
             id(3),

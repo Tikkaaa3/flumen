@@ -28,9 +28,11 @@ mod painter;
 mod panel;
 mod pick;
 mod picks;
+mod place;
 mod pointer;
 mod replay;
 mod sketch;
+mod snap;
 mod surface;
 mod toolbar;
 
@@ -41,9 +43,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockId, BlockKind, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy,
-    Layout, Mark, MarkSet, Point as Caret, Rev, Selected, Selection, SpaceId, Stroke, StrokeId,
-    StrokePlacement,
+    Block, BlockId, BlockKind, BoxId, DeleteBy, Document, Edit, InkAnchor, InkColor, InkWidth,
+    InsertBy, Layout, Mark, MarkSet, Point as Caret, Rev, Selected, Selection, ShapeId, SpaceId,
+    Stroke, StrokeId, StrokePlacement,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
@@ -223,6 +225,8 @@ actions!(
         SendToBack,
         GroupPick,
         UngroupPick,
+        LockPick,
+        ToggleGrid,
         MakeCloze,
         CopyStyle,
         PasteStyle,
@@ -323,6 +327,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-{", SendToBack, context),
         KeyBinding::new("ctrl-g", GroupPick, context),
         KeyBinding::new("ctrl-shift-g", UngroupPick, context),
+        KeyBinding::new("ctrl-shift-l", LockPick, context),
+        KeyBinding::new("ctrl-'", ToggleGrid, context),
         KeyBinding::new("ctrl-shift-c", MakeCloze, context),
         KeyBinding::new("ctrl-alt-c", CopyStyle, context),
         KeyBinding::new("ctrl-alt-v", PasteStyle, context),
@@ -404,6 +410,9 @@ pub struct DocumentEditor {
     typing_marks: Option<MarkSet>,
     /// Pre-selected block kind on a canvas before typing creates a new box.
     pending_kind: BlockKind,
+    /// The shape a double click on it waits to write a label for, and the
+    /// pending click it set, which typing there starts the label from.
+    pending_label: Option<(ShapeId, PagePoint)>,
     drag: Option<Drag>,
     resizing: Option<pick::ImageResize>,
     /// A Pages image pressed on, which a drag moves in the flow.
@@ -579,6 +588,7 @@ impl DocumentEditor {
             ime_placed: None,
             typing_marks: None,
             pending_kind: BlockKind::Paragraph,
+            pending_label: None,
             drag: None,
             resizing: None,
             image_move: None,
@@ -1377,6 +1387,7 @@ impl DocumentEditor {
                                     origin: shown.origin.at,
                                     mark: InkMark::Path(Rc::new(ink::tessellate_at(piece, width))),
                                     color,
+                                    gradient: None,
                                 },
                             )
                         })
@@ -1404,6 +1415,7 @@ impl DocumentEditor {
                             origin: PagePoint::new(0., 0.),
                             mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
                             color,
+                            gradient: None,
                         },
                     )];
                 }
@@ -1430,6 +1442,7 @@ impl DocumentEditor {
                         origin,
                         mark: shown.mark.offset(origin.from(shown.origin.at)),
                         color,
+                        gradient: None,
                     },
                 )]
             })
@@ -1518,6 +1531,7 @@ impl DocumentEditor {
                 origin: first,
                 mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
                 color,
+                gradient: None,
             });
         }
         (ink, selection)
@@ -1583,6 +1597,7 @@ impl DocumentEditor {
                 .filter_map(|(block, _)| frame.index_of(block.id()))
                 .collect(),
             lines: vec![],
+            frames: vec![],
             preview: None,
             flip: self
                 .cards
@@ -1590,6 +1605,7 @@ impl DocumentEditor {
                 .and_then(|(id, done)| Some((frame.index_of(id)?, done))),
             check_pops,
             bare: self.pdf,
+            grid: self.grid_step(cx),
         }
     }
 
@@ -1718,7 +1734,31 @@ impl DocumentEditor {
         let selected = self
             .library
             .update(cx, |library, _| library.edit(space, at, edit, now));
-        self.land(selected, window, cx)
+        let landed = self.land(selected, window, cx);
+        if landed {
+            self.centre_label(window, cx);
+        }
+        landed
+    }
+
+    /// When the caret is in a shape's label, sizes the label to its text and
+    /// centres it on the shape again, as part of the edit just made.
+    fn centre_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&Pointer::Editing { textbox }) = self.canvas.as_ref().map(|c| &c.pointer) else {
+            return;
+        };
+        if focus_model::label_shape(self.document(cx), textbox).is_none() {
+            return;
+        }
+        let (space, now) = (self.space, Clock::now(cx));
+        let text = window.text_system().clone();
+        let measure = |doc: &Document, id: BoxId| canvas_check::measure_lone_box(doc, id, &text);
+        let moved = self.library.update(cx, |library, _| {
+            library.centre_label(space, textbox, &measure, now)
+        });
+        if moved {
+            cx.notify();
+        }
     }
 
     /// The caret, or a canvas's pick, after an edit, an undo, or a redo.
@@ -1952,6 +1992,7 @@ impl DocumentEditor {
         match (&self.draw, self.text_row) {
             (Some(draw), _) => toolbar::State::Draw {
                 tool: draw.gesture.tool(),
+                canvas: self.document(cx).layout() == Layout::Canvas,
             },
             (None, true) => toolbar::State::Text {
                 at: match self.selection {
@@ -3363,6 +3404,8 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(|e, _: &GroupPick, w, cx| e.group_pick(w, cx)))
             .on_action(cx.listener(|e, _: &UngroupPick, w, cx| e.ungroup_pick(w, cx)))
+            .on_action(cx.listener(|e, _: &LockPick, w, cx| e.lock_pick(w, cx)))
+            .on_action(cx.listener(|e, _: &ToggleGrid, _, cx| e.toggle_grid(cx)))
             .on_action(cx.listener(|e, _: &MakeCloze, w, cx| e.make_cloze(w, cx)))
             .on_action(cx.listener(|e, _: &CopyStyle, _, cx| e.copy_style(cx)))
             .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))

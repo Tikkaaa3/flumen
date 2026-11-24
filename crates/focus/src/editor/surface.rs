@@ -12,12 +12,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BlockKind, BoxId, BoxSide, ImageHash, Marker, TagColor, TextBox, Tint, Viewport,
+    BlockId, BlockKind, BoxFill, BoxId, BoxSide, GradientDir, ImageHash, Marker, TagColor, TextBox,
+    Tint, Viewport,
 };
 use gpui::{
-    BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels, Point,
-    ShapedLine, SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
-    transparent_black,
+    Background, BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels,
+    Point, ShapedLine, SharedString, Size, TextRun, Window, black, fill, font, point, px, quad,
+    size, transparent_black,
 };
 
 use super::card_face::{self, FacePiece};
@@ -76,6 +77,60 @@ const CONNECTOR_REACH: Pixels = px(11.);
 pub(super) const LINE_LABEL_SIZE: Pixels = px(12.);
 pub(super) const LINE_LABEL_HEIGHT: Pixels = px(20.);
 pub(super) const LINE_LABEL_PAD: Pixels = px(5.);
+/// How strongly a box's background colour shows under its text, so the
+/// text stays easy to read on any colour of the palette.
+pub const BOX_FILL_ALPHA: f32 = 0.22;
+/// How strongly a frame's solid fill shows under what it holds.
+pub const FRAME_FILL_ALPHA: f32 = 0.12;
+/// A frame's title, in page units: its size, and how far its band of
+/// `LINE_LABEL_HEIGHT` sits above the frame's top edge.
+pub const FRAME_TITLE_SIZE: Pixels = px(13.);
+pub const FRAME_TITLE_GAP: Pixels = px(2.);
+/// A frame's corner radius, in page units.
+pub const FRAME_RADIUS: Pixels = px(8.);
+
+/// What paints a fill of `size` running from `from` into `to` the way
+/// `dir` says, as CSS's `linear-gradient` does.
+pub fn gradient(dir: GradientDir, size: [f32; 2], from: Hsla, to: Hsla) -> Background {
+    gpui::linear_gradient(
+        dir.degrees(size),
+        gpui::linear_color_stop(from, 0.),
+        gpui::linear_color_stop(to, 1.),
+    )
+}
+
+/// What paints under a box's text, on its `outline`.
+pub fn box_background(fill: BoxFill, outline: Bounds<Pixels>, theme: &Theme) -> Background {
+    let color = |tint: Tint| theme.tint(tint).opacity(BOX_FILL_ALPHA);
+    let size = [outline.size.width, outline.size.height].map(f32::from);
+    match fill.gradient {
+        Some((to, dir)) => gradient(dir, size, color(fill.color), color(to)),
+        None => color(fill.color).into(),
+    }
+}
+
+/// A frame as the canvas paints it, under everything else: its rectangle
+/// in page units, its edge and fill, and its title over its top-left corner.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FramePaint {
+    pub rect: Bounds<Pixels>,
+    pub title: SharedString,
+    pub edge: Hsla,
+    pub fill: Option<Background>,
+    /// The title's field is open over it, so it doesn't paint.
+    pub renaming: bool,
+}
+
+/// Where a frame's title band sits, in page units, for a title `wide`.
+pub fn frame_title_band(rect: Bounds<Pixels>, wide: Pixels) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            rect.left(),
+            rect.top() - LINE_LABEL_HEIGHT - FRAME_TITLE_GAP,
+        ),
+        size(wide + LINE_LABEL_PAD * 2., LINE_LABEL_HEIGHT),
+    )
+}
 /// How tall the band above a box is where a press takes its grip, in
 /// screen pixels, so it is as easy to grab at any zoom.
 const GRIP_BAND: Pixels = px(14.);
@@ -342,6 +397,7 @@ pub struct Shown {
     pub origin: [f32; 2],
     pub width: f32,
     pub border: Option<Tint>,
+    pub fill: Option<BoxFill>,
 }
 
 impl From<&TextBox> for Shown {
@@ -352,6 +408,7 @@ impl From<&TextBox> for Shown {
             origin: textbox.origin(),
             width: textbox.width(),
             border: textbox.border(),
+            fill: textbox.fill(),
         }
     }
 }
@@ -402,6 +459,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             id: textbox.id,
             seq: textbox.seq,
             border: textbox.border,
+            fill: textbox.fill,
             measured: blocks[run.clone()]
                 .iter()
                 .all(|placed| placed.layout().is_some()),
@@ -547,6 +605,8 @@ pub struct Column {
     pub seq: u64,
     /// The colour of its border, when it has one.
     pub border: Option<Tint>,
+    /// What paints under its text, when it has a background.
+    pub fill: Option<BoxFill>,
     /// Its blocks, by index, which are also its pieces.
     pub blocks: Range<usize>,
     /// The spare lines that end it after a card, which take no room, show
@@ -926,6 +986,8 @@ pub struct PlacedInk {
     pub origin: PagePoint,
     pub mark: InkMark,
     pub color: Hsla,
+    /// What paints it instead of `color`: a shape's gradient fill.
+    pub gradient: Option<Background>,
 }
 
 /// What paints a stroke: its path, at zoom 1 in page units from its
@@ -968,23 +1030,29 @@ impl Drop for TookInto<'_> {
 /// order before its paths, and every run of paths costs it a pass over the
 /// whole window, so a layer that holds both paths and dots paints its dots
 /// as squares in the paths instead, keeping stroke order in one pass.
-fn layer_marks(view: &ViewMap, layer: &[&PlacedInk]) -> Vec<(Mark, Hsla)> {
+fn layer_marks(view: &ViewMap, layer: &[&PlacedInk]) -> Vec<(Mark, Background)> {
     let has = |dot: bool| {
         layer
             .iter()
             .any(|ink| matches!(ink.mark, InkMark::Dot(_)) == dot)
     };
     let mixed = has(true) && has(false);
-    let mut marks: Vec<(Mark, Hsla)> = vec![];
+    let mut marks: Vec<(Mark, Background)> = vec![];
+    // A gradient spans its own path's bounds, so it never joins a run.
+    let mut joins = true;
     for ink in layer {
         let square = match &ink.mark {
             InkMark::Path(path) => {
+                let paint = ink.gradient.unwrap_or_else(|| ink.color.into());
                 match marks.last_mut() {
-                    Some((Mark::Path(run), color)) if *color == ink.color => {
+                    Some((Mark::Path(run), color))
+                        if joins && ink.gradient.is_none() && *color == paint =>
+                    {
                         view.extend_path(run, ink.origin.0, path);
                     }
-                    _ => marks.push((Mark::Path(view.path(ink.origin.0, path)), ink.color)),
+                    _ => marks.push((Mark::Path(view.path(ink.origin.0, path)), paint)),
                 }
+                joins = ink.gradient.is_none();
                 continue;
             }
             InkMark::Dot(rect) => {
@@ -996,16 +1064,18 @@ fn layer_marks(view: &ViewMap, layer: &[&PlacedInk]) -> Vec<(Mark, Hsla)> {
                 )
             }
         };
+        joins = true;
+        let paint: Background = ink.color.into();
         if !mixed {
-            marks.push((Mark::Dot(square), ink.color));
+            marks.push((Mark::Dot(square), paint));
             continue;
         }
         match marks.last_mut() {
-            Some((Mark::Path(run), color)) if *color == ink.color => push_square(run, square),
+            Some((Mark::Path(run), color)) if *color == paint => push_square(run, square),
             _ => {
                 let mut run = Path::new(square.origin);
                 push_square(&mut run, square);
-                marks.push((Mark::Path(run), ink.color));
+                marks.push((Mark::Path(run), paint));
             }
         }
     }
@@ -1129,8 +1199,13 @@ pub struct Overlay {
     /// The cards suspended from Study, by block index, which their faces
     /// say.
     pub suspended: std::collections::HashSet<usize>,
+    /// The dot grid's spacing in page units, while it shows.
+    pub grid: Option<f32>,
     /// The connections in view, oldest first.
     pub lines: Vec<LinePaint>,
+    /// The frames on a note space, which paint under everything, oldest
+    /// first.
+    pub frames: Vec<FramePaint>,
     /// The line of a connection being made.
     pub preview: Option<Rc<Drawn>>,
     /// The card being flipped, by block index, and how far the flip has
@@ -2585,8 +2660,10 @@ impl Frame {
     /// Every box in view and everything drawn on the bare canvas in one
     /// paint order, a newer one over an older one of any kind, so a box made
     /// after a shape paints over it. Each box carries the ink on its text
-    /// over it in the order given. A box has no fill, so what lies under it
-    /// shows through, and an image box paints its image at every zoom. A
+    /// over it in the order given. Frames paint first, under everything. A
+    /// box with no background shows what lies under it, one with a
+    /// background paints it under its text, and an image box paints its
+    /// image at every zoom. A
     /// box out of view still paints the ink on its text that `ink` holds, in
     /// its place among the boxes. The outlines and handles of picked and
     /// hovered boxes go over everything, so nothing hides what is picked.
@@ -2601,6 +2678,9 @@ impl Frame {
     ) -> (Duration, Duration, Option<Duration>) {
         if !overlay.bare {
             window.paint_quad(fill(view.viewport, theme.surface));
+            if let Some(grid) = overlay.grid {
+                paint_grid(grid, view, theme, window);
+            }
         }
         let mut images_took: Option<Duration> = None;
         let text = Text::on_canvas(view);
@@ -2670,6 +2750,7 @@ impl Frame {
                 bounds: view.viewport,
             }),
             |window| {
+                paint_frames(view, &overlay.frames, text, window);
                 let bare = &layers[boxes.len()];
                 let mut painted = 0;
                 for &ix in &order {
@@ -2677,6 +2758,14 @@ impl Frame {
                         painted + bare[painted..].partition_point(|ink| ink.seq < boxes[ix].seq);
                     paint_ink(&bare[painted..under], window);
                     painted = under;
+                    if shown[ix]
+                        && let Some(background) = boxes[ix].fill
+                    {
+                        let outline = boxes[ix].outline();
+                        let background = box_background(background, outline, theme);
+                        window
+                            .paint_quad(fill(view.rect(outline), background).corner_radii(px(3.)));
+                    }
                     if shown[ix] {
                         let _took = TookInto(&text_took, Instant::now());
                         let pieces: Vec<&Piece> = self.pieces[boxes[ix].blocks.clone()]
@@ -3217,6 +3306,35 @@ fn paint_card(
     }
 }
 
+/// The dot grid under a note space: a dot every `grid` page units, or
+/// every fifth one where they would crowd at a small zoom.
+fn paint_grid(grid: f32, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    const CROWDED: f32 = 10.;
+    const DOT: f32 = 1.5;
+    let mut step = grid;
+    while step * view.zoom < CROWDED {
+        step *= 5.;
+    }
+    let shown = view.page_bounds();
+    let (l, t) = (f32::from(shown.left()), f32::from(shown.top()));
+    let (r, b) = (f32::from(shown.right()), f32::from(shown.bottom()));
+    let dot = px(DOT);
+    let color = theme.border;
+    let mut y = (t / step).floor() * step;
+    while y <= b {
+        let mut x = (l / step).floor() * step;
+        while x <= r {
+            let at = view.to_window(PagePoint::new(x, y));
+            window.paint_quad(fill(
+                Bounds::new(at - point(dot, dot) / 2., size(dot, dot)),
+                color,
+            ));
+            x += step;
+        }
+        y += step;
+    }
+}
+
 /// "Suspended" in a suspended card face's top-right corner.
 fn paint_suspended(
     face: &FacePiece,
@@ -3468,6 +3586,38 @@ fn paint_line_labels(
             line.color
         };
         paint_label(&shaped, LINE_LABEL_SIZE, place, color, window);
+    }
+}
+
+/// Each frame, oldest first: its fill, its edge, and its title on a band of
+/// the canvas's colour over its top-left corner.
+fn paint_frames(view: &ViewMap, frames: &[FramePaint], text: Text, window: &mut Window) {
+    for frame in frames {
+        let rect = view.rect(frame.rect);
+        let radius = FRAME_RADIUS * view.zoom;
+        if let Some(inside) = frame.fill {
+            window.paint_quad(fill(rect, inside).corner_radii(radius));
+        }
+        window.paint_quad(quad(
+            rect,
+            radius,
+            transparent_black(),
+            px(1.5),
+            frame.edge,
+            BorderStyle::Solid,
+        ));
+        if text == Text::Bars || frame.renaming || frame.title.is_empty() {
+            continue;
+        }
+        let shaped = label(frame.title.clone(), FRAME_TITLE_SIZE, window);
+        let band = frame_title_band(frame.rect, shaped.width);
+        let place = Place {
+            origin: view.point(point(band.left() + LINE_LABEL_PAD, band.top())),
+            line_height: LINE_LABEL_HEIGHT,
+            zoom: view.zoom,
+            text_zoom: view.text_zoom,
+        };
+        paint_label(&shaped, FRAME_TITLE_SIZE, place, frame.edge, window);
     }
 }
 
@@ -4114,14 +4264,15 @@ mod tests {
             origin: at(0., 0.),
             mark,
             color,
+            gradient: None,
         };
         let kinds = |layer: Vec<PlacedInk>| -> Vec<(bool, usize, bool)> {
             let layer: Vec<&PlacedInk> = layer.iter().collect();
             layer_marks(&view, &layer)
                 .iter()
                 .map(|(mark, color)| match mark {
-                    Mark::Path(path) => (false, path.vertices.len(), *color == red),
-                    Mark::Dot(_) => (true, 0, *color == red),
+                    Mark::Path(path) => (false, path.vertices.len(), *color == red.into()),
+                    Mark::Dot(_) => (true, 0, *color == red.into()),
                 })
                 .collect()
         };

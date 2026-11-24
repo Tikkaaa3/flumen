@@ -1404,6 +1404,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("block_alt", Vec::new());
     // Migration 26's card colours, which no seeded card has.
     tables.insert("block_color", Vec::new());
+    // Migration 27's box backgrounds, which no seeded box has.
+    tables.insert("textbox_fill", Vec::new());
+    // Migration 28's locks, which no seeded object has.
+    tables.insert("locked", Vec::new());
 
     tables
 }

@@ -31,6 +31,7 @@ fn new_shape(anchor: InkAnchor) -> NewShape {
         size: [100., 50.],
         angle: 0.,
         look: Look::default(),
+        title: String::new(),
     }
 }
 
@@ -424,6 +425,39 @@ fn grouping_marks_every_member_and_ungrouping_clears_them() {
     assert_eq!(doc(&lib).shape(a).unwrap().group(), None);
     lib.undo(space_id(), NOW);
     assert_eq!(doc(&lib).shape(b).unwrap().group(), group);
+}
+
+#[test]
+fn locking_marks_what_is_named_and_undo_unlocks_it() {
+    let mut lib = lib();
+    let anchor = on_text(1, 0);
+    let a = add_shape(&mut lib, anchor);
+    let b = add_shape(&mut lib, anchor);
+    let objects = ObjectIds {
+        shapes: vec![a],
+        ..ObjectIds::default()
+    };
+    edit(
+        &mut lib,
+        Edit::LockObjects {
+            objects: objects.clone(),
+            locked: true,
+        },
+    );
+    assert!(doc(&lib).shape(a).unwrap().locked());
+    assert!(!doc(&lib).shape(b).unwrap().locked(), "only what is named");
+    lib.undo(space_id(), NOW);
+    assert!(!doc(&lib).shape(a).unwrap().locked());
+    lib.redo(space_id(), NOW);
+    assert!(doc(&lib).shape(a).unwrap().locked());
+    edit(
+        &mut lib,
+        Edit::LockObjects {
+            objects,
+            locked: false,
+        },
+    );
+    assert!(!doc(&lib).shape(a).unwrap().locked());
 }
 
 #[test]

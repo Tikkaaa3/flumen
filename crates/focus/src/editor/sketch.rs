@@ -110,7 +110,7 @@ fn ring(kind: ShapeKind, [w, h]: [f32; 2], round: bool) -> Polyline {
                 [w / 2. * (1. + a.cos()), h / 2. * (1. + a.sin())]
             })
             .collect(),
-        ShapeKind::Rectangle if round => {
+        ShapeKind::Rectangle | ShapeKind::Frame if round => {
             let r = corner_radius([w, h]);
             let corner = |cx: f32, cy: f32, from: f32| {
                 (0..=6).map(move |k| {
@@ -125,7 +125,7 @@ fn ring(kind: ShapeKind, [w, h]: [f32; 2], round: bool) -> Polyline {
                 .chain(corner(r, r, PI))
                 .collect()
         }
-        ShapeKind::Rectangle => vec![[0., 0.], [w, 0.], [w, h], [0., h]],
+        ShapeKind::Rectangle | ShapeKind::Frame => vec![[0., 0.], [w, 0.], [w, h], [0., h]],
         ShapeKind::Diamond if round => {
             let corners = [[w / 2., 0.], [w, h / 2.], [w / 2., h], [0., h / 2.]];
             let r = corner_radius([w, h]) / (w.hypot(h) / 2.).max(1.);
@@ -221,7 +221,9 @@ fn rough_shape(kind: ShapeKind, size: [f32; 2], look: &Look, rough: f32, seed: u
     let drawn = match (kind, look.round) {
         (ShapeKind::Ellipse, _) => generator.ellipse(w / 2., h / 2., w, h, &options),
         (_, true) => generator.path(rounded_path(kind, size), &options),
-        (ShapeKind::Rectangle, false) => generator.rectangle(0., 0., w, h, &options),
+        (ShapeKind::Rectangle | ShapeKind::Frame, false) => {
+            generator.rectangle(0., 0., w, h, &options)
+        }
         (ShapeKind::Diamond, false) => {
             let corners = [[w / 2., 0.], [w, h / 2.], [w / 2., h], [0., h / 2.]]
                 .map(|[x, y]| euclid::default::Point2D::new(x, y));
@@ -418,6 +420,7 @@ mod tests {
             rough,
             round: false,
             opacity: 100,
+            gradient: None,
         }
     }
 

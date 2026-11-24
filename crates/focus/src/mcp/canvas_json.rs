@@ -1159,7 +1159,8 @@ pub fn detect_node_overlaps(doc: &Document, heights: &HashMap<BoxId, f32>) -> Ve
 pub fn detect_hidden_nodes(doc: &Document, heights: &HashMap<BoxId, f32>) -> Vec<Value> {
     let mut hidden = Vec::new();
     for shape in doc.shapes() {
-        if shape.look().fill == Fill::None {
+        // A frame paints under everything, so it hides nothing.
+        if shape.look().fill == Fill::None || shape.kind().is_frame() {
             continue;
         }
         let InkAnchor::Canvas { origin } = shape.anchor() else {
@@ -1462,7 +1463,10 @@ fn styles_now(doc: &Document, lines: &[ConnectionId]) -> String {
 
 fn parse_shape_kind(raw: &str) -> Option<ShapeKind> {
     let key = raw.trim().to_ascii_lowercase();
-    ShapeKind::from_key(&key).or(match key.as_str() {
+    // A frame is the app's own for now: the tools neither make one nor turn
+    // a shape into one.
+    let kind = ShapeKind::from_key(&key).filter(|kind| !kind.is_frame());
+    kind.or(match key.as_str() {
         "rect" | "box" => Some(ShapeKind::Rectangle),
         "circle" | "oval" => Some(ShapeKind::Ellipse),
         _ => None,

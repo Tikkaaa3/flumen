@@ -10,10 +10,13 @@ use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook, check_points};
 use crate::marks::{Mark, MarkSet};
-use crate::shape::{Dash, Fill, Look, Rough, ShapeKind, check_box, within_reach};
+use crate::shape::{
+    Dash, Fill, Gradient, GradientDir, Look, Rough, ShapeKind, check_box, clean_frame_title,
+    second_color, within_reach,
+};
 use crate::space::Layout;
 use crate::tag::TagColor;
-use crate::textbox::TextBox;
+use crate::textbox::{BoxFillChange, TextBox};
 
 /// One user intent. The view turns geometry, graphemes, and words into
 /// explicit ranges. What an intent does to blocks is decided here.
@@ -207,6 +210,26 @@ pub enum Edit {
         id: BoxId,
         border: Option<Tint>,
     },
+    /// Changes one setting of the background of each box named.
+    SetBoxFill {
+        boxes: Vec<BoxId>,
+        change: BoxFillChange,
+    },
+    /// A frame's title, cleaned. The title it has already is refused.
+    SetFrameTitle {
+        id: ShapeId,
+        title: String,
+    },
+    /// The first text of a label for `shape`, which has none: a new box in
+    /// the shape's group, which gets one if it has none, over the shape's
+    /// top-left corner. Typing joins its step as it joins `AddBox`'s, and the
+    /// view centres the label on the shape as it grows.
+    AddLabel {
+        shape: ShapeId,
+        text: String,
+        marks: MarkSet,
+        by: InsertBy,
+    },
     /// A stroke with a look of its own: a highlighter's, or a pen's that
     /// varied with speed. It paints above everything drawn before it.
     AddInk {
@@ -251,6 +274,12 @@ pub enum Edit {
     UngroupObjects {
         objects: ObjectIds,
     },
+    /// Locks what is named in place, so a drag neither moves it nor picks
+    /// it, or unlocks it.
+    LockObjects {
+        objects: ObjectIds,
+        locked: bool,
+    },
     /// Adds copies of objects, which are picked once made.
     PasteObjects(Paste),
     /// Several edits as one undo step, each checked against the note as it
@@ -262,7 +291,8 @@ pub enum Edit {
 }
 
 /// A shape to add. `at` is the top-left corner of its box before it is
-/// turned, from its anchor's origin.
+/// turned, from its anchor's origin. A frame goes only on a note space's
+/// canvas, and only a frame keeps `title`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct NewShape {
     pub kind: ShapeKind,
@@ -271,6 +301,7 @@ pub struct NewShape {
     pub size: [f32; 2],
     pub angle: f32,
     pub look: Look,
+    pub title: String,
 }
 
 /// A line or an arrow to add.
@@ -330,7 +361,14 @@ pub enum LookChange {
     Rough(Rough),
     Round(bool),
     Opacity(u8),
-    Heads { from: Head, to: Head },
+    /// Which way a solid fill's gradient runs, or none for one colour.
+    Gradient(Option<GradientDir>),
+    /// The gradient's second colour. A fill of one colour runs down into it.
+    GradientTo(InkColor),
+    Heads {
+        from: Head,
+        to: Head,
+    },
     Line(LineStyle),
     All(Look),
 }
@@ -528,7 +566,9 @@ impl Edit {
         };
         let new_shape = |new: NewShape| {
             let anchor = shape_box(new.anchor, new.at, new.size, new.angle)?;
-            Some(NewShape { anchor, ..new })
+            let framed = !new.kind.is_frame()
+                || (doc.layout() == Layout::Canvas && matches!(anchor, InkAnchor::Canvas { .. }));
+            framed.then_some(NewShape { anchor, ..new })
         };
         let new_line = |new: NewLine| {
             let anchor = doc.clamp_drawn_anchor(new.anchor)?;
@@ -633,6 +673,9 @@ impl Edit {
             }
             Edit::UngroupObjects { objects } => {
                 known(&objects).then_some(Edit::UngroupObjects { objects })?
+            }
+            Edit::LockObjects { objects, locked } => {
+                known(&objects).then_some(Edit::LockObjects { objects, locked })?
             }
             Edit::PasteObjects(paste) => {
                 let shapes: Vec<PastedShape> = paste
@@ -788,6 +831,35 @@ impl Edit {
                 id: textbox(id)?,
                 border,
             },
+            Edit::SetBoxFill { boxes, change } => Edit::SetBoxFill {
+                boxes: boxes.into_iter().map(textbox).collect::<Option<_>>()?,
+                change,
+            },
+            Edit::SetFrameTitle { id, title } => {
+                let frame = doc.shape(id).filter(|shape| shape.kind().is_frame())?;
+                (frame.title() != clean_frame_title(&title))
+                    .then_some(Edit::SetFrameTitle { id, title })?
+            }
+            Edit::AddLabel {
+                shape,
+                text,
+                marks,
+                by,
+            } => {
+                let on = doc.shape(shape)?;
+                let fits = doc.layout() == Layout::Canvas
+                    && !on.kind().is_frame()
+                    && matches!(on.anchor(), InkAnchor::Canvas { .. })
+                    && crate::library::shape_label(doc, shape).is_none()
+                    && by != InsertBy::CompositionUpdate
+                    && !clean(&text).is_empty();
+                fits.then_some(Edit::AddLabel {
+                    shape,
+                    text,
+                    marks,
+                    by,
+                })?
+            }
             Edit::ResizeBox { id, width } => Edit::ResizeBox {
                 id: textbox(id)?,
                 width: finite(&[width]).then_some(width)?,
@@ -1039,6 +1111,9 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         }
         Edit::AddShape(new) => {
             let id = tx.add_shape(new.kind, new.anchor, new.at, new.size, new.angle, new.look);
+            if new.kind.is_frame() {
+                tx.set_shape_title(id, &new.title);
+            }
             standalone(picked_objects(vec![], vec![], vec![id], vec![]))
         }
         Edit::AddLine(new) => {
@@ -1114,6 +1189,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             set_group(tx, objects, None);
             standalone(at.clone())
         }
+        Edit::LockObjects { objects, locked } => {
+            set_locked(tx, objects, *locked);
+            standalone(at.clone())
+        }
         Edit::PasteObjects(paste) => standalone(paste_objects(tx, paste)),
         Edit::Many { edits, selected } => {
             for edit in edits {
@@ -1182,6 +1261,35 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         Edit::SetBorder { id, border } => {
             tx.set_border(*id, *border);
             standalone(at.clone())
+        }
+        Edit::SetBoxFill { boxes, change } => {
+            for id in boxes {
+                let now = tx.document().textbox(*id).and_then(TextBox::fill);
+                tx.set_box_fill(*id, change.applied(now));
+            }
+            standalone(at.clone())
+        }
+        Edit::SetFrameTitle { id, title } => {
+            tx.set_shape_title(*id, title);
+            standalone(at.clone())
+        }
+        Edit::AddLabel {
+            shape,
+            text,
+            marks,
+            by,
+        } => {
+            let text = clean(text);
+            let ix = tx.add_label_box(*shape)?;
+            let start = Point {
+                block: tx.block(ix).id(),
+                offset: 0,
+            };
+            let end = place_text(tx, start, &text, *marks);
+            Applied {
+                selected: caret(end),
+                class: inserted(*by, &text),
+            }
         }
         Edit::AddImages {
             images,
@@ -1495,6 +1603,24 @@ fn changed(look: Look, change: LookChange) -> Look {
         LookChange::Rough(rough) => Look { rough, ..look },
         LookChange::Round(round) => Look { round, ..look },
         LookChange::Opacity(opacity) => Look { opacity, ..look },
+        LookChange::Gradient(dir) => Look {
+            gradient: dir.map(|dir| Gradient {
+                to: look
+                    .gradient
+                    .map_or_else(|| second_color(look.fill_color), |gradient| gradient.to),
+                dir,
+            }),
+            ..look
+        },
+        LookChange::GradientTo(to) => Look {
+            gradient: Some(Gradient {
+                to,
+                dir: look
+                    .gradient
+                    .map_or(GradientDir::Down, |gradient| gradient.dir),
+            }),
+            ..look
+        },
         LookChange::Heads { .. } | LookChange::Line(_) => look,
         LookChange::All(all) => all,
     }
@@ -1545,6 +1671,21 @@ fn set_group(tx: &mut Tx, objects: &ObjectIds, group: Option<GroupId>) {
     }
 }
 
+fn set_locked(tx: &mut Tx, objects: &ObjectIds, locked: bool) {
+    for id in &objects.boxes {
+        tx.edit_box(*id, |textbox| textbox.set_locked(locked));
+    }
+    for id in &objects.strokes {
+        tx.edit_stroke(*id, |stroke| stroke.set_locked(locked));
+    }
+    for id in &objects.shapes {
+        tx.set_shape_locked(*id, locked);
+    }
+    for id in &objects.lines {
+        tx.edit_line(*id, |line| line.set_locked(locked));
+    }
+}
+
 /// Adds the copies and picks them. Each copy of a box is a new box holding
 /// a copy of its text at its source's width.
 fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
@@ -1581,6 +1722,9 @@ fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
     for copy in &paste.shapes {
         let new = &copy.shape;
         let id = tx.add_shape(new.kind, new.anchor, new.at, new.size, new.angle, new.look);
+        if new.kind.is_frame() {
+            tx.set_shape_title(id, &new.title);
+        }
         tx.set_shape_group(id, group(copy.group));
         shapes.insert(copy.source, id);
         stack.push((copy.order, Layered::Drawn(Held::Shape(id))));

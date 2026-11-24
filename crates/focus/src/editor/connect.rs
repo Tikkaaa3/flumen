@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use focus_model::{
     BoxId, BoxSide, Connection, ConnectionChange, ConnectionId, Dash, Document, Edit, End, EndAt,
-    Head, InkColor, InkWidth, LineStyle, Rev, Rough, Selected, ShapeId, Tint,
+    Head, InkColor, InkWidth, LineStyle, Rev, Rough, Selected, Shape, ShapeId, ShapeKind, Tint,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, Focusable, Hsla, Path, PathBuilder, Pixels, Role,
@@ -88,7 +88,19 @@ pub fn box_edges(column: &super::surface::Column) -> Edges {
 /// Where a line's end on a box's `side` sits: the middle of that side of
 /// its border, with an arrowhead's tip `HEAD_GAP` out from it.
 pub fn box_end(edges: Edges, side: BoxSide, head: Head) -> [f32; 2] {
-    let [x, y] = side_point(edges, side);
+    box_end_along(edges, side, head, 0.)
+}
+
+/// `box_end`, `along` page units from the side's middle: rightward on the
+/// top and bottom, downward on the left and right, kept on the side.
+fn box_end_along(edges: Edges, side: BoxSide, head: Head, along: f32) -> [f32; 2] {
+    let [l, t, r, b] = edges;
+    let [x, y] = match side_point(edges, side) {
+        [x, y] if matches!(side, BoxSide::Top | BoxSide::Bottom) => {
+            [(x + along).clamp(l.min(r), r.max(l)), y]
+        }
+        [x, y] => [x, (y + along).clamp(t.min(b), b.max(t))],
+    };
     match head {
         Head::Arrow => {
             let [dx, dy] = side.outward();
@@ -374,11 +386,12 @@ pub fn export_lines(frame: &Frame, doc: &Document) -> Vec<ExportLine> {
         .shapes()
         .filter_map(|shape| Some((shape.id(), super::picks::placed_shape(frame, shape)?)))
         .collect();
-    doc.connections()
-        .filter_map(|line| {
-            let origin = ink::origin_of(frame, line.anchor())?.at.coords();
-            let from = end_spot(line.from(), origin, &boxes, &shapes)?;
-            let to = end_spot(line.to(), origin, &boxes, &shapes)?;
+    let (placed, spots) = placed_lines(frame, doc, &boxes, &shapes);
+    placed
+        .into_iter()
+        .zip(spots)
+        .filter_map(|(line, spots)| {
+            let [from, to] = spots?;
             let look = line.look();
             let key = LineLook {
                 line: line.line(),
@@ -445,11 +458,12 @@ pub fn line_routes(frame: &Frame, doc: &Document) -> Vec<Route> {
         EndAt::Shape { shape, .. } => Some(shape),
         _ => None,
     };
-    doc.connections()
-        .filter_map(|line| {
-            let origin = ink::origin_of(frame, line.anchor())?.at.coords();
-            let from = end_spot(line.from(), origin, &boxes, &shapes)?;
-            let to = end_spot(line.to(), origin, &boxes, &shapes)?;
+    let (placed, spots) = placed_lines(frame, doc, &boxes, &shapes);
+    placed
+        .into_iter()
+        .zip(spots)
+        .filter_map(|(line, spots)| {
+            let [from, to] = spots?;
             let samples = route(from, to, line.line());
             Some(Route {
                 id: line.id(),
@@ -461,6 +475,28 @@ pub fn line_routes(frame: &Frame, doc: &Document) -> Vec<Route> {
             })
         })
         .collect()
+}
+
+fn shape_kind(doc: &Document, id: ShapeId) -> ShapeKind {
+    doc.shape(id).map_or(ShapeKind::Rectangle, Shape::kind)
+}
+
+/// The lines of `doc` whose anchor `frame` places, and where their ends sit.
+fn placed_lines<'a>(
+    frame: &Frame,
+    doc: &'a Document,
+    boxes: &HashMap<BoxId, Edges>,
+    shapes: &HashMap<ShapeId, Placed>,
+) -> (Vec<&'a Connection>, Vec<Option<[EndSpot; 2]>>) {
+    let (placed, ends): (Vec<&Connection>, Vec<LineEnds>) = doc
+        .connections()
+        .filter_map(|line| {
+            let origin = ink::origin_of(frame, line.anchor())?.at.coords();
+            Some((line, (line.id(), [line.from(), line.to()], origin)))
+        })
+        .unzip();
+    let spots = place_ends(&ends, &|id| shape_kind(doc, id), boxes, shapes);
+    (placed, spots)
 }
 
 /// The three corners of an arrowhead, or `None` where the line has no
@@ -581,6 +617,118 @@ fn end_spot(
     })
 }
 
+/// The furthest apart, in page units, two line ends on one side sit.
+const SPREAD_GAP: f32 = 48.;
+
+/// A side of a box or a shape that line ends sit on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Seat {
+    Box(BoxId, BoxSide),
+    Shape(ShapeId, BoxSide),
+}
+
+fn seat(end: End) -> Option<Seat> {
+    match end.at {
+        EndAt::Box { textbox, side } => Some(Seat::Box(textbox, side)),
+        EndAt::Shape { shape, side } => Some(Seat::Shape(shape, side)),
+        EndAt::Free { .. } => None,
+    }
+}
+
+/// One line's ends to place: its id, its two ends, and where its anchor
+/// resolves.
+type LineEnds = (ConnectionId, [End; 2], [f32; 2]);
+
+/// Where each line's two ends sit, in the order given, or `None` for a line
+/// whose box or shape isn't shown. Ends that share one side of a box or a
+/// shape are spread along it, at most `SPREAD_GAP` apart, in the order of
+/// where their other ends are, so lines leaving one side don't meet at its
+/// middle and don't cross each other on the way out.
+fn place_ends(
+    lines: &[LineEnds],
+    kind_of: &dyn Fn(ShapeId) -> ShapeKind,
+    boxes: &HashMap<BoxId, Edges>,
+    shapes: &HashMap<ShapeId, Placed>,
+) -> Vec<Option<[EndSpot; 2]>> {
+    let mut spots: Vec<Option<[EndSpot; 2]>> = lines
+        .iter()
+        .map(|(_, [from, to], origin)| {
+            Some([
+                end_spot(*from, *origin, boxes, shapes)?,
+                end_spot(*to, *origin, boxes, shapes)?,
+            ])
+        })
+        .collect();
+    let mut seats: HashMap<Seat, Vec<(usize, usize)>> = HashMap::new();
+    for (index, (_, ends, _)) in lines.iter().enumerate() {
+        if spots[index].is_none() {
+            continue;
+        }
+        for (which, end) in ends.iter().enumerate() {
+            if let Some(seat) = seat(*end) {
+                seats.entry(seat).or_default().push((index, which));
+            }
+        }
+    }
+    for (seat, held) in seats {
+        if held.len() < 2 {
+            continue;
+        }
+        let (side, length) = match seat {
+            Seat::Box(id, side) => {
+                let Some([l, t, r, b]) = boxes.get(&id).copied() else {
+                    continue;
+                };
+                let length = match side {
+                    BoxSide::Top | BoxSide::Bottom => r - l,
+                    BoxSide::Left | BoxSide::Right => b - t,
+                };
+                (side, length)
+            }
+            Seat::Shape(id, side) => {
+                let Some(placed) = shapes.get(&id) else {
+                    continue;
+                };
+                (side, placed.side_length(side))
+            }
+        };
+        // Where along the side each end's other end lies, which orders them.
+        let mut ranked: Vec<(f32, ConnectionId, usize, usize)> = held
+            .iter()
+            .filter_map(|&(index, which)| {
+                let other = spots[index]?[1 - which].at;
+                let along = match seat {
+                    Seat::Box(..) => match side {
+                        BoxSide::Top | BoxSide::Bottom => other[0],
+                        BoxSide::Left | BoxSide::Right => other[1],
+                    },
+                    Seat::Shape(id, _) => shapes.get(&id)?.along_side(side, other),
+                };
+                Some((along, lines[index].0, index, which))
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
+        let count = ranked.len() as f32;
+        let gap = (length / (count + 1.)).min(SPREAD_GAP);
+        for (rank, &(_, _, index, which)) in ranked.iter().enumerate() {
+            let along = (rank as f32 - (count - 1.) / 2.) * gap;
+            let end = lines[index].1[which];
+            let at = match seat {
+                Seat::Box(id, side) => boxes
+                    .get(&id)
+                    .map(|edges| box_end_along(*edges, side, end.head, along)),
+                Seat::Shape(id, side) => shapes
+                    .get(&id)
+                    .map(|placed| placed.side_point_along(kind_of(id), side, along)),
+            };
+            if let (Some(at), Some(spot)) = (at, spots[index].as_mut()) {
+                spot[which].at = at;
+            }
+        }
+    }
+    spots
+}
+
 impl Curves {
     /// The lines of `doc` as `frame` shows them, oldest first, with one whose
     /// box, shape, or anchor `frame` doesn't hold left out. A line a pick's
@@ -616,21 +764,34 @@ impl Curves {
             .collect();
         let mut kept = self.kept.borrow_mut();
         kept.retain(|id, _| doc.connection(*id).is_some());
-        let mut lines: Vec<Line> = doc
+        // Each line's ends, carried by a drag in progress.
+        let (placed, ends): (Vec<(&Connection, InkOn)>, Vec<LineEnds>) = doc
             .connections()
             .filter_map(|connection| {
                 let origin = ink::origin_of(frame, connection.anchor())?;
-                let spot = |end: End, from_end: bool| {
-                    let end = preview.map_or(end, |preview| {
+                let end = |end: End, from_end: bool| {
+                    preview.map_or(end, |preview| {
                         preview.line_end(connection.id(), end, origin.at, from_end)
-                    });
-                    end_spot(end, origin.at.coords(), &boxes, &shapes)
+                    })
                 };
+                let ends = [end(connection.from(), true), end(connection.to(), false)];
+                Some((
+                    (connection, origin.on),
+                    (connection.id(), ends, origin.at.coords()),
+                ))
+            })
+            .unzip();
+        let spots = place_ends(&ends, &|id| shape_kind(doc, id), &boxes, &shapes);
+        let mut lines: Vec<Line> = placed
+            .into_iter()
+            .zip(spots)
+            .filter_map(|((connection, on), spots)| {
+                let [from_spot, to_spot] = spots?;
                 let (from, to) = (connection.from(), connection.to());
                 let look = connection.look();
                 let key = LineKey {
-                    from: spot(from, true)?,
-                    to: spot(to, false)?,
+                    from: from_spot,
+                    to: to_spot,
                     heads: (from.head, to.head),
                     look: LineLook {
                         line: connection.line(),
@@ -648,7 +809,7 @@ impl Curves {
                         drawn
                     }
                 };
-                Some(line_of(connection, drawn, origin.on))
+                Some(line_of(connection, drawn, on))
             })
             .collect();
         lines.sort_by_key(|line| (line.seq, line.id));
@@ -683,9 +844,16 @@ pub struct LinePaint {
 
 /// The label being typed, in the floating bar.
 pub struct LabelEdit {
-    id: ConnectionId,
+    id: Labelled,
     field: Entity<TextField>,
     _events: [Subscription; 3],
+}
+
+/// What a label's field writes: a connection's label, or a frame's title.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Labelled {
+    Line(ConnectionId),
+    Frame(ShapeId),
 }
 
 impl DocumentEditor {
@@ -715,12 +883,22 @@ impl DocumentEditor {
 
     /// The connection a press at `at` lands on: its curve or its label,
     /// the newest first.
-    pub(super) fn line_at(&self, frame: &Frame, at: PagePoint, cx: &App) -> Option<ConnectionId> {
+    /// `locked` also looks at locked lines, which only a right press
+    /// reaches.
+    pub(super) fn line_at(
+        &self,
+        frame: &Frame,
+        at: PagePoint,
+        locked: bool,
+        cx: &App,
+    ) -> Option<ConnectionId> {
         let [x, y] = at.coords();
         let reach = f32::from(self.view.page_length(HIT_REACH));
+        let doc = self.document(cx);
         self.canvas_lines(frame, cx)
             .iter()
             .rev()
+            .filter(|line| locked || doc.connection(line.id).is_none_or(|l| !l.locked()))
             .find(|line| {
                 let [l, t, r, b] = line.drawn.bounds;
                 let [mx, my] = line.drawn.middle;
@@ -1040,11 +1218,50 @@ impl DocumentEditor {
         else {
             return;
         };
+        self.open_field(Labelled::Line(id), &label, window, cx);
+    }
+
+    /// Opens the title's field over a frame's title, which holds the keys
+    /// as a connection's label's field does.
+    pub(super) fn open_frame_title(
+        &mut self,
+        id: ShapeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self
+            .document(cx)
+            .shape(id)
+            .filter(|shape| shape.kind().is_frame())
+            .map(|shape| shape.title().to_owned())
+        else {
+            return;
+        };
+        self.open_field(Labelled::Frame(id), &title, window, cx);
+    }
+
+    /// The frame whose title's field is open.
+    pub(super) fn renaming_frame(&self) -> Option<ShapeId> {
+        match self.canvas.as_ref()?.label.as_ref()?.id {
+            Labelled::Frame(id) => Some(id),
+            Labelled::Line(_) => None,
+        }
+    }
+
+    fn open_field(
+        &mut self,
+        id: Labelled,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Label", cx)
-                .named("Connection label")
-                .compact();
-            field.set_text(&label, cx);
+            let mut field = match id {
+                Labelled::Line(_) => TextField::new("Label", cx).named("Connection label"),
+                Labelled::Frame(_) => TextField::new("Title", cx).named("Frame title"),
+            }
+            .compact();
+            field.set_text(text, cx);
             field
         });
         let events = [
@@ -1089,13 +1306,35 @@ impl DocumentEditor {
         };
         window.focus(&self.focus, cx);
         let text = edit.field.read(cx).text().to_owned();
-        let same = self
-            .document_connection(edit.id, cx)
-            .is_none_or(|line| line.label() == focus_model::clean_label(&text));
-        if keep && !same {
-            self.change_line(edit.id, ConnectionChange::Label(text), window, cx);
+        if keep && let Some(change) = self.field_edit(edit.id, text, cx) {
+            self.begin_input();
+            let at = match edit.id {
+                Labelled::Line(id) => Selected::Connection(id),
+                Labelled::Frame(_) => self.canvas_selected(),
+            };
+            self.commit(at, change, window, cx);
         }
         cx.notify();
+    }
+
+    /// The edit that keeps what a field says, when it changes anything.
+    fn field_edit(&self, id: Labelled, text: String, cx: &App) -> Option<Edit> {
+        match id {
+            Labelled::Line(id) => {
+                let same = self
+                    .document_connection(id, cx)
+                    .is_none_or(|line| line.label() == focus_model::clean_label(&text));
+                let change = ConnectionChange::Label(text);
+                (!same).then_some(Edit::ChangeConnection { id, change })
+            }
+            Labelled::Frame(id) => {
+                let same = self
+                    .document(cx)
+                    .shape(id)
+                    .is_none_or(|shape| shape.title() == focus_model::clean_frame_title(&text));
+                (!same).then_some(Edit::SetFrameTitle { id, title: text })
+            }
+        }
     }
 
     /// Keeps what the label's field says and closes it, without moving the
@@ -1106,19 +1345,46 @@ impl DocumentEditor {
             return;
         };
         let text = edit.field.read(cx).text().to_owned();
-        let same = self
-            .document_connection(edit.id, cx)
-            .is_none_or(|line| line.label() == focus_model::clean_label(&text));
-        if same {
+        let Some(change) = self.field_edit(edit.id, text, cx) else {
             return;
-        }
+        };
         self.begin_input();
-        let (space, id, now) = (self.space, edit.id, Clock::now(cx));
-        let change = ConnectionChange::Label(text);
-        let at = Selected::Connection(id);
-        self.library.update(cx, |library, _| {
-            library.edit(space, at, Edit::ChangeConnection { id, change }, now)
-        });
+        let (space, now) = (self.space, Clock::now(cx));
+        let at = match edit.id {
+            Labelled::Line(id) => Selected::Connection(id),
+            Labelled::Frame(_) => self.canvas_selected(),
+        };
+        self.library
+            .update(cx, |library, _| library.edit(space, at, change, now));
+    }
+
+    /// The field over a frame's title while it is renamed, where the title
+    /// paints.
+    fn frame_title_field(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let id = self.renaming_frame()?;
+        let field = self.canvas.as_ref()?.label.as_ref()?.field.clone();
+        let frame = self.frame.clone()?;
+        let placed = super::picks::placed_shape(&frame, self.document(cx).shape(id)?)?;
+        let [l, t, ..] = placed.bounds();
+        let at = PagePoint::new(l, t - f32::from(super::surface::LINE_LABEL_HEIGHT) - 4.);
+        let spot = self.view.to_window(at) - self.view.viewport().origin;
+        Some(
+            div()
+                .id("frame-title")
+                .absolute()
+                .left(spot.x)
+                .top(spot.y)
+                .w(px(200.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_sm()
+                .occlude()
+                .child(field)
+                .child(probe("frame-title", 0))
+                .into_any_element(),
+        )
     }
 
     /// The bar above a picked connection or box, which holds its colour, its
@@ -1131,6 +1397,9 @@ impl DocumentEditor {
     ) -> Option<AnyElement> {
         if self.draw.is_some() {
             return None;
+        }
+        if let Some(field) = self.frame_title_field(theme, cx) {
+            return Some(field);
         }
         let frame = self.frame.clone()?;
         if let Some(line) = self.picked_line(cx) {
@@ -1166,7 +1435,8 @@ impl DocumentEditor {
                         .into_any_element()
                 })
                 .collect();
-            let label: AnyElement = match self.canvas.as_ref().and_then(|c| c.label.as_ref()) {
+            let editing = self.canvas.as_ref().and_then(|c| c.label.as_ref());
+            let label: AnyElement = match editing.filter(|edit| edit.id == Labelled::Line(id)) {
                 Some(edit) => div()
                     .w(px(120.))
                     .child(edit.field.clone())
@@ -1385,6 +1655,80 @@ mod tests {
 
     const LEFT: Edges = [0., 0., 100., 40.];
     const RIGHT: Edges = [300., 100., 400., 140.];
+
+    fn box_id(n: u8) -> BoxId {
+        BoxId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    fn line_id(n: u8) -> ConnectionId {
+        ConnectionId::from_bytes(&[n; 16]).unwrap()
+    }
+
+    fn joined(n: u8, from: (u8, BoxSide), to: (u8, BoxSide)) -> LineEnds {
+        let end = |(id, side): (u8, BoxSide)| End::on_box(box_id(id), side, Head::None);
+        (line_id(n), [end(from), end(to)], [0., 0.])
+    }
+
+    #[test]
+    fn lines_leaving_one_side_spread_along_it_in_the_order_of_their_other_ends() {
+        // One box on the left, joined from its right side to three boxes
+        // stacked on the right, listed out of order.
+        let boxes = HashMap::from([
+            (box_id(1), [0., 0., 100., 200.]),
+            (box_id(2), [300., 0., 400., 40.]),
+            (box_id(3), [300., 100., 400., 140.]),
+            (box_id(4), [300., 200., 400., 240.]),
+        ]);
+        let lines = [
+            joined(1, (1, BoxSide::Right), (4, BoxSide::Left)),
+            joined(2, (1, BoxSide::Right), (2, BoxSide::Left)),
+            joined(3, (1, BoxSide::Right), (3, BoxSide::Left)),
+        ];
+        let spots = place_ends(&lines, &|_| ShapeKind::Rectangle, &boxes, &HashMap::new());
+        let starts: Vec<[f32; 2]> = spots.iter().map(|s| s.unwrap()[0].at).collect();
+        // The top line goes to the top box, and they sit a gap apart around
+        // the middle of the side.
+        assert_eq!(starts[1], [100., 100. - SPREAD_GAP]);
+        assert_eq!(starts[2], [100., 100.]);
+        assert_eq!(starts[0], [100., 100. + SPREAD_GAP]);
+        // An end alone on its side stays at the middle.
+        assert_eq!(spots[0].unwrap()[1].at, [300., 220.]);
+    }
+
+    #[test]
+    fn a_short_side_spreads_its_ends_evenly_within_it() {
+        let boxes = HashMap::from([
+            (box_id(1), [0., 0., 100., 30.]),
+            (box_id(2), [300., 0., 400., 30.]),
+        ]);
+        let lines = [
+            joined(1, (1, BoxSide::Right), (2, BoxSide::Left)),
+            joined(2, (1, BoxSide::Right), (2, BoxSide::Top)),
+        ];
+        let spots = place_ends(&lines, &|_| ShapeKind::Rectangle, &boxes, &HashMap::new());
+        for spot in &spots {
+            let [x, y] = spot.unwrap()[0].at;
+            assert_eq!(x, 100.);
+            assert!((0. ..=30.).contains(&y), "{y} stays on the side");
+        }
+        assert_ne!(spots[0].unwrap()[0].at, spots[1].unwrap()[0].at);
+    }
+
+    #[test]
+    fn a_shape_side_spreads_along_its_outline() {
+        let placed = Placed {
+            at: [0., 0.],
+            size: [100., 100.],
+            angle: 0.,
+        };
+        // On an ellipse an end off the middle sits on the curve, inside the
+        // box's edge.
+        let [x, y] = placed.side_point_along(ShapeKind::Ellipse, BoxSide::Top, 30.);
+        assert!((x - 80.).abs() < 0.01);
+        assert!((y - 10.).abs() < 0.01, "{y}");
+        let [_, y] = placed.side_point_along(ShapeKind::Rectangle, BoxSide::Top, 30.);
+        assert_eq!(y, 0.);
+    }
 
     #[test]
     fn a_side_point_is_the_middle_of_that_edge() {

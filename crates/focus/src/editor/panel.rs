@@ -4,8 +4,8 @@
 //! picked, and with a pick the commands that act on it.
 
 use focus_model::{
-    Dash, Fill, Head, InkColor, InkWidth, LineStyle, Look, LookChange, Reorder, Rough, TagColor,
-    Tint,
+    BoxFill, BoxFillChange, Dash, Edit, Fill, Gradient, GradientDir, Head, InkColor, InkWidth,
+    Layout, LineStyle, Look, LookChange, Reorder, Rough, TagColor, Tint, second_color,
 };
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, Hsla, Role, Subscription, Window, div, prelude::*,
@@ -38,13 +38,46 @@ const HUES: usize = 16;
 pub enum Slot {
     Stroke,
     Fill,
+    /// A gradient's second colour.
+    GradientTo,
 }
+
+/// The gradient buttons: none, then the four ways a gradient runs.
+const GRADIENTS: [(Option<GradientDir>, &str, &str, &str); 5] = [
+    (None, "\u{2205}", "One colour", "panel-gradient-none"),
+    (
+        Some(GradientDir::Down),
+        "\u{2193}",
+        "Gradient down",
+        "panel-gradient-down",
+    ),
+    (
+        Some(GradientDir::Right),
+        "\u{2192}",
+        "Gradient to the right",
+        "panel-gradient-right",
+    ),
+    (
+        Some(GradientDir::DownRight),
+        "\u{2198}",
+        "Gradient from the top left",
+        "panel-gradient-down-right",
+    ),
+    (
+        Some(GradientDir::UpRight),
+        "\u{2197}",
+        "Gradient from the bottom left",
+        "panel-gradient-up-right",
+    ),
+];
 
 /// The panel's own state, which lasts as long as its editor.
 #[derive(Default)]
 pub struct Panel {
     /// The custom colour picker, while it is open.
     custom: Option<Custom>,
+    /// The Place fields, once a pick has shown them.
+    pub(super) place: Option<super::place::Place>,
 }
 
 struct Custom {
@@ -68,6 +101,9 @@ struct Shown {
     speed: Option<bool>,
     /// Only a width applies, to an eraser.
     width_only: bool,
+    /// A frame: a colour, a fill, and an opacity, but no width, dash,
+    /// hand-drawn look, or corners.
+    frame: bool,
 }
 
 /// The palette, which follows the theme, in the order it shows.
@@ -95,14 +131,16 @@ impl DocumentEditor {
         let doc = self.document(cx);
         if let Some(picked) = picked {
             if let Some(shape) = picked.shapes().iter().find_map(|id| doc.shape(*id)) {
+                let frame = shape.kind().is_frame();
                 return Some(Shown {
                     look: shape.look(),
                     heads: None,
                     line: None,
                     shape: true,
-                    drawn: true,
+                    drawn: !frame,
                     speed: None,
                     width_only: false,
+                    frame,
                 });
             }
             if let Some(line) = picked.lines().iter().find_map(|id| doc.connection(*id)) {
@@ -114,6 +152,7 @@ impl DocumentEditor {
                     drawn: true,
                     speed: None,
                     width_only: false,
+                    frame: false,
                 });
             }
             let stroke = picked.strokes().iter().find_map(|id| doc.stroke(*id))?;
@@ -130,6 +169,7 @@ impl DocumentEditor {
                 drawn: false,
                 speed: None,
                 width_only: false,
+                frame: false,
             });
         }
         let tool = self.tool_in_hand()?;
@@ -154,6 +194,7 @@ impl DocumentEditor {
                     drawn: false,
                     speed: (tool == Tool::Pen).then_some(style.speed),
                     width_only: false,
+                    frame: false,
                 }
             }
             Tool::Eraser | Tool::StrokeEraser => Shown {
@@ -167,8 +208,11 @@ impl DocumentEditor {
                 drawn: false,
                 speed: None,
                 width_only: true,
+                frame: false,
             },
-            Tool::Lasso => return None,
+            // A new frame takes a frame's own look, which the panel sets once
+            // it is drawn.
+            Tool::Lasso | Tool::Frame => return None,
             Tool::Line | Tool::Arrow => Shown {
                 look: style.look,
                 heads: None,
@@ -177,6 +221,7 @@ impl DocumentEditor {
                 drawn: true,
                 speed: None,
                 width_only: false,
+                frame: false,
             },
             Tool::Rectangle | Tool::Diamond | Tool::Ellipse => Shown {
                 look: style.look,
@@ -186,6 +231,7 @@ impl DocumentEditor {
                 drawn: true,
                 speed: None,
                 width_only: false,
+                frame: false,
             },
         })
     }
@@ -224,6 +270,16 @@ impl DocumentEditor {
                 LookChange::Rough(rough) => look.rough = rough,
                 LookChange::Round(round) => look.round = round,
                 LookChange::Opacity(opacity) => look.opacity = opacity,
+                LookChange::Gradient(dir) => {
+                    let to = look
+                        .gradient
+                        .map_or_else(|| second_color(look.fill_color), |g| g.to);
+                    look.gradient = dir.map(|dir| Gradient { to, dir });
+                }
+                LookChange::GradientTo(to) => {
+                    let dir = look.gradient.map_or(GradientDir::Down, |g| g.dir);
+                    look.gradient = Some(Gradient { to, dir });
+                }
                 LookChange::Line(line) => style.line = line,
                 LookChange::Heads { .. } | LookChange::All(_) => {}
             }
@@ -255,6 +311,7 @@ impl DocumentEditor {
         let change = match slot {
             Slot::Stroke => LookChange::Stroke(color),
             Slot::Fill => LookChange::FillColor(color),
+            Slot::GradientTo => LookChange::GradientTo(color),
         };
         self.take_setting(change, window, cx);
     }
@@ -320,8 +377,10 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let picked = self.pick_now();
-        // A box alone keeps the floating bar it has always had.
-        let picked = picked.filter(|picked| !picked.only_boxes());
+        // Boxes alone keep the floating bar they have always had for their
+        // border, and the panel shows only where they are and their
+        // background.
+        let boxes_only = picked.as_ref().is_some_and(Picked::only_boxes);
         if picked.is_none() && self.draw.is_none() {
             self.panel.custom = None;
             return None;
@@ -353,13 +412,31 @@ impl DocumentEditor {
                         rows.push(self.custom_picker(theme, window, cx));
                     }
                 }
+                if shown.look.fill == Fill::Solid {
+                    let dir = shown.look.gradient.map(|g| g.dir);
+                    rows.push(self.gradient_row(dir, None, theme, cx));
+                    if let Some(gradient) = shown.look.gradient {
+                        rows.push(self.color_row(
+                            "Second colour",
+                            Slot::GradientTo,
+                            gradient.to,
+                            theme,
+                            cx,
+                        ));
+                        if self.custom_open(Slot::GradientTo) {
+                            rows.push(self.custom_picker(theme, window, cx));
+                        }
+                    }
+                }
             }
-            rows.push(self.width_row(shown.look.width, theme, cx));
+            if !shown.frame {
+                rows.push(self.width_row(shown.look.width, theme, cx));
+            }
             if shown.drawn {
                 rows.push(self.dash_row(shown.look.dash, theme, cx));
                 rows.push(self.rough_row(shown.look.rough, theme, cx));
             }
-            if shown.shape {
+            if shown.shape && !shown.frame {
                 rows.push(self.corner_row(shown.look.round, theme, cx));
             }
             if let Some(line) = shown.line {
@@ -376,51 +453,36 @@ impl DocumentEditor {
             }
         }
         if let Some(picked) = &picked {
-            rows.push(self.pick_rows(picked, theme, cx));
+            if self.canvas.is_some()
+                && let Some(place) = self.place_rows(picked, theme, window, cx)
+            {
+                rows.insert(0, place);
+            }
+            rows.extend(self.background_rows(picked, theme, cx));
+            if !boxes_only {
+                rows.push(self.pick_rows(picked, theme, cx));
+            }
         }
-        Some(
-            div()
-                .id("draw-panel")
-                .role(Role::Group)
-                .aria_label("Drawing settings")
-                .absolute()
-                .left(px(10.))
-                .top(px(10.))
-                .bottom(px(36.))
-                .w(WIDTH)
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("draw-panel-column")
-                        .flex()
-                        .flex_col()
-                        .max_h_full()
-                        .overflow_y_scroll()
-                        .gap(px(8.))
-                        .p(px(8.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface)
-                        .shadow_sm()
-                        .cursor_default()
-                        .occlude()
-                        .font_family(UI_FONT)
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
-                        .children(rows),
-                )
-                .into_any_element(),
-        )
+        Some(panel_column(rows, self.panel_top(), theme))
     }
 
-    /// Whether the custom colour's hex field has the keys.
+    /// How far down the panel starts: on a note space, under the note's
+    /// name and its tag strip in the corner.
+    fn panel_top(&self) -> gpui::Pixels {
+        match self.canvas.is_some() && !self.pdf {
+            true => px(92.),
+            false => px(10.),
+        }
+    }
+
+    /// Whether the custom colour's hex field or a Place field has the keys.
     pub(super) fn typing_hex(&self, window: &Window, cx: &App) -> bool {
-        self.panel
-            .custom
-            .as_ref()
-            .is_some_and(|custom| custom.hex.focus_handle(cx).is_focused(window))
+        self.typing_place(window, cx)
+            || self
+                .panel
+                .custom
+                .as_ref()
+                .is_some_and(|custom| custom.hex.focus_handle(cx).is_focused(window))
     }
 
     fn custom_open(&self, slot: Slot) -> bool {
@@ -441,6 +503,7 @@ impl DocumentEditor {
         let probes = |at: &'static str| match slot {
             Slot::Stroke => at,
             Slot::Fill => "panel-fill-color",
+            Slot::GradientTo => "panel-gradient-color",
         };
         let swatches = palette()
             .into_iter()
@@ -597,6 +660,130 @@ impl DocumentEditor {
                 .into_any_element()
         });
         titled("Fill", div().flex().gap(px(3.)).children(buttons), theme)
+    }
+
+    /// The ways a gradient may run, and one colour, lit at `dir`. With
+    /// `boxes` the buttons set those boxes' backgrounds, and otherwise a
+    /// solid fill's gradient.
+    fn gradient_row(
+        &self,
+        dir: Option<GradientDir>,
+        boxes: Option<&[focus_model::BoxId]>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let boxes: Option<Vec<focus_model::BoxId>> = boxes.map(<[_]>::to_vec);
+        let buttons = GRADIENTS.into_iter().map(|(each, glyph, name, id)| {
+            let boxes = boxes.clone();
+            let id = match boxes {
+                Some(_) => box_probe(id),
+                None => id,
+            };
+            word_button(id, glyph, name, each == dir, theme)
+                .on_click(cx.listener(move |editor, _, window, cx| match &boxes {
+                    Some(boxes) => {
+                        let change = BoxFillChange::Gradient(each);
+                        editor.set_box_fill(boxes.clone(), change, window, cx)
+                    }
+                    None => editor.take_setting(LookChange::Gradient(each), window, cx),
+                }))
+                .into_any_element()
+        });
+        titled(
+            "Gradient",
+            div().flex().gap(px(3.)).children(buttons),
+            theme,
+        )
+    }
+
+    /// The background of the picked boxes, from the first of them: its
+    /// colour or none, then which way it runs and its second colour.
+    fn background_rows(
+        &self,
+        picked: &Picked,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let doc = self.document(cx);
+        let boxes: Vec<focus_model::BoxId> = picked
+            .boxes()
+            .iter()
+            .copied()
+            .filter(|id| doc.textbox(*id).is_some())
+            .collect();
+        let Some(first) = boxes.first().and_then(|id| doc.textbox(*id)) else {
+            return vec![];
+        };
+        let fill: Option<BoxFill> = first.fill();
+        let tints = |id: &'static str,
+                     lit: Option<Tint>,
+                     change: fn(Tint) -> BoxFillChange,
+                     cx: &mut Context<Self>| {
+            let swatches = palette()
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (tint, _, label))| {
+                    let boxes = boxes.clone();
+                    swatch_button(id, ix, label, theme.tint(tint), lit == Some(tint), theme)
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.set_box_fill(boxes.clone(), change(tint), window, cx)
+                        }))
+                        .into_any_element()
+                });
+            div().flex().flex_wrap().gap(px(4.)).children(swatches)
+        };
+        let none = {
+            let boxes = boxes.clone();
+            word_button(
+                "panel-bg-none",
+                "\u{2205}",
+                "No background",
+                fill.is_none(),
+                theme,
+            )
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                let change = BoxFillChange::Color(None);
+                editor.set_box_fill(boxes.clone(), change, window, cx)
+            }))
+        };
+        let colours = tints(
+            "panel-bg",
+            fill.map(|fill| fill.color),
+            |tint| BoxFillChange::Color(Some(tint)),
+            cx,
+        );
+        let mut rows = vec![titled(
+            "Background",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(none)
+                .child(colours),
+            theme,
+        )];
+        if let Some(fill) = fill {
+            let dir = fill.gradient.map(|(_, dir)| dir);
+            rows.push(self.gradient_row(dir, Some(&boxes), theme, cx));
+            if let Some((to, _)) = fill.gradient {
+                let row = tints("panel-bg-to", Some(to), BoxFillChange::To, cx);
+                rows.push(titled("Second colour", row, theme));
+            }
+        }
+        rows
+    }
+
+    /// Changes one setting of the background of `boxes`.
+    fn set_box_fill(
+        &mut self,
+        boxes: Vec<focus_model::BoxId>,
+        change: BoxFillChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_input();
+        let at = self.canvas_selected();
+        self.commit(at, Edit::SetBoxFill { boxes, change }, window, cx);
     }
 
     fn width_row(&self, width: InkWidth, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -818,7 +1005,14 @@ impl DocumentEditor {
                         editor.delete_drawn(window, cx);
                     },
                 )),
-            );
+            )
+            .when(self.document(cx).layout() == Layout::Canvas, |row| {
+                row.child(
+                    command("panel-frame", "\u{2B1A}", "Frame selection", theme).on_click(
+                        cx.listener(|editor, _, window, cx| editor.frame_pick(window, cx)),
+                    ),
+                )
+            });
         let aligns: [(Align, &str, &'static str, &'static str); 6] = [
             (Align::Left, "\u{23B8}", "Align left", "panel-align-left"),
             (
@@ -902,6 +1096,43 @@ impl DocumentEditor {
     }
 }
 
+/// The panel's frame, at the left edge of the note, around `rows`.
+fn panel_column(rows: Vec<AnyElement>, top: gpui::Pixels, theme: &Theme) -> AnyElement {
+    div()
+        .id("draw-panel")
+        .role(Role::Group)
+        .aria_label("Drawing settings")
+        .absolute()
+        .left(px(10.))
+        .top(top)
+        .bottom(px(36.))
+        .w(WIDTH)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id("draw-panel-column")
+                .flex()
+                .flex_col()
+                .max_h_full()
+                .overflow_y_scroll()
+                .gap(px(8.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_sm()
+                .cursor_default()
+                .occlude()
+                .font_family(UI_FONT)
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .children(rows),
+        )
+        .into_any_element()
+}
+
 /// The hexagon of hue, saturation, and value, as red, green, and blue.
 fn hsv(hue: f32, saturation: f32, value: f32) -> [u8; 3] {
     let c = value * saturation;
@@ -931,6 +1162,18 @@ fn same_color(stored: InkColor, palette: InkColor) -> bool {
         || (palette == InkColor::Tint(Tint::Tag(TagColor::Red)) && stored == InkColor::Red)
         || (palette == InkColor::Tint(Tint::Tag(TagColor::Blue)) && stored == InkColor::Blue)
         || (palette == InkColor::Tint(Tint::Tag(TagColor::Green)) && stored == InkColor::Green)
+}
+
+/// A gradient button's probe when it sets a box's background.
+fn box_probe(id: &'static str) -> &'static str {
+    match id {
+        "panel-gradient-none" => "panel-bg-gradient-none",
+        "panel-gradient-down" => "panel-bg-gradient-down",
+        "panel-gradient-right" => "panel-bg-gradient-right",
+        "panel-gradient-down-right" => "panel-bg-gradient-down-right",
+        "panel-gradient-up-right" => "panel-bg-gradient-up-right",
+        other => other,
+    }
 }
 
 /// A labelled row of the panel.
@@ -971,7 +1214,14 @@ fn swatch_button(
     .bg(color)
     .child(probe(
         id,
-        if id == "panel-fill-color" || id == "panel-recent" {
+        if matches!(
+            id,
+            "panel-fill-color"
+                | "panel-recent"
+                | "panel-gradient-color"
+                | "panel-bg"
+                | "panel-bg-to"
+        ) {
             ix
         } else {
             0

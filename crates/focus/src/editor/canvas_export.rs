@@ -3,9 +3,10 @@
 //!
 //! Preserves everything shown on a note space: text boxes, inline formatting,
 //! headings, lists, checklists, syntax-highlighted code blocks, flashcards,
-//! box borders, embedded images, freehand ink (including variable-width pen
-//! strokes), `roughr` shapes with fills/hatching, and connectors with
-//! arrowheads and labels.
+//! box borders and backgrounds, embedded images, freehand ink (including
+//! variable-width pen strokes), `roughr` shapes with fills, hatching, and
+//! gradients, frames with their titles, and connectors with arrowheads and
+//! labels.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -14,7 +15,10 @@ use std::sync::{Arc, OnceLock};
 
 use ::image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use base64::Engine as _;
-use focus_model::{Block, BlockKind, CodeLang, Document, ImageHash, Mark, Marker, Shape, Stroke};
+use focus_model::{
+    Block, BlockKind, BoxFill, CodeLang, Document, Fill, GradientDir, ImageHash, Mark, Marker,
+    Shape, Stroke, Tint,
+};
 use gpui::{Bounds, FontWeight, Hsla, Pixels, TextRun, WindowTextSystem, font};
 use resvg::{tiny_skia, usvg};
 
@@ -26,8 +30,9 @@ use super::ink;
 use super::layout::BlockLayout;
 use super::picks::placed_shape;
 use super::surface::{
-    CARD_LETTER_SIZE, CARD_LETTER_X, Column, Frame, InkOn, LINE_LABEL_HEIGHT, LINE_LABEL_PAD,
-    LINE_LABEL_SIZE, PANEL_RADIUS, PagePoint, PageRect,
+    BOX_FILL_ALPHA, CARD_LETTER_SIZE, CARD_LETTER_X, Column, FRAME_FILL_ALPHA, FRAME_RADIUS,
+    FRAME_TITLE_SIZE, Frame, InkOn, LINE_LABEL_HEIGHT, LINE_LABEL_PAD, LINE_LABEL_SIZE,
+    PANEL_RADIUS, PagePoint, PageRect, frame_title_band,
 };
 use crate::highlight::{self, Span};
 use crate::platform::{MONO_FONT, UI_FONT};
@@ -245,6 +250,14 @@ struct LineLabel {
     color: Hsla,
 }
 
+/// A frame as the export paints it, under everything: its rectangle, its
+/// shape for the look, and how wide its title runs.
+struct FrameArt<'a> {
+    shape: &'a Shape,
+    rect: Bounds<Pixels>,
+    title_width: f32,
+}
+
 /// Exports `document` from an already-settled `Frame` as a self-contained SVG.
 pub(crate) fn canvas_svg_in_frame(
     document: &Document,
@@ -294,10 +307,26 @@ fn svg_and_bounds(
         list.sort_by_key(|(seq, _, _)| *seq);
     }
 
+    let mut frames: Vec<FrameArt<'_>> = Vec::new();
     for shape in document.shapes() {
         let Some(placed) = placed_shape(frame, shape) else {
             continue;
         };
+        if shape.kind().is_frame() {
+            let [l, t, r, b] = placed.bounds();
+            if let Some(rect) = PageRect::around([PagePoint::new(l, t), PagePoint::new(r, b)]) {
+                let title_width = match shape.title() {
+                    "" => 0.,
+                    title => measure_text_width(title, FRAME_TITLE_SIZE, text_system),
+                };
+                frames.push(FrameArt {
+                    shape,
+                    rect: rect.bounds(),
+                    title_width,
+                });
+            }
+            continue;
+        }
         let sketch = drawn::sketch_of(shape, &placed, false);
         overlays.push((
             shape.seq(),
@@ -323,6 +352,7 @@ fn svg_and_bounds(
         overlays.push((seq, CanvasOverlay::Line(line)));
     }
     overlays.sort_by_key(|(seq, _)| *seq);
+    frames.sort_by_key(|art| art.shape.seq());
 
     // Compute tight content bounds across every box, stroke, shape, connector,
     // and connector label.
@@ -336,6 +366,15 @@ fn svg_and_bounds(
 
     for column in boxes {
         include(PageRect::of(column.outline()));
+    }
+    for art in &frames {
+        include(PageRect::of(art.rect));
+        if art.title_width > 0. {
+            include(PageRect::of(frame_title_band(
+                art.rect,
+                Pixels::from(art.title_width),
+            )));
+        }
     }
     for list in &box_strokes {
         for (_, stroke, origin) in list {
@@ -434,6 +473,11 @@ fn svg_and_bounds(
         fmt_f(-origin_y),
     );
 
+    // 0. Paint the frames under everything, oldest first.
+    for art in &frames {
+        emit_frame(&mut svg, art, &theme);
+    }
+
     // 1. Paint text boxes and bare-canvas ink, roughr shapes, and connectors
     //    in one seq order (oldest first), as the editor does, each box with
     //    its own box-anchored ink strokes and border.
@@ -445,6 +489,9 @@ fn svg_and_bounds(
         let column = &boxes[ix];
         while let Some((_, item)) = overlays.next_if(|(seq, _)| *seq < column.seq) {
             emit_overlay(&mut svg, item, &theme);
+        }
+        if let Some(fill) = column.fill {
+            emit_box_fill(&mut svg, column, fill, &theme);
         }
         emit_column(
             &mut svg,
@@ -486,6 +533,97 @@ fn svg_and_bounds(
 
     svg.push_str("  </g>\n</svg>\n");
     (svg, [origin_x, origin_y, width, height])
+}
+
+/// A `<linearGradient>` named `id` from `from` into `to` the way `dir`
+/// runs across the box of what uses it, and the `fill` that names it.
+fn emit_gradient(svg: &mut String, id: &str, dir: GradientDir, from: Hsla, to: Hsla) -> String {
+    let ([x1, y1], [x2, y2]) = dir.ends();
+    let (from_hex, from_a) = hsla_hex(from);
+    let (to_hex, to_a) = hsla_hex(to);
+    let _ = writeln!(
+        svg,
+        r#"    <defs><linearGradient id="{id}" x1="{}" y1="{}" x2="{}" y2="{}"><stop offset="0" stop-color="{from_hex}" stop-opacity="{}"/><stop offset="1" stop-color="{to_hex}" stop-opacity="{}"/></linearGradient></defs>"#,
+        fmt_f(x1),
+        fmt_f(y1),
+        fmt_f(x2),
+        fmt_f(y2),
+        fmt_f(from_a),
+        fmt_f(to_a),
+    );
+    format!("url(#{id})")
+}
+
+/// A box's background under its text, on its outline.
+fn emit_box_fill(svg: &mut String, column: &Column, fill: BoxFill, theme: &Theme) {
+    let outline = column.outline();
+    let color = |tint: Tint| theme.tint(tint).opacity(BOX_FILL_ALPHA);
+    let paint = match fill.gradient {
+        Some((to, dir)) => {
+            let id = format!("bg-{}", column.id);
+            let url = emit_gradient(svg, &id, dir, color(fill.color), color(to));
+            format!(r#"fill="{url}""#)
+        }
+        None => {
+            let (hex, alpha) = hsla_hex(color(fill.color));
+            format!(r#"fill="{hex}"{}"#, fill_opacity_attr(alpha))
+        }
+    };
+    let _ = writeln!(
+        svg,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="3" {paint}/>"#,
+        fmt_f(f32::from(outline.left())),
+        fmt_f(f32::from(outline.top())),
+        fmt_f(f32::from(outline.size.width)),
+        fmt_f(f32::from(outline.size.height)),
+    );
+}
+
+/// A frame: its fill, its edge, and its title over its top-left corner.
+fn emit_frame(svg: &mut String, art: &FrameArt<'_>, theme: &Theme) {
+    let look = art.shape.look();
+    let alpha = f32::from(look.opacity) / 100.;
+    let rect = art.rect;
+    let inside = |color| theme.ink(color).opacity(alpha * FRAME_FILL_ALPHA);
+    let fill = match (look.fill, look.shown_gradient()) {
+        (Fill::None, _) => r#"fill="none""#.to_owned(),
+        (_, Some(g)) => {
+            let id = format!("frame-{}", art.shape.id());
+            let url = emit_gradient(svg, &id, g.dir, inside(look.fill_color), inside(g.to));
+            format!(r#"fill="{url}""#)
+        }
+        (_, None) => {
+            let (hex, a) = hsla_hex(inside(look.fill_color));
+            format!(r#"fill="{hex}"{}"#, fill_opacity_attr(a))
+        }
+    };
+    let (edge_hex, edge_a) = hsla_hex(theme.ink(look.stroke).opacity(alpha));
+    let _ = writeln!(
+        svg,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" {fill} stroke="{edge_hex}" stroke-width="1.5"{}/>"#,
+        fmt_f(f32::from(rect.left())),
+        fmt_f(f32::from(rect.top())),
+        fmt_f(f32::from(rect.size.width)),
+        fmt_f(f32::from(rect.size.height)),
+        fmt_f(f32::from(FRAME_RADIUS)),
+        stroke_opacity_attr(edge_a),
+    );
+    if art.title_width <= 0. {
+        return;
+    }
+    let band = frame_title_band(rect, Pixels::from(art.title_width));
+    let h = f32::from(LINE_LABEL_HEIGHT);
+    let font_size = f32::from(FRAME_TITLE_SIZE);
+    let baseline = f32::from(band.top()) + (h + font_size * 0.72) / 2.0;
+    let _ = writeln!(
+        svg,
+        r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{edge_hex}"{} xml:space="preserve">{}</text>"#,
+        fmt_f(f32::from(band.left() + LINE_LABEL_PAD)),
+        fmt_f(baseline),
+        fmt_f(font_size),
+        fill_opacity_attr(edge_a),
+        xml_escape(art.shape.title()),
+    );
 }
 
 /// One stroke, shape, or connector on the bare canvas.
@@ -1091,13 +1229,27 @@ fn emit_shape(
     if let Some(solid) = &sketch.solid {
         let ring = moved(solid);
         if ring.len() >= 3 {
-            let (fill_hex, fill_a) = hsla_hex(theme.ink(look.fill_color));
             let d = closed_ring_path(&ring);
-            let _ = writeln!(
-                svg,
-                r#"    <path d="{d}" fill="{fill_hex}" fill-rule="evenodd"{}/>"#,
-                fill_opacity_attr(fill_a * alpha_scale),
-            );
+            match look.shown_gradient() {
+                Some(g) => {
+                    let from = theme.ink(look.fill_color).opacity(alpha_scale);
+                    let to = theme.ink(g.to).opacity(alpha_scale);
+                    let id = format!("fill-{}", shape.id());
+                    let paint = emit_gradient(svg, &id, g.dir, from, to);
+                    let _ = writeln!(
+                        svg,
+                        r#"    <path d="{d}" fill="{paint}" fill-rule="evenodd"/>"#,
+                    );
+                }
+                None => {
+                    let (fill_hex, fill_a) = hsla_hex(theme.ink(look.fill_color));
+                    let _ = writeln!(
+                        svg,
+                        r#"    <path d="{d}" fill="{fill_hex}" fill-rule="evenodd"{}/>"#,
+                        fill_opacity_attr(fill_a * alpha_scale),
+                    );
+                }
+            }
         }
     }
 
@@ -2136,5 +2288,93 @@ mod tests {
         let small = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, |_| None, 4096)
             .expect("small PNG renders");
         assert_eq!(small.scale, PNG_SCALE);
+    }
+    #[test]
+    fn a_gradient_a_box_background_and_a_frame_show_in_the_svg_and_the_png() {
+        use focus_model::{BoxFill, Gradient, GradientDir};
+        let text_system = test_text_system();
+        let red = InkColor::Custom([255, 0, 0]);
+        let blue = InkColor::Custom([0, 0, 255]);
+        let shape = Shape::from_stored(
+            ShapeId::from_bytes(&[30; 16]).unwrap(),
+            space_id(),
+            ShapeKind::Rectangle,
+            InkAnchor::Canvas { origin: [0.0, 0.0] },
+            [0.0, 0.0],
+            [100.0, 100.0],
+            0.0,
+            Look {
+                stroke: red,
+                fill: Fill::Solid,
+                fill_color: red,
+                rough: Rough::None,
+                gradient: Some(Gradient {
+                    to: blue,
+                    dir: GradientDir::Down,
+                }),
+                ..Look::default()
+            },
+            2,
+            None,
+        )
+        .unwrap();
+        let frame = Shape::from_stored(
+            ShapeId::from_bytes(&[31; 16]).unwrap(),
+            space_id(),
+            ShapeKind::Frame,
+            InkAnchor::Canvas { origin: [0.0, 0.0] },
+            [-50.0, -50.0],
+            [500.0, 300.0],
+            0.0,
+            Look::frame(),
+            3,
+            None,
+        )
+        .unwrap()
+        .with_title("Group & A");
+        let tb = TextBox::from_stored(box_id(1), space_id(), [200.0, 40.0], 200.0, 1)
+            .unwrap()
+            .with_fill(Some(BoxFill {
+                color: Tint::Tag(TagColor::Teal),
+                gradient: Some((Tint::Tag(TagColor::Pink), GradientDir::Right)),
+            }));
+        let block = make_block(1, box_id(1), BlockKind::Paragraph, "Boxed", &[]);
+        let doc = Document::canvas(space_id(), None, vec![tb], vec![block], vec![])
+            .unwrap()
+            .with_shapes(vec![shape, frame]);
+
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |_| None);
+        assert!(
+            svg.contains(r#"x1="0" y1="0" x2="0" y2="1""#),
+            "the shape's gradient runs down: {svg}"
+        );
+        assert!(svg.contains("url(#fill-"), "the shape's inside names it");
+        assert!(
+            svg.contains(r#"x1="0" y1="0" x2="1" y2="0""#) && svg.contains("url(#bg-"),
+            "the box's background runs right"
+        );
+        assert!(svg.contains(">Group &amp; A</text>"), "the frame's title");
+        let frame_at = svg.find(r#"rx="8""#).expect("the frame's rectangle");
+        let box_at = svg.find(">Boxed</text>").expect("the box's text");
+        let shape_at = svg.find("url(#fill-").unwrap();
+        assert!(
+            frame_at < box_at && frame_at < shape_at,
+            "the frame paints under everything, though it is the newest"
+        );
+
+        let fit = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, |_| None, 4096)
+            .expect("the PNG renders");
+        let img = decode_png(&fit.png);
+        let [x, y, ..] = fit.bounds;
+        let pixel = |cx: f32, cy: f32| {
+            img.get_pixel(((cx - x) * fit.scale) as u32, ((cy - y) * fit.scale) as u32)
+                .0
+        };
+        let (top, bottom) = (pixel(50.0, 8.0), pixel(50.0, 92.0));
+        assert!(top[0] > 200 && top[2] < 60, "red at the top: {top:?}");
+        assert!(
+            bottom[2] > 200 && bottom[0] < 60,
+            "blue at the bottom: {bottom:?}"
+        );
     }
 }

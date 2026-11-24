@@ -130,11 +130,16 @@ impl Element for DocumentElement {
                 overlay: {
                     let (lines, preview) = editor.line_paints(&frame, &theme, cx);
                     let (images, face_images) = editor.show_images(&frame, window, cx);
+                    let frames = match editor.canvas.is_some() {
+                        true => editor.frames_now(&frame, &theme, cx),
+                        false => vec![],
+                    };
                     Overlay {
                         code: editor.color_code(&frame, window, cx),
                         images,
                         face_images,
                         lines,
+                        frames,
                         preview,
                         ..editor.overlay(&frame, focused, cx)
                     }
@@ -240,6 +245,15 @@ impl Element for DocumentElement {
                     bounds: sheets_of(bounds, pdf),
                 }),
                 |window| paint_pick_frame(shown, view, &theme, window),
+            );
+        }
+        let guides = self.editor.read(cx).guides().to_vec();
+        if !guides.is_empty() {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: sheets_of(bounds, pdf),
+                }),
+                |window| paint_guides(&guides, view, &theme, window),
             );
         }
         // At fit width the zoom says so, since it isn't the note's own.
@@ -545,6 +559,28 @@ fn paint_selection(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
         theme.muted,
         BorderStyle::Dashed,
     ));
+}
+
+/// The lines a drag lines things up on, one pixel wide in the accent.
+fn paint_guides(guides: &[super::snap::Guide], view: &ViewMap, theme: &Theme, window: &mut Window) {
+    for guide in guides {
+        let (a, b) = match guide.down {
+            true => (
+                PagePoint::new(guide.at, guide.from),
+                PagePoint::new(guide.at, guide.to),
+            ),
+            false => (
+                PagePoint::new(guide.from, guide.at),
+                PagePoint::new(guide.to, guide.at),
+            ),
+        };
+        let (a, b) = (view.to_window(a), view.to_window(b));
+        let rect = match guide.down {
+            true => Bounds::new(point(a.x - px(0.5), a.y), size(px(1.), b.y - a.y)),
+            false => Bounds::new(point(a.x, a.y - px(0.5)), size(b.x - a.x, px(1.))),
+        };
+        window.paint_quad(fill(rect, theme.accent));
+    }
 }
 
 /// The frame around a pick: its dashed box, a handle at each corner and side

@@ -3,9 +3,10 @@
 //! an image it offers Copy image, Save image as..., Alt text, and Delete.
 //! On a note space's pick it offers where the pick sits among the note's
 //! boxes and drawings, which share one paint order, then Cut, Copy, Paste,
-//! Duplicate, and Delete. On empty canvas it offers Paste, there.
+//! Duplicate, Frame selection, and Delete. On empty canvas it offers
+//! Paste, there.
 
-use focus_model::{Block, BlockId, BlockKind, Edit, Point as Caret, Reorder, TagColor};
+use focus_model::{Block, BlockId, BlockKind, Edit, LayerItem, Point as Caret, Reorder, TagColor};
 use gpui::{AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
 
 use super::layout::Affinity;
@@ -34,6 +35,9 @@ pub(super) enum MenuKind {
     Items,
     /// Empty canvas, where a paste lands.
     Paste,
+    /// A locked object on a note space, which a right press reaches
+    /// without picking it.
+    Locked(LayerItem),
 }
 
 impl DocumentEditor {
@@ -191,6 +195,9 @@ impl DocumentEditor {
                     .keys("Del")
                     .rule(),
                 );
+                if self.canvas.is_some() {
+                    rows.push(lock_row());
+                }
                 rows
             }
             MenuKind::Items => {
@@ -214,27 +221,52 @@ impl DocumentEditor {
                         e.duplicate_pick(w, cx);
                     })
                     .keys("Ctrl+D"),
+                ]);
+                if self.document(cx).layout() == focus_model::Layout::Canvas {
+                    rows.push(MenuRow::new(
+                        "menu-frame",
+                        "Frame selection",
+                        |e: &mut Self, w, cx| e.frame_pick(w, cx),
+                    ));
+                }
+                rows.push(
                     MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
                         e.delete_from_menu(w, cx)
                     })
                     .keys("Del")
                     .rule(),
-                ]);
+                );
+                rows.push(lock_row());
                 if let Some(card) = card {
                     rows.extend(self.card_rows(card, theme, cx));
                 }
                 rows
             }
+            MenuKind::Locked(item) => vec![MenuRow::new(
+                "menu-unlock",
+                "Unlock",
+                move |e: &mut Self, w, cx| e.unlock_item(item, w, cx),
+            )],
             MenuKind::Paste => vec![
                 MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
                     e.paste(&Paste, w, cx)
                 })
                 .keys("Ctrl+V")
                 .enabled(cx.read_from_clipboard().is_some()),
+                MenuRow::new(
+                    "menu-grid",
+                    match super::draw_prefs::grid(cx) {
+                        true => "Hide dot grid",
+                        false => "Show dot grid",
+                    },
+                    |e: &mut Self, _, cx| e.toggle_grid(cx),
+                )
+                .keys("Ctrl+'")
+                .rule(),
             ],
         };
         let (id, label) = match kind {
-            MenuKind::Items => ("layer-menu", "Layer"),
+            MenuKind::Items | MenuKind::Locked(_) => ("layer-menu", "Layer"),
             MenuKind::Image(_) => ("image-menu", "Image"),
             MenuKind::Text | MenuKind::Paste => ("edit-menu", "Edit"),
         };
@@ -382,6 +414,15 @@ const CARD_COLORS: [(&str, TagColor); 8] = [
 
 /// Bring to front and Send to back. Stepping one place at a time stays on
 /// `Ctrl+]` and `Ctrl+[`.
+/// Locks what is picked in place.
+fn lock_row() -> MenuRow<DocumentEditor> {
+    MenuRow::new("menu-lock", "Lock", |e: &mut DocumentEditor, w, cx| {
+        e.lock_pick(w, cx)
+    })
+    .keys("Ctrl+Shift+L")
+    .rule()
+}
+
 fn layer_rows() -> Vec<MenuRow<DocumentEditor>> {
     vec![
         MenuRow::new(

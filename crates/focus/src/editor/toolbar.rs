@@ -215,6 +215,7 @@ enum Icon {
     Rectangle,
     Diamond,
     Ellipse,
+    Frame,
     Line,
     LineArrow,
 }
@@ -383,6 +384,7 @@ const DRAW: &[&[Item]] = &[
             "Ellipse (O)",
             Does::Tool(Tool::Ellipse),
         ),
+        item("bar-frame", Icon::Frame, "Frame", Does::Tool(Tool::Frame)),
         item("bar-line", Icon::Line, "Line (L)", Does::Tool(Tool::Line)),
         item(
             "bar-arrow",
@@ -411,11 +413,11 @@ pub enum State {
     },
     /// The text row, with what the selection holds. `None` without a caret,
     /// which leaves every block and mark button inert.
-    Text {
-        at: Option<Target>,
-    },
+    Text { at: Option<Target> },
     Draw {
         tool: Tool,
+        /// A note space, where the frame tool shows.
+        canvas: bool,
     },
 }
 
@@ -469,11 +471,13 @@ impl State {
         }
     }
 
-    /// Whether the row shows `item`: the hand only on a note space.
+    /// Whether the row shows `item`: the hand and the frame tool only on a
+    /// note space.
     fn shows(self, item: &Item) -> bool {
         !matches!(
             (self, item.does),
             (State::Main { canvas: false, .. }, Does::Hand)
+                | (State::Draw { canvas: false, .. }, Does::Tool(Tool::Frame))
         )
     }
 
@@ -495,7 +499,7 @@ impl State {
             (State::Text { at: Some(at) }, Does::Mark(mark)) => {
                 at.marks.is_some_and(|marks| marks.contains(mark))
             }
-            (State::Draw { tool }, Does::Tool(t)) => t == tool,
+            (State::Draw { tool, .. }, Does::Tool(t)) => t == tool,
             _ => false,
         }
     }
@@ -804,6 +808,19 @@ fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
                     path.line_to(ring(k));
                 }
                 path.close();
+            },
+            false,
+        ),
+        Icon::Frame => drawn(
+            color,
+            |at, path| {
+                path.move_to(at(-6.5, -2.5));
+                path.line_to(at(6.5, -2.5));
+                path.line_to(at(6.5, 5.5));
+                path.line_to(at(-6.5, 5.5));
+                path.close();
+                path.move_to(at(-6.5, -5.5));
+                path.line_to(at(-1., -5.5));
             },
             false,
         ),

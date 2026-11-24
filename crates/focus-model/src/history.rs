@@ -99,6 +99,32 @@ impl History {
         });
     }
 
+    /// Adds what a follow-up change touched to the latest step, as part of
+    /// the edit that step made, so one undo takes back both. The typing that
+    /// step may join stays open. With no step to join, it is one of its own.
+    pub(crate) fn join_latest(&mut self, records: Records) {
+        if records.is_empty() {
+            return;
+        }
+        match self.undo.last_mut() {
+            Some(top) if self.redo.is_empty() => {
+                for record in records {
+                    if !top.records.iter().any(|seen| seen.id() == record.id()) {
+                        top.records.push(record);
+                    }
+                }
+            }
+            _ => {
+                self.redo.clear();
+                self.undo.push(Step {
+                    records,
+                    restore: Selected::Nothing,
+                    other: Selected::Nothing,
+                });
+            }
+        }
+    }
+
     pub(crate) fn take_undo(&mut self) -> Option<Step> {
         self.open = None;
         self.undo.pop()

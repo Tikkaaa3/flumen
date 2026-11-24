@@ -1,17 +1,18 @@
 //! The one place where SQL rows meet domain types, in both directions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 
 use focus_model::{
-    Block, BlockId, BlockKind, BoxId, BoxSide, CardSchedule, Change, CodeLang, Companion,
-    ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, GroupId, Head,
-    HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash, ImageWidth, InkAnchor,
-    InkColor, InkWidth, Interval, Layout, Lifecycle, Line, LineStyle, Link, LinkFrom, LinkId, Look,
-    Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, PdfFile, PenKind, Phase, Picks,
-    PixelSize, Prefs, Reminder, ReminderMode, Rough, Run, SessionId, Shape, ShapeId, ShapeKind,
-    Snapshot, Space, SpaceId, State, Stroke, StrokeId, StrokeLook, Tag, TagColor, TagId, TagName,
-    Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title, UiState, Viewport,
+    Block, BlockId, BlockKind, BoxFill, BoxId, BoxSide, CardSchedule, Change, CodeLang, Companion,
+    ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, Gradient,
+    GradientDir, GroupId, Head, HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash,
+    ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, LineStyle, Link,
+    LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, PdfFile,
+    PenKind, Phase, Picks, PixelSize, Prefs, Reminder, ReminderMode, Rough, Run, SessionId, Shape,
+    ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId, StrokeLook, Tag,
+    TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
+    UiState, Viewport,
 };
 use focus_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
@@ -415,6 +416,8 @@ commit_statements! {
     BLOCK_COLOR_UPSERT = "INSERT INTO block_color (block, color) VALUES (?1, ?2)
                  ON CONFLICT (block) DO UPDATE SET color = excluded.color";
     BLOCK_COLOR_DELETE = "DELETE FROM block_color WHERE block = ?1";
+    LOCKED_UPSERT = "INSERT INTO locked (id, space) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING";
+    LOCKED_DELETE = "DELETE FROM locked WHERE id = ?1";
     STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points,
                      pen, opacity, pace, grp)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -443,6 +446,13 @@ commit_statements! {
                      border = excluded.border,
                      grp = excluded.grp";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
+    TEXTBOX_FILL_UPSERT = "INSERT INTO textbox_fill (textbox, color, gradient, gradient_to)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (textbox) DO UPDATE SET
+                     color = excluded.color,
+                     gradient = excluded.gradient,
+                     gradient_to = excluded.gradient_to";
+    TEXTBOX_FILL_DELETE = "DELETE FROM textbox_fill WHERE textbox = ?1";
     CONNECTION_UPSERT = "INSERT INTO connection (id, space, from_box, from_shape, from_side, from_x,
                      from_y, from_head, to_box, to_shape, to_side, to_x, to_y, to_head, color, label,
                      line, seq, width, dash, rough, opacity, anchor, block, at, x, y, grp)
@@ -478,9 +488,9 @@ commit_statements! {
     CONNECTION_DELETE = "DELETE FROM connection WHERE id = ?1";
     SHAPE_UPSERT = "INSERT INTO shape (id, space, kind, block, anchor, at, x, y, box_x, box_y, box_w,
                      box_h, angle, stroke, fill, fill_color, width, dash, rough, round, opacity, seq,
-                     grp)
+                     grp, gradient, gradient_to, title)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23)
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
                  ON CONFLICT (id) DO UPDATE SET
                      kind = excluded.kind,
                      block = excluded.block,
@@ -502,7 +512,10 @@ commit_statements! {
                      round = excluded.round,
                      opacity = excluded.opacity,
                      seq = excluded.seq,
-                     grp = excluded.grp";
+                     grp = excluded.grp,
+                     gradient = excluded.gradient,
+                     gradient_to = excluded.gradient_to,
+                     title = excluded.title";
     SHAPE_DELETE = "DELETE FROM shape WHERE id = ?1";
     VIEW_UPSERT = "INSERT INTO canvas_view (space, x, y, zoom) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (space) DO UPDATE SET
@@ -769,8 +782,16 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 pace_blob(&stroke.look().pace),
                 stroke.group().map(|id| id.to_bytes()),
             ])?;
+            write_lock(
+                conn,
+                stroke.id().to_bytes(),
+                stroke.space(),
+                stroke.locked(),
+            )?;
         }
         Change::StrokeRemoved { id, .. } => {
+            conn.prepare_cached(LOCKED_DELETE)?
+                .execute(params![id.to_bytes()])?;
             conn.prepare_cached(STROKE_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
@@ -786,8 +807,29 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 textbox.border().map(Tint::key),
                 textbox.group().map(|id| id.to_bytes()),
             ])?;
+            write_lock(
+                conn,
+                textbox.id().to_bytes(),
+                textbox.space(),
+                textbox.locked(),
+            )?;
+            match textbox.fill() {
+                None => conn
+                    .prepare_cached(TEXTBOX_FILL_DELETE)?
+                    .execute(params![textbox.id().to_bytes()])?,
+                Some(fill) => conn.prepare_cached(TEXTBOX_FILL_UPSERT)?.execute(params![
+                    textbox.id().to_bytes(),
+                    fill.color.key(),
+                    fill.gradient.map(|(_, dir)| dir.key()),
+                    fill.gradient.map(|(to, _)| to.key()),
+                ])?,
+            };
         }
         Change::TextBoxRemoved { id, .. } => {
+            conn.prepare_cached(LOCKED_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(TEXTBOX_FILL_DELETE)?
+                .execute(params![id.to_bytes()])?;
             conn.prepare_cached(TEXTBOX_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
@@ -827,8 +869,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 y,
                 connection.group().map(|id| id.to_bytes()),
             ])?;
+            let id = connection.id().to_bytes();
+            write_lock(conn, id, connection.space(), connection.locked())?;
         }
         Change::ConnectionRemoved { id, .. } => {
+            conn.prepare_cached(LOCKED_DELETE)?
+                .execute(params![id.to_bytes()])?;
             conn.prepare_cached(CONNECTION_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
@@ -860,9 +906,15 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 i64::from(look.opacity),
                 shape.seq() as i64,
                 shape.group().map(|id| id.to_bytes()),
+                look.gradient.map(|gradient| gradient.dir.key()),
+                look.gradient.map(|gradient| gradient.to.key()),
+                shape.title(),
             ])?;
+            write_lock(conn, shape.id().to_bytes(), shape.space(), shape.locked())?;
         }
         Change::ShapeRemoved { id, .. } => {
+            conn.prepare_cached(LOCKED_DELETE)?
+                .execute(params![id.to_bytes()])?;
             conn.prepare_cached(SHAPE_DELETE)?
                 .execute(params![id.to_bytes()])?;
         }
@@ -2145,9 +2197,56 @@ pub(crate) fn load_document(
         ),
     };
     let document = document.map_err(|e| format!("document {space}: {e:?}"))?;
+    let locked = load_locked(conn, space)?;
+    let is_locked = |id: [u8; 16]| locked.contains(&id);
+    let shapes = load_shapes(conn, space)?
+        .into_iter()
+        .map(|shape| {
+            let on = is_locked(shape.id().to_bytes());
+            shape.with_locked(on)
+        })
+        .collect();
+    let connections = load_connections(conn, space)?
+        .into_iter()
+        .map(|line| {
+            let on = is_locked(line.id().to_bytes());
+            line.with_locked(on)
+        })
+        .collect();
     Ok(document
-        .with_shapes(load_shapes(conn, space)?)
-        .with_connections(load_connections(conn, space)?))
+        .with_locked(&is_locked)
+        .with_shapes(shapes)
+        .with_connections(connections))
+}
+
+/// Notes an object as locked, or not, in the `locked` table.
+fn write_lock(
+    conn: &Connection,
+    id: [u8; 16],
+    space: SpaceId,
+    locked: bool,
+) -> rusqlite::Result<()> {
+    match locked {
+        true => conn
+            .prepare_cached(LOCKED_UPSERT)?
+            .execute(params![id, space.to_bytes()])?,
+        false => conn.prepare_cached(LOCKED_DELETE)?.execute(params![id])?,
+    };
+    Ok(())
+}
+
+/// The ids of a note's locked objects.
+fn load_locked(conn: &Connection, space: SpaceId) -> Result<HashSet<[u8; 16]>, String> {
+    let sql = |e: rusqlite::Error| format!("locked: {e}");
+    let mut stmt = conn
+        .prepare_cached("SELECT id FROM locked WHERE space = ?1")
+        .map_err(sql)?;
+    let ids = stmt
+        .query_map(params![space.to_bytes()], |row| row.get::<_, Vec<u8>>(0))
+        .map_err(sql)?
+        .filter_map(|id| id.ok()?.try_into().ok())
+        .collect();
+    Ok(ids)
 }
 
 /// The note's shapes. A row that doesn't parse is left out, as a line's is,
@@ -2157,7 +2256,8 @@ fn load_shapes(conn: &Connection, space: SpaceId) -> Result<Vec<Shape>, String> 
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, kind, block, anchor, at, x, y, box_x, box_y, box_w, box_h, angle, stroke,
-                 fill, fill_color, width, dash, rough, round, opacity, seq, grp
+                 fill, fill_color, width, dash, rough, round, opacity, seq, grp, gradient,
+                 gradient_to, title
              FROM shape WHERE space = ?1 ORDER BY seq, id",
         )
         .map_err(sql)?;
@@ -2192,6 +2292,16 @@ fn shape_from_row(row: &Row, space: SpaceId) -> Option<Shape> {
         rough: Rough::from_key(&text(17)?)?,
         round: row.get::<_, i64>(18).ok()? != 0,
         opacity: u8::try_from(row.get::<_, i64>(19).ok()?).ok()?,
+        gradient: match (
+            row.get::<_, Option<String>>(22).ok()?,
+            row.get::<_, Option<String>>(23).ok()?,
+        ) {
+            (Some(dir), Some(to)) => Some(Gradient {
+                to: InkColor::from_key(&to)?,
+                dir: GradientDir::from_key(&dir)?,
+            }),
+            _ => None,
+        },
     };
     Shape::from_stored(
         ShapeId::from_bytes(&row.get::<_, Vec<u8>>(0).ok()?)?,
@@ -2206,6 +2316,7 @@ fn shape_from_row(row: &Row, space: SpaceId) -> Option<Shape> {
         group_from(row.get(21).ok()?),
     )
     .ok()
+    .map(|shape| shape.with_title(&text(24).unwrap_or_default()))
 }
 
 /// The note space's connections. A row that doesn't parse is left out, as
@@ -2312,8 +2423,10 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let sql = |e: rusqlite::Error| format!("textbox: {e}");
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, x, y, width, seq, border, grp FROM textbox WHERE space = ?1
-             ORDER BY seq, id",
+            "SELECT id, x, y, width, seq, border, grp, fill.color, fill.gradient,
+                 fill.gradient_to
+             FROM textbox LEFT JOIN textbox_fill AS fill ON fill.textbox = textbox.id
+             WHERE space = ?1 ORDER BY seq, id",
         )
         .map_err(sql)?;
     let mut rows = stmt.query(params![space.to_bytes()]).map_err(sql)?;
@@ -2344,8 +2457,35 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
         None => None,
     };
     let group = group_from(row.get(6).map_err(column)?);
+    let tint = |ix: usize| -> Result<Option<Tint>, String> {
+        let key: Option<String> = row.get(ix).map_err(column)?;
+        key.map(|key| Tint::from_key(&key).ok_or_else(|| bad(format!("unknown colour {key:?}"))))
+            .transpose()
+    };
+    let dir: Option<String> = row.get(8).map_err(column)?;
+    let dir = dir
+        .map(|key| {
+            GradientDir::from_key(&key).ok_or_else(|| bad(format!("unknown gradient {key:?}")))
+        })
+        .transpose()?;
+    let fill = tint(7)?.map(|color| BoxFill {
+        color,
+        gradient: None,
+    });
+    let fill = match (fill, tint(9)?, dir) {
+        (Some(fill), Some(to), Some(dir)) => Some(BoxFill {
+            gradient: Some((to, dir)),
+            ..fill
+        }),
+        (fill, ..) => fill,
+    };
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
-        .map(|textbox| textbox.with_border(border).with_group(group))
+        .map(|textbox| {
+            textbox
+                .with_border(border)
+                .with_fill(fill)
+                .with_group(group)
+        })
         .map_err(|e| bad(format!("{e:?}")))
 }
 

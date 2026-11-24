@@ -32,6 +32,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_image_alt.sql"),
     include_str!("../migrations/0025_card_study.sql"),
     include_str!("../migrations/0026_card_color.sql"),
+    include_str!("../migrations/0027_canvas_style.sql"),
+    include_str!("../migrations/0028_locked.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -272,7 +274,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=26 => {
+            11..=28 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -360,7 +362,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=26 => {
+            11..=28 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -382,7 +384,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=26 => vec![
+            6..=28 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -729,6 +731,11 @@ mod tests {
             24 => expected(23),
             // Migration 26 adds card colours, which no seeded card has.
             26 => expected(25),
+            // Migration 27 adds box backgrounds, gradients, and frames, which
+            // no seeded note has.
+            27 => expected(26),
+            // Migration 28 adds locks, which no seeded object has.
+            28 => expected(27),
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {

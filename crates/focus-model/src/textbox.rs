@@ -3,6 +3,71 @@ use std::ops::RangeInclusive;
 use crate::connection::Tint;
 use crate::id::{BoxId, GroupId, SpaceId};
 use crate::image::ImageWidth;
+use crate::shape::GradientDir;
+
+/// What paints under a box's text: a palette colour, which may run into a
+/// second one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BoxFill {
+    pub color: Tint,
+    pub gradient: Option<(Tint, GradientDir)>,
+}
+
+impl BoxFill {
+    pub fn solid(color: Tint) -> BoxFill {
+        BoxFill {
+            color,
+            gradient: None,
+        }
+    }
+}
+
+/// One setting of a box's background, which the settings panel changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoxFillChange {
+    /// The colour, or none, which takes the gradient with it.
+    Color(Option<Tint>),
+    /// Which way the gradient runs, or none for one colour. A box with no
+    /// background keeps none.
+    Gradient(Option<GradientDir>),
+    /// The gradient's second colour. A box with one colour runs down into
+    /// it.
+    To(Tint),
+}
+
+impl BoxFillChange {
+    /// What `fill` becomes with this change.
+    pub fn applied(self, fill: Option<BoxFill>) -> Option<BoxFill> {
+        match self {
+            BoxFillChange::Color(None) => None,
+            BoxFillChange::Color(Some(color)) => Some(BoxFill {
+                color,
+                gradient: fill.and_then(|fill| fill.gradient),
+            }),
+            BoxFillChange::Gradient(dir) => fill.map(|fill| BoxFill {
+                gradient: dir.map(|dir| {
+                    let to = fill
+                        .gradient
+                        .map_or_else(|| second_tint(fill.color), |(to, _)| to);
+                    (to, dir)
+                }),
+                ..fill
+            }),
+            BoxFillChange::To(to) => fill.map(|fill| BoxFill {
+                gradient: Some((to, fill.gradient.map_or(GradientDir::Down, |(_, dir)| dir))),
+                ..fill
+            }),
+        }
+    }
+}
+
+/// The second colour a new gradient from `from` takes, as a shape's does.
+fn second_tint(from: Tint) -> Tint {
+    match crate::shape::second_color(crate::ink::InkColor::Tint(from)) {
+        crate::ink::InkColor::Tint(tint) => tint,
+        _ => Tint::Text,
+    }
+}
 
 /// A piece of text on a canvas. Its blocks are one contiguous, non-empty run
 /// of its Space's blocks. Its height comes from its text, so it isn't
@@ -19,8 +84,12 @@ pub struct TextBox {
     seq: u64,
     /// The colour of its border. A box has none until one is picked.
     border: Option<Tint>,
+    /// What paints under its text. A box has none until one is picked.
+    fill: Option<BoxFill>,
     /// The group it moves and deletes with, if any.
     group: Option<GroupId>,
+    /// Whether it is locked in place.
+    locked: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,13 +137,28 @@ impl TextBox {
             width,
             seq,
             border: None,
+            fill: None,
             group: None,
+            locked: false,
         })
     }
 
     /// The same box with this border, as it was stored.
     pub fn with_border(self, border: Option<Tint>) -> TextBox {
         TextBox { border, ..self }
+    }
+
+    /// The same box with this background, as it was stored.
+    pub fn with_fill(self, fill: Option<BoxFill>) -> TextBox {
+        TextBox { fill, ..self }
+    }
+
+    pub fn fill(&self) -> Option<BoxFill> {
+        self.fill
+    }
+
+    pub(crate) fn set_fill(&mut self, fill: Option<BoxFill>) {
+        self.fill = fill;
     }
 
     pub fn id(&self) -> BoxId {
@@ -124,6 +208,21 @@ impl TextBox {
         self.border
     }
 
+    /// Whether it is locked, so a drag neither moves it nor picks it.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The same box locked or not, as a stored row says.
+    pub fn with_locked(mut self, locked: bool) -> TextBox {
+        self.locked = locked;
+        self
+    }
+
+    pub(crate) fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+
     /// The caller has checked the origin and that the width is finite and
     /// above zero.
     pub(crate) fn new(space: SpaceId, origin: [f32; 2], width: f32, seq: u64) -> TextBox {
@@ -134,7 +233,9 @@ impl TextBox {
             width,
             seq,
             border: None,
+            fill: None,
             group: None,
+            locked: false,
         }
     }
 

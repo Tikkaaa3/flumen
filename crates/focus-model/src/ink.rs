@@ -224,6 +224,8 @@ pub struct Stroke {
     /// can cull thousands of strokes without reading their points.
     bounds: [f32; 4],
     look: StrokeLook,
+    /// Whether it is locked in place.
+    locked: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -257,6 +259,7 @@ impl Stroke {
             bounds: bounds(&points),
             points,
             look: StrokeLook::default(),
+            locked: false,
         })
     }
 
@@ -290,6 +293,21 @@ impl Stroke {
 
     pub fn group(&self) -> Option<GroupId> {
         self.look.group
+    }
+
+    /// Whether it is locked, so a drag neither moves it nor picks it.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The same stroke locked or not, as a stored row says.
+    pub fn with_locked(mut self, locked: bool) -> Stroke {
+        self.locked = locked;
+        self
+    }
+
+    pub(crate) fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
     }
 
     pub fn id(&self) -> StrokeId {
@@ -345,6 +363,7 @@ impl Stroke {
             bounds: bounds(&points),
             points,
             look: StrokeLook::default(),
+            locked: false,
         }
     }
 

@@ -10,7 +10,7 @@ use gpui::WindowTextSystem;
 
 use super::canvas_export::measure_label_width;
 use super::connect::{self, Edges};
-use super::drawings::place_document;
+use super::drawings::{place_box, place_document};
 use super::drawn::Placed;
 use super::picks::placed_shape;
 use super::surface::{Frame, LINE_LABEL_HEIGHT, LINE_LABEL_PAD};
@@ -126,6 +126,28 @@ pub fn measure_box(document: &Document, id: BoxId, text_system: &WindowTextSyste
     [widest, f32::from(column.bounds.size.height)]
 }
 
+/// `measure_box` from box `id`'s own text alone, which costs no more as the
+/// note grows, so a label is measured again as it is typed.
+pub fn measure_lone_box(
+    document: &Document,
+    id: BoxId,
+    text_system: &WindowTextSystem,
+) -> [f32; 2] {
+    let Some(frame) = place_box(document, id, text_system) else {
+        return [0., 0.];
+    };
+    let Some(column) = frame.boxes().first() else {
+        return [0., 0.];
+    };
+    let widest = column
+        .blocks
+        .clone()
+        .filter_map(|block| frame.layout(block))
+        .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.line_width(row))))
+        .fold(0., f32::max);
+    [widest, f32::from(column.bounds.size.height)]
+}
+
 /// What runs into what on `frame`, with `label_width` giving how wide a
 /// line's label shows.
 fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -> Vec<Crossing> {
@@ -137,8 +159,10 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
     boxes.sort_by_key(|(id, _)| *id);
     let mut routes = connect::line_routes(frame, doc);
     routes.sort_by_key(|route| route.id);
+    // A frame lies under what it holds by design, so it runs into nothing.
     let mut shapes: Vec<(ShapeId, Placed, ShapeKind)> = doc
         .shapes()
+        .filter(|shape| !shape.kind().is_frame())
         .filter_map(|shape| Some((shape.id(), placed_shape(frame, shape)?, shape.kind())))
         .collect();
     shapes.sort_by_key(|(id, ..)| *id);

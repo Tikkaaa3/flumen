@@ -92,7 +92,8 @@ pub use library::{
     MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteSort, PageEdits, PageOp, Persist, Purged,
     Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
     ShapeLabel, Snapshot, SpaceFilter, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
-    TagMatch, ToTask, UpdatedCanvas, code_text, file_title, first_line, parse_allowlist_tag, shape_label,
+    TagMatch, ToTask, UpdatedCanvas, code_text, file_title, first_line, label_shape,
+    parse_allowlist_tag, shape_label,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{
@@ -112,11 +113,14 @@ pub use review::{
     Side, Sight, StudyItems,
 };
 pub use session::{Ending, FocusSession, Mode};
-pub use shape::{Dash, Fill, Group, Look, Rough, Shape, ShapeError, ShapeKind};
+pub use shape::{
+    Dash, FRAME_TITLE, Fill, Gradient, GradientDir, Group, Look, Rough, Shape, ShapeError,
+    ShapeKind, clean_frame_title, second_color,
+};
 pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, NoRepeat, Reminder, Task, TaskError, UNTITLED_TASK};
-pub use textbox::{TextBox, TextBoxError};
+pub use textbox::{BoxFill, BoxFillChange, TextBox, TextBoxError};
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};
 pub use ui::{Page, TasksView, UiState};

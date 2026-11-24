@@ -213,6 +213,8 @@ pub struct Connection {
     seq: u64,
     anchor: InkAnchor,
     group: Option<GroupId>,
+    /// Whether it is locked in place.
+    locked: bool,
 }
 
 /// What a change to a connection sets.
@@ -249,6 +251,7 @@ impl Connection {
             seq,
             anchor: InkAnchor::Canvas { origin: [0., 0.] },
             group: None,
+            locked: false,
         })
     }
 
@@ -279,6 +282,7 @@ impl Connection {
             seq,
             anchor: InkAnchor::Canvas { origin: [0., 0.] },
             group: None,
+            locked: false,
         }
     }
 
@@ -303,6 +307,7 @@ impl Connection {
             seq,
             anchor,
             group: None,
+            locked: false,
         })
     }
 
@@ -352,6 +357,21 @@ impl Connection {
 
     pub fn group(&self) -> Option<GroupId> {
         self.group
+    }
+
+    /// Whether it is locked, so a drag neither moves it nor picks it.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The same line locked or not, as a stored row says.
+    pub fn with_locked(mut self, locked: bool) -> Connection {
+        self.locked = locked;
+        self
+    }
+
+    pub(crate) fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
     }
 
     pub(crate) fn set_look(&mut self, look: Look) {

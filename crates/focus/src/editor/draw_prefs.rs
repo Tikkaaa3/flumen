@@ -17,6 +17,8 @@ pub const RECENT_MOST: usize = 8;
 pub struct DrawPrefs {
     pub style: DrawStyle,
     pub recent: Vec<[u8; 3]>,
+    /// Whether note spaces show the dot grid, which what moves snaps to.
+    pub grid: bool,
     path: Option<PathBuf>,
 }
 
@@ -31,9 +33,14 @@ pub fn load(path: PathBuf, cx: &mut App) {
         || (DrawStyle::default(), vec![]),
         |value| (style_from(value), recent_from(value)),
     );
+    let grid = saved
+        .as_ref()
+        .and_then(|value| value.get("grid")?.as_bool())
+        .unwrap_or(false);
     cx.set_global(DrawPrefs {
         style,
         recent,
+        grid,
         path: Some(path),
     });
 }
@@ -58,6 +65,17 @@ pub fn save_style(style: DrawStyle, cx: &mut App) {
         return;
     }
     update(cx, |prefs| prefs.style = style);
+}
+
+/// Whether note spaces show the dot grid.
+pub fn grid(cx: &App) -> bool {
+    cx.try_global::<DrawPrefs>().is_some_and(|prefs| prefs.grid)
+}
+
+/// Shows or hides the dot grid on every note space, for the next launch
+/// too.
+pub fn set_grid(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.grid = on);
 }
 
 /// Puts `rgb` first among the custom colours.
@@ -110,6 +128,7 @@ fn to_json(prefs: &DrawPrefs) -> Value {
             "opacity": look.opacity,
         },
         "recent": prefs.recent.iter().map(|rgb| focus_model::hex(*rgb)).collect::<Vec<_>>(),
+        "grid": prefs.grid,
     })
 }
 
@@ -180,6 +199,7 @@ fn style_from(value: &Value) -> DrawStyle {
                 .and_then(Value::as_bool)
                 .unwrap_or(first.look.round),
             opacity: opacity(look).unwrap_or(first.look.opacity),
+            gradient: None,
         },
     }
 }
@@ -206,6 +226,7 @@ mod tests {
         DrawPrefs {
             style,
             recent,
+            grid: true,
             path: None,
         }
     }
@@ -233,6 +254,7 @@ mod tests {
                 rough: Rough::Full,
                 round: true,
                 opacity: 50,
+                gradient: None,
             },
             line: LineStyle::Elbow,
             speed: false,

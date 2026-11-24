@@ -20,6 +20,8 @@ mod search;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
+mod style_tests;
+#[cfg(test)]
 mod tags_tests;
 #[cfg(test)]
 mod test_lock;

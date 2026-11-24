@@ -74,6 +74,52 @@ impl Placed {
         })
     }
 
+    /// A point on the outline at one side, `along` page units from the
+    /// side's middle, left to right on the top and bottom and top to bottom
+    /// on the left and right, before the turn. It stays within the side, and
+    /// follows the outline of an ellipse or a diamond.
+    pub fn side_point_along(&self, kind: ShapeKind, side: BoxSide, along: f32) -> [f32; 2] {
+        let [w, h] = self.size.map(|side| side / 2.);
+        let across = match side {
+            BoxSide::Top | BoxSide::Bottom => w,
+            BoxSide::Left | BoxSide::Right => h,
+        };
+        let deep = match side {
+            BoxSide::Top | BoxSide::Bottom => h,
+            BoxSide::Left | BoxSide::Right => w,
+        };
+        let u = along.clamp(-across, across);
+        let ratio = if across > 0. { u / across } else { 0. };
+        let out = match kind {
+            ShapeKind::Rectangle | ShapeKind::Frame => deep,
+            ShapeKind::Ellipse => deep * (1. - ratio * ratio).max(0.).sqrt(),
+            ShapeKind::Diamond => deep * (1. - ratio.abs()),
+        };
+        self.to_page(match side {
+            BoxSide::Top => [u, -out],
+            BoxSide::Right => [out, u],
+            BoxSide::Bottom => [u, out],
+            BoxSide::Left => [-out, u],
+        })
+    }
+
+    /// How far along one side, as `side_point_along` measures, `at` lies.
+    pub fn along_side(&self, side: BoxSide, at: [f32; 2]) -> f32 {
+        let [x, y] = self.to_box(at);
+        match side {
+            BoxSide::Top | BoxSide::Bottom => x,
+            BoxSide::Left | BoxSide::Right => y,
+        }
+    }
+
+    /// How long one side is, before the turn.
+    pub fn side_length(&self, side: BoxSide) -> f32 {
+        match side {
+            BoxSide::Top | BoxSide::Bottom => self.size[0],
+            BoxSide::Left | BoxSide::Right => self.size[1],
+        }
+    }
+
     /// The side nearest `at`, which a dropped arrow enters by.
     pub fn nearest_side(&self, at: [f32; 2]) -> BoxSide {
         let far = |side| {
@@ -91,7 +137,7 @@ impl Placed {
         let [x, y] = self.to_box(at);
         let [w, h] = self.size.map(|side| side / 2. + reach);
         match kind {
-            ShapeKind::Rectangle => x.abs() <= w && y.abs() <= h,
+            ShapeKind::Rectangle | ShapeKind::Frame => x.abs() <= w && y.abs() <= h,
             ShapeKind::Diamond => x.abs() / w + y.abs() / h <= 1.,
             ShapeKind::Ellipse => (x / w).powi(2) + (y / h).powi(2) <= 1.,
         }

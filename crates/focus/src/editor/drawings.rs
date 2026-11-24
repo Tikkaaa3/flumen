@@ -109,6 +109,41 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
     }
 }
 
+/// Box `id` of a note space placed alone, as `place_document` places it,
+/// which shapes no other box's text. `None` for a box the note lacks.
+pub(crate) fn place_box(
+    document: &Document,
+    id: BoxId,
+    text_system: &WindowTextSystem,
+) -> Option<Frame> {
+    let textbox = document.textbox(id)?;
+    let run = document.box_blocks(id)?;
+    let spare = super::canvas::spare_lines(document, None);
+    let room = surface::box_room(px(textbox.width()));
+    let placed: Vec<Placed> = document
+        .markers()
+        .into_iter()
+        .enumerate()
+        .filter(|(ix, _)| run.contains(ix))
+        .map(|(ix, marker)| {
+            let block = document.get(ix)?;
+            let layout = layout::image(block, room)
+                .unwrap_or_else(|| layout::shape_with(block, room.width, text_system));
+            Some(Placed {
+                id: block.id(),
+                metrics: Metrics::Measured(Rc::new(layout)),
+                marker,
+                spare: spare[ix],
+            })
+        })
+        .collect::<Option<_>>()?;
+    let blocks = 0..placed.len();
+    Some(surface::place_canvas(
+        placed,
+        vec![(Shown::from(textbox), blocks)],
+    ))
+}
+
 pub(crate) fn drawings_in_frame(
     document: &Document,
     frame: &Frame,
