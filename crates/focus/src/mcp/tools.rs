@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use focus_model::{
-    BlockId, BlockKind, BoxId, CodeLang, ConnectionId, Day, Document, Estimate, HeadingLevel,
+    AI_FOLDER, BlockId, BlockKind, BoxId, CodeLang, ConnectionId, Day, Document, Estimate, HeadingLevel,
     ImportNote, Layout, Mode, PageOp, ShapeId, SpaceId, TRASH_RETENTION_DAYS, TagName, TaskId,
     parse_allowlist_tag, parse_code_lang, parse_inline_markdown,
 };
@@ -436,7 +436,8 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "title": { "type": "string", "description": "Left out, the note follows its first line until a title is set" },
                     "markdown": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Extra tags, e.g. [\"my-project\", \"plan\"]" },
-                    "return_block_ids": { "type": "boolean", "description": "Also give every block id" }
+                    "folder": { "type": "string" },
+                    "return_block_ids": { "type": "boolean", "description": "Also every block id" }
                 },
                 "required": ["markdown"]
             }
@@ -456,7 +457,8 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "title": { "type": "string" },
                     "canvas": canvas,
                     "canvas_json": { "type": "string", "description": "Instead of canvas: the same object as a JSON string" },
-                    "tags": { "type": "array", "items": { "type": "string" } }
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "folder": { "type": "string" }
                 }
             }
         }));
@@ -471,6 +473,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "title": { "type": "string", "description": "New title (not empty; the first heading stays)" },
                     "add_tags": { "type": "array", "items": { "type": "string" } },
                     "remove_tags": { "type": "array", "items": { "type": "string" }, "description": "Not #ai; not part of Ctrl+Z" },
+                    "folder": { "type": "string" },
                     "append_markdown": { "type": "string", "description": "Markdown added at the end of a page (the same as an append_markdown op)" },
                     "operations": {
                         "type": "array",
@@ -865,6 +868,7 @@ Every MCP operation is strictly isolated to notes carrying `#{allowlist_tag}` an
 - Nodes: `width` is 80 to 1600 (a wider or narrower one is held to the limit and reported in `warnings`); an image node's defaults to the image's own, up to 640. A node with no `color` has no border, so give it one when it should read as a box. Its box is drawn 4 units outside its `x`/`y`/`width`, so to line a node up with a shape, place the node 4 units inside.
 - Shape labels: give a shape `"label": "Database"` and Focus centres the text on it (`"labelPosition": "top"` for a band's or frame's title), as a borderless node grouped with the shape. Don't place your own node over a shape for its name. Moving or resizing the shape with `update_shapes` takes the label along; `"label": null` removes it.
 - Edge routing: an edge attaches at the middle of the side you name. `straight` is one line. `elbow` leaves each end 24 units straight out of its side, then turns at the midpoint between the ends, so two boxes in one row joined top-to-top run 24 units above them. `curve` bends smoothly between the two sides. Every label sits halfway along its edge, so leave room there; several edges on one side meet at the same point. Edges attach at a node's drawn border, and an arrowhead stops just short of it. For a grid, connect one row to the next with `elbow` edges from `bottom` to `top`; an edge from the end of one row back to the start of the next otherwise runs across the whole row.
+- Folders: the user files notes in folders in the notes bar. A new note goes to the `AI` folder unless `folder` names a path such as `"Projects/Focus"` (made if missing; `""` is the top level); `update_note` with `folder` moves a note. List, search, and read give each note's `folder`; file a note beside related ones.
 - Projects: tag notes with the project name (`"tags": ["my-project"]`), find the tags in use with `list_ai_tags`, and narrow `list_ai_notes` or `search_ai_notes` with `"tags": ["my-project"]`. Tags only narrow within `#{allowlist_tag}`.
 - Images: `read_note` lists every image in `images` with its `image_hash`, `pixel_width`/`pixel_height`, `format`, `bytes`, `alt` text, its `node_id` on a canvas, and on a page the text just before and after it. Call `read_image` with its node_id, block_id, or image_hash to see one (`crop` zooms into part of it), or pass `include_images: true` to `read_note` to see the first few at once (768 px on the longest side unless `image_max_side` says otherwise, about 400 to 800 tokens each, roughly width × height / 750, so ask only when you need to see them). Adding an image without alt text gives a warning. Add an image on a page with a Markdown line `![alt text](C:\Users\you\Pictures\shot.png)` (inside a JSON string each backslash is written twice, `C:\\Users\\...`), or `![alt text](focus-image:<image_hash>)` for one already in Focus (reads write page images this way), and on a canvas with a node's `"image"` (a path or an `image_hash`; the node needs no `type`); give it alt text saying what it shows. On a canvas `images[].node_id` is the image's node, which `read_image` takes as well as its `image_hash`. The path must be a full local path to a file named `.png`, `.jpg`, `.jpeg`, `.jfif`, `.gif`, `.webp`, or `.bmp`: another name, a relative path, an unknown image_hash, or a network path (`\\server\share`, which would make Windows sign in to that machine) is an error, and a web image stays a line of text, since Focus doesn't download images. A path where Focus finds no image it can read gets one message whether the file is missing, unreadable, too big, or not an image, so check the path you meant. Change alt text with the page op `set_alt` or a node's `alt` in `update_nodes`.
 - `canvas_ops.update_edges` can move an end (`fromNode`/`toNode`, `fromShape`/`toShape`, `fromPoint`/`toPoint`, or a side alone) and restyle it (`strokeWidth`, `dash`, `rough`, `opacity`, `color`, `lineStyle`, arrowheads) without removing the edge; `"label": null` (or `""`) removes its label.
@@ -1070,19 +1074,38 @@ async fn call_tool(
         "create_note_page" => {
             require_notes_write(settings)?;
             let (asked, lib) = (args.clone(), library.clone());
+            let path = folder_arg(&asked)?.unwrap_or_else(|| AI_FOLDER.to_owned());
             let answer = tool_create_note_page(args, library, settings, cx).await;
+            let answer = file_new_note(answer, &path, &lib, cx);
             let renamed = cx.update(|cx| tags_normalized(lib.read(cx), &asked, &["tags"]));
             with_field(answer, "tags_normalized", renamed)
         }
         "create_note_space" => {
             require_notes_write(settings)?;
             let (asked, lib) = (args.clone(), library.clone());
+            let path = folder_arg(&asked)?.unwrap_or_else(|| AI_FOLDER.to_owned());
             let answer = tool_create_note_space(args, library, settings, cx).await;
+            let answer = file_new_note(answer, &path, &lib, cx);
             let renamed = cx.update(|cx| tags_normalized(lib.read(cx), &asked, &["tags"]));
             with_field(answer, "tags_normalized", renamed)
         }
         "update_note" => {
             require_notes_write(settings)?;
+            let mut args = args;
+            let folder = folder_arg(&args)?;
+            if let Some(path) = &folder {
+                let id = parse_space_id(&args, "note_id")?;
+                let placed = move_ai_note(id, path, &library, settings, cx)?;
+                if let Some(obj) = args.as_object_mut() {
+                    obj.remove("folder");
+                }
+                let only_moved = args
+                    .as_object()
+                    .is_some_and(|obj| obj.keys().all(|key| key == "note_id"));
+                if only_moved {
+                    return Ok(text_content(json!({ "note_id": id.to_string(), "folder": placed })));
+                }
+            }
             let (asked, lib) = (args.clone(), library.clone());
             // A tag taken off may go with its last note, so it is looked up
             // first; one put on, after.
@@ -1281,11 +1304,92 @@ fn hit_details(doc: &Document, hits: &mut Value) {
 
 /// A note as every list, search, Trash, and restore reply names it.
 fn note_entry(lib: &AppLibrary, space: &focus_model::Space, allowlist_tag: &str) -> Value {
-    json!({
+    let mut entry = json!({
         "note_id": space.id().to_string(),
         "title": space.title().map(|t| t.as_str()).unwrap_or("Untitled"),
         "layout": layout_key(space.layout()),
         "tags": shown_tags(lib, space, allowlist_tag),
+    });
+    if let Some(folder) = lib.space_folder(space.id()) {
+        entry["folder"] = json!(lib.folder_path(folder));
+    }
+    entry
+}
+
+/// The `folder` a call names: `None` when it names none, `Some("")` for
+/// the top level.
+fn folder_arg(args: &Value) -> Result<Option<String>, String> {
+    match args.get("folder") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(path)) => Ok(Some(path.trim().to_owned())),
+        Some(_) => Err("folder is a path string, like \"Projects/Focus\"".into()),
+    }
+}
+
+/// Puts a note the call just made in the folder at `path`, and says where
+/// in its answer.
+fn file_new_note(
+    answer: Result<Vec<Value>, String>,
+    path: &str,
+    library: &Entity<AppLibrary>,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Value>, String> {
+    let mut content = answer?;
+    let Some(first) = content.first_mut() else {
+        return Ok(content);
+    };
+    let Some(Ok(Value::Object(mut obj))) = first["text"].as_str().map(serde_json::from_str::<Value>)
+    else {
+        return Ok(content);
+    };
+    let Some(id) = obj
+        .get("note_id")
+        .and_then(Value::as_str)
+        .and_then(SpaceId::parse_str)
+    else {
+        return Ok(content);
+    };
+    let placed = cx.update(|cx| {
+        let now = Clock::now(cx);
+        library.update(cx, |lib, cx| {
+            let folder = lib.ensure_folder_path(path, now).ok().flatten();
+            let _ = lib.set_space_folder(id, folder);
+            cx.notify();
+            lib.space_folder(id).map(|f| lib.folder_path(f))
+        })
+    });
+    obj.insert("folder".into(), json!(placed.unwrap_or_default()));
+    first["text"] = json!(Value::Object(obj).to_string());
+    Ok(content)
+}
+
+/// Moves an active #ai note to the folder at `path`, made if missing, and
+/// gives the path it landed in, empty at the top level.
+fn move_ai_note(
+    id: SpaceId,
+    path: &str,
+    library: &Entity<AppLibrary>,
+    settings: &McpSettings,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    cx.update(|cx| {
+        let now = Clock::now(cx);
+        library.update(cx, |lib, cx| {
+            if !lib
+                .ai_notes(&settings.allowlist_tag)
+                .iter()
+                .any(|space| space.id() == id)
+            {
+                return Err(NOTE_NOT_FOUND.to_owned());
+            }
+            let folder = lib
+                .ensure_folder_path(path, now)
+                .map_err(|_| format!("folder {path:?} can't be made"))?;
+            lib.set_space_folder(id, folder)
+                .map_err(|_| "this note can't move to a folder".to_owned())?;
+            cx.notify();
+            Ok(folder.map(|f| lib.folder_path(f)).unwrap_or_default())
+        })
     })
 }
 
@@ -4293,10 +4397,11 @@ mod tests {
             allow_timer: false,
             ..all_on()
         };
+        // 100 more since note tools take a folder path.
         let notes = json!({ "tools": tool_definitions(&notes) }).to_string();
         eprintln!("note tools {} chars", notes.len());
         assert!(
-            notes.len() <= 13_700,
+            notes.len() <= 13_800,
             "the note tools are {} characters",
             notes.len()
         );

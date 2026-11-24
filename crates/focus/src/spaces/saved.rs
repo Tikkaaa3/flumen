@@ -3,7 +3,7 @@
 //! tags work as folders: a note can be in any number of them, and nothing
 //! has to be filed. They are kept in the tabs file with the bar's width.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use focus_model::{Layout, NoteFilter, TagId, TagMatch};
 use gpui::{
@@ -110,44 +110,6 @@ impl SavedFilter {
 
 pub fn to_json(filters: &[SavedFilter]) -> Value {
     Value::Array(filters.iter().map(SavedFilter::to_json).collect())
-}
-
-/// Persists dragged tag node positions (normalized `0..1` coordinates) to JSON.
-pub fn tag_positions_to_json(positions: &HashMap<TagId, (f32, f32)>) -> Value {
-    let mut map = serde_json::Map::new();
-    for (tag, &(x, y)) in positions {
-        if x.is_finite() && y.is_finite() {
-            map.insert(tag.to_string(), json!([x, y]));
-        }
-    }
-    Value::Object(map)
-}
-
-/// Reads dragged tag node positions back, keeping only live tags and finite coords.
-pub fn tag_positions_from_json(
-    value: Option<&Value>,
-    live: impl Fn(TagId) -> bool,
-) -> HashMap<TagId, (f32, f32)> {
-    let Some(map) = value.and_then(Value::as_object) else {
-        return HashMap::new();
-    };
-    let mut out = HashMap::new();
-    for (key, pair) in map {
-        let Some(tag) = TagId::parse_str(key).filter(|tag| live(*tag)) else {
-            continue;
-        };
-        let Some(arr) = pair.as_array() else {
-            continue;
-        };
-        if arr.len() == 2
-            && let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64())
-            && x.is_finite()
-            && y.is_finite()
-        {
-            out.insert(tag, ((x as f32).clamp(0.08, 0.92), (y as f32).clamp(0.08, 0.84)));
-        }
-    }
-    out
 }
 
 /// The saved filters in the tabs file, without the tags that are gone, and
@@ -773,17 +735,5 @@ mod tests {
         assert_eq!(bar_width(300.), 300.);
         assert_eq!(bar_width(f32::NAN), BAR_WIDTH);
         assert_eq!(clean_name(&"x".repeat(80)).unwrap().len(), NAME_MAX);
-    }
-
-    #[test]
-    fn dragged_tag_positions_roundtrip_and_drop_gone_tags() {
-        let mut map = HashMap::new();
-        map.insert(tag(1), (0.35, 0.42));
-        map.insert(tag(2), (0.80, 0.25));
-        let json = tag_positions_to_json(&map);
-        let back = tag_positions_from_json(Some(&json), |t| t == tag(1));
-        assert_eq!(back.len(), 1);
-        let (x, y) = back[&tag(1)];
-        assert!((x - 0.35).abs() < 1e-4 && (y - 0.42).abs() < 1e-4);
     }
 }

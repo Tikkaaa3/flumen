@@ -518,6 +518,7 @@ impl Rows {
                 | Change::Task(_)
                 | Change::Column(_)
                 | Change::Label(_)
+                | Change::Folder(_)
                 | Change::Session(_)
                 | Change::SessionRemoved { .. }
                 | Change::Link(_)

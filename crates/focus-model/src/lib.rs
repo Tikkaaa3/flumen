@@ -12,6 +12,7 @@ mod day;
 mod document;
 mod edit;
 mod estimate;
+mod folder;
 pub mod export;
 mod fsrs;
 mod history;
@@ -75,6 +76,7 @@ pub use edit::{
     PastedStroke, Reorder, ShapePlacement, StrokeCut, StrokeOrigin, StrokePlacement,
 };
 pub use estimate::Estimate;
+pub use folder::{FOLDER_NAME_MAX, Folder, FolderError, folder_name};
 pub use export::{
     Asset, AssetSource, Cards, Drawing, box_markdown, canvas_file_name, canvas_files_dir_name,
     file_name, file_stem, files_dir_name, is_asset_name, json_canvas, markdown, markdown_with,
@@ -82,7 +84,7 @@ pub use export::{
 };
 pub use fsrs::{CardSchedule, format_interval, format_minutes};
 pub use id::{
-    BlockId, BoxId, CalendarId, ColumnId, CompletionId, ConnectionId, GroupId, Id, LabelId, LinkId,
+    BlockId, BoxId, CalendarId, ColumnId, CompletionId, ConnectionId, FolderId, GroupId, Id, LabelId, LinkId,
     MarkupId,
     SessionId, ShapeId, SpaceId, StrokeId, TagId, TaskId,
 };
@@ -92,6 +94,7 @@ pub use ink::{
     parse_hex,
 };
 pub use library::{
+    AI_FOLDER,
     Added, AddedCards, AiNoteError, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
     CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,

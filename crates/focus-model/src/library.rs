@@ -9,12 +9,13 @@ use crate::document::{
     Block, BlockKind, Copied, Document, RecordId, Records, Selected, Selection, Tx,
 };
 use crate::edit::{Class, Edit, apply, apply_shortcut, shortcut};
+use crate::folder::Folder;
 use crate::fsrs::CardSchedule;
 use crate::history::{History, Step};
 use crate::id::{
     BlockId, BoxId, CompletionId, LinkId, SessionId, ShapeId, SpaceId, StrokeId, TagId,
 };
-use crate::id::{CalendarId, ColumnId, ConnectionId, LabelId, TaskId};
+use crate::id::{CalendarId, ColumnId, ConnectionId, FolderId, LabelId, TaskId};
 use crate::ink::Stroke;
 use crate::link::Link;
 use crate::marks::Marks;
@@ -105,6 +106,9 @@ pub enum Change {
     IconPlace(IconPlace),
     /// A tag's name. Which Spaces carry it is in each `Space`.
     Tag(Tag),
+    /// A folder of the notes bar's tree, deleted ones too. Which notes it
+    /// holds is in each `Space`.
+    Folder(Folder),
     /// Keyed like `Tag`. Every Space that carried it is in the same batch
     /// without it.
     TagRemoved {
@@ -232,6 +236,8 @@ pub struct Snapshot {
     pub columns: Vec<Column>,
     /// Every label of the board, deleted ones too.
     pub labels: Vec<Label>,
+    /// Every folder of the notes bar, deleted ones too.
+    pub folders: Vec<Folder>,
     pub sessions: Vec<FocusSession>,
     pub links: Vec<Link>,
     /// As stored. `Library::open` repairs it and catches it up.
@@ -281,6 +287,8 @@ pub struct Library<P: Persist> {
     columns: BTreeMap<ColumnId, Column>,
     /// The board's labels, deleted ones too.
     labels: BTreeMap<LabelId, Label>,
+    /// The notes bar's folders, deleted ones too.
+    folders: BTreeMap<FolderId, Folder>,
     completions: Completions,
     links: Links,
     sessions: BTreeMap<SessionId, FocusSession>,
@@ -353,6 +361,11 @@ impl<P: Persist> Library<P> {
                 .labels
                 .into_iter()
                 .map(|label| (label.id(), label))
+                .collect(),
+            folders: snapshot
+                .folders
+                .into_iter()
+                .map(|folder| (folder.id(), folder))
                 .collect(),
             completions: Completions::new(snapshot.completions),
             links: Links::new(snapshot.links),
@@ -986,6 +999,7 @@ mod calendars;
 mod capture;
 mod companion;
 mod focus;
+mod folders;
 mod links;
 mod notes;
 mod pdfs;
@@ -1005,6 +1019,7 @@ pub use ai::{
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::{Blocked, Chime};
+pub use folders::AI_FOLDER;
 use links::Links;
 pub use notes::{
     FIRST_LINE_MAX, NoteFilter, NoteSort, Purged, SCRATCH_TAG, TRASH_RETENTION_DAYS,
@@ -1054,6 +1069,8 @@ mod review_tests;
 mod shape_tests;
 #[cfg(test)]
 mod style_tests;
+#[cfg(test)]
+mod folders_tests;
 #[cfg(test)]
 mod tags_tests;
 #[cfg(test)]

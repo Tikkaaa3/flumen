@@ -19,6 +19,7 @@ use focus_model::{
     TaskEvent,
 };
 use focus_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
+use focus_model::{Folder, FolderId};
 use focus_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -378,15 +379,23 @@ pub(crate) fn warm(conn: &Connection) -> rusqlite::Result<()> {
 
 commit_statements! {
     SPACE_UPSERT = "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at,
-                                    favorite, auto_title)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                    favorite, auto_title, folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      updated_at = excluded.updated_at,
                      trashed_at = excluded.trashed_at,
                      opened_at = excluded.opened_at,
                      favorite = excluded.favorite,
-                     auto_title = excluded.auto_title";
+                     auto_title = excluded.auto_title,
+                     folder = excluded.folder";
+    FOLDER_UPSERT = "INSERT INTO folder (id, name, parent, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET
+                     name = excluded.name,
+                     parent = excluded.parent,
+                     updated_at = excluded.updated_at,
+                     deleted_at = excluded.deleted_at";
     SPACE_DELETE = "DELETE FROM space WHERE id = ?1";
     SPACE_TAGS_CLEAR = "DELETE FROM space_tag WHERE space = ?1";
     SPACE_TAG_INSERT = "INSERT INTO space_tag (space, tag) VALUES (?1, ?2)";
@@ -735,6 +744,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 space.opened_at().map(Timestamp::as_millis),
                 space.is_favorite(),
                 space.auto_title(),
+                space.folder().map(FolderId::to_bytes),
             ])?;
             conn.prepare_cached(SPACE_TAGS_CLEAR)?
                 .execute(params![space.id().to_bytes()])?;
@@ -1002,6 +1012,16 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .flat_map(|label| label.to_bytes())
                     .collect::<Vec<u8>>(),
                 task.cover().map(TagColor::key),
+            ])?;
+        }
+        Change::Folder(folder) => {
+            conn.prepare_cached(FOLDER_UPSERT)?.execute(params![
+                folder.id().to_bytes(),
+                folder.name(),
+                folder.parent().map(FolderId::to_bytes),
+                folder.created_at().as_millis(),
+                folder.updated_at().as_millis(),
+                folder.deleted_at().map(Timestamp::as_millis),
             ])?;
         }
         Change::Label(label) => {
@@ -1309,7 +1329,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
     let mut stmt = conn
         .prepare(
             "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite,
-                    auto_title, EXISTS (SELECT 1 FROM pdf WHERE pdf.space = space.id)
+                    auto_title, EXISTS (SELECT 1 FROM pdf WHERE pdf.space = space.id), folder
              FROM space",
         )
         .map_err(sql_error)?;
@@ -1375,6 +1395,12 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
             "SELECT id, title, color, ord, created_at, updated_at, deleted_at
              FROM board_label ORDER BY ord, id",
             label_from_row,
+        )?,
+        folders: rows_of(
+            conn,
+            "SELECT id, name, parent, created_at, updated_at, deleted_at
+             FROM folder ORDER BY id",
+            folder_from_row,
         )?,
         columns: rows_of(
             conn,
@@ -1895,6 +1921,31 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
     .map_err(|e| bad(format!("{e:?}")))
 }
 
+fn folder_from_row(row: &Row) -> Result<Folder, OpenError> {
+    let raw_id: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("folder: {e}")))?;
+    let id: FolderId = id_from(&raw_id, || "folder: id".into())?;
+    let bad = |what: String| corrupt(format!("folder {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let name: String = row.get(1).map_err(column)?;
+    let parent = match row.get::<_, Option<Vec<u8>>>(2).map_err(column)? {
+        None => None,
+        Some(raw) => Some(
+            FolderId::from_bytes(&raw).ok_or_else(|| bad("parent is not 16 bytes".into()))?,
+        ),
+    };
+    let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
+    let deleted_at: Option<i64> = row.get(5).map_err(column)?;
+    Folder::from_stored(
+        id,
+        name,
+        parent,
+        time(3).map_err(column)?,
+        time(4).map_err(column)?,
+        deleted_at.map(Timestamp::from_millis),
+    )
+    .map_err(|e| bad(format!("{e:?}")))
+}
+
 fn label_from_row(row: &Row) -> Result<Label, OpenError> {
     let raw_id: Vec<u8> = row
         .get(0)
@@ -2285,6 +2336,12 @@ fn space_from_row(
         .map(Timestamp::from_millis);
     let favorite: bool = row.get(7).map_err(column)?;
     let auto_title: bool = row.get(8).map_err(column)?;
+    let folder = match row.get::<_, Option<Vec<u8>>>(10).map_err(column)? {
+        None => None,
+        Some(raw) => Some(
+            FolderId::from_bytes(&raw).ok_or_else(|| bad("folder is not 16 bytes".into()))?,
+        ),
+    };
     let tags = carried.remove(&id).unwrap_or_default();
     let inbox_fits = id != SpaceId::INBOX
         || (layout == Layout::Pages
@@ -2294,7 +2351,7 @@ fn space_from_row(
     Space::from_stored(
         id, layout, title, lifecycle, created_at, updated_at, opened_at, favorite, tags,
     )
-    .map(|space| space.with_auto_title(auto_title))
+    .map(|space| space.with_auto_title(auto_title).with_folder(folder))
     .ok_or_else(|| {
         bad(if inbox_fits {
             "a time comes before created_at".into()

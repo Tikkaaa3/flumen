@@ -652,3 +652,28 @@ fn a_cards_details_and_the_boards_labels_survive_a_reload() {
         focus_model::TagColor::Green
     );
 }
+
+#[test]
+fn folders_and_the_notes_in_them_survive_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, mut library) = open(&path, 0);
+    let projects = library.create_folder("Projects", None, t(1000)).unwrap();
+    let focus = library.create_folder("Focus", Some(projects), t(1000)).unwrap();
+    let gone = library.create_folder("Old", None, t(1000)).unwrap();
+    let note = library.create_space(Layout::Pages, t(2000));
+    library.set_space_folder(note, Some(focus)).unwrap();
+    let loose = library.create_space(Layout::Pages, t(2000));
+    library.set_space_folder(loose, Some(gone)).unwrap();
+    library.delete_folder(gone, t(3000)).unwrap();
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop(library);
+    drop(writer);
+
+    let (_writer, library) = open(&path, 10_000);
+    assert_eq!(library.space_folder(note), Some(focus));
+    assert_eq!(library.folder_path(focus), "Projects/Focus");
+    assert_eq!(library.space_folder(loose), None, "it moved up to the top level");
+    assert!(library.folder(gone).is_none(), "the deleted folder stays gone");
+    assert_eq!(library.folders().count(), 2);
+}

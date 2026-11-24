@@ -254,6 +254,8 @@ pub struct TextField {
     in_bar: Option<(f32, f32)>,
     /// Monospaced text, for code.
     mono: bool,
+    /// A smaller size for the placeholder than for typed text.
+    placeholder_size: Option<f32>,
 }
 
 /// The field's text as the last frame laid it out.
@@ -308,6 +310,15 @@ impl TextField {
             scroll_x: px(0.),
             in_bar: None,
             mono: false,
+            placeholder_size: None,
+        }
+    }
+
+    /// Shows the placeholder at `size`, smaller than what is typed.
+    pub fn placeholder_size(self, size: f32) -> Self {
+        TextField {
+            placeholder_size: Some(size),
+            ..self
         }
     }
 
@@ -948,7 +959,10 @@ impl Element for TextElement {
             .collect(),
             None => vec![run],
         };
-        let font_size = style.font_size.to_pixels(window.rem_size());
+        let font_size = match field.placeholder_size {
+            Some(size) if field.content.is_empty() => px(size),
+            _ => style.font_size.to_pixels(window.rem_size()),
+        };
         let line_height = window.line_height();
         let wrap = field.max_rows.map(|_| bounds.size.width);
         let lines = shape(display_text, &runs, font_size, wrap, window);

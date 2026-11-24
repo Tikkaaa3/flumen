@@ -7,7 +7,6 @@
 //! The code keeps the 1.0 names: a note is a Space, a note space is the
 //! Canvas layout, and a note page is the Pages layout.
 
-use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -17,8 +16,8 @@ use focus_model::{
 };
 use focus_store::Writer;
 use gpui::{
-    Action, Anchor, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
-    Focusable, Pixels, Role,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
+    Focusable, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -45,13 +44,15 @@ use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::{mode_key, task_titles};
 
+mod bar_tree;
 mod export;
-mod node_map;
+mod filter_strip;
 mod review;
 mod review_card;
 mod row_menu;
 pub(crate) mod saved;
 mod tags;
+pub(crate) mod tree;
 
 pub use saved::SavedFilter;
 
@@ -102,7 +103,9 @@ impl Render for EdgeGhost {
 }
 const ROW_HEIGHT: f32 = 50.;
 /// Each row in the Trash view shows title, deletion time, and Restore/Delete.
-const TRASH_ROW_HEIGHT: f32 = 58.;
+const TRASH_ROW_HEIGHT: f32 = 28.;
+/// A Trash row under the pointer, which shows its Restore and Delete.
+const TRASH_ROW: &str = "trash-row";
 /// The most tag chips a 2-line row of the bar shows before "+n".
 const ROW_CHIPS: usize = 4;
 const LINKED_WIDTH: f32 = 280.;
@@ -110,6 +113,12 @@ const LINKED_WIDTH: f32 = 280.;
 const GLYPH_SEARCH: &str = "\u{E721}";
 const GLYPH_FILTER: &str = "\u{E71C}";
 const GLYPH_TRASH: &str = "\u{E74D}";
+const GLYPH_STUDY: &str = "\u{E7BE}";
+const GLYPH_RESTORE: &str = "\u{E7A7}";
+/// How long a brief notice stays.
+const BRIEF_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+/// How far the notice card sits from the window's right and bottom edges.
+const TOAST_MARGIN: (f32, f32) = (24., 32.);
 /// A note page's and a note space's icons.
 const GLYPH_PAGE: &str = "\u{E8A5}";
 const GLYPH_CANVAS: &str = "\u{E809}";
@@ -203,16 +212,23 @@ pub struct SpacesPage {
     search: Entity<TextField>,
     /// Whether the bar shows its Filter & Saved Views card.
     filter_open: bool,
-    /// Tag currently showing the inline color swatch strip inside the filter card.
-    recolor_tag: Option<TagId>,
-    /// Live drag state for a tag pill-node on the dot-grid canvas.
-    node_drag: Option<node_map::NodeDrag>,
-    /// Last painted bounds of the dot-grid canvas for drag coordinate mapping.
-    node_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Tag pill currently hovered on the dot-grid canvas.
-    hover_tag: Option<TagId>,
-    /// Note row currently hovered in the list (lights up its tags on the map).
-    hover_note: Option<SpaceId>,
+    tree_scroll: UniformListScrollHandle,
+    /// The note or folder the tree just moved, lit for a moment, and the
+    /// moment's token.
+    flash: HashSet<SpaceId>,
+    flash_folder: Option<focus_model::FolderId>,
+    /// The folder whose Delete was pressed once and waits for the second.
+    folder_delete_armed: Option<focus_model::FolderId>,
+    flash_token: u64,
+    /// The token of the notice line that offers Undo.
+    undo_token: u64,
+    /// The brief notice the toast last showed, and its timer's token.
+    toast_seen: Option<String>,
+    toast_token: u64,
+    /// The note whose folders the tree last opened.
+    revealed: Option<SpaceId>,
+    /// One tab stop per folder.
+    folder_keys: HashMap<focus_model::FolderId, FocusHandle>,
     /// The saved filter under the pointer, which shows its `x`.
     saved_hover: Option<usize>,
     /// The tag whose colours Manage tags shows.
@@ -256,12 +272,18 @@ pub struct SpacesPage {
 enum Notice {
     Brief(String),
     Export(String),
+    /// What the tree just moved, with Undo, until its time is up.
+    Undo {
+        text: String,
+        undo: bar_tree::TreeUndo,
+        token: u64,
+    },
 }
 
 impl Notice {
     fn text(&self) -> &str {
         match self {
-            Notice::Brief(text) | Notice::Export(text) => text,
+            Notice::Brief(text) | Notice::Export(text) | Notice::Undo { text, .. } => text,
         }
     }
 }
@@ -339,6 +361,7 @@ impl SpacesPage {
                 .named("Search notes or #tag")
                 .compact()
                 .bare()
+                .placeholder_size(12.)
         });
         cx.subscribe(&search, |page, _, Edited(text), cx| {
             page.filter.query = text.to_string();
@@ -386,11 +409,16 @@ impl SpacesPage {
             filter: NoteFilter::default(),
             search,
             filter_open: false,
-            recolor_tag: None,
-            node_drag: None,
-            node_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
-            hover_tag: None,
-            hover_note: None,
+            tree_scroll: UniformListScrollHandle::new(),
+            flash: HashSet::new(),
+            flash_folder: None,
+            folder_delete_armed: None,
+            flash_token: 0,
+            undo_token: 0,
+            toast_seen: None,
+            toast_token: 0,
+            revealed: None,
+            folder_keys: HashMap::new(),
             saved_hover: None,
             manage_color: None,
             popover: None,
@@ -722,6 +750,12 @@ impl SpacesPage {
         {
             self.popover = None;
         }
+        if let Some(Popover::FolderMenu(folder) | Popover::FolderRename { folder, .. }) =
+            &self.popover
+            && library.folder(*folder).is_none()
+        {
+            self.popover = None;
+        }
         let carried = Carried::count(library);
         // A tag no listed note carries has no chip to unpick it by.
         let trash = self.filter.trash;
@@ -761,23 +795,32 @@ impl SpacesPage {
         let panel = self
             .filter_open
             .then(|| self.filter_panel(&carried, &theme, window, cx));
-        let node_map = (!self.filter_open)
-            .then(|| self.node_map(&carried, width, &theme, cx))
-            .flatten();
-        let list_head = self.list_head(ids.len(), &theme, cx);
-        let trash_header = self
-            .filter
-            .trash
-            .then(|| self.trash_header(trashed_count, &theme, cx));
-        let notice = self.notice_line(&theme, cx);
-        let list = self.list(ids, empty, &theme, cx);
-        let trash_footer = self.trash_footer(trashed_count, &theme, cx);
-        // Only for someone who has cards to study.
-        let study_due = self
-            .library
-            .read(cx)
-            .has_cards()
-            .then(|| self.study_due_entry(&theme, cx));
+        let trash_rule = (self.filter.trash && trashed_count > 0).then(|| {
+            div()
+                .flex_none()
+                .px(px(14.))
+                .py(px(6.))
+                .text_size(px(11.))
+                .text_color(theme.faint)
+                .child(format!(
+                    "Notes here are deleted for good after {TRASH_RETENTION_DAYS} days."
+                ))
+        });
+        let notice = self.notice_line(&theme, window, cx);
+        let (list_head, list) = if self.shows_tree() {
+            self.tree_view(&ids, empty, &theme, cx)
+        } else if self.filter.trash {
+            (
+                self.trash_header(trashed_count, &theme, cx),
+                self.list(ids, empty, &theme, cx),
+            )
+        } else {
+            (
+                self.list_head(ids.len(), &theme, cx),
+                self.list(ids, empty, &theme, cx),
+            )
+        };
+        let foot = self.bar_foot(trashed_count, &theme, cx);
         div()
             .id("notes-bar")
             .role(Role::Navigation)
@@ -816,13 +859,11 @@ impl SpacesPage {
             .child(top)
             .children(active_strip)
             .children(panel)
-            .children(node_map)
-            .children(trash_header)
             .child(list_head)
             .children(notice)
             .child(list)
-            .children(study_due)
-            .child(trash_footer)
+            .children(trash_rule)
+            .child(foot)
             .child(edge)
             .into_any_element()
     }
@@ -853,11 +894,10 @@ impl SpacesPage {
     }
 
     /// Clean top bar: inline search (`Search notes or #tag…`), original Focus
-    /// funnel filter button (with active indicator dot), dot-grid node map
-    /// toggle, and subtly raised `+` new-note button.
+    /// funnel filter button (with active indicator dot), and subtly raised
+    /// `+` new-note button.
     fn bar_top(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let plus_open = matches!(self.popover, Some(Popover::Plus));
-        let map_open = self.workspace.read(cx).node_map_open();
         let has_filter = self.filter.kind.is_some()
             || !self.filter.tags.is_empty()
             || self.filter.favorites
@@ -960,50 +1000,7 @@ impl SpacesPage {
             })
             .on_click(cx.listener(|page, _, _, cx| {
                 page.filter_open = !page.filter_open;
-                page.recolor_tag = None;
                 page.popover = None;
-                cx.notify();
-            }));
-
-        // Dot-Grid Node Map toggle button
-        let map_handle = self.controls.handle(Control::MapToggle, cx);
-        let map_color = if map_open && !self.filter_open {
-            theme.text
-        } else {
-            theme.muted
-        };
-        let map_btn = div()
-            .id("notes-map-toggle")
-            .track_focus(&map_handle)
-            .role(Role::Button)
-            .aria_label("Toggle tag node map")
-            .aria_expanded(map_open)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(if map_open && !self.filter_open {
-                theme.edge
-            } else {
-                gpui::transparent_black()
-            })
-            .when(map_open && !self.filter_open, |b| b.bg(theme.selected))
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(accent))
-            .cursor_pointer()
-            .child(node_map::map_icon(map_color))
-            .child(probe("notes-map-toggle", 0))
-            .on_click(cx.listener(|page, _, _, cx| {
-                let next = !page.workspace.read(cx).node_map_open();
-                page.workspace
-                    .update(cx, |workspace, cx| workspace.set_node_map_open(next, cx));
-                if next {
-                    page.filter_open = false;
-                }
                 cx.notify();
             }));
 
@@ -1046,7 +1043,6 @@ impl SpacesPage {
             .pb(px(6.))
             .child(search_box)
             .child(filter)
-            .child(map_btn)
             .child(div().relative().child(plus).children(plus_popup))
             .into_any_element()
     }
@@ -1054,10 +1050,9 @@ impl SpacesPage {
     /// Compact list header between the map/filter and the note list: count +
     /// active filter summary on the left, Sort selector dropdown on the right.
     fn list_head(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let sort_open = matches!(self.popover, Some(Popover::Sort));
         let active_saved = self.active_saved_filter(cx);
         let summary = if self.filter.trash {
-            format!("Trash \u{b7} {count}")
+            "Deleted notes".to_owned()
         } else {
             let base = if count == 1 {
                 "1 note".to_owned()
@@ -1088,6 +1083,32 @@ impl SpacesPage {
                 base
             }
         };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .pt(px(2.))
+            .pb(px(5.))
+            .border_b_1()
+            .border_color(theme.edge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(theme.faint)
+                    .child(summary),
+            )
+            .child(self.sort_button(theme, cx))
+            .into_any_element()
+    }
+
+    /// The bar's sort, with its menu under it while open.
+    pub(super) fn sort_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let sort_open = matches!(self.popover, Some(Popover::Sort));
         let sort_handle = self.controls.handle(Control::Sort, cx);
         let (hover, accent) = (theme.hover, theme.accent);
         let sort_menu = sort_open.then(|| self.sort_menu(theme, cx));
@@ -1138,25 +1159,9 @@ impl SpacesPage {
             }));
 
         div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .pt(px(2.))
-            .pb(px(5.))
-            .border_b_1()
-            .border_color(theme.edge)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(10.5))
-                    .text_color(theme.faint)
-                    .child(summary),
-            )
-            .child(div().relative().child(sort_btn).children(sort_popup))
+            .relative()
+            .child(sort_btn)
+            .children(sort_popup)
             .into_any_element()
     }
 
@@ -1294,6 +1299,14 @@ impl SpacesPage {
                 .into_any_element()
         };
 
+        let folder = {
+            let handle = self.controls.handle(Control::MenuItem(4), cx);
+            tags::menu_item("new-folder", "New folder", &handle, theme)
+                .child(probe("new-folder", 0))
+                .on_click(cx.listener(|page, _, window, cx| page.new_folder(None, window, cx)))
+                .into_any_element()
+        };
+
         div()
             .id("notes-new-menu")
             .role(Role::Menu)
@@ -1304,6 +1317,7 @@ impl SpacesPage {
             .gap(px(2.))
             .child(space)
             .child(page)
+            .child(folder)
             .child(pdf)
             .child(import_cards)
             .into_any_element()
@@ -1316,56 +1330,139 @@ impl SpacesPage {
         cx.notify();
     }
 
-    fn notice_line(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What the bar just did, as a small card floating at the bottom-right
+    /// of the window, over the page, so nothing in the bar moves for it.
+    /// A brief one goes by itself after a few seconds; one with Undo after
+    /// its own time; an export's stays until it is closed.
+    fn notice_line(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let notice = self.notice.as_ref()?;
-        let lasts = matches!(notice, Notice::Export(_));
+        if let Notice::Brief(text) = notice
+            && self.toast_seen.as_deref() != Some(text.as_str())
+        {
+            self.toast_seen = Some(text.clone());
+            self.toast_token += 1;
+            let token = self.toast_token;
+            cx.spawn(async move |page, cx| {
+                cx.background_executor().timer(BRIEF_FOR).await;
+                let _ = page.update(cx, |page, cx| {
+                    if page.toast_token == token && matches!(page.notice, Some(Notice::Brief(_))) {
+                        page.notice = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        let notice = self.notice.as_ref()?;
+        let undoes = matches!(notice, Notice::Undo { .. });
         let text = notice.text().to_owned();
         let dismiss = self.controls.handle(Control::NoticeDismiss, cx);
+        let undo = self.controls.handle(Control::Undo, cx);
         let (hover, accent) = (theme.hover, theme.accent);
-        Some(
+        let undo = undoes.then(|| {
             div()
+                .id("notice-undo")
+                .track_focus(&undo)
+                .role(Role::Button)
+                .aria_label("Undo")
                 .relative()
                 .flex()
-                .items_start()
-                .gap(px(6.))
-                .px(px(12.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .child(probe("filter-notice", 0))
-                .child(div().flex_1().min_w_0().child(text))
-                .when(lasts, |line| {
-                    line.child(
-                        div()
-                            .id("notice-dismiss")
-                            .track_focus(&dismiss)
-                            .role(Role::Button)
-                            .aria_label("Dismiss the export notice")
-                            .relative()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(20.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(9.))
-                            .hover(move |s| s.bg(hover))
-                            .focus_visible(move |s| s.border_color(accent))
-                            .child(GLYPH_CLOSE)
-                            .child(probe("notice-dismiss", 0))
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.notice = None;
-                                if page.controls.focused(window) == Some(Control::NoticeDismiss) {
-                                    window.focus(&page.list_focus, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-                .into_any_element(),
+                .flex_none()
+                .items_center()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .focus_visible(move |s| s.border_color(accent))
+                .child("Undo")
+                .child(probe("notice-undo", 0))
+                .on_click(cx.listener(|page, _, window, cx| {
+                    if let Some(Notice::Undo { undo, .. }) = page.notice.take() {
+                        page.undo_tree(undo, cx);
+                    }
+                    if page.controls.focused(window) == Some(Control::Undo) {
+                        window.focus(&page.list_focus, cx);
+                    }
+                    cx.notify();
+                }))
+        });
+        let close = div()
+            .id("notice-dismiss")
+            .track_focus(&dismiss)
+            .role(Role::Button)
+            .aria_label("Dismiss")
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .font_family(CAPTION_FONT)
+            .text_size(px(9.))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .child(GLYPH_CLOSE)
+            .child(probe("notice-dismiss", 0))
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.notice = None;
+                if page.controls.focused(window) == Some(Control::NoticeDismiss) {
+                    window.focus(&page.list_focus, cx);
+                }
+                cx.notify();
+            }));
+        let card = div()
+            .id("notes-toast")
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .occlude()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .max_w(px(460.))
+            .min_h(px(40.))
+            .py(px(4.))
+            .pl(px(14.))
+            .pr(px(6.))
+            .rounded(px(8.))
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .text_size(px(13.))
+            .text_color(theme.text)
+            .child(probe("filter-notice", 0))
+            .child(div().flex_1().min_w_0().mr(px(8.)).child(text))
+            .children(undo)
+            .child(close);
+        let size = window.viewport_size();
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(
+                        size.width - px(TOAST_MARGIN.0),
+                        size.height - px(TOAST_MARGIN.1),
+                    ))
+                    .anchor(Anchor::BottomRight)
+                    .child(card),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 
@@ -1399,216 +1496,245 @@ impl SpacesPage {
             .detach();
     }
 
-    /// Header shown at the top of the Trash list: retention policy and an
-    /// Empty Trash control with inline confirmation.
+    /// The Trash's line over its list: its name and count, and Empty…,
+    /// which asks on the same line.
     fn trash_header(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let hover = theme.hover;
-        let accent = theme.accent;
+        let (hover, accent, red) = (theme.hover, theme.accent, theme.ink_red);
         let empty_handle = self.controls.handle(Control::EmptyTrash, cx);
         let cancel_handle = self.controls.handle(Control::EmptyTrashCancel, cx);
-        let armed = self.empty_trash_armed;
-        let actions = (count > 0).then(|| {
-            let label = if armed {
-                format!("Empty all ({count})?")
-            } else {
-                "Empty Trash".to_owned()
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .id("trash-empty")
-                        .track_focus(&empty_handle)
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .relative()
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(if armed { accent } else { theme.border })
-                        .bg(theme.surface)
-                        .text_size(px(11.5))
-                        .text_color(if armed { accent } else { theme.text })
-                        .hover(move |s| s.bg(hover))
-                        .focus_visible(move |s| s.border_color(accent))
-                        .child(label)
-                        .child(probe("trash-empty", 0))
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            if !page.empty_trash_armed {
-                                page.empty_trash_armed = true;
-                                page.delete_armed = None;
-                                cx.notify();
-                                return;
-                            }
-                            page.empty_trash_armed = false;
-                            page.delete_armed = None;
-                            let now = Clock::now(cx);
-                            let purged = page.library.update(cx, |library, cx| {
-                                let purged = library.empty_trash(now);
-                                cx.notify();
-                                purged
-                            });
-                            for hash in purged.freed_pdfs {
-                                crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
-                            }
-                            if purged.spaces > 0 {
-                                page.clean_unused_images(cx);
-                            }
-                        })),
-                )
-                .when(armed, |row| {
-                    row.child(
-                        div()
-                            .id("trash-empty-cancel")
-                            .track_focus(&cancel_handle)
-                            .role(Role::Button)
-                            .aria_label("Cancel emptying Trash")
-                            .relative()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .text_size(px(11.5))
-                            .text_color(theme.muted)
-                            .hover(move |s| s.bg(hover))
-                            .focus_visible(move |s| s.border_color(accent))
-                            .child("Cancel")
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.empty_trash_armed = false;
-                                cx.notify();
-                            })),
-                    )
-                })
+        let armed = self.empty_trash_armed && count > 0;
+        let empty_all = cx.listener(|page, _, _, cx| {
+            if !page.empty_trash_armed {
+                page.empty_trash_armed = true;
+                page.delete_armed = None;
+                cx.notify();
+                return;
+            }
+            page.empty_trash_armed = false;
+            page.delete_armed = None;
+            let now = Clock::now(cx);
+            let purged = page.library.update(cx, |library, cx| {
+                let purged = library.empty_trash(now);
+                cx.notify();
+                purged
+            });
+            for hash in purged.freed_pdfs {
+                crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
+            }
+            if purged.spaces > 0 {
+                page.clean_unused_images(cx);
+            }
         });
-        div()
+        let small = |id: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .border_1()
+                .text_size(px(11.5))
+                .cursor_pointer()
+        };
+        let line = div()
             .flex()
-            .flex_col()
-            .gap(px(6.))
-            .px(px(12.))
-            .pb(px(8.))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .child(format!(
-                        "Items are removed after {TRASH_RETENTION_DAYS} days."
-                    )),
-            )
-            .children(actions)
-            .into_any_element()
-    }
-
-    /// Study due cards at the foot of the notes bar, which studies every
-    /// due and new card in every note.
-    fn study_due_entry(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let handle = self.controls.handle(Control::StudyDue, cx);
-        let (hover, accent) = (theme.hover, theme.accent);
-        div()
             .flex_none()
-            .px(px(6.))
-            .pt(px(6.))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
+            .items_center()
+            .gap(px(4.))
+            .h(px(32.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .border_b_1()
+            .border_color(theme.edge);
+        if armed {
+            line.child(
                 div()
-                    .id("notes-study-due")
-                    .track_focus(&handle)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(red)
+                    .child(format!("Delete all {count} for good?")),
+            )
+            .child(
+                small("trash-empty-cancel")
+                    .track_focus(&cancel_handle)
                     .role(Role::Button)
-                    .aria_label("Study due cards")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(px(12.5))
-                    .text_color(theme.muted)
+                    .aria_label("Cancel emptying Trash")
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .text_color(theme.text)
                     .hover(move |s| s.bg(hover))
                     .focus_visible(move |s| s.border_color(accent))
-                    .child(div().flex_1().child("Study due cards"))
-                    .child(probe("notes-study-due", 0))
-                    .on_click(cx.listener(|page, _, window, cx| {
-                        page.popover = None;
-                        page.start_due_review(window, cx);
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// Always-visible Trash toggle at the foot of the notes bar, synced with
-    /// the filter panel's Trash toggle.
-    fn trash_footer(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.filter.trash;
-        let handle = self.controls.handle(Control::TrashToggle, cx);
-        let (hover, accent) = (theme.hover, theme.accent);
-        let label = if count > 0 {
-            format!("Trash, {count}")
-        } else {
-            "Trash".to_owned()
-        };
-        div()
-            .flex_none()
-            .px(px(6.))
-            .py(px(6.))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .id("notes-trash-toggle")
-                    .track_focus(&handle)
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(px(12.5))
-                    .text_color(if active { theme.text } else { theme.muted })
-                    .when(active, |btn| btn.bg(theme.selected))
-                    .when(!active, |btn| btn.hover(move |s| s.bg(hover)))
-                    .focus_visible(move |s| s.border_color(accent))
-                    .child(
-                        div()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(12.))
-                            .child(GLYPH_TRASH),
-                    )
-                    .child(div().flex_1().child("Trash"))
-                    .when(count > 0, |btn| {
-                        btn.child(
-                            div()
-                                .px(px(6.))
-                                .h(px(18.))
-                                .rounded(px(9.))
-                                .bg(if active { theme.surface } else { theme.hover })
-                                .text_size(px(11.))
-                                .line_height(px(18.))
-                                .text_color(theme.muted)
-                                .child(count.to_string()),
-                        )
-                    })
-                    .child(probe("notes-trash-toggle", 0))
+                    .child("Cancel")
                     .on_click(cx.listener(|page, _, _, cx| {
-                        page.filter.trash = !page.filter.trash;
-                        page.delete_armed = None;
                         page.empty_trash_armed = false;
-                        page.notice = None;
-                        page.popover = None;
                         cx.notify();
                     })),
             )
+            .child(
+                small("trash-empty")
+                    .track_focus(&empty_handle)
+                    .role(Role::Button)
+                    .aria_label(format!("Delete all {count} for good"))
+                    .border_color(red)
+                    .bg(red)
+                    .text_color(theme.background)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .hover(|s| s.opacity(0.9))
+                    .focus_visible(move |s| s.border_color(theme.text))
+                    .child("Delete")
+                    .child(probe("trash-empty", 0))
+                    .on_click(empty_all),
+            )
+            .into_any_element()
+        } else {
+            line.child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child("Trash"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(theme.faint)
+                    .child(count.to_string()),
+            )
+            .when(count > 0, |line| {
+                line.child(
+                    small("trash-empty")
+                        .track_focus(&empty_handle)
+                        .role(Role::Button)
+                        .aria_label("Empty Trash")
+                        .border_color(gpui::transparent_black())
+                        .text_color(theme.muted)
+                        .hover(move |s| s.bg(red.opacity(0.12)).text_color(red))
+                        .focus_visible(move |s| s.border_color(accent))
+                        .child("Empty\u{2026}")
+                        .child(probe("trash-empty", 0))
+                        .on_click(empty_all),
+                )
+            })
+            .into_any_element()
+        }
+    }
+
+    /// A trashed row's Delete: the first press asks on the row, the second
+    /// deletes the note for good.
+    fn trash_delete_click(&mut self, id: SpaceId, cx: &mut Context<Self>) {
+        if self.delete_armed != Some(id) {
+            self.delete_armed = Some(id);
+            self.empty_trash_armed = false;
+            cx.notify();
+            return;
+        }
+        self.delete_armed = None;
+        let now = Clock::now(cx);
+        let freed = self.library.update(cx, |library, cx| {
+            let freed = library.delete_space_for_good(id, now);
+            cx.notify();
+            freed
+        });
+        if let Ok(freed_hash) = freed {
+            if let Some(hash) = freed_hash {
+                crate::pdf::remove_copy_file(hash, self.library.clone(), cx);
+            }
+            self.clean_unused_images(cx);
+        }
+    }
+
+    /// The bar's foot: one line with Study due cards, for someone who has
+    /// cards, and the Trash, which shows and leaves the Trash.
+    fn bar_foot(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (hover, accent) = (theme.hover, theme.accent);
+        let in_trash = self.filter.trash;
+        let foot_button = |id: &'static str, handle: &FocusHandle, label: String| {
+            div()
+                .id(id)
+                .track_focus(handle)
+                .role(Role::Button)
+                .aria_label(label)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(theme.text))
+                .focus_visible(move |s| s.border_color(accent))
+        };
+        let glyph = |glyph: &'static str| {
+            div()
+                .font_family(CAPTION_FONT)
+                .text_size(px(12.))
+                .child(glyph)
+        };
+        let study = self.library.read(cx).has_cards().then(|| {
+            let handle = self.controls.handle(Control::StudyDue, cx);
+            foot_button("notes-study-due", &handle, "Study due cards".to_owned())
+                .child(glyph(GLYPH_STUDY))
+                .child("Study")
+                .child(probe("notes-study-due", 0))
+                .on_click(cx.listener(|page, _, window, cx| {
+                    page.popover = None;
+                    page.start_due_review(window, cx);
+                }))
+        });
+        let trash = {
+            let handle = self.controls.handle(Control::TrashToggle, cx);
+            let label = if count > 0 {
+                format!("Trash, {count}")
+            } else {
+                "Trash".to_owned()
+            };
+            foot_button("notes-trash-toggle", &handle, label)
+                .when(in_trash, |b| b.bg(theme.selected).text_color(theme.text))
+                .child(glyph(GLYPH_TRASH))
+                .child("Trash")
+                .when(count > 0, |b| {
+                    b.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.faint)
+                            .child(count.to_string()),
+                    )
+                })
+                .child(probe("notes-trash-toggle", 0))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.filter.trash = !page.filter.trash;
+                    page.delete_armed = None;
+                    page.empty_trash_armed = false;
+                    page.notice = None;
+                    page.popover = None;
+                    cx.notify();
+                }))
+        };
+        let both = study.is_some();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .px(px(6.))
+            .py(px(4.))
+            .border_t_1()
+            .border_color(theme.border)
+            .children(study)
+            .when(both, |foot| foot.child(div().flex_1()))
+            .child(trash)
             .into_any_element()
     }
 
@@ -1620,6 +1746,26 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(empty) = empty
+            && self.filter.trash
+            && !self.filter.narrows_beyond_trash()
+        {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .pt(px(24.))
+                .text_size(px(12.))
+                .text_color(theme.faint)
+                .child(
+                    div()
+                        .relative()
+                        .child(probe("spaces-empty", 0))
+                        .child(empty),
+                )
+                .into_any_element();
+        }
         if let Some(empty) = empty {
             let clear = self.filter.narrows().then(|| {
                 text_button("filter-clear", "Clear the filters".to_owned(), theme)
@@ -1713,56 +1859,42 @@ impl SpacesPage {
             let kind = layout_label(row.layout);
             let name = format!("{}, {kind}", row.title);
             let today = Clock::today(cx);
-            let when = row
-                .trashed_at
-                .map(|at| deleted_when(at, today))
-                .unwrap_or_else(|| "Deleted".to_owned());
+            let left = row.trashed_at.map(|at| days_left(at, today));
             let armed = self.delete_armed == Some(id);
-            let accent = theme.accent;
-            let delete_btn = button(
-                "delete-for-good",
-                if armed { "Delete?" } else { "Delete" },
-                theme,
-            )
-            .relative()
-            .px(px(7.))
-            .py(px(2.))
-            .text_size(px(11.))
-            .when(armed, |b| b.border_color(accent).text_color(accent))
-            .child(probe("row-delete", ix))
-            .on_click(cx.listener(move |page, _, _, cx| {
-                cx.stop_propagation();
-                if page.delete_armed != Some(id) {
-                    page.delete_armed = Some(id);
-                    page.empty_trash_armed = false;
-                    cx.notify();
-                    return;
-                }
-                page.delete_armed = None;
-                let now = Clock::now(cx);
-                let freed = page.library.update(cx, |library, cx| {
-                    let freed = library.delete_space_for_good(id, now);
-                    cx.notify();
-                    freed
-                });
-                if let Ok(freed_hash) = freed {
-                    if let Some(hash) = freed_hash {
-                        crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
-                    }
-                    page.clean_unused_images(cx);
-                }
-            }));
-            let restore_btn = button("restore", "Restore", theme)
-                .relative()
-                .px(px(7.))
-                .py(px(2.))
-                .text_size(px(11.))
-                .child(probe("row-restore", ix))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.stop_propagation();
-                    page.delete_armed = None;
-                    page.edit(cx, |library, now| library.restore_space(id, now))
-                }));
+            let (accent, red, green) = (theme.accent, theme.ink_red, theme.ink_green);
+            let place = {
+                let library = self.library.read(cx);
+                library
+                    .space_folder(id)
+                    .map(|folder| library.folder_path(folder).replace('/', " / "))
+            };
+            let tip = TrashTip {
+                title: row.title.clone(),
+                kind,
+                place,
+                deleted: row.trashed_at.map(platform::local_day),
+                left,
+            };
+            let icon_button = |key: &'static str, glyph: &'static str, label: &'static str, tint: gpui::Hsla| {
+                keys::keep_keys_on_click(keys::tab_stop(div().id(key), Role::Button, label, theme))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(tint.opacity(0.16)).text_color(tint))
+                    .focus_visible(move |s| s.border_color(accent))
+                    .tooltip(move |_, cx| cx.new(|_| bar_tree::IconTip(label)).into())
+                    .child(glyph)
+            };
             let line = self
                 .row_stop(
                     keys::tab_stop(
@@ -1775,69 +1907,156 @@ impl SpacesPage {
                     cx,
                 )
                 .relative()
+                .group(TRASH_ROW)
                 .child(probe("space-row", ix))
                 .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(4.))
+                .items_center()
+                .gap(px(8.))
                 .h(px(TRASH_ROW_HEIGHT))
                 .w_full()
-                .px(px(8.))
+                .pl(px(8.))
+                .pr(px(4.))
                 .rounded(px(6.))
-                .hover(move |s| s.bg(hover))
-                .child(
-                    div()
+                .text_size(px(13.));
+            let line = if armed {
+                line.bg(red.opacity(0.1))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(red)
+                            .child("Delete for good?")
+                            .child(probe("row-title", ix)),
+                    )
+                    .child(
+                        div()
+                            .id("delete-cancel")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(22.))
+                            .px(px(7.))
+                            .rounded(px(5.))
+                            .text_size(px(11.5))
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover).text_color(theme.text))
+                            .child("Cancel")
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                cx.stop_propagation();
+                                page.delete_armed = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        keys::keep_keys_on_click(keys::tab_stop(
+                            div().id("delete-for-good"),
+                            Role::Button,
+                            "Delete for good",
+                            theme,
+                        ))
+                        .relative()
                         .flex()
+                        .flex_none()
                         .items_center()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(16.))
-                                .font_family(CAPTION_FONT)
-                                .text_size(px(12.))
-                                .text_color(theme.muted)
-                                .child(layout_glyph(row.layout)),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.))
-                                .truncate()
-                                .child(row.title)
-                                .child(probe("row-title", ix)),
-                        ),
-                )
-                .child(
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(red)
+                        .bg(red)
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.background)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .child("Delete")
+                        .child(probe("row-delete", ix))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            cx.stop_propagation();
+                            page.trash_delete_click(id, cx);
+                        })),
+                    )
+            } else {
+                // Its last days show beside the name; Restore and Delete
+                // show over the row's end under the pointer or the keys.
+                let soon = left.filter(|left| *left <= 3).map(|left| {
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(4.))
-                        .pl(px(22.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(11.))
-                                .text_color(theme.faint)
-                                .truncate()
-                                .child(when),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(4.))
-                                .child(restore_btn)
-                                .child(delete_btn),
-                        ),
-                );
-            return div().px(px(6.)).child(line).into_any_element();
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(theme.warning_text)
+                        .child(if left <= 0 {
+                            "today".to_owned()
+                        } else {
+                            format!("{left}d")
+                        })
+                });
+                let shown = keys.contains_focused(window, cx);
+                let restore = icon_button("restore", GLYPH_RESTORE, "Restore", green)
+                    .child(probe("row-restore", ix))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        cx.stop_propagation();
+                        page.delete_armed = None;
+                        page.edit(cx, |library, now| library.restore_space(id, now));
+                        page.restored(id, cx);
+                    }));
+                let delete = icon_button("delete-for-good", GLYPH_TRASH, "Delete for good", red)
+                    .child(probe("row-delete", ix))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        cx.stop_propagation();
+                        page.trash_delete_click(id, cx);
+                    }));
+                line.hover(move |s| s.bg(hover))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(14.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(12.))
+                            .text_color(theme.faint)
+                            .child(layout_glyph(row.layout)),
+                    )
+                    .child(
+                        div()
+                            .id("trash-title")
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted)
+                            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                            .child(row.title)
+                            .child(probe("row-title", ix)),
+                    )
+                    .children(soon)
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(4.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .opacity(if shown { 1. } else { 0. })
+                            .group_hover(TRASH_ROW, |s| s.opacity(1.))
+                            .child(
+                                div().rounded(px(5.)).bg(theme.background).child(
+                                    div()
+                                        .flex()
+                                        .gap(px(2.))
+                                        .pl(px(6.))
+                                        .rounded(px(5.))
+                                        .bg(hover)
+                                        .child(restore)
+                                        .child(delete),
+                                ),
+                            ),
+                    )
+            };
+            return div().px(px(6.)).py(px(1.)).child(line).into_any_element();
         }
         let shown = row.tags.len().min(ROW_CHIPS);
         let more = row.tags.len() - shown;
@@ -1933,12 +2152,6 @@ impl SpacesPage {
         let keys = self.row_keys(id, cx);
         let open = self.library.read(cx).ui().open_space() == Some(id)
             && self.library.read(cx).ui().page() == Page::Spaces;
-        let lit_by_tag = self.hover_tag.is_some_and(|ht| {
-            self.library
-                .read(cx)
-                .space(id)
-                .is_some_and(|space| space.tags().contains(&ht))
-        });
         let star = row.star;
         let muted = theme.muted;
         let row_star = div()
@@ -2038,13 +2251,8 @@ impl SpacesPage {
             .pr(px(4.))
             .rounded(px(7.))
             .border_1()
-            .border_color(if lit_by_tag {
-                theme.border
-            } else {
-                gpui::transparent_black()
-            })
+            .border_color(gpui::transparent_black())
             .when(open, |line| line.bg(theme.selected))
-            .when(!open && lit_by_tag, |line| line.bg(hover))
             .when(renaming.is_none(), |line| {
                 line.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
             })
@@ -2052,13 +2260,6 @@ impl SpacesPage {
             .child(top_line)
             .child(second_line)
             .hover(move |s| s.bg(hover))
-            .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
-                let next = hovered.then_some(id);
-                if page.hover_note != next && (*hovered || page.hover_note == Some(id)) {
-                    page.hover_note = next;
-                    cx.notify();
-                }
-            }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |page, _, window, cx| {
@@ -3425,14 +3626,62 @@ fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui:
 
 /// Human-readable deletion time for a Trash row, such as "Deleted today",
 /// "Deleted yesterday", "Deleted 4d ago", or "Deleted Nov 10".
-fn deleted_when(at: Timestamp, today: focus_model::Day) -> String {
-    let day = platform::local_day(at);
-    let diff = today.days() - day.days();
-    match diff {
-        ..=0 => "Deleted today".to_owned(),
-        1 => "Deleted yesterday".to_owned(),
-        2..=13 => format!("Deleted {diff}d ago"),
-        _ => format!("Deleted {}", dates::short(day)),
+/// The whole days a trashed note has before it goes for good.
+fn days_left(at: Timestamp, today: focus_model::Day) -> i64 {
+    let gone = i64::from(platform::local_day(at).days()) + TRASH_RETENTION_DAYS;
+    gone - i64::from(today.days())
+}
+
+/// A trashed row's tooltip: its whole name, its kind and the folder it
+/// was in, and when it was deleted and goes for good.
+#[derive(Clone)]
+struct TrashTip {
+    title: SharedString,
+    kind: &'static str,
+    place: Option<String>,
+    deleted: Option<focus_model::Day>,
+    left: Option<i64>,
+}
+
+impl Render for TrashTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        let what = match &self.place {
+            Some(place) => format!("{} \u{b7} was in {place}", self.kind),
+            None => self.kind.to_owned(),
+        };
+        let when = self.deleted.zip(self.left).map(|(day, left)| {
+            let gone = day.plus(TRASH_RETENTION_DAYS as i32);
+            div()
+                .text_color(if left <= 3 { theme.warning_text } else { theme.muted })
+                .child(format!(
+                    "Deleted {} \u{b7} goes for good {}",
+                    dates::short(day),
+                    dates::short(gone)
+                ))
+        });
+        div()
+            .max_w(px(280.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.raised)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(self.title.clone()),
+            )
+            .child(div().text_color(theme.muted).child(what))
+            .children(when)
     }
 }
 
@@ -3616,6 +3865,16 @@ impl SpacesPage {
             self.popover,
             Some(Popover::Picker { .. } | Popover::Link { .. })
         ) {
+            return;
+        }
+        // The tree's rows are not the list's, so its walk stays on the rows
+        // that draw.
+        if self.shows_tree() {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
             return;
         }
         let edge = match forward {

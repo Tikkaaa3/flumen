@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::id::{SpaceId, TagId};
+use crate::id::{FolderId, SpaceId, TagId};
 use crate::time::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,6 +95,9 @@ pub struct Space {
     /// Whether its title follows the first line of its text. A new note's
     /// does until it is renamed, which fixes the name.
     auto_title: bool,
+    /// The folder of the notes bar's tree it sits in, or `None` at the top
+    /// level.
+    folder: Option<FolderId>,
 }
 
 impl Space {
@@ -132,6 +135,7 @@ impl Space {
             favorite,
             tags,
             auto_title: false,
+            folder: None,
         })
     }
 
@@ -143,6 +147,21 @@ impl Space {
             auto_title: auto_title && !self.is_inbox(),
             ..self
         }
+    }
+
+    /// The same Space in `folder`, as its row says.
+    pub fn with_folder(self, folder: Option<FolderId>) -> Space {
+        Space { folder, ..self }
+    }
+
+    /// The folder it sits in, or `None` at the top level.
+    pub fn folder(&self) -> Option<FolderId> {
+        self.folder
+    }
+
+    /// True when it changed.
+    pub(crate) fn set_folder(&mut self, folder: Option<FolderId>) -> bool {
+        std::mem::replace(&mut self.folder, folder) != folder
     }
 
     /// Whether its title follows the first line of its text, as a note no
@@ -216,6 +235,7 @@ impl Space {
             favorite: false,
             tags: BTreeSet::new(),
             auto_title: true,
+            folder: None,
         }
     }
 

@@ -779,6 +779,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 favorite.clone(),
                 // Migration 12: a titled note keeps its name.
                 vi(0),
+                // Migration 32: no note is in a folder yet.
+                vn(),
             ],
             vec![
                 vb(&canvas),
@@ -792,6 +794,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 // Migration 12: an untitled note follows its first line. A file
                 // already at 12 keeps what it holds.
                 if v < 12 { vi(1) } else { vi(0) },
+                vn(),
             ],
             vec![
                 vb(&inbox),
@@ -803,6 +806,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vn(),
                 vi(0),
                 vi(0),
+                vn(),
             ],
         ],
     );
@@ -1418,6 +1422,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("board_column", Vec::new());
     // Migration 31's labels, which no seeded database has.
     tables.insert("board_label", Vec::new());
+    // Migration 32's folders, which no seeded database has.
+    tables.insert("folder", Vec::new());
 
     tables
 }

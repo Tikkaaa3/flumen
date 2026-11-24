@@ -14,6 +14,7 @@
 //! cargo run --release -p focus-store --example seed -- <data-dir> --images <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --image-files <out-dir>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --notes
+//! cargo run --release -p focus-store --example seed -- <data-dir> --tree <n>
 //! cargo run --release -p focus-store --example seed -- <data-dir> --pdfs
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
@@ -92,6 +93,13 @@
 //! and after their first line, tags with one picked colour, a starred note,
 //! two scratch notes, a note a task links, and one in the Trash. Each
 //! note's line says what it shows, so a check can find it by name.
+//!
+//! `--tree` adds `n` note pages tagged as an AI assistant would tag them over
+//! months: topics in clusters (#focus #perf, #thesis #ml, #2dgame
+//! #leveldesign, ...) with status words such as #todo and #done mixed in,
+//! four in five filed in folders such as Projects/Focus, for trying the
+//! notes bar's tree. The same `n` always writes the same
+//! notes.
 //!
 //! `--shapes-dense` adds a Canvas Space of `n` hand-drawn shapes in a grid, all
 //! inside one screen at 100%, for measuring a pan over them.
@@ -175,6 +183,7 @@ fn usage() -> ! {
        seed <data-dir> --images <n>
        seed <data-dir> --image-files <out-dir>
        seed <data-dir> --notes
+       seed <data-dir> --tree <n>
        seed <data-dir> --pdfs
        seed <data-dir> --shapes-dense <n>
        seed <data-dir> --drawing"
@@ -224,6 +233,21 @@ fn main() {
     let number = |arg: Option<String>| -> usize {
         arg.and_then(|n| n.parse().ok()).unwrap_or_else(|| usage())
     };
+
+    if what == "--tree" {
+        let n = number(args.next());
+        let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+        seed_tree(&mut library, n);
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the notes");
+        println!(
+            "seeded {n} tagged notes, {} active, {} tags",
+            library.active().count(),
+            library.tags().count()
+        );
+        return;
+    }
 
     if what == "--notes" {
         let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
@@ -972,6 +996,73 @@ fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
     std::fs::remove_file(moved).expect("move the file away");
     library.close_space();
     3
+}
+
+/// The folder each cluster's notes are filed in, in `TREE_CLUSTERS` order.
+const TREE_FOLDERS: [&str; 12] = [
+    "Projects/Focus", "Projects/Focus/MCP", "School/Thesis", "Research/AI", "Projects/2D game",
+    "School/Biology", "Home", "Home/Travel", "Reading", "Work", "Home/Fitness", "Home/Recipes",
+];
+
+/// Topic clusters as an assistant tags notes: the tags every note of the
+/// cluster carries, the ones some carry, and titles.
+const TREE_CLUSTERS: [(&[&str], &[&str], &[&str]); 12] = [
+    (&["focus"], &["perf", "ui", "mcp", "bugs", "release"], &["Notes bar redesign", "Startup time", "Tab strip polish", "Board scrollbar", "Search ranking", "Installer size"]),
+    (&["focus", "mcp"], &["ai", "tools"], &["MCP board tools", "MCP image limits", "MCP undo", "Tag suggestions", "Rate limits"]),
+    (&["thesis"], &["ml", "writing", "experiments", "related-work"], &["Run 12 results", "Chapter 3 outline", "Baseline sweep", "Advisor meeting", "Ablation plan"]),
+    (&["ai"], &["llm", "agents", "evals", "papers"], &["Paper: tool use", "Agent memory designs", "Eval contamination", "Long context notes", "RLHF overview"]),
+    (&["2dgame"], &["leveldesign", "art", "audio", "physics"], &["World 1-1 layout", "Jump feel", "Tileset palette", "Boss arena", "Checkpoint spacing"]),
+    (&["bio"], &["flashcards", "exam", "genetics", "cells"], &["Deck: cell signalling", "Deck: immune system", "Krebs cycle", "Mendel recap", "Lab methods"]),
+    (&["home"], &["garden", "repairs", "budget"], &["Tomato beds", "Fix the sink", "Monthly budget", "Paint the hall", "Compost"]),
+    (&["travel"], &["lisbon", "japan", "packing"], &["Lisbon plan", "Kyoto days", "Packing list", "Rail passes", "Food to try"]),
+    (&["reading-list"], &["fiction", "history", "essays"], &["Book: Dune", "Book: SPQR", "Essays to read", "Quotes", "Library holds"]),
+    (&["work"], &["meetings", "hiring", "roadmap", "oncall"], &["Weekly sync", "Interview loop", "Q3 roadmap", "Oncall handoff", "1:1 notes"]),
+    (&["fitness"], &["running", "strength"], &["5k plan", "Leg day", "Mobility", "Race log", "Shoes"]),
+    (&["recipes"], &["baking", "quick"], &["Sourdough", "Weeknight pasta", "Banana bread", "Curry base", "Soup stock"]),
+];
+const TREE_STATUS: [&str; 6] = ["todo", "done", "idea", "plan", "draft", "reading"];
+
+fn seed_tree<P: Persist>(library: &mut Library<P>, n: usize) {
+    let mut rng = fastrand::Rng::with_seed(20_261_124);
+    let start = Timestamp::now().as_millis() - n as i64 * 3_600_000;
+    for k in 0..n {
+        let now = Timestamp::from_millis(start + k as i64 * 3_600_000);
+        // Bigger clusters first, as a few topics hold most notes.
+        let c = ((rng.f32().powf(1.6) * TREE_CLUSTERS.len() as f32) as usize)
+            .min(TREE_CLUSTERS.len() - 1);
+        let (always, some, titles) = TREE_CLUSTERS[c];
+        let title = format!("{} {}", titles[rng.usize(0..titles.len())], k + 1);
+        let space = library.create_space(Layout::Pages, now);
+        type_into(library, space, &format!("{title}\nWritten while working on it."), now);
+        library.rename_space(space, &title, now);
+        let mut tags: Vec<&str> = always.to_vec();
+        for _ in 0..rng.usize(0..=2) {
+            let tag = some[rng.usize(0..some.len())];
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        if rng.f32() < 0.45 {
+            tags.push(TREE_STATUS[rng.usize(0..TREE_STATUS.len())]);
+        }
+        if rng.usize(0..20) == 0 {
+            tags.clear();
+        }
+        for tag in tags {
+            library
+                .tag_space(space, &TagName::parse(tag).unwrap(), now)
+                .expect("a note takes a tag");
+        }
+        // A fifth stay at the top level, waiting to be filed.
+        if rng.usize(0..5) > 0 {
+            let folder = library
+                .ensure_folder_path(TREE_FOLDERS[c], now)
+                .expect("a folder path");
+            library
+                .set_space_folder(space, folder)
+                .expect("a note takes a folder");
+        }
+    }
 }
 
 fn seed_notes<P: Persist>(library: &mut Library<P>) -> usize {
