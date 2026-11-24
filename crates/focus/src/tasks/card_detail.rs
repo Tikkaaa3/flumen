@@ -428,6 +428,7 @@ impl TasksPage {
                 .child(GLYPH_ADD),
         )
         .child(if on.is_empty() { "Add label" } else { "Labels" })
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, window, cx| {
             cx.stop_propagation();
             let Some(detail) = &mut page.board.detail else {
@@ -486,6 +487,7 @@ impl TasksPage {
                             checked,
                             theme,
                         )
+                        .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             cx.stop_propagation();
                             page.change(cx, |library, now| {
@@ -516,8 +518,10 @@ impl TasksPage {
                                 cx.notify();
                             }),
                         )
+                        .cursor_pointer()
                         .on_click(|_, _, cx| cx.stop_propagation()),
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();
                         page.change(cx, |library, now| {
@@ -536,6 +540,7 @@ impl TasksPage {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.surface)
+                .cursor_pointer()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .children(rows)
                 .child(
@@ -607,6 +612,7 @@ impl TasksPage {
                     .border_color(fill.unwrap_or(theme.muted))
                     .when_some(fill, |d, fill| d.bg(fill)),
             )
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| {
                 cx.stop_propagation();
                 page.change(cx, |library, now| library.set_card_cover(id, color, now));
@@ -642,6 +648,7 @@ impl TasksPage {
                     })
                     .bg(theme.surface)
                     .text_size(px(13.))
+                    .cursor_pointer()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(detail.description.clone())
                     .child(probe("card-description", 0)),
@@ -681,6 +688,7 @@ impl TasksPage {
                     .text_size(px(13.))
                     .when(done, |t| t.line_through().text_color(theme.muted))
                     .child(text.clone())
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
                         cx.stop_propagation();
                         page.edit_step(k, window, cx);
@@ -704,6 +712,7 @@ impl TasksPage {
                     check_box(format!("card-step-check-{k}"), text, done, theme)
                         .mt(px(1.))
                         .child(probe("card-step-check", k))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             cx.stop_propagation();
                             page.change(cx, |library, now| {
@@ -724,6 +733,7 @@ impl TasksPage {
                     .opacity(0.)
                     .group_hover(group, |s| s.opacity(1.))
                     .child(probe("card-step-remove", k))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();
                         page.change(cx, |library, now| library.remove_card_step(id, k, now));
@@ -777,6 +787,7 @@ impl TasksPage {
                     .border_color(theme.border)
                     .bg(theme.surface)
                     .text_size(px(13.))
+                    .cursor_pointer()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(detail.step.clone())
                     .child(probe("card-step-add", 0)),

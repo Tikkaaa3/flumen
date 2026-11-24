@@ -122,6 +122,11 @@ pub struct Theme {
     /// A flashcard's fill, a shade off `surface` and fainter than a code
     /// block's `chrome`.
     pub card: Hsla,
+    /// A board column: a shade off `background`, darker in light and
+    /// lighter in dark, so it reads as a lane in both.
+    pub lane: Hsla,
+    /// A card on a board column, a step above `lane` in both palettes.
+    pub lane_card: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
     pub accent: Hsla,
@@ -184,6 +189,8 @@ impl Theme {
             selected: rgba(0x00000011).into(),
             border: rgb(0xd9d9df).into(),
             card: rgb(0xfbfbfc).into(),
+            lane: rgb(0xf3f3f5).into(),
+            lane_card: rgb(0xffffff).into(),
             text: rgb(0x1b1b1f).into(),
             muted: rgb(0x55555f).into(),
             // The sketch's red.
@@ -226,6 +233,8 @@ impl Theme {
             selected: rgba(0xffffff17).into(),
             border: rgb(0x3a3a41).into(),
             card: rgb(0x2e2e34).into(),
+            lane: rgb(0x29292e).into(),
+            lane_card: rgb(0x333339).into(),
             text: rgb(0xececf0).into(),
             muted: rgb(0xa3a3ad).into(),
             accent: rgb(0xff6b6b).into(),

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use focus_model::{Interval, State};
 use gpui::{Context, Entity, Task};
 
+use crate::chime;
 use crate::platform;
 use crate::reminders::holding_in_focus;
 use crate::replay;
@@ -132,8 +133,15 @@ impl MoveReminder {
             Step::Remind => {
                 self.since = now;
                 FocusReport::toast(cx, "move", "Time to move", "move");
+                let sound = self.library.read(cx).prefs().move_sound();
+                if sound {
+                    FocusReport::sound(cx, "move");
+                }
                 if !replay::probing(cx) {
                     platform::notify("Time to move", message(self.every));
+                    if sound {
+                        platform::play_wav(chime::wav());
+                    }
                 }
             }
         }

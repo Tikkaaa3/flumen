@@ -1191,6 +1191,7 @@ impl Bar {
                                 .child(glyph(kind)),
                         )
                         .child(kind.chip())
+                        .cursor_pointer()
                         .on_click(cx.listener(|bar, _, window, cx| bar.open_types(window, cx))),
                     )
                 }
@@ -1294,6 +1295,7 @@ impl Bar {
                         .child(platform::GLYPH_CALENDAR),
                 )
                 .child(due.label())
+                .cursor_pointer()
                 .on_click(cx.listener(|bar, _, window, cx| {
                     bar.due.pick(Clock::today(cx));
                     // The keys go back to the field, so Enter still saves.
@@ -1361,6 +1363,7 @@ impl Bar {
             if !task {
                 dest = dest
                     .aria_expanded(self.menu == Menu::Dest)
+                    .cursor_pointer()
                     .on_click(cx.listener(|bar, _, window, cx| bar.open_dest(window, cx)));
             }
             right = right.child(dest);
@@ -1383,6 +1386,7 @@ impl Bar {
                     } else {
                         face.time()
                     })
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(|bar, _, window, cx| bar.show(PopupView::Timer, window, cx)),
                     ),
@@ -1435,6 +1439,7 @@ impl Bar {
             .hover(move |s| s.bg(hover))
             .child(probe(id, 0))
             .child(glyph)
+            .cursor_pointer()
             .on_click(cx.listener(move |bar, _, window, cx| run(bar, window, cx)))
     }
 
@@ -1517,6 +1522,7 @@ impl Bar {
                 .items_center()
                 .justify_center()
                 .child(probe(id, 0))
+                .cursor_pointer()
                 .on_click(cx.listener(move |bar, _, _, cx| verb.run(&bar.library, cx)));
             let accent = g.accent;
             let button = button.focus_visible(move |s| {
@@ -1731,6 +1737,7 @@ impl Bar {
                     .hover(move |s| s.bg(hover))
                     .child(probe("float-confirm-open", 0))
                     .child("Open")
+                    .cursor_pointer()
                     .on_click(cx.listener(|bar, _, _, cx| bar.open_landed(cx))),
             )
             .into_any_element()
@@ -1795,6 +1802,7 @@ impl Bar {
                             .text_color(g.faint)
                             .child(kind.shortcut()),
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(move |bar, _, window, cx| bar.set_kind(kind, window, cx)))
                     .into_any_element()
             })
@@ -1925,6 +1933,7 @@ impl Bar {
                     current == Dest::New,
                     theme,
                 )
+                .cursor_pointer()
                 .on_click(cx.listener(|bar, _, window, cx| bar.pick_dest(Dest::New, window, cx))),
             );
         for (n, (id, name)) in notes.into_iter().enumerate() {
@@ -1938,6 +1947,7 @@ impl Bar {
                         current == Dest::Note(id),
                         theme,
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(move |bar, _, window, cx| {
                         bar.pick_dest(Dest::Note(id), window, cx)
                     })),

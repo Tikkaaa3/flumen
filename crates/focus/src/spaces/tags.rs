@@ -603,6 +603,7 @@ pub(super) fn menu_item(
     div()
         .id(id.into())
         .role(Role::MenuItem)
+        .cursor_pointer()
         .aria_label(label.clone())
         .track_focus(handle)
         .relative()
@@ -627,6 +628,7 @@ fn popover_button(
     div()
         .id(id.into())
         .role(Role::Button)
+        .cursor_pointer()
         .aria_label(label)
         .track_focus(handle)
         .relative()
@@ -1091,6 +1093,7 @@ impl SpacesPage {
                     .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                         page.pressed_open = matches!(page.popover, Some(Popover::Manage));
                     }))
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
                         if matches!(page.popover, Some(Popover::Manage)) {
                             page.close_popover(true, window, cx);
@@ -1425,6 +1428,7 @@ impl SpacesPage {
                                 // menu took the keys.
                                 window.prevent_default();
                             })
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, window, cx| {
                                 cx.stop_propagation();
                                 if matches!(page.popover, Some(Popover::Menu(at)) if at == tag) {
@@ -1434,6 +1438,7 @@ impl SpacesPage {
                                 }
                             })),
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         if !page.filter.tags.remove(&tag) {
                             page.filter.tags.insert(tag);
@@ -1494,6 +1499,7 @@ impl SpacesPage {
             .child(
                 menu_item("tag-menu-study", "Study cards", &study, theme)
                     .child(probe("tag-menu-study", 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
                         page.popover = None;
                         let (title, spaces) = {
@@ -1521,6 +1527,7 @@ impl SpacesPage {
             .child(
                 menu_item("tag-menu-rename", "Rename", &rename, theme)
                     .child(probe("tag-menu-rename", 0))
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.start_rename(tag, window, cx)),
                     ),
@@ -1528,6 +1535,7 @@ impl SpacesPage {
             .child(
                 menu_item("tag-menu-delete", "Delete\u{2026}", &delete, theme)
                     .child(probe("tag-menu-delete", 0))
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.ask_delete(tag, window, cx)),
                     ),
@@ -1589,6 +1597,7 @@ impl SpacesPage {
                     .text_color(text)
                     .when(color.is_none(), |swatch| swatch.child("A"))
                     .child(probe("tag-swatch", k))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.edit(cx, |library, _| {
                             let _ = library.set_tag_color(tag, color);
@@ -1725,6 +1734,7 @@ impl SpacesPage {
                     .child(
                         link(format!("manage-rename-{tag}"), "Rename", &rename)
                             .child(probe("manage-rename", k))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, window, cx| {
                                 page.start_rename(tag, window, cx)
                             })),
@@ -1732,6 +1742,7 @@ impl SpacesPage {
                     .child(
                         link(format!("manage-delete-{tag}"), "Delete", &delete)
                             .child(probe("manage-delete", k))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, window, cx| {
                                 page.ask_delete(tag, window, cx)
                             })),
@@ -1806,6 +1817,7 @@ impl SpacesPage {
                     .child(
                         popover_button("delete-keep", "Cancel", &keep, theme)
                             .child(probe("delete-keep", 0))
+                            .cursor_pointer()
                             .on_click(cx.listener(|page, _, window, cx| {
                                 page.close_popover(true, window, cx)
                             })),
@@ -1814,6 +1826,7 @@ impl SpacesPage {
                         popover_button("delete-confirm", "Delete", &delete, theme)
                             .text_color(theme.ink_red)
                             .child(probe("delete-confirm", 0))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, window, cx| {
                                 page.delete_tag(tag, &name, window, cx)
                             })),

@@ -75,7 +75,7 @@ impl Render for Ghost {
             .px(px(12.))
             .py(px(9.))
             .rounded(px(8.))
-            .bg(theme.raised)
+            .bg(theme.lane_card)
             .border_1()
             .border_color(theme.accent)
             .text_size(px(13.5))
@@ -770,6 +770,7 @@ impl TasksPage {
             })
             .child(probe("tasks-mode", k))
             .child(label)
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| {
                 if page.library.read(cx).ui().tasks_board() != on {
                     page.set_board(on, cx);
@@ -1180,7 +1181,7 @@ impl TasksPage {
     fn board_scrollbar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bar = self.bar()?;
         let held = self.board.bar_grab.is_some();
-        let (thumb_color, hover_color) = (theme.faint, theme.muted);
+        let (thumb_color, hover_color) = (theme.tab_stroke, theme.faint);
         Some(
             div()
                 .flex_none()
@@ -1284,6 +1285,7 @@ impl TasksPage {
             .hover(move |s| s.bg(hover))
             .child(probe("board-column-title", ix))
             .child(title.clone())
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 cx.stop_propagation();
                 page.open_board_field(FieldFor::Rename(id), window, cx);
@@ -1316,6 +1318,7 @@ impl TasksPage {
                 cx.notify();
             }),
         )
+        .cursor_pointer()
         .on_click(|_, _, cx| cx.stop_propagation());
         let drag = ColumnDrag {
             id,
@@ -1401,7 +1404,7 @@ impl TasksPage {
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(8.))
-                        .bg(theme.raised)
+                        .bg(theme.lane_card)
                         .border_1()
                         .border_color(theme.border)
                         .child(field)
@@ -1435,6 +1438,7 @@ impl TasksPage {
                     .child(GLYPH_ADD),
             )
             .child("Add card")
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 cx.stop_propagation();
                 page.open_board_field(FieldFor::Card(id), window, cx);
@@ -1497,9 +1501,9 @@ impl TasksPage {
             .max_h_full()
             .pb(px(6.))
             .rounded(px(10.))
-            .bg(theme.chrome)
+            .bg(theme.lane)
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.sheet_border)
             .child(probe("board-column", ix))
             .when(column_gap == Some(ix), |c| c.child(line(true)))
             .when(column_gap == Some(ix + 1) && ix + 1 == count, |c| {
@@ -1588,6 +1592,7 @@ impl TasksPage {
         let check = check_box_pop(format!("card-check-{id}"), title.clone(), done, pop, theme)
             .mt(px(1.))
             .child(probe("board-card-check", nth))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if page.takes_check_click(id, event.click_count(), cx) {
@@ -1603,6 +1608,7 @@ impl TasksPage {
                 .on_mouse_down_out(cx.listener(|page, _, _, cx| {
                     page.end_rename(true, cx);
                 }))
+                .cursor_pointer()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(rename.field.clone())
                 .child(probe("board-card-rename", 0))
@@ -1754,8 +1760,9 @@ impl TasksPage {
             .top(px(6.))
             .right(px(6.))
             .size(px(24.))
-            .bg(theme.raised)
+            .bg(theme.lane_card)
             .child(probe("board-card-focus", nth))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| {
                 cx.stop_propagation();
                 page.focus_on(id, cx);
@@ -1765,7 +1772,7 @@ impl TasksPage {
             id,
             title: title.clone(),
         };
-        let hover = theme.hover;
+        let edge_hover = theme.tab_stroke;
         let mut card = keys::tab_stop(
             div().id(SharedString::from(format!("card-{id}"))),
             Role::ListItem,
@@ -1797,15 +1804,18 @@ impl TasksPage {
             .pr(px(10.))
             .py(px(9.))
             .rounded(px(8.))
-            .bg(theme.raised)
+            .bg(theme.lane_card)
             .border_1()
             .border_color(if inspected {
                 theme.accent
             } else {
                 theme.border
             })
+            .shadow_xs()
             .when(highlighted, |card| card.bg(theme.selection))
-            .when(!highlighted, |card| card.hover(move |s| s.bg(hover)))
+            .when(!highlighted && !inspected, |card| {
+                card.hover(move |s| s.border_color(edge_hover))
+            })
             .cursor_grab()
             .on_hover(cx.listener(move |page, over: &bool, _, cx| page.hover(id, *over, cx)))
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -1857,6 +1867,7 @@ impl TasksPage {
                     cx.notify();
                 }),
             )
+            .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if event.click_count() >= 2 {
@@ -2019,6 +2030,7 @@ impl TasksPage {
                     "board-delete-to",
                     k,
                 )
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     page.delete_column(id, Some(to), cx);
@@ -2036,9 +2048,10 @@ impl TasksPage {
             .mb(px(8.))
             .p(px(8.))
             .rounded(px(8.))
-            .bg(theme.raised)
+            .bg(theme.lane_card)
             .border_1()
             .border_color(theme.warning)
+            .cursor_pointer()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -2076,6 +2089,7 @@ impl TasksPage {
                     0,
                 )
                 .text_color(theme.warning_text)
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     page.delete_column(id, None, cx);
@@ -2089,6 +2103,7 @@ impl TasksPage {
                     0,
                 )
                 .text_color(theme.muted)
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| {
                     cx.stop_propagation();
                     page.board.deleting = None;
@@ -2308,6 +2323,7 @@ impl TasksPage {
                         .bg(theme.tag(label.color()).1),
                 )
                 .child(label.title().to_owned())
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     if let Some(filter) = &mut page.board.filter {
@@ -2325,6 +2341,7 @@ impl TasksPage {
             let on = filter.due == Some(due);
             chip(due.label().to_owned(), on, k, "board-filter-due")
                 .child(due.label())
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     if let Some(filter) = &mut page.board.filter {
@@ -2353,6 +2370,7 @@ impl TasksPage {
             .border_color(theme.border)
             .bg(theme.surface)
             .text_size(px(12.5))
+            .cursor_pointer()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -2376,6 +2394,7 @@ impl TasksPage {
                 .child(
                     text_button("board-filter-clear".into(), "Clear", theme)
                         .child(probe("board-filter-clear", 0))
+                        .cursor_pointer()
                         .on_click(cx.listener(|page, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(filter) = &mut page.board.filter {
@@ -2427,7 +2446,7 @@ impl TasksPage {
                         .px(px(12.))
                         .py(px(10.))
                         .rounded(px(10.))
-                        .bg(theme.chrome)
+                        .bg(theme.lane)
                         .border_1()
                         .border_color(theme.border)
                         .text_size(px(14.))
@@ -2463,6 +2482,7 @@ impl TasksPage {
                     .child(GLYPH_ADD),
             )
             .child("Add column")
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, window, cx| {
                 cx.stop_propagation();
                 page.open_board_field(FieldFor::Column, window, cx);

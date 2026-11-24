@@ -733,6 +733,7 @@ impl Shell {
                     .when(!open, |gear| {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
+                    .cursor_pointer()
                     .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
                     .child(GLYPH_SETTINGS),
             )
@@ -781,8 +782,8 @@ impl Shell {
     /// `Ctrl+2` and Notes on the rail. While a note or the new tab page
     /// shows, it opens the notes bar, or folds it away while it is open.
     /// From the Focus or Tasks page it shows the active tab again, with the
-    /// bar open, so the keyboard has a way back to the notes. A bar `Ctrl+2`
-    /// opens takes the keys; a click on Notes leaves them where they are.
+    /// bar as it was when the notes were left. A bar `Ctrl+2` opens takes
+    /// the keys; a click on Notes leaves them where they are.
     fn toggle_notes(&mut self, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_settings_for_view(cx);
         let was_open = self.workspace.read(cx).bar_open();
@@ -792,7 +793,6 @@ impl Shell {
         );
         self.workspace.update(cx, |workspace, cx| {
             if on_page {
-                workspace.set_bar_open(true, cx);
                 workspace.back_to_tabs(window, cx);
             } else {
                 let open = workspace.bar_open();
@@ -883,6 +883,7 @@ impl Shell {
                             // which starts from the control that last had
                             // the keys and is lost once that control has
                             // left the screen.
+                            .cursor_pointer()
                             .on_click(cx.listener(move |shell, _, window, cx| match entry {
                                 Rail::Scratch => shell.scratch_from_anywhere(window, cx),
                                 Rail::Notes => shell.toggle_notes(false, window, cx),
@@ -1034,10 +1035,16 @@ impl Render for Shell {
                 shell
                     .spaces
                     .update(cx, |page, cx| page.close_multi_review(window, cx));
+                // From Settings the bar is folded already, so the way back
+                // keeps what was kept when the notes were left.
+                let from_settings = shell.settings.is_some();
                 shell.close_settings_for_view(cx);
                 shell.workspace.update(cx, |workspace, cx| {
                     workspace.page_chosen(cx);
-                    workspace.set_bar_open(false, cx);
+                    match from_settings {
+                        true => workspace.set_bar_open(false, cx),
+                        false => workspace.fold_bar_for_page(cx),
+                    }
                 });
                 cx.propagate();
             }))

@@ -384,6 +384,7 @@ impl Render for LocalAiSettings {
         .flex_none()
         .child(probe("settings-mcp-enabled", 0))
         .child(crate::focus_page::switch(enabled, &theme))
+        .cursor_pointer()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_enabled(cx)));
 
         let master_detail = if enabled && listening {
@@ -574,6 +575,7 @@ impl Render for LocalAiSettings {
         if pending_count >= 2 {
             header_actions = header_actions.child(
                 row_button("settings-mcp-connect-all", "Connect all", false, &theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.connect_all(cx))),
             );
         }
@@ -584,6 +586,7 @@ impl Render for LocalAiSettings {
                 "Refresh detected AI apps",
                 &theme,
             )
+            .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.refresh_clients(cx))),
         );
 
@@ -636,6 +639,7 @@ impl Render for LocalAiSettings {
                 let action_el: AnyElement = match &client.status {
                     ClientStatus::Connected => {
                         row_button(("settings-mcp-disconnect", idx), "Disconnect", true, &theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.disconnect_one(kind, cx);
                             }))
@@ -643,6 +647,7 @@ impl Render for LocalAiSettings {
                     }
                     ClientStatus::NotConnected => {
                         row_button(("settings-mcp-connect", idx), "Connect", false, &theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.connect_one(kind, cx);
                             }))
@@ -650,6 +655,7 @@ impl Render for LocalAiSettings {
                     }
                     ClientStatus::NeedsUpdate => {
                         row_button(("settings-mcp-update", idx), "Update", false, &theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.connect_one(kind, cx);
                             }))

@@ -1417,6 +1417,7 @@ impl DocumentEditor {
                 .enumerate()
                 .map(|(ix, each)| {
                     swatch("line-tint", ix, each, tint == each, theme)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             editor.change_line(id, ConnectionChange::Tint(each), window, cx)
                         }))
@@ -1428,6 +1429,7 @@ impl DocumentEditor {
                 .enumerate()
                 .map(|(ix, (from, to, glyph, name))| {
                     text_button("line-heads", ix, glyph, name, heads == (from, to), theme)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             let change = ConnectionChange::Heads { from, to };
                             editor.change_line(id, change, window, cx)
@@ -1442,6 +1444,7 @@ impl DocumentEditor {
                     .child(edit.field.clone())
                     .into_any_element(),
                 None => text_button("line-label", 0, "Label", "Label (Enter)", false, theme)
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |editor, _, window, cx| editor.open_label(id, window, cx)),
                     )
@@ -1449,6 +1452,7 @@ impl DocumentEditor {
             };
             let delete = text_button("line-delete", 0, "\u{E74D}", "Delete (Del)", false, theme)
                 .font_family(CAPTION_FONT)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.begin_input();
                     let edit = Edit::RemoveConnection { id };
@@ -1476,6 +1480,7 @@ impl DocumentEditor {
             border.is_none(),
             theme,
         )
+        .cursor_pointer()
         .on_click(cx.listener(move |editor, _, window, cx| editor.set_border(id, None, window, cx)))
         .into_any_element();
         let swatches: Vec<AnyElement> = Tint::ALL
@@ -1483,6 +1488,7 @@ impl DocumentEditor {
             .enumerate()
             .map(|(ix, each)| {
                 swatch("box-border", ix, each, border == Some(each), theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         editor.set_border(id, Some(each), window, cx)
                     }))
@@ -1492,6 +1498,7 @@ impl DocumentEditor {
         let picked = Picked::new([id].into(), Default::default())?;
         let delete = text_button("box-delete", 0, "\u{E74D}", "Delete (Del)", false, theme)
             .font_family(CAPTION_FONT)
+            .cursor_pointer()
             .on_click(cx.listener(move |editor, _, window, cx| {
                 if let Some(canvas) = &mut editor.canvas {
                     canvas.pointer = Pointer::Selected {

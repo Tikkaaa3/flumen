@@ -1968,6 +1968,7 @@ impl PdfView {
                             .text_color(theme.muted)
                             .hover(move |s| s.bg(hover))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .cursor_pointer()
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 match does {
                                     0 => view.zoom_by(ZOOM_STEP, cx),
@@ -2030,6 +2031,7 @@ impl PdfView {
             .text_color(theme.text)
             .hover(move |s| s.bg(hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| view.save(false, window, cx)))
             .child(
                 div()
@@ -2100,6 +2102,7 @@ impl PdfView {
                     .font_family(CAPTION_FONT)
                     .text_size(px(9.))
                     .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.find = None;
                         window.focus(&view.focus, cx);
@@ -2130,6 +2133,7 @@ impl PdfView {
                         .font_family(CAPTION_FONT)
                         .text_size(px(8.))
                         .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.notice = None;
                             cx.notify();
@@ -2217,10 +2221,12 @@ impl PdfView {
                     .gap(px(8.))
                     .child(
                         button("pdf-locate", "Locate…")
+                            .cursor_pointer()
                             .on_click(cx.listener(|view, _, w, cx| view.pick_locate(w, cx))),
                     )
                     .child(
                         button("pdf-remove", "Remove")
+                            .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.remove(cx))),
                     ),
             )
@@ -2269,10 +2275,12 @@ impl PdfView {
                     .gap(px(8.))
                     .child(
                         button("pdf-confirm-use", "Use this file")
+                            .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.confirm_locate(true, cx))),
                     )
                     .child(
                         button("pdf-confirm-cancel", "Cancel")
+                            .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.confirm_locate(false, cx))),
                     ),
             )

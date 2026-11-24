@@ -624,6 +624,21 @@ impl SettingsPage {
         }
     }
 
+    /// Turns the reminder's chime on or off, and plays it once on, so you
+    /// hear what it will sound like.
+    fn toggle_move_sound(&mut self, cx: &mut Context<SettingsPage>) {
+        let on = self.library.update(cx, |library, cx| {
+            let on = !library.prefs().move_sound();
+            let prefs = library.prefs().with_move_sound(on);
+            library.set_prefs(prefs);
+            cx.notify();
+            on
+        });
+        if on && !probing(cx) {
+            platform::play_wav(crate::chime::wav());
+        }
+    }
+
     fn toggle_hold_reminders_in_focus(&mut self, cx: &mut Context<SettingsPage>) {
         self.library.update(cx, |library, cx| {
             let current = library.prefs().hold_reminders_in_focus();
@@ -716,6 +731,7 @@ impl SettingsPage {
                     .child(each.glyph()),
             )
             .child(each.label())
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.show(each, cx)))
         });
         div()
@@ -777,6 +793,7 @@ impl SettingsPage {
             })
             .child(probe("settings-appearance", k))
             .child(each.label())
+            .cursor_pointer()
             .on_click(move |_, _, cx| theme::set_appearance(each, cx))
         });
         let appearance = div()
@@ -806,6 +823,7 @@ impl SettingsPage {
         .flex_none()
         .child(probe("settings-companion", 0))
         .child(crate::focus_page::switch(enabled, theme))
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.toggle_companion(cx)));
         let icon_shown = companion.icon_shown();
         let icon_switch = keys::disabled(
@@ -859,6 +877,7 @@ impl SettingsPage {
         .map(|button| match enabled {
             true => button
                 .hover(move |s| s.bg(hover))
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| page.toggle_recording(cx))),
             false => button.text_color(theme.muted),
         });
@@ -937,7 +956,38 @@ impl SettingsPage {
             self.reminder_mode_row(theme, cx),
             self.hold_reminders_row(theme, cx),
             self.move_reminder_row(theme, cx),
+            self.move_sound_row(theme, cx),
         ]
+    }
+
+    /// Whether the reminder to move chimes, which only means something
+    /// while the reminder is on.
+    fn move_sound_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let prefs = self.library.read(cx).prefs();
+        let (on, every) = (prefs.move_sound(), prefs.move_every_min());
+        let switch = keys::tab_stop(
+            div().id("settings-move-sound"),
+            Role::Switch,
+            "Sound with the movement reminder",
+            theme,
+        )
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .relative()
+        .flex_none()
+        .child(probe("settings-move-sound", 0))
+        .child(crate::focus_page::switch(on, theme))
+        .on_click(cx.listener(|page, _, _, cx| page.toggle_move_sound(cx)));
+        let detail = if every == 0 {
+            "Play the reminder chime with the toast. Pick how often above to turn the reminder on."
+        } else {
+            "Play the reminder chime with the toast, so you notice it away from the screen."
+        };
+        setting_row(
+            "Movement reminder sound",
+            Some(detail_text(detail, theme).into_any_element()),
+            switch,
+            theme,
+        )
     }
 
     fn move_reminder_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -969,6 +1019,7 @@ impl SettingsPage {
             })
             .child(probe("settings-move-every", k))
             .child(label)
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.set_move_every(each, cx)))
         });
         let group = div()
@@ -1028,6 +1079,7 @@ impl SettingsPage {
             })
             .child(probe("settings-reminder-mode", k))
             .child(label)
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.set_reminder_mode(each, cx)))
         });
         let group = div()
@@ -1061,6 +1113,7 @@ impl SettingsPage {
         .hover(move |s| s.bg(hover))
         .child(probe("settings-reminder-test", 0))
         .child("Test")
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.test_reminder(cx)));
         let control = div()
             .flex()
@@ -1096,6 +1149,7 @@ impl SettingsPage {
         .flex_none()
         .child(probe("settings-reminder-hold", 0))
         .child(crate::focus_page::switch(hold, theme))
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.toggle_hold_reminders_in_focus(cx)));
         setting_row(
             "Hold reminders during Focus",
@@ -1244,7 +1298,7 @@ impl SettingsPage {
                     .justify_end()
                     .gap(px(6.))
                     .child(
-                        secondary("settings-restore-cancel", "Cancel", theme).on_click(
+                        secondary("settings-restore-cancel", "Cancel", theme).cursor_pointer().on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
                             }),
@@ -1443,6 +1497,7 @@ impl SettingsPage {
             .hover(move |s| s.bg(hover))
             .child(if armed { "Remove?" } else { "Remove" })
             .child(probe("storage-remove", ix))
+            .cursor_pointer()
             .on_click(cx.listener(move |panel, _, _, cx| panel.remove_copy(hash, cx)));
             rows.push(
                 div()

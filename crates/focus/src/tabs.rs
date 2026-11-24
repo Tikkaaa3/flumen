@@ -273,6 +273,9 @@ pub struct Workspace {
     zooms: HashMap<SpaceId, f32>,
     /// Whether the notes bar shows beside the content.
     bar_open: bool,
+    /// Whether the bar showed when the notes gave way to the Focus or
+    /// Tasks page, which coming back to them brings again.
+    bar_on_return: Option<bool>,
     /// The notes bar's width, which its right edge drags.
     bar_width: f32,
     /// The notes bar's view, its Folders setting, and what holds its tree
@@ -395,6 +398,7 @@ impl Workspace {
             moves,
             zooms,
             bar_open,
+            bar_on_return: None,
             bar_width,
             tree,
             saved_filters,
@@ -468,6 +472,15 @@ impl Workspace {
             self.bar_open = open;
             self.changed(cx);
         }
+    }
+
+    /// Folds the bar away for the Focus or Tasks page, and, when it leaves
+    /// a note or the new tab page, keeps how the bar was for the way back.
+    pub fn fold_bar_for_page(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.view(cx), View::Page(_)) {
+            self.bar_on_return = Some(self.bar_open);
+        }
+        self.set_bar_open(false, cx);
     }
 
     pub fn bar_width(&self) -> f32 {
@@ -757,6 +770,12 @@ impl Workspace {
     /// Makes the library's open note the keyed pane's: its note, or none
     /// for the new tab page and the recent notes, which take the keys.
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Back from the Focus or Tasks page, the bar is as it was left.
+        if matches!(self.view(cx), View::Page(_))
+            && let Some(open) = self.bar_on_return.take()
+        {
+            self.set_bar_open(open, cx);
+        }
         self.menu = None;
         self.switched_at = Some(Instant::now());
         self.switches += 1;
@@ -1477,6 +1496,7 @@ impl Workspace {
                     }
                 }),
             )
+            .cursor_pointer()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.new_tab(window, cx)));
         let split_open = self.tabs.is_split();
         let split_color = if split_open {
@@ -1506,6 +1526,7 @@ impl Workspace {
             .when(split_open, |b| b.bg(theme.accent_soft))
             .child(split_icon(split_color))
             .child(probe("tab-split", 0))
+            .cursor_pointer()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.split(window, cx)));
         let menu = self.menu_element(&theme, cx);
         div()
@@ -1610,6 +1631,7 @@ impl Workspace {
                 .hover(move |s| s.bg(hover))
                 .child(GLYPH_CLOSE)
                 .child(probe("tab-close", ix))
+                .cursor_pointer()
                 .on_click(cx.listener(move |workspace, _, window, cx| {
                     cx.stop_propagation();
                     workspace.close(ix, window, cx);
@@ -1686,6 +1708,7 @@ impl Workspace {
         div()
             .id(id)
             .role(Role::Tab)
+            .cursor_pointer()
             .aria_label(label)
             .aria_selected(keyed)
             .relative()
@@ -1740,6 +1763,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
+            .cursor_pointer()
             .on_click(
                 cx.listener(move |workspace, event: &gpui::ClickEvent, window, cx| {
                     workspace.activate(ix, window, cx);
@@ -2016,6 +2040,7 @@ impl Workspace {
         .hover(move |s| s.bg(accent))
         .child(probe("pane-divider", 0))
         .on_drag(DividerDrag, |_, _, _, cx| cx.new(|_| Ghost(None)))
+        .cursor_pointer()
         .on_click(cx.listener(|workspace, event: &gpui::ClickEvent, _, cx| {
             if event.click_count() == 2 {
                 workspace.set_share(state::SHARE_HALF, cx);
@@ -2180,6 +2205,7 @@ impl Workspace {
                 )
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(probe("recent-note", k))
+                .cursor_pointer()
                 .on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.open_in_recent(id, window, cx)
                 }))
@@ -2212,6 +2238,7 @@ impl Workspace {
         .hover(move |s| s.bg(hover))
         .child("New note page")
         .child(probe("recent-new", 0))
+        .cursor_pointer()
         .on_click(cx.listener(|workspace, _, _, cx| {
             workspace.tabs.give_keys(Pane::Right);
             let now = Clock::now(cx);
@@ -2309,7 +2336,7 @@ impl Workspace {
             .gap(px(10.))
             .bg(theme.background)
             .child(
-                button("new-tab-open", "Open").on_click(|_, window, cx| {
+                button("new-tab-open", "Open").cursor_pointer().on_click(|_, window, cx| {
                     window.dispatch_action(ToggleSearch.boxed_clone(), cx)
                 }),
             )
@@ -2319,6 +2346,7 @@ impl Workspace {
             )
             .child(
                 button("new-tab-page", "New note page")
+                    .cursor_pointer()
                     .on_click(cx.listener(create(Layout::Pages))),
             )
             .into_any_element()

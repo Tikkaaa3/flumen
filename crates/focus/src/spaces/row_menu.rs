@@ -275,6 +275,7 @@ impl SpacesPage {
                 .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
                     page.pressed_open = page.popover.as_ref().and_then(Popover::row) == Some(id);
                 }))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     if page.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
@@ -332,6 +333,7 @@ impl SpacesPage {
                 let handle = self.controls.handle(Control::RowItem(item), cx);
                 menu_item(item.probe(), item.label(starred), &handle, theme)
                     .child(probe(item.probe(), 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                         let by_key = matches!(event, ClickEvent::Keyboard(_));
                         page.pick_row_item(id, item, by_key, window, cx)

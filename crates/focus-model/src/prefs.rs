@@ -52,6 +52,8 @@ pub struct Prefs {
     hold_reminders_in_focus: bool,
     /// Minutes at the desk before a reminder to move; 0 is off.
     move_every_min: u16,
+    /// Whether the reminder to move chimes as well as showing its toast.
+    move_sound: bool,
 }
 
 impl Prefs {
@@ -77,6 +79,7 @@ impl Prefs {
         reminder_mode: ReminderMode::ToastOnly,
         hold_reminders_in_focus: true,
         move_every_min: 0,
+        move_sound: false,
     };
 
     /// `None` when a value is outside its range.
@@ -106,6 +109,7 @@ impl Prefs {
             reminder_mode: ReminderMode::ToastOnly,
             hold_reminders_in_focus: true,
             move_every_min: 0,
+            move_sound: false,
         })
     }
 
@@ -123,6 +127,11 @@ impl Prefs {
     /// than `MOVE_EVERY_MAX` is taken as that.
     pub fn with_move_every_min(mut self, minutes: u16) -> Prefs {
         self.move_every_min = minutes.min(Prefs::MOVE_EVERY_MAX);
+        self
+    }
+
+    pub fn with_move_sound(mut self, sound: bool) -> Prefs {
+        self.move_sound = sound;
         self
     }
 
@@ -165,6 +174,11 @@ impl Prefs {
     /// Minutes at the desk before a reminder to move; 0 is off.
     pub fn move_every_min(&self) -> u16 {
         self.move_every_min
+    }
+
+    /// Whether the reminder to move chimes; off until someone turns it on.
+    pub fn move_sound(&self) -> bool {
+        self.move_sound
     }
 
     /// How long a Pomodoro phase runs.
@@ -257,5 +271,7 @@ mod tests {
             Prefs::DEFAULT.with_move_every_min(999).move_every_min(),
             240
         );
+        assert!(!Prefs::DEFAULT.move_sound());
+        assert!(Prefs::DEFAULT.with_move_sound(true).move_sound());
     }
 }

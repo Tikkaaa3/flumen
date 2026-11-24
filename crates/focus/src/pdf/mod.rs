@@ -431,6 +431,7 @@ pub fn notice_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + use<
                 .font_family(CAPTION_FONT)
                 .text_size(px(9.))
                 .hover(move |s| s.bg(hover))
+                .cursor_pointer()
                 .on_click(|_, _, cx| {
                     cx.global_mut::<PdfNotice>().0 = None;
                     cx.refresh_windows();

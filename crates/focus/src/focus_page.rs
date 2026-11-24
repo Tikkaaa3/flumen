@@ -810,6 +810,7 @@ impl FocusPage {
                     .aria_expanded(settings_open)
                     .when(settings_open, |gear| gear.bg(theme.selected))
                     .child(probe("focus-gear", 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.popup = match page.popup {
                             Some(Popup::Settings) => None,
@@ -928,6 +929,7 @@ impl FocusPage {
                 .hover(move |s| s.bg(hover))
                 .child(probe(id, 0))
                 .child(label)
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     page.library.update(cx, |library, cx| {
                         library.change_countdown(by_ms);
@@ -975,6 +977,7 @@ impl FocusPage {
                             .text_size(px(18.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         verb.run(&page.library, cx);
                         if verb == Verb::Start {
@@ -1100,6 +1103,7 @@ impl FocusPage {
                 .hover(move |s| s.bg(hover))
                 .child(GLYPH_CLOSE)
                 .child(probe("focus-task-clear", ix))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     page.pick_task(id, true, cx);
@@ -1168,6 +1172,7 @@ impl FocusPage {
                 .hover(move |s| s.bg(hover))
                 .child(GLYPH_CLOSE)
                 .child(probe("focus-space-clear", ix))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     page.unpick_space(id, cx);
@@ -1223,6 +1228,7 @@ impl FocusPage {
             .text_size(px(13.5))
             .text_color(theme.link)
             .child(probe("focus-task", 0))
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, window, cx| page.open_task_picker(window, cx)));
         let task_chips: Vec<AnyElement> = tasks
             .into_iter()
@@ -1274,6 +1280,7 @@ impl FocusPage {
             .text_size(px(12.5))
             .text_color(theme.link)
             .child(probe("focus-study-due", 0))
+            .cursor_pointer()
             .on_click(|_, window, cx| {
                 window.dispatch_action(crate::shell::StudyDue.boxed_clone(), cx);
             });
@@ -1325,6 +1332,7 @@ impl FocusPage {
                                     .aria_expanded(spaces_open)
                                     .when(spaces_open, |button| button.bg(theme.selected))
                                     .child(probe("focus-spaces", 0))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|page, _, window, cx| {
                                         page.open_space_picker(window, cx)
                                     })),
@@ -1490,6 +1498,7 @@ impl FocusPage {
                 .text_color(theme.muted)
                 .child(probe("history-more", nth))
                 .child(format!("+{hidden}"))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popup = match page.popup {
                         Some(Popup::Chips(shown)) if shown == id => None,
@@ -1551,6 +1560,7 @@ impl FocusPage {
                     tab.text_color(theme.muted).hover(move |s| s.bg(hover))
                 })
                 .child(filter.label())
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     page.history_filter = filter;
                     page.history_shown = HISTORY_PAGE;
@@ -2201,6 +2211,7 @@ pub fn timer_settings(
                     .justify_center()
                     .when(disabled, |button| button.text_color(theme.border))
                     .child(probe(name, 0))
+                    .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         library.update(cx, |library, cx| {
                             if let Some(changed) = setting.set(library.prefs(), next) {
@@ -2250,6 +2261,7 @@ pub fn timer_settings(
                     .border_b_1()
                     .border_color(theme.border)
             })
+            .cursor_pointer()
             .on_click(move |_, _, cx| {
                 library.update(cx, |library, cx| {
                     let prefs = *library.prefs();
@@ -2639,6 +2651,7 @@ impl Render for FocusPage {
                 .text_color(theme.muted)
                 .child(platform::GLYPH_DOWN),
         )
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| {
             // Up to the history overview cleanly under the top of the viewport.
             let fold = page.scroll.bounds().size.height;
@@ -2728,6 +2741,7 @@ impl Render for FocusPage {
                     .child(
                         text_button("history-filter-reset", "Show all modes", &theme)
                             .text_color(theme.link)
+                            .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.history_filter = HistoryFilter::All;
                                 cx.notify();
@@ -2766,6 +2780,7 @@ impl Render for FocusPage {
                             .bg(theme.surface)
                             .text_color(theme.text)
                             .child(probe("history-older", 0))
+                            .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.history_shown += HISTORY_PAGE;
                                 cx.notify();

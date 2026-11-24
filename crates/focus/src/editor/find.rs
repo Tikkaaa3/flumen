@@ -487,6 +487,7 @@ impl DocumentEditor {
                 .font_family(CAPTION_FONT)
                 .text_size(px(9.))
                 .hover(move |s| s.bg(hover))
+                .cursor_pointer()
                 .on_click(cx.listener(|editor, _, window, cx| {
                     editor.close_find(window, cx);
                 }))

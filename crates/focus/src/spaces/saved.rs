@@ -284,6 +284,7 @@ impl SpacesPage {
                         .hover(move |s| s.bg(hover))
                         .child(GLYPH_CLOSE)
                         .child(probe("saved-filter-remove", k))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |page, _, window, cx| {
                             cx.stop_propagation();
                             page.remove_saved(k, window, cx);
@@ -330,6 +331,7 @@ impl SpacesPage {
                             cx.notify();
                         }
                     }))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                         if event.click_count() == 2 {
                             page.start_saved_name(Some(k), window, cx);
@@ -404,6 +406,7 @@ impl SpacesPage {
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 })
+                .cursor_pointer()
                 .on_click(cx.listener({
                     let field = field.clone();
                     move |page, _, window, cx| {

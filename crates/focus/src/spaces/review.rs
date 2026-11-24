@@ -903,6 +903,7 @@ impl SpacesPage {
             .aria_label(label.clone())
             .absolute()
             .size(px(1.))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)))
             .into_any_element();
         let (hover, accent) = (theme.hover, theme.accent);
@@ -946,6 +947,7 @@ impl SpacesPage {
                         .into_any_element()
                 })
                 .child(probe("space-review", usize::from(passive)))
+                .cursor_pointer()
                 .on_click(
                     cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)),
                 )
@@ -1595,6 +1597,7 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
                             .child(key_hint),
                     )
                     .child(probe(probe_name, 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| page.grade_review(grade, cx)))
             };
             div()
@@ -1642,6 +1645,7 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
         button("review-study-all", format!("Study all ({total})"), theme)
             .relative()
             .child(probe("review-study-all", 0))
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, window, cx| {
                 page.restart_review(ReviewMode::All, window, cx);
             }))
@@ -1714,6 +1718,7 @@ fn study_tools(
         .relative()
         .when(!can_undo, |b| b.opacity(0.45))
         .child(probe("review-undo", 0))
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.undo_review(cx)));
     let mut row = div()
         .flex()
@@ -1730,6 +1735,7 @@ fn study_tools(
                 text_button("review-edit", "Edit".to_owned(), theme)
                     .relative()
                     .child(probe("review-edit", 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.edit_review_card(cx))),
             )
             .child(dot())
@@ -1737,6 +1743,7 @@ fn study_tools(
                 text_button("review-skip", "Skip".to_owned(), theme)
                     .relative()
                     .child(probe("review-skip", 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.skip_review(cx))),
             )
             .child(dot())
@@ -1744,6 +1751,7 @@ fn study_tools(
                 text_button("review-suspend", "Suspend".to_owned(), theme)
                     .relative()
                     .child(probe("review-suspend", 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.suspend_review(cx))),
             );
     }
@@ -1808,6 +1816,7 @@ fn end_face(
                     button("review-restart", restart_label, theme)
                         .relative()
                         .child(probe("review-restart", 0))
+                        .cursor_pointer()
                         .on_click(cx.listener(|page, _, window, cx| {
                             page.restart_review(ReviewMode::All, window, cx);
                         })),
@@ -1816,6 +1825,7 @@ fn end_face(
                     button("review-export-tsv", "Export TSV\u{2026}", theme)
                         .relative()
                         .child(probe("review-export-tsv", 0))
+                        .cursor_pointer()
                         .on_click(cx.listener(|page, _, window, cx| {
                             page.export_active_review_tsv(window, cx);
                         })),
@@ -1832,6 +1842,7 @@ fn close_button(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement
     button("review-close", "Close", theme)
         .relative()
         .child(probe("review-close", 0))
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, window, cx| page.close_review(window, cx)))
 }
 

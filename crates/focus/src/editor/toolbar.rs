@@ -606,6 +606,7 @@ fn button(
     let color = if lit { theme.accent } else { theme.muted };
     keys::keep_keys_on_click(div().id(item.id))
         .role(Role::Button)
+        .cursor_pointer()
         .aria_label(item.tip)
         .when(lit, |b| b.aria_toggled(Toggled::True))
         .when_some(note, |b, note| b.aria_description(note))
@@ -704,6 +705,7 @@ pub fn column(theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyEleme
                         })
                         .into()
                     })
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |editor, _, window, cx| {
                             editor.press_pane(does, window, cx)

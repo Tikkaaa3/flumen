@@ -804,6 +804,7 @@ impl Render for SearchOverlay {
                 div()
                     .id(("search-row", k))
                     .role(Role::ListBoxOption)
+                    .cursor_pointer()
                     .aria_label(row.title.text.clone())
                     .aria_selected(k == self.selected)
                     .relative()
@@ -856,6 +857,7 @@ impl Render for SearchOverlay {
                             cx.notify();
                         }
                     }))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |search, _, _, cx| search.open(target, cx)))
             })
             .collect::<Vec<_>>();
@@ -898,6 +900,7 @@ impl Render for SearchOverlay {
                             cx.notify();
                         }
                     }))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |search, _, _, cx| {
                         search.complete_tag(Some(k), cx);
                     }))

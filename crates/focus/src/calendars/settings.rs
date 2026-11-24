@@ -212,6 +212,7 @@ impl Render for CalendarSettings {
                             format!("Read {} now", calendar.name),
                             &theme,
                         )
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.calendars.update(cx, |c, cx| c.refresh(id, cx));
                         })),
@@ -223,6 +224,7 @@ impl Render for CalendarSettings {
                             format!("Remove {}", calendar.name),
                             &theme,
                         )
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.calendars.update(cx, |c, cx| c.remove(id, cx));
                         })),
@@ -250,6 +252,7 @@ impl Render for CalendarSettings {
                     "Subscribe to the link".into(),
                     &theme,
                 )
+                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.subscribe(cx))),
             );
 
@@ -272,7 +275,7 @@ impl Render for CalendarSettings {
                 div()
                     .px(px(8.))
                     .child(
-                        button("google-cancel", "Cancel", &theme).on_click(cx.listener(
+                        button("google-cancel", "Cancel", &theme).cursor_pointer().on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.calendars.update(cx, |c, cx| c.cancel_sign_in(cx))
                             },
@@ -285,7 +288,7 @@ impl Render for CalendarSettings {
                 div()
                     .px(px(8.))
                     .child(
-                        button("google-sign-in", "Sign in to Google Calendar", &theme).on_click(
+                        button("google-sign-in", "Sign in to Google Calendar", &theme).cursor_pointer().on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.calendars.update(cx, |c, cx| c.sign_in(cx))
                             }),
@@ -325,6 +328,7 @@ impl Render for CalendarSettings {
                 ));
                 rows.push(
                     switch(("google-calendar", ix), calendar.name.clone(), on, &theme)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.calendars.update(cx, |c, cx| c.set_shown(id, !on, cx));
                         }))
@@ -357,11 +361,11 @@ impl Render for CalendarSettings {
                     .gap(px(6.))
                     .px(px(8.))
                     .child(if needs {
-                        button("google-sign-in", "Sign in again", &theme).on_click(cx.listener(
+                        button("google-sign-in", "Sign in again", &theme).cursor_pointer().on_click(cx.listener(
                             |this, _, _, cx| this.calendars.update(cx, |c, cx| c.sign_in(cx)),
                         ))
                     } else {
-                        button("google-sync", "Sync now", &theme).on_click(cx.listener(
+                        button("google-sync", "Sync now", &theme).cursor_pointer().on_click(cx.listener(
                             |this, _, _, cx| this.calendars.update(cx, |c, cx| c.sync_now(cx)),
                         ))
                     })

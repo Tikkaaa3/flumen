@@ -883,6 +883,7 @@ impl SpacesPage {
             .hover(move |s| s.bg(accent.opacity(0.5)))
             .child(probe("notes-bar-edge", 0))
             .on_drag(BarDrag, |_, _, _, cx| cx.new(|_| EdgeGhost))
+            .cursor_pointer()
             .on_click(cx.listener(|page, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     page.workspace
@@ -998,6 +999,7 @@ impl SpacesPage {
                         .bg(accent),
                 )
             })
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, _, cx| {
                 page.filter_open = !page.filter_open;
                 page.popover = None;
@@ -1018,6 +1020,7 @@ impl SpacesPage {
             .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                 page.pressed_open = matches!(page.popover, Some(Popover::Plus));
             }))
+            .cursor_pointer()
             .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
                 page.filter_open = false;
                 page.open_bar_menu(Popover::Plus, event, window, cx)
@@ -1154,6 +1157,7 @@ impl SpacesPage {
             .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                 page.pressed_open = matches!(page.popover, Some(Popover::Sort));
             }))
+            .cursor_pointer()
             .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
                 page.open_bar_menu(Popover::Sort, event, window, cx)
             }));
@@ -1180,6 +1184,7 @@ impl SpacesPage {
             .id(id)
             .track_focus(&handle)
             .role(Role::Button)
+            .cursor_pointer()
             .aria_label(label)
             .relative()
             .flex()
@@ -1243,6 +1248,7 @@ impl SpacesPage {
                                 .child(platform::GLYPH_CHECK),
                         )
                     })
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                         page.filter.sort = each;
                         let by_key = matches!(event, ClickEvent::Keyboard(_));
@@ -1269,6 +1275,7 @@ impl SpacesPage {
                 let handle = page.controls.handle(Control::MenuItem(k), cx);
                 tags::menu_item(id, label, &handle, theme)
                     .child(probe(id, 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| page.create(layout, cx)))
                     .into_any_element()
             };
@@ -1278,6 +1285,7 @@ impl SpacesPage {
             let handle = self.controls.handle(Control::MenuItem(2), cx);
             tags::menu_item("new-open", "Open a file\u{2026}", &handle, theme)
                 .child(probe("new-open", 0))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popover = None;
                     page.filter.trash = false;
@@ -1290,6 +1298,7 @@ impl SpacesPage {
             let handle = self.controls.handle(Control::MenuItem(3), cx);
             tags::menu_item("new-import-cards", "Import cards (TSV)\u{2026}", &handle, theme)
                 .child(probe("new-import-cards", 0))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popover = None;
                     page.filter.trash = false;
@@ -1303,6 +1312,7 @@ impl SpacesPage {
             let handle = self.controls.handle(Control::MenuItem(4), cx);
             tags::menu_item("new-folder", "New folder", &handle, theme)
                 .child(probe("new-folder", 0))
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, window, cx| page.new_folder(None, window, cx)))
                 .into_any_element()
         };
@@ -1428,6 +1438,7 @@ impl SpacesPage {
             }));
         let card = div()
             .id("notes-toast")
+            .cursor_pointer()
             .on_click(|_, _, cx| cx.stop_propagation())
             .occlude()
             .relative()
@@ -1571,6 +1582,7 @@ impl SpacesPage {
                     .hover(move |s| s.bg(hover))
                     .focus_visible(move |s| s.border_color(accent))
                     .child("Cancel")
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.empty_trash_armed = false;
                         cx.notify();
@@ -1589,6 +1601,7 @@ impl SpacesPage {
                     .focus_visible(move |s| s.border_color(theme.text))
                     .child("Delete")
                     .child(probe("trash-empty", 0))
+                    .cursor_pointer()
                     .on_click(empty_all),
             )
             .into_any_element()
@@ -1619,6 +1632,7 @@ impl SpacesPage {
                         .focus_visible(move |s| s.border_color(accent))
                         .child("Empty\u{2026}")
                         .child(probe("trash-empty", 0))
+                        .cursor_pointer()
                         .on_click(empty_all),
                 )
             })
@@ -1689,6 +1703,7 @@ impl SpacesPage {
                 .child(glyph(GLYPH_STUDY))
                 .child("Study")
                 .child(probe("notes-study-due", 0))
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, window, cx| {
                     page.popover = None;
                     page.start_due_review(window, cx);
@@ -1714,6 +1729,7 @@ impl SpacesPage {
                     )
                 })
                 .child(probe("notes-trash-toggle", 0))
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| {
                     page.filter.trash = !page.filter.trash;
                     page.delete_armed = None;
@@ -1771,6 +1787,7 @@ impl SpacesPage {
                 text_button("filter-clear", "Clear the filters".to_owned(), theme)
                     .relative()
                     .child(probe("filter-clear", 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.clear_filters();
                         window.focus(&page.list_focus, cx);
@@ -1997,6 +2014,7 @@ impl SpacesPage {
                 let shown = keys.contains_focused(window, cx);
                 let restore = icon_button("restore", GLYPH_RESTORE, "Restore", green)
                     .child(probe("row-restore", ix))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();
                         page.delete_armed = None;
@@ -2005,6 +2023,7 @@ impl SpacesPage {
                     }));
                 let delete = icon_button("delete-for-good", GLYPH_TRASH, "Delete for good", red)
                     .child(probe("row-delete", ix))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();
                         page.trash_delete_click(id, cx);
@@ -2178,6 +2197,7 @@ impl SpacesPage {
             .child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR })
             .hover(move |s| s.bg(hover))
             .child(probe("row-star", ix))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| {
                 cx.stop_propagation();
                 page.edit(cx, |library, _| {
@@ -2438,6 +2458,7 @@ impl SpacesPage {
                 .when(open, |button| button.bg(theme.selected))
                 .child(div().text_color(theme.muted).child(count.to_string()))
                 .child(probe("space-linked", usize::from(passive)))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if !page.linked_open.remove(&id) {
                         page.linked_open.insert(id);
@@ -2826,6 +2847,7 @@ impl SpacesPage {
                                     cx.stop_propagation();
                                     window.prevent_default();
                                 })
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     cx.stop_propagation();
                                     page.edit(cx, |library, _| {
@@ -2838,6 +2860,7 @@ impl SpacesPage {
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.workspace
                             .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
@@ -2942,6 +2965,7 @@ impl SpacesPage {
             )
             .when(show_label, |b| b.child("Tag"))
             .child(probe("note-heading-add-tag", 0))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 let by_key = matches!(event, ClickEvent::Keyboard(_));
                 if page
@@ -3017,6 +3041,7 @@ impl SpacesPage {
             }))
             .child(GLYPH_LINK)
             .child(probe("note-link", self.nth()))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 let by_key = matches!(event, ClickEvent::Keyboard(_));
                 if matches!(page.popover, Some(Popover::Link { .. })) {
@@ -3228,6 +3253,7 @@ impl SpacesPage {
                     let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
                     tags::menu_item(probe_name, item.label(starred), &handle, theme)
                         .child(probe(probe_name, 0))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |page, _, window, cx| {
                             // The keys go back to the `...`, unless the item
                             // sends them somewhere itself.
@@ -3300,6 +3326,7 @@ impl SpacesPage {
                         }) if at == id
                 );
             }))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 if matches!(
                     page.popover,
@@ -3481,6 +3508,7 @@ impl SpacesPage {
                     })
                     .child(probe("linked-task", k))
                     .child(task.title)
+                    .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(ShowTask(id).boxed_clone(), cx)
                     }),
@@ -3528,6 +3556,7 @@ impl SpacesPage {
                         .hover(move |s| s.bg(hover))
                         .child(GLYPH_CLOSE)
                         .child(probe("linked-close", 0))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.linked_open.remove(&space);
                             cx.notify();

@@ -205,6 +205,7 @@ impl SpacesPage {
                         },
                         0,
                     ))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                         let by_key = matches!(event, ClickEvent::Keyboard(_));
                         page.start_export(space, format.with_background(bg), by_key, window, cx);

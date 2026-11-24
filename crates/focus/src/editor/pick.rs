@@ -3,7 +3,7 @@ use std::io::Cursor;
 use ::image::ImageFormat as FileFormat;
 use focus_model::{BlockId, BlockKind, Edit, Image, ImageWidth, Point as Caret};
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, ImageFormat, MouseButton, MouseMoveEvent, Pixels,
+    App, Context, CursorStyle, ImageFormat, MouseButton, MouseMoveEvent, Pixels,
     Point, Window, px,
 };
 
@@ -338,18 +338,22 @@ impl DocumentEditor {
     }
 
     /// Reads the image's file and makes it PNG off the main thread, then
-    /// puts that on the clipboard. GPUI's Windows clipboard writes any other
-    /// format as PNG too, decoding and encoding it on the main thread, so
-    /// it gets PNG only. A replay leaves the clipboard alone, since it may
-    /// run while someone uses the PC, and only reports the copy.
+    /// puts it on the clipboard as PNG and as a bitmap, since GPUI's own
+    /// clipboard writes PNG only, which Paint and many apps can't paste.
+    /// A replay leaves the clipboard alone, since it may run while someone
+    /// uses the PC, and only reports the copy.
     pub(super) fn copy_image(&self, image: Image, cx: &mut Context<Self>) {
         let Some(store) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
             return;
         };
         let write = !replay::probing(cx);
-        let reading = cx
-            .background_executor()
-            .spawn(async move { as_png(std::fs::read(store.path(image.hash)).ok()?) });
+        let reading = cx.background_executor().spawn(async move {
+            let png = as_png(std::fs::read(store.path(image.hash)).ok()?)?;
+            if write {
+                crate::platform::copy_png(&png);
+            }
+            Some(png)
+        });
         cx.spawn(async move |_, cx| {
             let Some(png) = reading.await else {
                 return;
@@ -363,10 +367,6 @@ impl DocumentEditor {
                         bytes: png.len(),
                     },
                 );
-                if write {
-                    let file = gpui::Image::from_bytes(ImageFormat::Png, png);
-                    cx.write_to_clipboard(ClipboardItem::new_image(&file));
-                }
             });
         })
         .detach();

@@ -13,6 +13,7 @@ use windows::UI::Notifications::{
 use windows::core::HSTRING;
 
 mod backdrop;
+mod clipboard;
 mod desk;
 mod pick;
 mod pipe;
@@ -21,6 +22,7 @@ mod speech;
 mod tray;
 
 pub use backdrop::acrylic;
+pub use clipboard::copy_png;
 pub use pick::{FileKind, pick_files};
 pub use pipe::PipeServer;
 

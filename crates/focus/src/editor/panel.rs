@@ -512,6 +512,7 @@ impl DocumentEditor {
                 let color = InkColor::Tint(tint);
                 let lit = same_color(current, color);
                 swatch_button(probes(id), ix, label, theme.tint(tint), lit, theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         editor.take_color(slot, color, window, cx)
                     }))
@@ -538,6 +539,7 @@ impl DocumentEditor {
                     .text_color(theme.text)
                     .child("\u{E710}"),
             )
+            .cursor_pointer()
             .on_click(cx.listener(move |editor, _, window, cx| {
                 editor.toggle_custom(slot, current, window, cx)
             }));
@@ -574,6 +576,7 @@ impl DocumentEditor {
                 .h(px(12.))
                 .bg(rgb_of(color))
                 .child(probe("panel-hue", ix))
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, _, cx| {
                     if let Some(custom) = &mut editor.panel.custom {
                         custom.hue = cell_hue;
@@ -598,6 +601,7 @@ impl DocumentEditor {
                         .h(px(12.))
                         .bg(rgb_of(color))
                         .child(probe("panel-square", ix))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             editor.take_color(slot, InkColor::Custom(color), window, cx);
                         }))
@@ -615,6 +619,7 @@ impl DocumentEditor {
                 false,
                 theme,
             )
+            .cursor_pointer()
             .on_click(cx.listener(move |editor, _, window, cx| {
                 editor.take_color(slot, InkColor::Custom(color), window, cx)
             }))
@@ -654,6 +659,7 @@ impl DocumentEditor {
         ];
         let buttons = options.into_iter().map(|(each, glyph, name, id)| {
             word_button(id, glyph, name, each == fill, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Fill(each), window, cx)
                 }))
@@ -680,6 +686,7 @@ impl DocumentEditor {
                 None => id,
             };
             word_button(id, glyph, name, each == dir, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| match &boxes {
                     Some(boxes) => {
                         let change = BoxFillChange::Gradient(each);
@@ -725,6 +732,7 @@ impl DocumentEditor {
                 .map(|(ix, (tint, _, label))| {
                     let boxes = boxes.clone();
                     swatch_button(id, ix, label, theme.tint(tint), lit == Some(tint), theme)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             editor.set_box_fill(boxes.clone(), change(tint), window, cx)
                         }))
@@ -741,6 +749,7 @@ impl DocumentEditor {
                 fill.is_none(),
                 theme,
             )
+            .cursor_pointer()
             .on_click(cx.listener(move |editor, _, window, cx| {
                 let change = BoxFillChange::Color(None);
                 editor.set_box_fill(boxes.clone(), change, window, cx)
@@ -795,6 +804,7 @@ impl DocumentEditor {
         let buttons = options.into_iter().map(|(each, thick, name, id)| {
             word_button(id, "", name, each == width, theme)
                 .child(div().w(px(16.)).h(px(thick)).rounded_full().bg(theme.text))
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Width(each), window, cx)
                 }))
@@ -816,6 +826,7 @@ impl DocumentEditor {
         ];
         let buttons = options.into_iter().map(|(each, glyph, name, id)| {
             word_button(id, glyph, name, each == dash, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Dash(each), window, cx)
                 }))
@@ -842,6 +853,7 @@ impl DocumentEditor {
         ];
         let buttons = options.into_iter().map(|(each, word, name, id)| {
             word_button(id, word, name, each == rough, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Rough(each), window, cx)
                 }))
@@ -861,6 +873,7 @@ impl DocumentEditor {
         ];
         let buttons = options.into_iter().map(|(each, word, name, id)| {
             word_button(id, word, name, each == round, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Round(each), window, cx)
                 }))
@@ -882,6 +895,7 @@ impl DocumentEditor {
         ];
         let buttons = options.into_iter().map(|(each, glyph, name, id)| {
             word_button(id, glyph, name, each == line, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Line(each), window, cx)
                 }))
@@ -902,6 +916,7 @@ impl DocumentEditor {
             from == Head::Arrow,
             theme,
         )
+        .cursor_pointer()
         .on_click(cx.listener(move |editor, _, window, cx| {
             let change = LookChange::Heads {
                 from: flip(from),
@@ -916,6 +931,7 @@ impl DocumentEditor {
             to == Head::Arrow,
             theme,
         )
+        .cursor_pointer()
         .on_click(cx.listener(move |editor, _, window, cx| {
             let change = LookChange::Heads { from, to: flip(to) };
             editor.take_setting(change, window, cx)
@@ -931,6 +947,7 @@ impl DocumentEditor {
         let names: [&'static str; 5] = ["20%", "40%", "60%", "80%", "100%"];
         let buttons = OPACITIES.into_iter().zip(names).map(|(each, name)| {
             word_button("panel-opacity", name, name, each == opacity, theme)
+                .cursor_pointer()
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     editor.take_setting(LookChange::Opacity(each), window, cx)
                 }))
@@ -952,6 +969,7 @@ impl DocumentEditor {
             theme,
         )
         .w_full()
+        .cursor_pointer()
         .on_click(cx.listener(move |editor, _, _, cx| editor.set_speed(!speed, cx)))
         .into_any_element()
     }
@@ -969,6 +987,7 @@ impl DocumentEditor {
                     "Bring to front (Ctrl+Shift+])",
                     theme,
                 )
+                .cursor_pointer()
                 .on_click(cx.listener(|editor, _, window, cx| {
                     editor.reorder_pick(Reorder::ToFront, window, cx)
                 })),
@@ -980,27 +999,30 @@ impl DocumentEditor {
                     "Send to back (Ctrl+Shift+[)",
                     theme,
                 )
+                .cursor_pointer()
                 .on_click(cx.listener(|editor, _, window, cx| {
                     editor.reorder_pick(Reorder::ToBack, window, cx)
                 })),
             )
             .child(
                 command("panel-group", "\u{25A3}", "Group (Ctrl+G)", theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(|editor, _, window, cx| editor.group_pick(window, cx))),
             )
             .child(
                 command("panel-ungroup", "\u{25A2}", "Ungroup (Ctrl+Shift+G)", theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(|editor, _, window, cx| editor.ungroup_pick(window, cx))),
             )
             .child(
-                command("panel-duplicate", "\u{29C9}", "Duplicate (Ctrl+D)", theme).on_click(
+                command("panel-duplicate", "\u{29C9}", "Duplicate (Ctrl+D)", theme).cursor_pointer().on_click(
                     cx.listener(|editor, _, window, cx| {
                         editor.duplicate_pick(window, cx);
                     }),
                 ),
             )
             .child(
-                command("panel-delete", "\u{2715}", "Delete (Del)", theme).on_click(cx.listener(
+                command("panel-delete", "\u{2715}", "Delete (Del)", theme).cursor_pointer().on_click(cx.listener(
                     |editor, _, window, cx| {
                         editor.delete_drawn(window, cx);
                     },
@@ -1008,7 +1030,7 @@ impl DocumentEditor {
             )
             .when(self.document(cx).layout() == Layout::Canvas, |row| {
                 row.child(
-                    command("panel-frame", "\u{2B1A}", "Frame selection", theme).on_click(
+                    command("panel-frame", "\u{2B1A}", "Frame selection", theme).cursor_pointer().on_click(
                         cx.listener(|editor, _, window, cx| editor.frame_pick(window, cx)),
                     ),
                 )
@@ -1043,6 +1065,7 @@ impl DocumentEditor {
                 .gap(px(3.))
                 .children(aligns.into_iter().map(|(each, glyph, name, id)| {
                     command(id, glyph, name, theme)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             editor.align_pick(each, window, cx)
                         }))
@@ -1052,7 +1075,7 @@ impl DocumentEditor {
             .flex()
             .gap(px(3.))
             .child(
-                command("panel-spread-across", "\u{21A4}", "Spread across", theme).on_click(
+                command("panel-spread-across", "\u{21A4}", "Spread across", theme).cursor_pointer().on_click(
                     cx.listener(|editor, _, window, cx| editor.spread_pick(true, window, cx)),
                 ),
             )
@@ -1078,6 +1101,7 @@ impl DocumentEditor {
                         "Paste style (Ctrl+Alt+V)",
                         theme,
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(|editor, _, window, cx| editor.paste_style(window, cx))),
                 )
             });
@@ -1096,9 +1120,11 @@ impl DocumentEditor {
     }
 }
 
-/// The panel's frame, at the left edge of the note, around `rows`.
+/// The panel's frame, at the left edge of the note, around `rows`. It
+/// paints after the rest of the pane, so the note's name and tags, which
+/// float over the editor, stay under it.
 fn panel_column(rows: Vec<AnyElement>, top: gpui::Pixels, theme: &Theme) -> AnyElement {
-    div()
+    let panel = div()
         .id("draw-panel")
         .role(Role::Group)
         .aria_label("Drawing settings")
@@ -1129,8 +1155,8 @@ fn panel_column(rows: Vec<AnyElement>, top: gpui::Pixels, theme: &Theme) -> AnyE
                 .text_size(px(12.))
                 .text_color(theme.muted)
                 .children(rows),
-        )
-        .into_any_element()
+        );
+    gpui::deferred(panel).into_any_element()
 }
 
 /// The hexagon of hue, saturation, and value, as red, green, and blue.

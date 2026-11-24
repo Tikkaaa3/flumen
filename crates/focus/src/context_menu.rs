@@ -154,6 +154,7 @@ pub fn menu<V: 'static>(
                     .hover(move |s| s.bg(hover))
                     .child(dot)
                     .child(probe(id, 0))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {
                         close(view, cx);
                         act(view, window, cx);
@@ -194,6 +195,7 @@ pub fn menu<V: 'static>(
             .child(probe(id, 0));
         let line = if enabled {
             line.hover(move |s| s.bg(hover))
+                .cursor_pointer()
                 .on_click(cx.listener(move |view, _, window, cx| {
                     close(view, cx);
                     act(view, window, cx);

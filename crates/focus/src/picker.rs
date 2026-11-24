@@ -209,6 +209,7 @@ impl Render for Picker {
                         .text_color(theme.muted)
                         .child(detail)
                 }))
+                .cursor_pointer()
                 .on_click(cx.listener(move |picker, _, window, cx| {
                     cx.emit(Picked { key, checked });
                     window.focus(&picker.field.focus_handle(cx), cx);

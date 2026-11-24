@@ -890,6 +890,7 @@ impl TasksPage {
                 .child(GLYPH_PLAY),
         )
         .child("Start Focus")
+        .cursor_pointer()
         .on_click(cx.listener(move |page, _, _, cx| page.focus_on(id, cx)));
 
         let close_btn = icon_button(
@@ -901,6 +902,7 @@ impl TasksPage {
         .size(px(28.))
         .rounded(px(7.))
         .child(probe("inspector-close", 0))
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, window, cx| page.close_inspector(window, cx)));
 
         let top_bar = div()
@@ -1033,6 +1035,7 @@ impl TasksPage {
                             .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
                     ),
             )
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 page.toggle_inspector_prop(prop, window, cx);
             }))
@@ -1148,6 +1151,7 @@ impl TasksPage {
                     .when(trashed, |t| t.line_through())
                     .hover(|s| s.underline())
                     .child(title)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
                         if let Some(block) = open_line {
                             window.dispatch_action(OpenLine { space: sid, block }.boxed_clone(), cx);
@@ -1177,6 +1181,7 @@ impl TasksPage {
                     .text_color(theme.faint)
                     .hover(move |s| s.bg(hover).text_color(theme.text))
                     .child(GLYPH_CLOSE)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.toggle_link(id, sid, true, cx);
                     })),
@@ -1213,6 +1218,7 @@ impl TasksPage {
                 .child(GLYPH_ADD),
         )
         .child("Link note")
+        .cursor_pointer()
         .on_click(cx.listener(|page, _, window, cx| {
             cx.stop_propagation();
             page.toggle_inspector_prop(InspectorProp::Notes, window, cx);
@@ -1229,6 +1235,7 @@ impl TasksPage {
                 sec.on_mouse_down_out(cx.listener(|page, _, window, cx| {
                     page.close_note_picker(window, cx);
                 }))
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, window, cx| {
                     page.close_note_picker(window, cx);
                 }))
@@ -1266,6 +1273,7 @@ impl TasksPage {
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.surface)
+                        .cursor_pointer()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(picker),
                 )
@@ -1298,6 +1306,7 @@ impl TasksPage {
                 .child(GLYPH_DELETE),
         )
         .child("Delete")
+        .cursor_pointer()
         .on_click(cx.listener(move |page, _, window, cx| {
             page.delete(id, cx);
             window.focus(&page.focus, cx);
@@ -1370,16 +1379,19 @@ impl TasksPage {
             .gap(px(6.))
             .child(
                 quick_pill("date-today", "Today", due == Some(today), theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(today), cx))),
             )
             .child(
                 quick_pill("date-tomorrow", "Tomorrow", due == Some(tomorrow), theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.set_due(task, Some(tomorrow), cx)
                     })),
             )
             .child(
                 quick_pill("date-monday", "Next Mon", due == Some(monday), theme)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.set_due(task, Some(monday), cx)
                     })),
@@ -1399,6 +1411,7 @@ impl TasksPage {
                 .hover(|s| s.bg(theme.hover).text_color(theme.text))
                 .child(probe(name, 0))
                 .child(glyph)
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if let Some(insp) = &mut page.inspector {
                         insp.month = dates::step_month(insp.month, by);
@@ -1447,6 +1460,7 @@ impl TasksPage {
                 .when(!picked, |cell| cell.hover(|s| s.bg(theme.hover)))
                 .child(probe("date-day", date as usize - 1))
                 .child(date.to_string())
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(day), cx)))
                 .into_any_element()
             }))
@@ -1497,7 +1511,7 @@ impl TasksPage {
                                 }),
                         )
                         .child(
-                            subtle_link("date-clear", "Clear date", false, theme).on_click(
+                            subtle_link("date-clear", "Clear date", false, theme).cursor_pointer().on_click(
                                 cx.listener(move |page, _, _, cx| page.set_due(task, None, cx)),
                             ),
                         ),
@@ -1547,7 +1561,7 @@ impl TasksPage {
             )
             .when(has_reminder, |h| {
                 h.child(
-                    subtle_link("reminder-clear", "Clear", false, theme).on_click(cx.listener(
+                    subtle_link("reminder-clear", "Clear", false, theme).cursor_pointer().on_click(cx.listener(
                         move |page, _, _, cx| page.set_inspector_reminder(task, None, cx),
                     )),
                 )
@@ -1563,18 +1577,21 @@ impl TasksPage {
                     .gap(px(6.))
                     .child(
                         quick_pill("reminder-due-morning", "Due · 09:00", current == Some(due_9), theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.set_inspector_reminder(task, Some(due_9), cx);
                             })),
                     )
                     .child(
                         quick_pill("reminder-due-evening", "Due · 18:00", current == Some(due_18), theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.set_inspector_reminder(task, Some(due_18), cx);
                             })),
                     )
                     .child(
                         quick_pill("reminder-due-before", "1d before", current == Some(prev_9), theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.set_inspector_reminder(task, Some(prev_9), cx);
                             })),
@@ -1597,6 +1614,7 @@ impl TasksPage {
                                     "Earlier day",
                                     theme,
                                 )
+                                .cursor_pointer()
                                 .on_click(cx.listener(|page, _, _, cx| {
                                     if let Some(insp) = &mut page.inspector {
                                         insp.rem_offset = (insp.rem_offset - 1).max(-30);
@@ -1613,6 +1631,7 @@ impl TasksPage {
                             )
                             .child(
                                 step_button("reminder-offset-later", "+", "Later day", theme)
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|page, _, _, cx| {
                                         if let Some(insp) = &mut page.inspector {
                                             insp.rem_offset = (insp.rem_offset + 1).min(0);
@@ -1640,7 +1659,7 @@ impl TasksPage {
                             .flex()
                             .gap(px(8.))
                             .child(
-                                subtle_link("reminder-15m", "In 15m", false, theme).on_click(
+                                subtle_link("reminder-15m", "In 15m", false, theme).cursor_pointer().on_click(
                                     cx.listener(move |page, _, _, cx| {
                                         page.set_inspector_reminder(
                                             task,
@@ -1651,7 +1670,7 @@ impl TasksPage {
                                 ),
                             )
                             .child(
-                                subtle_link("reminder-1h", "In 1h", false, theme).on_click(
+                                subtle_link("reminder-1h", "In 1h", false, theme).cursor_pointer().on_click(
                                     cx.listener(move |page, _, _, cx| {
                                         page.set_inspector_reminder(
                                             task,
@@ -1670,21 +1689,21 @@ impl TasksPage {
                     .flex()
                     .gap(px(6.))
                     .child(
-                        quick_pill("reminder-15m", "In 15 min", false, theme).on_click(
+                        quick_pill("reminder-15m", "In 15 min", false, theme).cursor_pointer().on_click(
                             cx.listener(move |page, _, _, cx| {
                                 page.set_inspector_reminder(task, Some(Reminder::at(in_15m)), cx);
                             }),
                         ),
                     )
                     .child(
-                        quick_pill("reminder-1h", "In 1 hour", false, theme).on_click(
+                        quick_pill("reminder-1h", "In 1 hour", false, theme).cursor_pointer().on_click(
                             cx.listener(move |page, _, _, cx| {
                                 page.set_inspector_reminder(task, Some(Reminder::at(in_1h)), cx);
                             }),
                         ),
                     )
                     .child(
-                        quick_pill("reminder-tomorrow", "Tom 09:00", false, theme).on_click(
+                        quick_pill("reminder-tomorrow", "Tom 09:00", false, theme).cursor_pointer().on_click(
                             cx.listener(move |page, _, _, cx| {
                                 page.set_inspector_reminder(task, Some(Reminder::at(tom_9)), cx);
                             }),
@@ -1703,6 +1722,7 @@ impl TasksPage {
                             .gap(px(6.))
                             .child(
                                 step_button("reminder-day-prev", "\u{2212}", "Previous day", theme)
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|page, _, _, cx| {
                                         if let Some(insp) = &mut page.inspector {
                                             insp.rem_day = insp.rem_day.plus(-1);
@@ -1718,7 +1738,7 @@ impl TasksPage {
                                     .child(dates::chip(insp.rem_day, today)),
                             )
                             .child(
-                                step_button("reminder-day-next", "+", "Next day", theme).on_click(
+                                step_button("reminder-day-next", "+", "Next day", theme).cursor_pointer().on_click(
                                     cx.listener(|page, _, _, cx| {
                                         if let Some(insp) = &mut page.inspector {
                                             insp.rem_day = insp.rem_day.plus(1);
@@ -1751,7 +1771,7 @@ impl TasksPage {
                             .child(probe("reminder-time", 0)),
                     )
                     .child(
-                        save_pill("reminder-save", "Save", theme).on_click(cx.listener(
+                        save_pill("reminder-save", "Save", theme).cursor_pointer().on_click(cx.listener(
                             |page, _, _, cx| {
                                 page.save_inspector_reminder(cx);
                             },
@@ -1848,6 +1868,7 @@ impl TasksPage {
                                 .child(GLYPH_CHECK),
                         )
                     })
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.set_inspector_repeat(task, rule, from, today, cx);
                     })),
@@ -1872,6 +1893,7 @@ impl TasksPage {
                     true,
                     theme,
                 )
+                .cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| {
                     if let Some(insp) = &mut page.inspector {
                         insp.repeat_custom = !insp.repeat_custom;
@@ -1886,7 +1908,7 @@ impl TasksPage {
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            subtle_link("task-menu-skip", "Skip next", false, theme).on_click(
+                            subtle_link("task-menu-skip", "Skip next", false, theme).cursor_pointer().on_click(
                                 cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| {
                                         library.skip_repeat(task, today, now)
@@ -1895,7 +1917,7 @@ impl TasksPage {
                             ),
                         )
                         .child(
-                            subtle_link("task-menu-end", "End", false, theme).on_click(
+                            subtle_link("task-menu-end", "End", false, theme).cursor_pointer().on_click(
                                 cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| library.end_repeat(task, now));
                                 }),
@@ -1952,7 +1974,7 @@ impl TasksPage {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        step_button("repeat-every-less", "\u{2212}", "Fewer", theme).on_click(
+                        step_button("repeat-every-less", "\u{2212}", "Fewer", theme).cursor_pointer().on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.every = d.every.saturating_sub(1).max(1)
@@ -1968,7 +1990,7 @@ impl TasksPage {
                             .child(draft.every.to_string()),
                     )
                     .child(
-                        step_button("repeat-every-more", "+", "More", theme).on_click(
+                        step_button("repeat-every-more", "+", "More", theme).cursor_pointer().on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.every = (d.every + 1).min(MOST_EVERY)
@@ -1985,6 +2007,7 @@ impl TasksPage {
                 choice(name, unit.label(), draft.unit == unit, theme)
                     .flex_1()
                     .child(probe("repeat-unit", k))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.edit_inspector_repeat(cx, |d| d.unit = unit);
                     }))
@@ -2020,13 +2043,14 @@ impl TasksPage {
                         choice(name, label, draft.from == from, theme)
                             .flex_1()
                             .child(probe("repeat-from", k))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| d.from = from);
                             }))
                     }),
                 ),
             );
-        let save = save_pill("repeat-save", "Save repeat", theme).on_click(cx.listener(
+        let save = save_pill("repeat-save", "Save repeat", theme).cursor_pointer().on_click(cx.listener(
             move |page, _, _, cx| {
                 if let Some(rule) = draft.rule(due) {
                     page.set_inspector_repeat(task, rule, draft.from, today, cx);
@@ -2058,6 +2082,7 @@ impl TasksPage {
                     .flex_1()
                     .px(px(0.))
                     .child(probe("repeat-weekday", k))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.edit_inspector_repeat(cx, |d| {
                             d.weekdays = match d.weekdays.has(day) {
@@ -2090,6 +2115,7 @@ impl TasksPage {
                     .gap(px(5.))
                     .child(
                         step_button("repeat-day-less", "\u{2212}", "An earlier day", theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.month_day = MonthDay::On(date.saturating_sub(1).max(1));
@@ -2104,7 +2130,7 @@ impl TasksPage {
                             .child(date.to_string()),
                     )
                     .child(
-                        step_button("repeat-day-more", "+", "A later day", theme).on_click(
+                        step_button("repeat-day-more", "+", "A later day", theme).cursor_pointer().on_click(
                             cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.month_day = MonthDay::On((date + 1).min(LAST_DATE));
@@ -2115,6 +2141,7 @@ impl TasksPage {
                     .child(
                         choice("repeat-last-day".into(), "Last", last, theme)
                             .child(probe("repeat-last-day", 0))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.month_day = match last {
@@ -2140,7 +2167,7 @@ impl TasksPage {
         let current = self.library.read(cx).task(task).and_then(Task::estimate);
         let quick_est = |id: &'static str, label: &'static str, mins: u32| {
             let est = Estimate::from_minutes(mins);
-            quick_pill(id, label, current == est, theme).on_click(cx.listener(
+            quick_pill(id, label, current == est, theme).cursor_pointer().on_click(cx.listener(
                 move |page, _, _, cx| {
                     page.change(cx, |library, now| library.set_estimate(task, est, now));
                     if let Some(insp) = &mut page.inspector {
@@ -2188,7 +2215,7 @@ impl TasksPage {
                             .child(probe("estimate-field", 0)),
                     )
                     .child(
-                        save_pill("estimate-save", "Save", theme).on_click(cx.listener(
+                        save_pill("estimate-save", "Save", theme).cursor_pointer().on_click(cx.listener(
                             |page, _, _, cx| {
                                 page.save_inspector_estimate(cx);
                             },
@@ -2217,7 +2244,7 @@ impl TasksPage {
                     )
                     .when(has_estimate, |row| {
                         row.child(
-                            subtle_link("estimate-clear", "Clear", false, theme).on_click(
+                            subtle_link("estimate-clear", "Clear", false, theme).cursor_pointer().on_click(
                                 cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| {
                                         library.set_estimate(task, None, now)

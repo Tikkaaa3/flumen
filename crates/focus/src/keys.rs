@@ -54,7 +54,22 @@ where
     E: InteractiveElement,
 {
     let accent = theme.accent;
+    // Anything pressed shows the hand, as a link does.
+    let pressed = matches!(
+        role,
+        Role::Button
+            | Role::Tab
+            | Role::MenuItem
+            | Role::MenuItemRadio
+            | Role::MenuItemCheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::CheckBox
+            | Role::Link
+            | Role::ListBoxOption
+    );
     let control = control.role(role).aria_label(name);
+    let control = if pressed { control.cursor_pointer() } else { control };
     control.tab_index(0).focus_visible(move |s| {
         s.shadow(vec![BoxShadow {
             color: accent,

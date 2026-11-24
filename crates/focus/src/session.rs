@@ -90,6 +90,7 @@ impl SessionOverlay {
                             theme,
                         ))
                         .flex_none()
+                        .cursor_pointer()
                         .on_click(cx.listener(|overlay, _, _, cx| {
                             timer_verb(&overlay.library, "add", cx, |library, now| {
                                 library.add_blocked_to_session(now)
@@ -116,6 +117,7 @@ impl SessionOverlay {
                         .hover(move |s| s.bg(hover))
                         .child(GLYPH_CLOSE)
                         .child(probe("session-dismiss", 0))
+                        .cursor_pointer()
                         .on_click(cx.listener(|overlay, _, _, cx| {
                             overlay.library.update(cx, |library, cx| {
                                 library.dismiss_blocked();
@@ -172,6 +174,7 @@ impl Render for SessionOverlay {
                     .child("\u{E916}"),
             )
             .child(time)
+            .cursor_pointer()
             .on_click(|_, window, cx| {
                 window.dispatch_action(Navigate(Page::Focus).boxed_clone(), cx)
             })

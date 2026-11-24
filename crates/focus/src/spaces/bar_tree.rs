@@ -489,6 +489,7 @@ impl SpacesPage {
             tags::menu_item(key, label, &handle, theme).child(probe(key, 0))
         };
         let page_item = item(self, 0, "folder-new-page", "New note page here".into(), cx)
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.new_note_in(Layout::Pages, id, cx)));
         let space_item = item(
             self,
@@ -497,12 +498,14 @@ impl SpacesPage {
             "New note space here".into(),
             cx,
         )
+        .cursor_pointer()
         .on_click(cx.listener(move |page, _, _, cx| page.new_note_in(Layout::Canvas, id, cx)));
         let folder_item = item(self, 2, "folder-new-folder", "New folder inside".into(), cx)
+            .cursor_pointer()
             .on_click(
                 cx.listener(move |page, _, window, cx| page.new_folder(Some(id), window, cx)),
             );
-        let rename_item = item(self, 3, "folder-rename", "Rename".into(), cx).on_click(
+        let rename_item = item(self, 3, "folder-rename", "Rename".into(), cx).cursor_pointer().on_click(
             cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)),
         );
         let delete_label = if armed {
@@ -512,6 +515,7 @@ impl SpacesPage {
         };
         let delete_item = item(self, 4, "folder-delete", delete_label, cx)
             .when(armed, |item| item.text_color(theme.accent))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 if page.folder_delete_armed != Some(id) {
                     page.folder_delete_armed = Some(id);
@@ -583,6 +587,7 @@ impl SpacesPage {
                 &handle,
                 theme,
             )
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, window, cx| page.new_folder(None, window, cx)))
         };
         let collapse = (!filtered && any_open).then(|| {
@@ -595,6 +600,7 @@ impl SpacesPage {
                 theme,
             )
             .text_size(px(11.))
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, _, cx| {
                 page.workspace.update(cx, |workspace, cx| {
                     workspace.edit_tree(cx, |prefs| prefs.open.clear());
@@ -1061,6 +1067,7 @@ impl SpacesPage {
                             page.open_row_menu(id, window, cx)
                         }),
                     )
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.open_note(id, window, cx)),
                     )

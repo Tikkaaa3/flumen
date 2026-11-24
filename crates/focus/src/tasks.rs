@@ -279,6 +279,7 @@ pub fn space_chip(
     if !chip.trashed {
         let line = chip.line;
         return frame
+            .cursor_pointer()
             .on_click(move |_, window, cx| match line {
                 Some(block) => window.dispatch_action(OpenLine { space, block }.boxed_clone(), cx),
                 None => {
@@ -310,6 +311,7 @@ pub fn space_chip(
                 .hover(|s| s.underline())
                 .child(probe(restore_probe, nth))
                 .child("Restore")
+                .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     let now = Clock::now(cx);
                     library.update(cx, |library, cx| {
@@ -1170,6 +1172,7 @@ impl TasksPage {
                 })
                 .child(probe("tasks-view", k))
                 .child(view_label(each))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| page.set_view(each, cx)))
         });
         // The app's search, which finds tasks as well as notes.
@@ -1183,6 +1186,7 @@ impl TasksPage {
         .rounded(px(8.))
         .text_size(px(14.))
         .child(probe("tasks-search", 0))
+        .cursor_pointer()
         .on_click(|_, window, cx| window.dispatch_action(ToggleSearch.boxed_clone(), cx));
         // The field where a task is typed, at the top of the list.
         let add = div()
@@ -1314,6 +1318,7 @@ impl TasksPage {
             })
             .child(probe("task-title", ix))
             .child(row.title.clone())
+            .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if event.click_count() >= 2 {
@@ -1353,6 +1358,7 @@ impl TasksPage {
                     })
                     .child(probe("task-due", ix))
                     .child(dates::chip(due, today))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
                         cx.stop_propagation();
                         page.inspect_task(id, Some(plan::InspectorProp::Due), window, cx);
@@ -1396,6 +1402,7 @@ impl TasksPage {
             .text_color(theme.faint)
             .child(probe("task-estimate", ix))
             .child(text.clone())
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 cx.stop_propagation();
                 page.inspect_task(id, Some(plan::InspectorProp::Estimate), window, cx);
@@ -1455,6 +1462,7 @@ impl TasksPage {
                         .child(GLYPH_BELL),
                 )
                 .child(label)
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     cx.stop_propagation();
                     page.inspect_task(id, Some(plan::InspectorProp::Reminder), window, cx);
@@ -1498,6 +1506,7 @@ impl TasksPage {
                         .rounded(px(6.))
                         .text_size(px(12.))
                         .when(hovered, |button| button.child(probe("task-focus", ix)))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             cx.stop_propagation();
                             page.focus_on(id, cx);
@@ -1509,6 +1518,7 @@ impl TasksPage {
         let restore_space = row.trashed_line.map(|space| {
             text_button(format!("restore-space-{id}"), "Restore the Space", theme)
                 .child(probe("task-restore-space", ix))
+                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
                     page.change(cx, |library, now| library.restore_space(space, now))
@@ -1531,6 +1541,7 @@ impl TasksPage {
             .when(!selected, |row| row.hover(move |s| s.bg(hover)))
             .when(highlighted, |row| row.bg(theme.selection))
             .on_hover(cx.listener(move |page, over: &bool, _, cx| page.hover(id, *over, cx)))
+            .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 cx.stop_propagation();
                 page.inspect_task(id, None, window, cx);
@@ -1728,6 +1739,7 @@ impl TasksPage {
         Some(
             div()
                 .id("tasks-status")
+                .cursor_pointer()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .flex()
                 .flex_none()
@@ -1753,6 +1765,7 @@ impl TasksPage {
                     line.child(
                         text_button("tasks-undo".to_owned(), "Undo", theme)
                             .child(probe("tasks-undo", 0))
+                            .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 if page.board.deleted.is_some() {
                                     page.undo_delete_column(cx);
@@ -1770,7 +1783,7 @@ impl TasksPage {
                 })
                 .when(!undoable, |line| {
                     line.child(
-                        text_button("tasks-problem".to_owned(), "Dismiss", theme).on_click(
+                        text_button("tasks-problem".to_owned(), "Dismiss", theme).cursor_pointer().on_click(
                             cx.listener(|page, _, _, cx| {
                                 page.problem = None;
                                 cx.notify();
@@ -2164,6 +2177,7 @@ impl Render for TasksPage {
                     .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
             )
             .child(format!("Done \u{00b7} {count}"))
+            .cursor_pointer()
             .on_click(cx.listener(|page, _, _, cx| {
                 page.done_open = !page.done_open;
                 cx.notify();
@@ -2216,6 +2230,7 @@ impl Render for TasksPage {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, window, cx| {
                         if page.inspector.is_some() {
                             page.close_inspector(window, cx);
@@ -2330,6 +2345,7 @@ impl TasksPage {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .cursor_pointer()
                     .on_click(cx.listener(|page, _, window, cx| {
                         if page.inspector.is_some() {
                             page.close_inspector(window, cx);

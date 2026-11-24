@@ -546,7 +546,7 @@ impl PdfView {
                 ("pdf-strike", "Strike out", MarkupKind::Strike),
             ] {
                 row = row
-                    .child(small(id, label).on_click(
+                    .child(small(id, label).cursor_pointer().on_click(
                         cx.listener(move |view, _, _, cx| view.mark_selection(kind, cx)),
                     ));
             }
@@ -566,6 +566,7 @@ impl PdfView {
                             .border_1()
                             .border_color(theme.border)
                             .bg(rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)))
+                            .cursor_pointer()
                             .on_click(
                                 cx.listener(move |view, _, _, cx| view.recolor_picked(color, cx)),
                             )
@@ -574,6 +575,7 @@ impl PdfView {
                 }
                 row = row.child(
                     small("pdf-delete-picked", "Delete")
+                        .cursor_pointer()
                         .on_click(cx.listener(|view, _, w, cx| view.delete_picked(w, cx))),
                 );
             }
@@ -587,6 +589,7 @@ impl PdfView {
                     )
                     .child(
                         small("pdf-delete-picked", "Delete")
+                            .cursor_pointer()
                             .on_click(cx.listener(|view, _, w, cx| view.delete_picked(w, cx))),
                     );
             }
@@ -603,17 +606,18 @@ impl PdfView {
                 )
                 .child(
                     small("pdf-save-anyway", "Write into it")
+                        .cursor_pointer()
                         .on_click(cx.listener(|view, _, w, cx| view.save(true, w, cx))),
                 )
                 .child(
-                    small("pdf-save-instead", "Save a copy…").on_click(cx.listener(
+                    small("pdf-save-instead", "Save a copy…").cursor_pointer().on_click(cx.listener(
                         |view, _, w, cx| {
                             view.saving = Saving::Idle;
                             view.save_copy(w, cx)
                         },
                     )),
                 )
-                .child(small("pdf-save-cancel", "Cancel").on_click(cx.listener(
+                .child(small("pdf-save-cancel", "Cancel").cursor_pointer().on_click(cx.listener(
                     |view, _, _, cx| {
                         view.saving = Saving::Idle;
                         cx.notify();

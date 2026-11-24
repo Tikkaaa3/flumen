@@ -143,6 +143,7 @@ impl DocumentEditor {
                     false => "Add alt text",
                 };
                 text_button("image-alt", 0, name, "Alt text", has, theme)
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |editor, _, window, cx| {
                             editor.open_alt(block, window, cx)
