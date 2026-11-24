@@ -540,7 +540,7 @@ fn paint_label(
     cx: &mut App,
 ) {
     let radius = bounds.size.height / 4.;
-    window.paint_quad(fill(bounds, theme.chrome).corner_radii(radius));
+    window.paint_quad(fill(bounds, theme.code).corner_radii(radius));
     if pressed {
         window.paint_quad(fill(bounds, theme.selected).corner_radii(radius));
     }

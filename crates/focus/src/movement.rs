@@ -138,7 +138,7 @@ impl MoveReminder {
                     FocusReport::sound(cx, "move");
                 }
                 if !replay::probing(cx) {
-                    platform::notify("Time to move", message(self.every));
+                    platform::notify(platform::Badge::None, "Time to move", message(self.every));
                     if sound {
                         platform::play_wav(chime::wav());
                     }

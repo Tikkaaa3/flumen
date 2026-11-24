@@ -2914,7 +2914,18 @@ impl Frame {
                     bottom_right: round(last),
                     bottom_left: round(last),
                 };
-                window.paint_quad(fill(view.rect(bounds), theme.chrome).corner_radii(corners));
+                let hairline = |yes: bool| if yes { px(1.) } else { px(0.) };
+                window.paint_quad(
+                    fill(view.rect(bounds), theme.code)
+                        .corner_radii(corners)
+                        .border_widths(Edges {
+                            top: hairline(first),
+                            right: px(1.),
+                            bottom: hairline(last),
+                            left: px(1.),
+                        })
+                        .border_color(theme.code_border),
+                );
             }
         }
         let faces = self.face_images();

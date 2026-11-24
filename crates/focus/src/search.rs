@@ -46,7 +46,7 @@ const CHROME: f32 = 32. + 48. + 48.;
 /// How far below the window's top edge the panel opens.
 const TOP: f32 = 64.;
 const GLYPH_PAGES: &str = "\u{E8A5}";
-const GLYPH_CANVAS: &str = "\u{E8A9}";
+const GLYPH_CANVAS: &str = "\u{ECA5}";
 const GLYPH_TASK: &str = "\u{E739}";
 const GLYPH_TASK_DONE: &str = "\u{E73A}";
 /// An open folder, for **Browse files...**.

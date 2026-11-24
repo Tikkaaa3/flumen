@@ -716,7 +716,7 @@ fn bg_swatch(bg: CanvasBackground, border: gpui::Hsla) -> AnyElement {
             .rounded(px(4.))
             .border_1()
             .border_color(border)
-            .bg(rgb(0x28282d))
+            .bg(rgb(0x232327))
             .flex()
             .items_center()
             .justify_center()

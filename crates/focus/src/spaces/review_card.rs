@@ -446,7 +446,7 @@ fn build_inline_highlights(
             style.font_style = Some(FontStyle::Italic);
         }
         if mark_set.contains(Mark::Code) {
-            style.background_color = Some(theme.chrome);
+            style.background_color = Some(theme.code);
         }
         if in_cloze {
             style.color = Some(theme.accent);
@@ -526,8 +526,8 @@ fn render_code_block(
         .py(px(10.))
         .rounded(px(8.))
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.chrome)
+        .border_color(theme.code_border)
+        .bg(theme.code)
         .flex()
         .flex_col()
         .text_left()

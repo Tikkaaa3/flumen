@@ -121,7 +121,8 @@ const BRIEF_FOR: std::time::Duration = std::time::Duration::from_secs(6);
 const TOAST_MARGIN: (f32, f32) = (24., 32.);
 /// A note page's and a note space's icons.
 const GLYPH_PAGE: &str = "\u{E8A5}";
-const GLYPH_CANVAS: &str = "\u{E809}";
+/// Tiles, the same canvas glyph search uses.
+const GLYPH_CANVAS: &str = "\u{ECA5}";
 
 /// A note's kind as the bar and the pickers say it.
 pub fn layout_label(layout: Layout) -> &'static str {

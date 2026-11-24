@@ -654,7 +654,11 @@ impl SettingsPage {
         }
         let mode = self.library.read(cx).prefs().reminder_mode();
         platform::register_toasts();
-        platform::notify("Task reminder", "This is how Focus reminders will appear.");
+        platform::notify(
+            platform::Badge::Bell,
+            "Task reminder",
+            "This is how Focus reminders will appear.",
+        );
         match mode {
             ReminderMode::ToastOnly => {}
             ReminderMode::Chime => {

@@ -12,6 +12,7 @@ use windows::UI::Notifications::{
 };
 use windows::core::HSTRING;
 
+mod art;
 mod backdrop;
 mod clipboard;
 mod desk;
@@ -26,6 +27,7 @@ pub use clipboard::copy_png;
 pub use pick::{FileKind, pick_files};
 pub use pipe::PipeServer;
 
+pub use art::Badge;
 pub use desk::{set_window_icon, start_drag};
 pub use shortcuts::sync_app_icon_shortcuts;
 pub use speech::speak;
@@ -342,7 +344,13 @@ pub fn reduced_motion() -> bool {
 pub fn register_app_id() -> windows::core::Result<()> {
     let key = windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
-    key.set_string("DisplayName", "Focus")
+    key.set_string("DisplayName", "Focus")?;
+    // The icon in a notification's header, in the tile that suits Windows'
+    // own light or dark setting now. Without it the header has none.
+    if let Some(icon) = art::header_icon(art::windows_dark()) {
+        let _ = key.set_string("IconUri", icon.to_string_lossy().as_ref());
+    }
+    Ok(())
 }
 
 /// Notification group used for task reminder toasts so scheduled and
@@ -360,30 +368,56 @@ pub struct ScheduledToast {
     pub at: Timestamp,
 }
 
-fn toast_xml(title: &str, body: &str) -> windows::core::Result<XmlDocument> {
+fn toast_xml(title: &str, body: &str, badge: Badge) -> windows::core::Result<XmlDocument> {
     let xml = XmlDocument::new()?;
+    // The app's tile with a badge for what happened, beside the text, in
+    // the palette of Windows' own light or dark setting.
+    let logo = art::logo(art::windows_dark(), badge)
+        .map(|path| {
+            format!(
+                "<image placement=\"appLogoOverride\" src=\"{}\"/>",
+                xml_text(&file_uri(&path))
+            )
+        })
+        .unwrap_or_default();
     xml.LoadXml(&HSTRING::from(format!(
         "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
-         </binding></visual><audio silent=\"true\"/></toast>",
+         {logo}</binding></visual><audio silent=\"true\"/></toast>",
         xml_text(title),
         xml_text(body)
     )))?;
     Ok(xml)
 }
 
+/// A `file:///` address for a local path, as a toast's image wants.
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file:///");
+    for ch in text.chars() {
+        match ch {
+            ' ' => uri.push_str("%20"),
+            '#' => uri.push_str("%23"),
+            '%' => uri.push_str("%25"),
+            _ => uri.push(ch),
+        }
+    }
+    uri
+}
+
 /// Shows a toast with a title and a line under `APP_ID`, and returns once
 /// Windows has it.
-pub fn show_toast(title: &str, body: &str) -> windows::core::Result<()> {
-    show_toast_tagged(title, body, None, None)
+pub fn show_toast(title: &str, body: &str, badge: Badge) -> windows::core::Result<()> {
+    show_toast_tagged(title, body, badge, None, None)
 }
 
 fn show_toast_tagged(
     title: &str,
     body: &str,
+    badge: Badge,
     tag: Option<&str>,
     group: Option<&str>,
 ) -> windows::core::Result<()> {
-    let xml = toast_xml(title, body)?;
+    let xml = toast_xml(title, body, badge)?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     if let Some(tag) = tag {
         let _ = toast.SetTag(&HSTRING::from(tag));
@@ -421,11 +455,11 @@ pub fn idle_ms() -> Option<u64> {
 
 /// Shows a toast on a thread of its own, so a slow WinRT call never holds
 /// up the window. A failure is logged once and changes nothing else.
-pub fn notify(title: impl Into<String>, body: impl Into<String>) {
+pub fn notify(badge: Badge, title: impl Into<String>, body: impl Into<String>) {
     let title = title.into();
     let body = body.into();
     std::thread::spawn(move || {
-        if let Err(error) = show_toast(&title, &body) {
+        if let Err(error) = show_toast(&title, &body, badge) {
             log_toast_failure_once(&error);
         }
     });
@@ -443,7 +477,7 @@ pub fn notify_tagged(
     let body = body.into();
     std::thread::spawn(move || {
         let _ = register_app_id();
-        if let Err(error) = show_toast_tagged(&title, &body, Some(&tag), Some(group)) {
+        if let Err(error) = show_toast_tagged(&title, &body, Badge::Bell, Some(&tag), Some(group)) {
             log_toast_failure_once(&error);
         }
     });
@@ -504,7 +538,7 @@ fn apply_scheduled_toasts(toasts: &[ScheduledToast]) -> windows::core::Result<()
         else {
             continue;
         };
-        let xml = toast_xml(&item.title, &item.body)?;
+        let xml = toast_xml(&item.title, &item.body, Badge::Bell)?;
         let scheduled = ScheduledToastNotification::CreateScheduledToastNotification(
             &xml,
             DateTime {
@@ -592,7 +626,11 @@ mod tests {
         let setting = toast_setting();
         println!("ToastNotifier::Setting: {setting:?}");
         let started = std::time::Instant::now();
-        let shown = show_toast("Focus interval done", "Time for a short break.");
+        let shown = show_toast(
+            "Focus interval done",
+            "Time for a short break.",
+            Badge::Done,
+        );
         println!("show_toast: {shown:?} in {:?}", started.elapsed());
         assert_eq!(key.as_deref().ok(), Some("Focus"));
         assert_eq!(setting.ok(), Some(NotificationSetting::Enabled));

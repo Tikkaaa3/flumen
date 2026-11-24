@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, Library, Page, SpaceId, TaskId};
+use focus_model::{BlockId, Library, Page, SpaceId, State, TaskId, Timestamp};
 use focus_store::{HitAt, StoreEvent, Writer};
 use gpui::{
-    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
-    size,
+    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, Role,
+    SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div,
+    prelude::*, px, size, transparent_black,
 };
 
 use crate::clock::Clock;
@@ -107,14 +107,10 @@ const RAIL: [(Rail, &str, &str, &str, &str); 4] = [
         "Ctrl+1",
         "\u{E70B}",
     ),
-    (Rail::Notes, "rail-notes", "Notes", "Ctrl+2", "\u{E8FD}"),
-    (
-        Rail::Page(Page::Focus),
-        "focus",
-        "Focus",
-        "Ctrl+3",
-        "\u{E916}",
-    ),
+    // A notebook: the bulleted list is the editor's list button.
+    (Rail::Notes, "rail-notes", "Notes", "Ctrl+2", "\u{E82D}"),
+    // Focus draws the app's mark instead of a glyph; see `rail_focus_mark`.
+    (Rail::Page(Page::Focus), "focus", "Focus", "Ctrl+3", ""),
     (
         Rail::Page(Page::Tasks),
         "tasks",
@@ -123,6 +119,54 @@ const RAIL: [(Rail, &str, &str, &str, &str); 4] = [
         "\u{E9D5}",
     ),
 ];
+
+/// The short accent bar at the rail's edge beside the selected item.
+fn rail_pip(theme: &Theme) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(-8.))
+        .top(px(10.))
+        .w(px(3.))
+        .h(px(16.))
+        .rounded(px(2.))
+        .bg(theme.accent)
+}
+
+/// How far the Focus rail item's ring has filled, in hundredths, while a
+/// session runs: full for a stopwatch, empty between intervals.
+fn rail_ring(library: &AppLibrary, now: Timestamp) -> Option<u8> {
+    library.timer().run()?;
+    Some(match crate::ticker::ring(library.timer(), now) {
+        crate::ticker::Ring::Off => 0,
+        crate::ticker::Ring::Whole => 100,
+        crate::ticker::Ring::Part(part) => (part * 100.).round().clamp(0., 100.) as u8,
+    })
+}
+
+/// The Focus rail item: the app's mark, in the item's colour, inside a
+/// ring that fills as a session runs and is dashed while it is paused.
+fn rail_focus_mark(color: Hsla, ring: Option<u8>, paused: bool, theme: &Theme) -> impl IntoElement {
+    let track = match ring {
+        Some(_) => Hsla {
+            a: 0.35,
+            ..theme.muted
+        },
+        None => transparent_black(),
+    };
+    crate::float::RingMark {
+        size: 26.,
+        part: ring.map_or(0., |part| f32::from(part) / 100.),
+        track,
+        ring: color,
+        slash: color,
+        dot: color,
+        dashed: paused && ring.is_some(),
+        glyph_ratio: 0.84,
+        rim_inset: 0.8,
+        rim_width: 1.5,
+    }
+    .element()
+}
 
 /// Binds `Ctrl+1` to `Ctrl+4` and `Ctrl+N`, and handles `Navigate` at the
 /// app level. An app-level handler runs wherever focus is, including in the
@@ -264,6 +308,9 @@ pub struct Shell {
     page: Page,
     /// The note open when the library last changed.
     note: Option<SpaceId>,
+    /// The Focus rail item's ring, in hundredths, as last drawn: the
+    /// ticker redraws the shell only when it moves a step.
+    rail_ring: Option<u8>,
 }
 
 impl Shell {
@@ -383,6 +430,14 @@ impl Shell {
             )
         });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
+        cx.observe(&ticker, |shell: &mut Shell, _, cx| {
+            let ring = rail_ring(shell.library.read(cx), Clock::now(cx));
+            if ring != shell.rail_ring {
+                shell.rail_ring = ring;
+                cx.notify();
+            }
+        })
+        .detach();
         let reminders = cx.new(|cx| ReminderScheduler::new(library.clone(), cx));
         let movement = cx.new(|cx| MoveReminder::new(library.clone(), cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
@@ -498,6 +553,7 @@ impl Shell {
             search: None,
             store,
             save: SaveHealth::Saving,
+            rail_ring: None,
             page,
             note,
         }
@@ -728,7 +784,9 @@ impl Shell {
                     .font_family(CAPTION_FONT)
                     .text_size(px(15.))
                     .when(open, |gear| {
-                        gear.bg(theme.accent_soft).text_color(theme.accent)
+                        gear.bg(theme.selected)
+                            .text_color(theme.accent)
+                            .child(rail_pip(theme))
                     })
                     .when(!open, |gear| {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
@@ -820,6 +878,8 @@ impl Shell {
         let hover = theme.hover;
         let bar_open = self.workspace.read(cx).bar_open();
         let in_session = self.library.read(cx).timer().run().is_some();
+        let ring = rail_ring(self.library.read(cx), Clock::now(cx));
+        let paused = matches!(self.library.read(cx).timer().state(), State::Paused { .. });
         div()
             .id("rail")
             .role(Role::TabList)
@@ -859,26 +919,20 @@ impl Shell {
                             .font_family(CAPTION_FONT)
                             .text_size(px(16.))
                             .when(selected, |item| {
-                                item.bg(theme.accent_soft).text_color(theme.accent)
+                                item.bg(theme.selected)
+                                    .text_color(theme.accent)
+                                    .child(rail_pip(theme))
                             })
                             .when(!selected, |item| {
                                 item.text_color(theme.muted).hover(move |s| s.bg(hover))
                             })
                             // A running session shows on Focus in the link
-                            // blue, with a dot, so it never reads as where
-                            // you are.
-                            .when(entry == Rail::Page(Page::Focus) && in_session, |item| {
-                                item.when(!selected, |item| item.text_color(theme.link))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top(px(6.))
-                                            .right(px(6.))
-                                            .size(px(6.))
-                                            .rounded(px(3.))
-                                            .bg(theme.link),
-                                    )
-                            })
+                            // blue, with its ring, so it never reads as
+                            // where you are.
+                            .when(
+                                entry == Rail::Page(Page::Focus) && in_session && !selected,
+                                |item| item.text_color(theme.link),
+                            )
                             // Straight to the shell, not through an action,
                             // which starts from the control that last had
                             // the keys and is lost once that control has
@@ -891,7 +945,20 @@ impl Shell {
                                     window.dispatch_action(Navigate(page).boxed_clone(), cx)
                                 }
                             }))
-                            .child(glyph)
+                            .map(|item| {
+                                if entry == Rail::Page(Page::Focus) {
+                                    let color = if selected {
+                                        theme.accent
+                                    } else if in_session {
+                                        theme.link
+                                    } else {
+                                        theme.muted
+                                    };
+                                    item.child(rail_focus_mark(color, ring, paused, theme))
+                                } else {
+                                    item.child(glyph)
+                                }
+                            })
                     }),
             )
             .child(div().flex_1())

@@ -122,6 +122,11 @@ pub struct Theme {
     /// A flashcard's fill, a shade off `surface` and fainter than a code
     /// block's `chrome`.
     pub card: Hsla,
+    /// A code block's fill, a shade off the sheet so it never reads as a
+    /// hole in the page, and the language chip on it.
+    pub code: Hsla,
+    /// The hairline around a code block.
+    pub code_border: Hsla,
     /// A board column: a shade off `background`, darker in light and
     /// lighter in dark, so it reads as a lane in both.
     pub lane: Hsla,
@@ -180,15 +185,18 @@ impl Theme {
     /// The canonical light paper palette.
     pub fn light() -> Theme {
         Theme {
-            // The demo's neutral greys, agreed on 2026-11-20.
+            // The demo's neutral greys, agreed on 2026-11-20, with a lighter
+            // frame and softer code blocks from the 2026-11-24 refresh.
             background: rgb(0xffffff).into(),
-            desk: rgb(0xf5f5f7).into(),
-            chrome: rgb(0xe9e9ec).into(),
+            desk: rgb(0xf4f4f6).into(),
+            chrome: rgb(0xefeff2).into(),
             surface: rgb(0xffffff).into(),
-            hover: rgba(0x0000000d).into(),
+            hover: rgba(0x0000000b).into(),
             selected: rgba(0x00000011).into(),
-            border: rgb(0xd9d9df).into(),
-            card: rgb(0xfbfbfc).into(),
+            border: rgb(0xdcdce2).into(),
+            card: rgb(0xfafafb).into(),
+            code: rgb(0xf5f5f7).into(),
+            code_border: rgb(0xe6e6eb).into(),
             lane: rgb(0xf3f3f5).into(),
             lane_card: rgb(0xffffff).into(),
             text: rgb(0x1b1b1f).into(),
@@ -199,11 +207,11 @@ impl Theme {
             accent_soft: rgba(0xd42f2f14).into(),
             link: rgb(0x2456c8).into(),
             raised: rgb(0xffffff).into(),
-            sheet_border: rgb(0xe2e2e7).into(),
+            sheet_border: rgb(0xe4e4e9).into(),
             tab_stroke: rgb(0xb4b4bd).into(),
             faint: rgb(0x66666f).into(),
-            edge: rgb(0xdcdce1).into(),
-            selection: rgba(0xd42f2f2e).into(),
+            edge: rgb(0xe1e1e6).into(),
+            selection: rgba(0xd42f2f29).into(),
             warning: rgb(0xfdf0d5).into(),
             warning_text: rgb(0x6b3d0a).into(),
             ink_red: rgb(0xc4302b).into(),
@@ -225,30 +233,34 @@ impl Theme {
     /// The canonical dark palette.
     pub fn dark() -> Theme {
         Theme {
-            background: rgb(0x232327).into(),
-            desk: rgb(0x1f1f23).into(),
-            chrome: rgb(0x18181b).into(),
-            surface: rgb(0x28282d).into(),
-            hover: rgba(0xffffff12).into(),
-            selected: rgba(0xffffff17).into(),
-            border: rgb(0x3a3a41).into(),
-            card: rgb(0x2e2e34).into(),
-            lane: rgb(0x29292e).into(),
-            lane_card: rgb(0x333339).into(),
+            // Graphite, from the 2026-11-24 refresh: frame, desk, sheet,
+            // card, and menus each a step lighter, and a truer red.
+            background: rgb(0x1e1e22).into(),
+            desk: rgb(0x17171a).into(),
+            chrome: rgb(0x121214).into(),
+            surface: rgb(0x232327).into(),
+            hover: rgba(0xffffff0e).into(),
+            selected: rgba(0xffffff16).into(),
+            border: rgb(0x35353c).into(),
+            card: rgb(0x26262b).into(),
+            code: rgb(0x17171a).into(),
+            code_border: rgb(0x2b2b31).into(),
+            lane: rgb(0x242428).into(),
+            lane_card: rgb(0x2e2e34).into(),
             text: rgb(0xececf0).into(),
             muted: rgb(0xa3a3ad).into(),
-            accent: rgb(0xff6b6b).into(),
-            on_accent: rgb(0x18181b).into(),
-            accent_soft: rgba(0xff6b6b24).into(),
-            link: rgb(0x7aa7ff).into(),
-            raised: rgb(0x2b2b30).into(),
-            sheet_border: rgb(0x313137).into(),
+            accent: rgb(0xf2545b).into(),
+            on_accent: rgb(0x121214).into(),
+            accent_soft: rgba(0xf2545b24).into(),
+            link: rgb(0x82aaff).into(),
+            raised: rgb(0x2a2a30).into(),
+            sheet_border: rgb(0x2b2b31).into(),
             tab_stroke: rgb(0x4a4a53).into(),
-            faint: rgb(0x8f8f99).into(),
-            edge: rgb(0x26262b).into(),
-            selection: rgba(0xff6b6b40).into(),
-            warning: rgb(0x3d2a0c).into(),
-            warning_text: rgb(0xf6dca0).into(),
+            faint: rgb(0x8d8d97).into(),
+            edge: rgb(0x232327).into(),
+            selection: rgba(0xf2545b4d).into(),
+            warning: rgb(0x3a2a10).into(),
+            warning_text: rgb(0xf3d697).into(),
             ink_red: rgb(0xf08080).into(),
             ink_blue: rgb(0x7fb0ff).into(),
             ink_green: rgb(0x7cc47f).into(),

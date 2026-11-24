@@ -61,8 +61,10 @@ const DEST_NOTES: usize = 5;
 const HINT_H: f32 = 24.;
 
 const GLYPH_OPEN: &str = "\u{E8A7}";
-const GLYPH_PAUSE: &str = "\u{E769}";
-const GLYPH_STOP: &str = "\u{E71A}";
+/// Solid transport glyphs: the outline stop is a task's checkbox.
+const GLYPH_PLAY_SOLID: &str = "\u{F5B0}";
+const GLYPH_PAUSE: &str = "\u{F8AE}";
+const GLYPH_STOP: &str = "\u{E73B}";
 const GLYPH_EDIT: &str = "\u{E70F}";
 const GLYPH_FORWARD: &str = "\u{E72A}";
 const GLYPH_NOTE: &str = "\u{E8A5}";
@@ -1557,7 +1559,7 @@ impl Bar {
                     .child(match verb {
                         Verb::Pause => GLYPH_PAUSE,
                         Verb::Stop | Verb::Reset => GLYPH_STOP,
-                        _ => platform::GLYPH_PLAY,
+                        _ => GLYPH_PLAY_SOLID,
                     })
             });
         }

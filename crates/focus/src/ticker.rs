@@ -205,7 +205,7 @@ fn chime_for(library: &Entity<AppLibrary>, chime: Chime, verb: &'static str, cx:
     if prefs.notify() {
         FocusReport::toast(cx, verb, title, body);
         if !replay::probing(cx) {
-            platform::notify(title, body);
+            platform::notify(platform::Badge::Done, title, body);
         }
     }
 }

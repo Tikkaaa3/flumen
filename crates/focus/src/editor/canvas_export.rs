@@ -852,10 +852,11 @@ fn emit_card_panel(
 
 fn emit_code_panel(svg: &mut String, panel: Bounds<Pixels>, theme: &Theme) {
     let r = f32::from(PANEL_RADIUS);
-    let (fill, fill_a) = hsla_hex(theme.chrome);
+    let (fill, fill_a) = hsla_hex(theme.code);
+    let (stroke, _) = hsla_hex(theme.code_border);
     let _ = writeln!(
         svg,
-        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{fill}"{}/>"#,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{fill}"{} stroke="{stroke}" stroke-width="1"/>"#,
         fmt_f(f32::from(panel.left())),
         fmt_f(f32::from(panel.top())),
         fmt_f(f32::from(panel.size.width)),
@@ -882,7 +883,7 @@ fn emit_code_badge(
     let w = text_w + LABEL_PAD * 2.0;
     let x = f32::from(panel.right()) - LABEL_INSET - w;
     let y = f32::from(panel.top()) + LABEL_INSET;
-    let (bg_hex, bg_a) = hsla_hex(theme.chrome);
+    let (bg_hex, bg_a) = hsla_hex(theme.code);
     let (muted, muted_a) = hsla_hex(theme.muted);
     let _ = writeln!(
         svg,
@@ -1784,7 +1785,7 @@ mod tests {
             let corner = img.get_pixel(4, 4).0;
             match bg {
                 CanvasBackground::Light => assert_eq!(corner, [255, 255, 255, 255]),
-                CanvasBackground::Dark => assert_eq!(corner, [0x28, 0x28, 0x2d, 255]),
+                CanvasBackground::Dark => assert_eq!(corner, [0x23, 0x23, 0x27, 255]),
                 CanvasBackground::Transparent => assert_eq!(corner[3], 0),
             }
         }
@@ -2034,7 +2035,7 @@ mod tests {
             (asked == hash).then(|| yellow_png.clone())
         });
         assert!(
-            dark_svg.contains(r##"fill="#28282d""##),
+            dark_svg.contains(r##"fill="#232327""##),
             "dark canvas background"
         );
         assert!(dark_svg.contains("#ececf0"), "dark mode light text");
@@ -2105,7 +2106,7 @@ mod tests {
             !svg.contains("<image "),
             "corrupt PNG must fall back to placeholder rect"
         );
-        assert!(svg.contains(r##"fill="#e9e9ec""##), "placeholder fill");
+        assert!(svg.contains(r##"fill="#efeff2""##), "placeholder fill");
     }
 
     #[test]
@@ -2243,7 +2244,7 @@ mod tests {
         let br = img.get_pixel(img.width() - 1, img.height() - 1).0;
         assert_eq!(
             br,
-            [0x28, 0x28, 0x2d, 255],
+            [0x23, 0x23, 0x27, 255],
             "opaque dark PNG has no edge fringe"
         );
 

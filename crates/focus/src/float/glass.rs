@@ -51,7 +51,7 @@ impl Glass {
                 hover: rgba(0xffffff14).into(),
                 selected: rgba(0xffffff1a).into(),
                 accent: theme.accent,
-                accent_soft: rgba(0xff6b6b26).into(),
+                accent_soft: rgba(0xf2545b26).into(),
                 on_accent: theme.on_accent,
             }
         } else {
@@ -168,17 +168,18 @@ impl Mark {
 }
 
 /// Paints Focus's Editorial Slash (`/` + grounding ink dot) scaled cleanly to
-/// `bounds`. The slash is built as one seamless filled capsule with round ends
-/// so alpha breathing never shows darker overlaps at the tips.
+/// `bounds`, in the app icon's proportions (its 64 px tile's slash and dot
+/// on a 20 grid). The slash is built as one seamless filled capsule with
+/// round ends so alpha breathing never shows darker overlaps at the tips.
 pub fn paint_slash(bounds: Bounds<Pixels>, slash: Hsla, dot: Hsla, window: &mut Window) {
     let unit = bounds.size.width / 20.;
     let at = |x: f32, y: f32| point(bounds.left() + unit * x, bounds.top() + unit * y);
     if slash.a > 0. {
-        capsule(window, at(12.6, 4.2), at(7.2, 15.8), unit * 2.5, slash);
+        capsule(window, at(12.34, 4.38), at(7.03, 15.63), unit * 2.66, slash);
     }
     if dot.a > 0. {
-        let dc = at(13.8, 14.3);
-        let dr = unit * 2.0;
+        let dc = at(13.59, 14.22);
+        let dr = unit * 1.9;
         window.paint_quad(
             gpui::fill(
                 Bounds::new(point(dc.x - dr, dc.y - dr), gpui::size(dr * 2., dr * 2.)),
