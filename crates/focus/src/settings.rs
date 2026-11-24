@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use focus_model::{Hotkey, HotkeyKey, Mods, ReminderMode};
+use focus_model::{Hotkey, HotkeyKey, Mods, Prefs, ReminderMode};
 use focus_store::{
     BackupError, RestoreError, RestoreInfo, Writer, cancel_restore, default_backup_name,
     prepare_restore, read_backup_info, restart_self,
@@ -613,6 +613,17 @@ impl SettingsPage {
         }
     }
 
+    fn set_move_every(&mut self, minutes: u16, cx: &mut Context<SettingsPage>) {
+        self.library.update(cx, |library, cx| {
+            let prefs = library.prefs().with_move_every_min(minutes);
+            library.set_prefs(prefs);
+            cx.notify();
+        });
+        if minutes > 0 && !probing(cx) {
+            platform::register_toasts();
+        }
+    }
+
     fn toggle_hold_reminders_in_focus(&mut self, cx: &mut Context<SettingsPage>) {
         self.library.update(cx, |library, cx| {
             let current = library.prefs().hold_reminders_in_focus();
@@ -925,7 +936,65 @@ impl SettingsPage {
             setting_row("Capture shortcut", Some(detail), shortcut, theme),
             self.reminder_mode_row(theme, cx),
             self.hold_reminders_row(theme, cx),
+            self.move_reminder_row(theme, cx),
         ]
+    }
+
+    fn move_reminder_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = self.library.read(cx).prefs().move_every_min();
+        let hover = theme.hover;
+        let options = Prefs::MOVE_EVERY.into_iter().enumerate().map(|(k, each)| {
+            let on = each == chosen;
+            let label: SharedString = match each {
+                0 => "Off".into(),
+                n => format!("{n} min").into(),
+            };
+            keys::tab_stop(
+                div().id(("settings-move-every", k)),
+                Role::RadioButton,
+                label.clone(),
+                theme,
+            )
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .when(on, |opt| opt.bg(theme.selected))
+            .when(!on, |opt| {
+                opt.text_color(theme.muted).hover(move |s| s.bg(hover))
+            })
+            .child(probe("settings-move-every", k))
+            .child(label)
+            .on_click(cx.listener(move |page, _, _, cx| page.set_move_every(each, cx)))
+        });
+        let group = div()
+            .id("settings-move-every")
+            .role(Role::RadioGroup)
+            .aria_label("Movement reminder")
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(theme.border)
+            .children(options);
+        setting_row(
+            "Movement reminder",
+            Some(
+                detail_text(
+                    "A toast to stand up after this long at your desk. Five minutes away, or a Focus break, starts the count again.",
+                    theme,
+                )
+                .into_any_element(),
+            ),
+            group,
+            theme,
+        )
     }
 
     fn reminder_mode_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

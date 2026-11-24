@@ -95,15 +95,21 @@ pub enum Typed {
     Becomes(Kind, String),
     /// A card: the question before `??`, and what was typed after it.
     Card(String, String),
+    /// `/to ` asks for the list of notes the capture can go to, with what
+    /// was typed after it kept as the note.
+    To(String),
 }
 
 /// Reads a plain note's text as it is typed: `[ ] ` or `[] ` makes a
-/// checklist, `- ` a list, three backticks code, `/task ` a task, and
-/// `question ?? ` a card. Only a text of one line changes, so a pasted
-/// block is never taken apart.
+/// checklist, `- ` a list, three backticks code, `/task ` a task, `/to `
+/// the list of notes to save to, and `question ?? ` a card. Only a text of
+/// one line changes, so a pasted block is never taken apart.
 pub fn typed(text: &str) -> Typed {
     if text.contains('\n') {
         return Typed::Stays;
+    }
+    if let Some(rest) = text.strip_prefix("/to ") {
+        return Typed::To(rest.to_owned());
     }
     for (shortcut, kind) in [
         ("[ ] ", Kind::Checklist),
@@ -430,6 +436,8 @@ mod tests {
         assert_eq!(typed("```"), becomes(Kind::Code, ""));
         assert_eq!(typed("```fn x"), becomes(Kind::Code, "fn x"));
         assert_eq!(typed("/task call Ann"), becomes(Kind::Task, "call Ann"));
+        assert_eq!(typed("/to "), Typed::To(String::new()));
+        assert_eq!(typed("/to milk"), Typed::To("milk".into()));
         assert_eq!(
             typed("Capital of France? ?? Pa"),
             Typed::Card("Capital of France?".into(), "Pa".into())
@@ -444,6 +452,8 @@ mod tests {
             "two\n- lines",
             "`` two ticks",
             "/tasks",
+            "/to",
+            "/today",
         ] {
             let got = typed(stays);
             let fine = got == Typed::Stays

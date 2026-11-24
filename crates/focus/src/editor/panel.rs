@@ -470,7 +470,7 @@ impl DocumentEditor {
     /// name and its tag strip in the corner.
     fn panel_top(&self) -> gpui::Pixels {
         match self.canvas.is_some() && !self.pdf {
-            true => px(92.),
+            true => px(100.),
             false => px(10.),
         }
     }

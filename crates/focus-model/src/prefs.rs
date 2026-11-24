@@ -36,8 +36,8 @@ impl ReminderMode {
     }
 }
 
-/// The timer lengths, sound and notification switches, and task reminder
-/// preferences. A timer length change applies to the next interval, never
+/// The timer lengths, sound and notification switches, task reminder
+/// preferences, and how often to remind you to get up. A timer length change applies to the next interval, never
 /// the running one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Prefs {
@@ -50,6 +50,8 @@ pub struct Prefs {
     notify: bool,
     reminder_mode: ReminderMode,
     hold_reminders_in_focus: bool,
+    /// Minutes at the desk before a reminder to move; 0 is off.
+    move_every_min: u16,
 }
 
 impl Prefs {
@@ -58,6 +60,11 @@ impl Prefs {
     /// A long break comes after this many focus intervals.
     pub const LONG_EVERY: RangeInclusive<u8> = 2..=12;
     pub const COUNTDOWN_MINUTES: RangeInclusive<u16> = 1..=600;
+    /// The movement reminder's choices: off, then every 30, 45, or 60
+    /// minutes at the desk.
+    pub const MOVE_EVERY: [u16; 4] = [0, 30, 45, 60];
+    /// The most minutes a stored movement reminder may hold.
+    pub const MOVE_EVERY_MAX: u16 = 240;
 
     pub const DEFAULT: Prefs = Prefs {
         focus_min: 25,
@@ -69,6 +76,7 @@ impl Prefs {
         notify: false,
         reminder_mode: ReminderMode::ToastOnly,
         hold_reminders_in_focus: true,
+        move_every_min: 0,
     };
 
     /// `None` when a value is outside its range.
@@ -97,6 +105,7 @@ impl Prefs {
             notify,
             reminder_mode: ReminderMode::ToastOnly,
             hold_reminders_in_focus: true,
+            move_every_min: 0,
         })
     }
 
@@ -107,6 +116,13 @@ impl Prefs {
 
     pub fn with_hold_reminders_in_focus(mut self, hold: bool) -> Prefs {
         self.hold_reminders_in_focus = hold;
+        self
+    }
+
+    /// Minutes at the desk before a reminder to move, 0 for off; more
+    /// than `MOVE_EVERY_MAX` is taken as that.
+    pub fn with_move_every_min(mut self, minutes: u16) -> Prefs {
+        self.move_every_min = minutes.min(Prefs::MOVE_EVERY_MAX);
         self
     }
 
@@ -144,6 +160,11 @@ impl Prefs {
 
     pub fn hold_reminders_in_focus(&self) -> bool {
         self.hold_reminders_in_focus
+    }
+
+    /// Minutes at the desk before a reminder to move; 0 is off.
+    pub fn move_every_min(&self) -> u16 {
+        self.move_every_min
     }
 
     /// How long a Pomodoro phase runs.
@@ -220,5 +241,21 @@ mod tests {
             .with_hold_reminders_in_focus(false);
         assert_eq!(custom.reminder_mode(), ReminderMode::Voice);
         assert!(!custom.hold_reminders_in_focus());
+    }
+
+    #[test]
+    fn the_movement_reminder_is_off_by_default_and_capped() {
+        assert_eq!(Prefs::DEFAULT.move_every_min(), 0);
+        assert_eq!(
+            Prefs::new(25, 5, 15, 4, 10, true, false)
+                .unwrap()
+                .move_every_min(),
+            0
+        );
+        assert_eq!(Prefs::DEFAULT.with_move_every_min(30).move_every_min(), 30);
+        assert_eq!(
+            Prefs::DEFAULT.with_move_every_min(999).move_every_min(),
+            240
+        );
     }
 }

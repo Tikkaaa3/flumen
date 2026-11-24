@@ -417,6 +417,14 @@ impl DocumentElement {
                 editor.update(cx, |editor, cx| editor.right_press(event, window, cx));
             }
         });
+        // While a note page autoscrolls, any press only stops it.
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && editor.read(cx).autoscrolling() {
+                cx.stop_propagation();
+                editor.update(cx, |editor, cx| editor.stop_autoscroll(cx));
+            }
+        });
         let editor = self.editor.clone();
         let middle = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -462,7 +470,9 @@ impl DocumentElement {
             }
             match event.button {
                 MouseButton::Left => editor.update(cx, |editor, cx| editor.mouse_up(window, cx)),
-                MouseButton::Middle => editor.update(cx, |editor, cx| editor.canvas_middle_up(cx)),
+                MouseButton::Middle => {
+                    editor.update(cx, |editor, cx| editor.canvas_middle_up(event.position, cx))
+                }
                 _ => {}
             }
         });

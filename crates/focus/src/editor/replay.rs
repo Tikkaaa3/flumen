@@ -586,7 +586,7 @@ impl DocumentEditor {
                 match event {
                     EditorStep::Up(_, MouseButton::Left) => self.mouse_up(window, cx),
                     EditorStep::Up(_, MouseButton::Right) => {}
-                    EditorStep::Up(..) => self.canvas_middle_up(cx),
+                    EditorStep::Up(..) => self.canvas_middle_up(position, cx),
                     _ => {}
                 }
             }

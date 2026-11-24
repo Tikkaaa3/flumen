@@ -322,6 +322,7 @@ impl Setting {
         .map(|next| {
             next.with_reminder_mode(prefs.reminder_mode())
                 .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
+                .with_move_every_min(prefs.move_every_min())
         })
     }
 }
@@ -2269,6 +2270,7 @@ pub fn timer_settings(
                     .map(|next| {
                         next.with_reminder_mode(prefs.reminder_mode())
                             .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
+                            .with_move_every_min(prefs.move_every_min())
                     }) {
                         library.set_prefs(changed);
                         cx.notify();

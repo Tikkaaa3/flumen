@@ -14,6 +14,7 @@ use crate::editor::DocumentEditor;
 use crate::float::{Float, Launch};
 use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
 use crate::keys;
+use crate::movement::MoveReminder;
 use crate::picker::Dismissed;
 use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
 use crate::reminders::ReminderScheduler;
@@ -241,6 +242,7 @@ pub struct Shell {
     session: Entity<SessionOverlay>,
     _ticker: Entity<Ticker>,
     _reminders: Entity<ReminderScheduler>,
+    _movement: Entity<MoveReminder>,
     float: Entity<Float>,
     /// The Settings page, while it shows in the content area in place of
     /// the page or note there.
@@ -382,6 +384,7 @@ impl Shell {
         });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
         let reminders = cx.new(|cx| ReminderScheduler::new(library.clone(), cx));
+        let movement = cx.new(|cx| MoveReminder::new(library.clone(), cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
         let session = cx.new(|cx| SessionOverlay::new(library.clone(), &ticker, cx));
         // App-level, as `Navigate` is, so the editor and the Linked panel
@@ -486,6 +489,7 @@ impl Shell {
             session,
             _ticker: ticker,
             _reminders: reminders,
+            _movement: movement,
             float,
             settings: None,
             settings_jobs,

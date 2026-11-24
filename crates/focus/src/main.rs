@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autoscroll;
 mod calendars;
 mod capture;
 mod chime;
@@ -15,6 +16,7 @@ mod keys;
 mod loads;
 mod mcp;
 mod motion;
+mod movement;
 mod open_file;
 mod pdf;
 mod picker;

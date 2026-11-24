@@ -400,6 +400,23 @@ pub fn register_toasts() {
     }
 }
 
+/// How long since the last key press or mouse move anywhere in Windows,
+/// or `None` when Windows won't say.
+pub fn idle_ms() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `info` is a live LASTINPUTINFO with its size set, as the call
+    // asks.
+    let read = unsafe { GetLastInputInfo(&mut info) }.as_bool();
+    // SAFETY: GetTickCount takes nothing and only reads a counter.
+    let now = unsafe { GetTickCount() };
+    read.then(|| u64::from(now.wrapping_sub(info.dwTime)))
+}
+
 /// Shows a toast on a thread of its own, so a slow WinRT call never holds
 /// up the window. A failure is logged once and changes nothing else.
 pub fn notify(title: impl Into<String>, body: impl Into<String>) {

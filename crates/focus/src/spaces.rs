@@ -228,6 +228,8 @@ pub struct SpacesPage {
     /// scrolls to a row only as the keys move into it.
     focused: Option<FocusHandle>,
     list_scroll: UniformListScrollHandle,
+    /// The notes list's middle-click autoscroll, while it runs.
+    auto: Option<crate::autoscroll::Autoscroll>,
     /// Whether the last press on a control that opens a popover came while
     /// its popover was open. That press closed it, so its click must not
     /// open it again.
@@ -396,6 +398,7 @@ impl SpacesPage {
             row_keys: HashMap::new(),
             focused: None,
             list_scroll: UniformListScrollHandle::new(),
+            auto: None,
             pressed_open: false,
             notice: None,
             answered_export: None,
@@ -769,7 +772,12 @@ impl SpacesPage {
         let notice = self.notice_line(&theme, cx);
         let list = self.list(ids, empty, &theme, cx);
         let trash_footer = self.trash_footer(trashed_count, &theme, cx);
-        let study_due = self.study_due_entry(&theme, cx);
+        // Only for someone who has cards to study.
+        let study_due = self
+            .library
+            .read(cx)
+            .has_cards()
+            .then(|| self.study_due_entry(&theme, cx));
         div()
             .id("notes-bar")
             .role(Role::Navigation)
@@ -782,7 +790,14 @@ impl SpacesPage {
             .key_context(tags::CONTROLS)
             .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
             .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
-            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
+                if page.auto.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                page.dismiss(window, cx)
+            }))
+            .children(self.auto.as_ref().map(|auto| auto.mark(&theme)))
             .flex()
             .flex_col()
             .flex_none()
@@ -806,7 +821,7 @@ impl SpacesPage {
             .child(list_head)
             .children(notice)
             .child(list)
-            .child(study_due)
+            .children(study_due)
             .child(trash_footer)
             .child(edge)
             .into_any_element()
@@ -1637,7 +1652,7 @@ impl SpacesPage {
         }
         let trash = self.filter.trash;
         let list_id = if trash { "spaces-trash" } else { "spaces" };
-        uniform_list(
+        let list = uniform_list(
             list_id,
             ids.len(),
             cx.processor(move |page, range: std::ops::Range<usize>, window, cx| {
@@ -1662,7 +1677,13 @@ impl SpacesPage {
         )
         .track_scroll(&self.list_scroll)
         .key_context(keys::ITEMS)
-        .flex_1()
+        .flex_1();
+        crate::autoscroll::list(
+            list,
+            |page: &mut Self| &mut page.auto,
+            |page| page.list_scroll.0.borrow().base_handle.clone(),
+            cx,
+        )
         .into_any_element()
     }
 
@@ -2377,11 +2398,11 @@ impl SpacesPage {
                         .relative()
                         .flex()
                         .items_center()
-                        .h(px(28.))
-                        .max_w(px(280.))
+                        .h(px(32.))
+                        .max_w(px(360.))
                         .px(px(8.))
                         .rounded(px(6.))
-                        .text_size(px(14.))
+                        .text_size(px(16.5))
                         .font_weight(if named {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -2411,7 +2432,7 @@ impl SpacesPage {
                         .flex_col()
                         .items_start()
                         .gap(px(5.))
-                        .max_w(px(440.))
+                        .max_w(px(520.))
                         .child(title_row)
                         .children(tag_strip)
                         .into_any_element(),
@@ -2489,7 +2510,7 @@ impl SpacesPage {
         let tags_below = has_tags
             .then(|| self.heading_tags(space, zoom, true, theme, cx))
             .flatten();
-        let head_height = if has_tags { 60. } else { 32. };
+        let head_height = if has_tags { 64. } else { 32. };
         let title_row = div()
             .w(width)
             .h(px(32. * zoom))
@@ -2548,9 +2569,9 @@ impl SpacesPage {
             return None;
         }
         let scale = zoom.clamp(0.75, 1.5);
-        let pill_h = 22. * scale;
-        let text_sz = 11. * scale;
-        let dot_sz = 6. * scale;
+        let pill_h = 24. * scale;
+        let text_sz = 12.5 * scale;
+        let dot_sz = 7. * scale;
         let pills: Vec<AnyElement> = tags
             .iter()
             .enumerate()
@@ -2569,9 +2590,9 @@ impl SpacesPage {
                     .items_center()
                     .gap(px(4.5 * scale))
                     .h(px(pill_h))
-                    .pl(px(8. * scale))
-                    .pr(px(if passive { 8. } else { 5. } * scale))
-                    .rounded(px(11. * scale))
+                    .pl(px(9. * scale))
+                    .pr(px(if passive { 9. } else { 5. } * scale))
+                    .rounded(px(12. * scale))
                     .bg(fill_bg)
                     .text_size(px(text_sz))
                     .font_weight(gpui::FontWeight::MEDIUM)
@@ -2593,10 +2614,10 @@ impl SpacesPage {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(px(14. * scale))
-                                .rounded(px(7. * scale))
+                                .size(px(16. * scale))
+                                .rounded(px(8. * scale))
                                 .font_family(CAPTION_FONT)
-                                .text_size(px(7. * scale))
+                                .text_size(px(8. * scale))
                                 .opacity(0.65)
                                 .hover(|s| s.opacity(1.).bg(gpui::black().opacity(0.10)))
                                 .child(GLYPH_CLOSE)
@@ -2684,9 +2705,9 @@ impl SpacesPage {
             .items_center()
             .justify_center()
             .gap(px(3. * scale))
-            .h(px(22. * scale))
-            .px(px(if show_label { 8. } else { 6. } * scale))
-            .rounded(px(11. * scale))
+            .h(px(24. * scale))
+            .px(px(if show_label { 9. } else { 7. } * scale))
+            .rounded(px(12. * scale))
             .border_1()
             .border_color(if picker.is_some() {
                 accent
@@ -2698,7 +2719,7 @@ impl SpacesPage {
             } else {
                 theme.surface.opacity(0.72)
             })
-            .text_size(px(10.5 * scale))
+            .text_size(px(12. * scale))
             .text_color(theme.muted)
             .cursor_pointer()
             .hover(move |s| s.bg(hover).text_color(theme.text))
@@ -2715,7 +2736,7 @@ impl SpacesPage {
             .child(
                 div()
                     .font_family(CAPTION_FONT)
-                    .text_size(px(8.5 * scale))
+                    .text_size(px(9.5 * scale))
                     .child(GLYPH_ADD),
             )
             .when(show_label, |b| b.child("Tag"))
@@ -3459,27 +3480,38 @@ impl Render for RowTip {
             )
             .when(!self.tags.is_empty(), |tip| {
                 tip.child(
+                    // Rows of three pills of a fixed height, not a wrapping
+                    // row: a tooltip is measured at its narrowest, where a
+                    // wrapping row puts each tag on a line of its own and
+                    // then stretches the one line it draws to that height.
                     div()
                         .flex()
-                        .flex_wrap()
+                        .flex_col()
+                        .items_start()
                         .gap(px(4.))
                         .pt(px(2.))
-                        .children(self.tags.iter().map(|(name, color)| {
-                            let (fill_bg, fg) = theme.tag(*color);
-                            let dot = theme.tag_dot(*color);
+                        .children(self.tags.chunks(3).map(|line| {
                             div()
                                 .flex()
-                                .items_center()
                                 .gap(px(4.))
-                                .px(px(7.))
-                                .py(px(1.5))
-                                .rounded(px(10.))
-                                .bg(fill_bg)
-                                .text_size(px(10.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(fg)
-                                .child(div().size(px(6.)).rounded(px(3.)).bg(dot))
-                                .child(format!("#{name}"))
+                                .children(line.iter().map(|(name, color)| {
+                                    let (fill_bg, fg) = theme.tag(*color);
+                                    let dot = theme.tag_dot(*color);
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .h(px(18.))
+                                        .px(px(7.))
+                                        .rounded(px(9.))
+                                        .bg(fill_bg)
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child(div().size(px(6.)).rounded(px(3.)).bg(dot))
+                                        .child(format!("#{name}"))
+                                }))
                         })),
                 )
             })

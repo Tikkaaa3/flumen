@@ -544,6 +544,11 @@ impl Bar {
                     self.set_kind_only(Kind::Card, cx);
                     window.focus(&self.answer.focus_handle(cx), cx);
                 }
+                Typed::To(rest) => {
+                    self.main.update(cx, |field, cx| field.set_text(&rest, cx));
+                    self.menu = Menu::None;
+                    self.open_dest(window, cx);
+                }
             }
         }
         cx.notify();
@@ -1031,6 +1036,16 @@ impl Bar {
                     None => self.save_and_close(window, cx),
                 }
             }
+            // Where the capture goes, from the keyboard.
+            "o" if mods.control
+                && !mods.shift
+                && !mods.alt
+                && self.view.get() == PopupView::Capture
+                && self.kind != Kind::Task =>
+            {
+                cx.stop_propagation();
+                self.open_dest(window, cx);
+            }
             "up" | "down"
                 if self.menu == Menu::Dest
                     || (self.types_open(cx) && field != Some(Field::Main)) =>
@@ -1086,7 +1101,11 @@ impl Bar {
                 "Esc close".into(),
             ],
             (Kind::Note, None) => vec![
-                "\u{21b5} save as a scratch note".into(),
+                match self.note_to {
+                    Dest::New => "\u{21b5} save as a scratch note".into(),
+                    Dest::Note(id) => format!("\u{21b5} add to {}", self.name_of(id, cx)),
+                },
+                "Ctrl+O or /to choose the note".into(),
                 "Shift+\u{21b5} new line".into(),
                 "Tab timer".into(),
                 "Esc close".into(),
@@ -1122,7 +1141,6 @@ impl Bar {
     fn render_capture(&mut self, g: &Glass, theme: &Theme, cx: &mut Context<Bar>) -> AnyElement {
         let kind = self.kind;
         let pasted = self.pasted(cx);
-        let main_text_empty = self.main.read(cx).text().trim().is_empty();
         let left = div()
             .h(px(46.))
             .flex()
@@ -1302,8 +1320,8 @@ impl Bar {
                     .child(p.label()),
             );
         }
-        let show_dest = kind != Kind::Note || pasted.is_some() || !main_text_empty;
-        if show_dest {
+        // Always shown, so where a capture goes can be picked before typing.
+        {
             let label = if kind == Kind::Task {
                 "Tasks".to_owned()
             } else {

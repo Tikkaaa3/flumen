@@ -2148,6 +2148,7 @@ impl DocumentEditor {
             // A note page pans by the middle button too.
             if !self.pdf {
                 self.page_pan = Some(at);
+                self.page_pan_from = Some(at);
             }
             return;
         }
@@ -2196,8 +2197,23 @@ impl DocumentEditor {
         true
     }
 
-    pub(super) fn canvas_middle_up(&mut self, cx: &mut Context<Self>) {
+    /// The middle button went up at `at`: a pan ends, and on a note page a
+    /// press that didn't move starts autoscroll from where it was.
+    pub(super) fn canvas_middle_up(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.page_pan.take().is_some() {
+            let from = self.page_pan_from.take();
+            if let Some(from) = from
+                && crate::autoscroll::is_click(from, at)
+            {
+                self.auto = Some(crate::autoscroll::Autoscroll::start(
+                    from,
+                    true,
+                    |editor: &mut Self| &mut editor.auto,
+                    |editor, dx, dy, cx| editor.pan_page_by(-dx, -dy, cx),
+                    cx,
+                ));
+                cx.notify();
+            }
             return;
         }
         if let Some(Pointer::Panning {

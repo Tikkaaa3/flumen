@@ -584,8 +584,9 @@ commit_statements! {
     TIMER_PICK_TASKS_CLEAR = "DELETE FROM timer_pick_task";
     TIMER_PICK_TASK_INSERT = "INSERT INTO timer_pick_task (task) VALUES (?1)";
     PREFS_UPSERT = "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
-                                    sound, notify, reminder_mode, hold_reminders_in_focus)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                    sound, notify, reminder_mode, hold_reminders_in_focus,
+                                    move_every_min)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET
                      focus_min = excluded.focus_min,
                      short_min = excluded.short_min,
@@ -595,7 +596,8 @@ commit_statements! {
                      sound = excluded.sound,
                      notify = excluded.notify,
                      reminder_mode = excluded.reminder_mode,
-                     hold_reminders_in_focus = excluded.hold_reminders_in_focus";
+                     hold_reminders_in_focus = excluded.hold_reminders_in_focus,
+                     move_every_min = excluded.move_every_min";
     DRAFT_UPDATE = "UPDATE ui_state SET capture_draft = ?1 WHERE id = 1";
     COMPANION_UPSERT = "INSERT INTO companion (id, enabled, icon_shown, hotkey) VALUES (1, ?1, ?2, ?3)
                  ON CONFLICT (id) DO UPDATE SET
@@ -1051,6 +1053,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 prefs.notify(),
                 prefs.reminder_mode().key(),
                 prefs.hold_reminders_in_focus(),
+                prefs.move_every_min(),
             ])?;
         }
         Change::CaptureDraft(text) => {
@@ -2003,20 +2006,21 @@ fn load_timer(conn: &Connection) -> Result<Timer, OpenError> {
 
 fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
     let bad = |what: String| corrupt(format!("prefs: {what}"));
-    let (focus, short, long, every, countdown, sound, notify, reminder_mode, hold_in_focus): (
-        u16,
-        u16,
-        u16,
-        u8,
-        u16,
-        bool,
-        bool,
-        String,
-        bool,
-    ) = conn
+    let (
+        focus,
+        short,
+        long,
+        every,
+        countdown,
+        sound,
+        notify,
+        reminder_mode,
+        hold_in_focus,
+        move_every,
+    ): (u16, u16, u16, u8, u16, bool, bool, String, bool, u16) = conn
         .query_row(
             "SELECT focus_min, short_min, long_min, long_every, countdown_min, sound, notify,
-                    reminder_mode, hold_reminders_in_focus
+                    reminder_mode, hold_reminders_in_focus, move_every_min
              FROM prefs WHERE id = 1",
             [],
             |row| {
@@ -2030,6 +2034,7 @@ fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )
@@ -2043,6 +2048,7 @@ fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
             prefs
                 .with_reminder_mode(reminder_mode)
                 .with_hold_reminders_in_focus(hold_in_focus)
+                .with_move_every_min(move_every)
         })
         .ok_or_else(|| bad("a value is out of its range".into()))
 }

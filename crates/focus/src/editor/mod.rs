@@ -463,6 +463,11 @@ pub struct DocumentEditor {
     layer_menu: Option<layer_menu::EditorMenu>,
     /// While the middle button pans a note page: where the pointer was.
     page_pan: Option<Point<Pixels>>,
+    /// Where that middle press began, so one that didn't move starts
+    /// autoscroll when it goes up.
+    page_pan_from: Option<Point<Pixels>>,
+    /// A note page's middle-click autoscroll, while one runs.
+    auto: Option<crate::autoscroll::Autoscroll>,
     images: image::Images,
     intakes: intake::Intakes,
     answered_pick: Option<Vec<std::path::PathBuf>>,
@@ -613,6 +618,8 @@ impl DocumentEditor {
             code: code::Code::default(),
             layer_menu: None,
             page_pan: None,
+            page_pan_from: None,
+            auto: None,
             images,
             intakes: intake::Intakes::default(),
             answered_pick: None,
@@ -2606,6 +2613,10 @@ impl DocumentEditor {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cards.pointer_moved(event.position);
+        if let Some(auto) = self.auto.as_mut() {
+            auto.pointer(event.position);
+            return;
+        }
         if self.page_pan_move(event, cx) {
             return;
         }
@@ -3196,6 +3207,11 @@ impl DocumentEditor {
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        // The wheel stops autoscroll, as a browser's does.
+        if self.auto.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.canvas.is_some() {
             self.canvas_wheel(event, cx);
             self.wheeled = Some(match event.modifiers.control {
@@ -3207,6 +3223,18 @@ impl DocumentEditor {
         let wheel = event.delta.pixel_delta(WHEEL_LINE);
         let (dx, dy) = wheel_across(event.modifiers.shift, wheel);
         self.pan_page_by(f32::from(dx), f32::from(dy), cx);
+    }
+
+    /// Whether a note page's middle-click autoscroll runs.
+    pub(super) fn autoscrolling(&self) -> bool {
+        self.auto.is_some()
+    }
+
+    /// Stops a note page's autoscroll.
+    pub(super) fn stop_autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self.auto.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Moves a note page's content by `dx` and `dy` window pixels, as the
@@ -3443,6 +3471,11 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &find::FindNext, w, cx| e.step_find(true, w, cx)))
             .on_action(cx.listener(|e, _: &find::FindPrev, w, cx| e.step_find(false, w, cx)))
             .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && e.auto.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if e.layer_menu.is_some() && event.keystroke.key == "escape" {
                     e.layer_menu = None;
                     cx.stop_propagation();
@@ -3507,7 +3540,8 @@ impl Render for DocumentEditor {
                 .children(foot_status)
                 .children(capture_menu)
                 .children(lang_menu)
-                .children(layer_menu),
+                .children(layer_menu)
+                .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
         )
     }
 }

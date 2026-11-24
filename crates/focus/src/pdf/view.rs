@@ -258,6 +258,11 @@ pub struct PdfView {
     menu: Option<Point<Pixels>>,
     /// While the middle button pans the pages: where the pointer was.
     middle_pan: Option<Point<Pixels>>,
+    /// Where that middle press began, so one that didn't move starts
+    /// autoscroll when it goes up.
+    middle_from: Option<Point<Pixels>>,
+    /// Middle-click autoscroll, while it runs.
+    auto: Option<crate::autoscroll::Autoscroll>,
 }
 
 impl Drop for PdfView {
@@ -313,6 +318,8 @@ impl PdfView {
             pane_mark: None,
             menu: None,
             middle_pan: None,
+            middle_from: None,
+            auto: None,
         };
         view.load(window, cx);
         crate::report::LIVE_PDF_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1058,6 +1065,7 @@ impl PdfView {
         window.focus(&self.focus, cx);
         self.menu = None;
         self.middle_pan = Some(event.position);
+        self.middle_from = Some(event.position);
         cx.notify();
     }
 
@@ -1125,6 +1133,10 @@ impl PdfView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(auto) = self.auto.as_mut() {
+            auto.pointer(event.position);
+            return;
+        }
         if let Some(last) = self.middle_pan {
             if event.pressed_button == Some(MouseButton::Middle) {
                 let moved = event.position - last;
@@ -1157,7 +1169,24 @@ impl PdfView {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button == MouseButton::Middle {
-            self.middle_pan = None;
+            // A middle press that didn't move starts autoscroll from where
+            // it was.
+            if self.middle_pan.take().is_some()
+                && let Some(from) = self.middle_from.take()
+                && crate::autoscroll::is_click(from, event.position)
+            {
+                self.auto = Some(crate::autoscroll::Autoscroll::start(
+                    from,
+                    true,
+                    |view: &mut Self| &mut view.auto,
+                    |view, dx, dy, cx| {
+                        view.scroll.x += dx;
+                        view.scroll_by(dy, cx);
+                    },
+                    cx,
+                ));
+                cx.notify();
+            }
             return;
         }
         if event.button != MouseButton::Left {
@@ -1698,6 +1727,10 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
             .on_action(cx.listener(|v, _: &PdfPrevMatch, _, cx| v.step_match(false, cx)))
             .on_action(cx.listener(|v, _: &PdfEscape, _, cx| {
+                if v.auto.take().is_some() {
+                    cx.notify();
+                    return;
+                }
                 if v.find.take().is_none() && v.picked.take().is_none() {
                     v.selection = None;
                 }
@@ -1829,6 +1862,11 @@ impl PdfView {
             .overflow_hidden()
             .cursor_text()
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                // The wheel stops autoscroll, as a browser's does.
+                if view.auto.take().is_some() {
+                    cx.notify();
+                    return;
+                }
                 let delta = event.delta.pixel_delta(px(WHEEL_LINE));
                 if event.modifiers.control {
                     let notches = match event.delta {
@@ -1850,6 +1888,13 @@ impl PdfView {
                 view.scroll_by(-f32::from(dy), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            // While autoscroll runs, any press only stops it.
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                if view.auto.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .when(self.middle_pan.is_some(), |pages| {
@@ -1861,6 +1906,7 @@ impl PdfView {
             .child(self.sideways_bar(cx))
             .child(probe("pdf-view", 0))
             .children(self.context_menu(&theme, cx))
+            .children(self.auto.as_ref().map(|auto| auto.mark(&theme)))
             .children(ready.then(|| probe("pdf-ready", 0)))
             .child(self.column(&theme, cx))
             .child(

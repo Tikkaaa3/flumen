@@ -828,3 +828,9 @@ fn multi_note_review_runs_across_documents() {
     }
     assert_eq!(spaces, BTreeSet::from([s1, s2]));
 }
+
+#[test]
+fn only_a_library_holding_a_card_has_cards_to_study() {
+    assert!(!lib_with(&[(P, "Not a card"), (CODE, "x\ny")]).has_cards());
+    assert!(deck(&questions(1)).has_cards());
+}

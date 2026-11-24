@@ -13,7 +13,7 @@ use crate::edit::Class;
 use crate::fsrs::CardSchedule;
 use crate::id::{BlockId, BoxId, SpaceId};
 use crate::review::{CardRef, Grade, Review, Sight, StudyItems};
-use crate::space::Layout;
+use crate::space::{Layout, Space};
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
 
@@ -214,6 +214,17 @@ impl CardStudy {
 }
 
 impl<P: Persist> Library<P> {
+    /// Whether there are flashcards to study: a card was graded before, or
+    /// a note in memory holds one. What offers study waits for it, so
+    /// someone who never writes cards isn't shown a way to study them.
+    pub fn has_cards(&self) -> bool {
+        !self.card_study.schedules.is_empty()
+            || self.documents.iter().any(|(id, loaded)| {
+                self.spaces.get(id).is_some_and(Space::is_active)
+                    && Review::cards(&loaded.document).next().is_some()
+            })
+    }
+
     /// The schedule a card's cloze studies by, if it has been graded: its
     /// own, or the card's cloze 0 one until the cloze is graded itself.
     pub fn card_schedule(&self, block: BlockId, cloze: u16) -> Option<&CardSchedule> {

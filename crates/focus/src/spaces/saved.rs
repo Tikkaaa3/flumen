@@ -413,11 +413,76 @@ impl SpacesPage {
             at: None, field, ..
         }) = &self.popover
         {
+            // A row of its own, as wide as the panel: the name field with
+            // the suggested name picked, a Save button, and what the keys
+            // do, so it reads as a question and not an empty box.
+            let field = field.clone();
+            let accent = theme.accent;
+            let save = div()
+                .id("save-filter-confirm")
+                .role(Role::Button)
+                .aria_label("Save this filter")
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .bg(accent)
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(gpui::white())
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.9))
+                .child("Save")
+                .child(probe("save-filter-confirm", 0))
+                // The field keeps the keys, so its blur doesn't close it
+                // before the click lands.
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(cx.listener({
+                    let field = field.clone();
+                    move |page, _, window, cx| {
+                        let text = field.read(cx).text().to_owned();
+                        page.finish_saved_name(None, &text, window, cx);
+                    }
+                }));
             return Some(
                 div()
-                    .relative()
-                    .child(field.clone())
-                    .child(probe("save-filter-field", 0))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.muted)
+                            .child("Name this filter"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w(px(120.))
+                                    .child(field)
+                                    .child(probe("save-filter-field", 0)),
+                            )
+                            .child(save),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.faint)
+                            .child("Enter saves \u{b7} Esc cancels"),
+                    )
                     .into_any_element(),
             );
         }

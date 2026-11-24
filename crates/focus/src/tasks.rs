@@ -473,6 +473,8 @@ pub struct TasksPage {
     /// A task the next frame scrolls into view.
     reveal: Option<TaskId>,
     scroll: ScrollHandle,
+    /// The list's middle-click autoscroll, while it runs.
+    auto: Option<crate::autoscroll::Autoscroll>,
     /// One handle per row, around its controls, so a row shows its hover
     /// focus button while the keys are on any of them.
     row_keys: HashMap<TaskId, FocusHandle>,
@@ -551,6 +553,7 @@ impl TasksPage {
             highlight: None,
             reveal: None,
             scroll: ScrollHandle::new(),
+            auto: None,
             row_keys: HashMap::new(),
             keys_in: None,
             focused: None,
@@ -2157,6 +2160,10 @@ impl Render for TasksPage {
                 }
             }))
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
+                if page.auto.take().is_some() {
+                    cx.notify();
+                    return;
+                }
                 if let Some(insp) = &mut page.inspector
                     && insp.open.take().is_some()
                 {
@@ -2201,21 +2208,27 @@ impl Render for TasksPage {
                     }))
                     .child(self.header(view, &theme, cx))
                     .child(
-                        div()
-                            .id("tasks-list")
-                            .key_context(keys::ITEMS)
-                            .track_scroll(&self.scroll)
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px(px(pad_x))
-                            .pb(px(24.))
-                            .children(empty)
-                            .children(list)
-                            .children(done_group)
-                            .children(done_rows),
+                        crate::autoscroll::list(
+                            div()
+                                .id("tasks-list")
+                                .key_context(keys::ITEMS)
+                                .track_scroll(&self.scroll),
+                            |page: &mut Self| &mut page.auto,
+                            |page| page.scroll.clone(),
+                            cx,
+                        )
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(pad_x))
+                        .pb(px(24.))
+                        .children(empty)
+                        .children(list)
+                        .children(done_group)
+                        .children(done_rows)
+                        .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
                     )
                     .children(status),
             )
