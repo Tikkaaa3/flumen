@@ -3,17 +3,17 @@
 //! tags work as folders: a note can be in any number of them, and nothing
 //! has to be filed. They are kept in the tabs file with the bar's width.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use focus_model::{Layout, NoteFilter, TagId};
+use focus_model::{Layout, NoteFilter, TagId, TagMatch};
 use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, KeyDownEvent, Role, SharedString, Window, div,
+    AnyElement, App, ClickEvent, Context, Focusable, KeyDownEvent, Role, SharedString, Window, div,
     prelude::*, px,
 };
 use serde_json::{Value, json};
 
 use super::tags::{Control, Popover};
-use super::{BAR_WIDTH, GLYPH_FILTER, Notice, SpacesPage};
+use super::{BAR_WIDTH, Notice, SpacesPage};
 use crate::platform::{CAPTION_FONT, GLYPH_CLOSE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
@@ -54,9 +54,22 @@ impl SavedFilter {
     pub fn applies(&self, filter: &NoteFilter) -> bool {
         filter.kind == self.kind
             && filter.tags == self.tags
+            && (filter.tag_match == TagMatch::All || self.tags.len() <= 1)
             && !filter.favorites
             && !filter.scratch
             && !filter.trash
+    }
+
+    /// How many active notes currently match this saved filter.
+    pub fn match_count(&self, library: &AppLibrary) -> usize {
+        library
+            .active()
+            .filter(|space| {
+                !space.is_inbox()
+                    && self.kind.is_none_or(|kind| space.layout() == kind)
+                    && self.tags.is_subset(space.tags())
+            })
+            .count()
     }
 
     /// Whether it narrows the list at all.
@@ -97,6 +110,44 @@ impl SavedFilter {
 
 pub fn to_json(filters: &[SavedFilter]) -> Value {
     Value::Array(filters.iter().map(SavedFilter::to_json).collect())
+}
+
+/// Persists dragged tag node positions (normalized `0..1` coordinates) to JSON.
+pub fn tag_positions_to_json(positions: &HashMap<TagId, (f32, f32)>) -> Value {
+    let mut map = serde_json::Map::new();
+    for (tag, &(x, y)) in positions {
+        if x.is_finite() && y.is_finite() {
+            map.insert(tag.to_string(), json!([x, y]));
+        }
+    }
+    Value::Object(map)
+}
+
+/// Reads dragged tag node positions back, keeping only live tags and finite coords.
+pub fn tag_positions_from_json(
+    value: Option<&Value>,
+    live: impl Fn(TagId) -> bool,
+) -> HashMap<TagId, (f32, f32)> {
+    let Some(map) = value.and_then(Value::as_object) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for (key, pair) in map {
+        let Some(tag) = TagId::parse_str(key).filter(|tag| live(*tag)) else {
+            continue;
+        };
+        let Some(arr) = pair.as_array() else {
+            continue;
+        };
+        if arr.len() == 2
+            && let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64())
+            && x.is_finite()
+            && y.is_finite()
+        {
+            out.insert(tag, ((x as f32).clamp(0.08, 0.92), (y as f32).clamp(0.08, 0.84)));
+        }
+    }
+    out
 }
 
 /// The saved filters in the tabs file, without the tags that are gone, and
@@ -175,9 +226,19 @@ pub fn default_name(kind: Option<Layout>, tags: &BTreeSet<TagId>, library: &AppL
 }
 
 impl SpacesPage {
-    /// The saved filters, a row each, under the bar's top row. A click
-    /// applies one, and a click on the one that applies clears it. A
-    /// double-click renames one, and its `x`, or `Delete`, removes it.
+    /// The saved filter currently applied to `self.filter`, if any.
+    pub(super) fn active_saved_filter(&self, cx: &App) -> Option<SavedFilter> {
+        self.workspace
+            .read(cx)
+            .saved_filters()
+            .iter()
+            .find(|saved| saved.applies(&self.filter))
+            .cloned()
+    }
+
+    /// The saved filters rendered with stacked color dots and live match counts.
+    /// A click applies one, a click on the active one clears it, a double-click
+    /// or `F2` renames one, and its `x` or `Delete` removes it.
     pub(super) fn saved_rows(
         &mut self,
         theme: &Theme,
@@ -204,7 +265,6 @@ impl SpacesPage {
                 if let Some((_, field)) = renaming.as_ref().filter(|(at, _)| *at == k) {
                     return div()
                         .relative()
-                        .px(px(4.))
                         .child(field.clone())
                         .child(probe("saved-filter-field", 0))
                         .into_any_element();
@@ -212,6 +272,40 @@ impl SpacesPage {
                 let on = saved.applies(&self.filter);
                 let handle = self.controls.handle(Control::Saved(k), cx);
                 let hovered = self.saved_hover == Some(k);
+                let (dots_colors, match_count) = {
+                    let library = self.library.read(cx);
+                    let dots: Vec<gpui::Hsla> = saved
+                        .tags
+                        .iter()
+                        .filter_map(|id| library.tag(*id))
+                        .take(4)
+                        .map(|tag| theme.tag_dot(tag.color()))
+                        .collect();
+                    (dots, saved.match_count(library))
+                };
+                let dots = if dots_colors.is_empty() {
+                    div()
+                        .flex_none()
+                        .size(px(7.))
+                        .rounded(px(4.))
+                        .bg(if on { theme.accent } else { theme.faint })
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .children(dots_colors.into_iter().enumerate().map(|(ix, dot)| {
+                            div()
+                                .size(px(8.))
+                                .rounded(px(4.))
+                                .bg(dot)
+                                .border_1()
+                                .border_color(theme.surface)
+                                .when(ix > 0, |d| d.ml(px(-2.5)))
+                        }))
+                        .into_any_element()
+                };
                 let remove = (hovered || handle.is_focused(window)).then(|| {
                     div()
                         .id(("saved-filter-remove", k))
@@ -242,27 +336,29 @@ impl SpacesPage {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .h(px(26.))
+                    .gap(px(7.))
+                    .h(px(28.))
                     .pl(px(8.))
-                    .pr(px(4.))
-                    .rounded(px(6.))
+                    .pr(px(6.))
+                    .rounded(px(7.))
                     .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(px(12.5))
-                    .text_color(if on { theme.accent } else { theme.text })
-                    .when(on, |row| row.bg(theme.selected))
-                    .when(!on, |row| row.hover(move |s| s.bg(hover)))
+                    .border_color(if on { theme.accent } else { theme.edge })
+                    .bg(if on { theme.selected } else { theme.surface })
+                    .text_size(px(11.5))
+                    .when(on, |row| row.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .text_color(theme.text)
+                    .cursor_pointer()
+                    .when(!on, |row| row.hover(move |s| s.border_color(theme.border).bg(hover)))
                     .focus_visible(move |s| s.border_color(accent))
+                    .child(dots)
+                    .child(div().flex_1().min_w_0().truncate().child(saved.name))
                     .child(
                         div()
                             .flex_none()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(11.))
-                            .text_color(if on { theme.accent } else { theme.muted })
-                            .child(GLYPH_FILTER),
+                            .text_size(px(10.5))
+                            .text_color(theme.faint)
+                            .child(match_count.to_string()),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(saved.name))
                     .children(remove)
                     .child(probe("saved-filter", k))
                     .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
@@ -299,9 +395,7 @@ impl SpacesPage {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .gap(px(1.))
-                .px(px(6.))
-                .pb(px(6.))
+                .gap(px(3.))
                 .child(probe("saved-filters", rows.len()))
                 .children(rows)
                 .into_any_element(),
@@ -370,7 +464,7 @@ impl SpacesPage {
 
     /// Opens the name field for a new saved filter, `at: None`, or for the
     /// saved filter at `at`. Enter keeps the name, a blank one the default.
-    fn start_saved_name(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_saved_name(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let name = match at {
             Some(k) => match self.workspace.read(cx).saved_filters().get(k) {
                 Some(saved) => saved.name.clone(),
@@ -475,6 +569,7 @@ impl SpacesPage {
                 .copied()
                 .filter(|tag| library.tag(*tag).is_some())
                 .collect();
+            filter.tag_match = TagMatch::All;
             filter.favorites = false;
             filter.scratch = false;
             filter.trash = false;
@@ -613,5 +708,17 @@ mod tests {
         assert_eq!(bar_width(300.), 300.);
         assert_eq!(bar_width(f32::NAN), BAR_WIDTH);
         assert_eq!(clean_name(&"x".repeat(80)).unwrap().len(), NAME_MAX);
+    }
+
+    #[test]
+    fn dragged_tag_positions_roundtrip_and_drop_gone_tags() {
+        let mut map = HashMap::new();
+        map.insert(tag(1), (0.35, 0.42));
+        map.insert(tag(2), (0.80, 0.25));
+        let json = tag_positions_to_json(&map);
+        let back = tag_positions_from_json(Some(&json), |t| t == tag(1));
+        assert_eq!(back.len(), 1);
+        let (x, y) = back[&tag(1)];
+        assert!((x - 0.35).abs() < 1e-4 && (y - 0.42).abs() < 1e-4);
     }
 }

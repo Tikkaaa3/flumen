@@ -95,10 +95,12 @@ const FILE: &str = "tabs.json";
 const NOTES_BAR: &str = "notes_bar";
 /// The key in the tabs file that holds each open note's zoom.
 const ZOOMS: &str = "zooms";
-/// The keys in the tabs file for the notes bar's width and its saved
-/// filters, which are kept with whether it is open.
+/// The keys in the tabs file for the notes bar's width, node map state,
+/// tag node positions, and saved filters, kept with whether it is open.
 const NOTES_BAR_WIDTH: &str = "notes_bar_width";
 const SAVED_FILTERS: &str = "saved_filters";
+const NODE_MAP_OPEN: &str = "node_map_open";
+const TAG_POSITIONS: &str = "tag_positions";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -273,6 +275,10 @@ pub struct Workspace {
     bar_open: bool,
     /// The notes bar's width, which its right edge drags.
     bar_width: f32,
+    /// Whether the notes bar's dot-grid tag node map is expanded.
+    node_map_open: bool,
+    /// Persisted normalized (0..1, 0..1) positions for dragged tag nodes.
+    tag_positions: HashMap<focus_model::TagId, (f32, f32)>,
     /// The notes bar's saved filters, in the order they were saved.
     saved_filters: Vec<SavedFilter>,
     menu: Option<Menu>,
@@ -336,6 +342,18 @@ impl Workspace {
             .and_then(|value| value.get(NOTES_BAR_WIDTH))
             .and_then(serde_json::Value::as_f64)
             .map_or(BAR_WIDTH, |width| saved::bar_width(width as f32));
+        let node_map_open = saved
+            .as_ref()
+            .and_then(|value| value.get(NODE_MAP_OPEN))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let tag_positions = {
+            let lib = library.read(cx);
+            saved::tag_positions_from_json(
+                saved.as_ref().and_then(|value| value.get(TAG_POSITIONS)),
+                |tag| lib.tag(tag).is_some(),
+            )
+        };
         let saved_filters = {
             let lib = library.read(cx);
             saved::from_json(
@@ -390,6 +408,8 @@ impl Workspace {
             zooms,
             bar_open,
             bar_width,
+            node_map_open,
+            tag_positions,
             saved_filters,
             menu: None,
             hovered_tab: None,
@@ -465,6 +485,33 @@ impl Workspace {
 
     pub fn bar_width(&self) -> f32 {
         self.bar_width
+    }
+
+    pub fn node_map_open(&self) -> bool {
+        self.node_map_open
+    }
+
+    pub fn set_node_map_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.node_map_open != open {
+            self.node_map_open = open;
+            self.changed(cx);
+        }
+    }
+
+    pub fn tag_positions(&self) -> &HashMap<focus_model::TagId, (f32, f32)> {
+        &self.tag_positions
+    }
+
+    pub fn set_tag_position(&mut self, tag: focus_model::TagId, pos: (f32, f32), cx: &mut Context<Self>) {
+        let clamped = (pos.0.clamp(0.08, 0.92), pos.1.clamp(0.08, 0.84));
+        let changed = self
+            .tag_positions
+            .get(&tag)
+            .is_none_or(|&(x, y)| (x - clamped.0).abs() > 0.002 || (y - clamped.1).abs() > 0.002);
+        if changed {
+            self.tag_positions.insert(tag, clamped);
+            self.changed(cx);
+        }
     }
 
     /// Sets the notes bar's width, held between its least and its most,
@@ -1119,6 +1166,8 @@ impl Workspace {
         let mut value = self.tabs.to_json();
         value[NOTES_BAR] = self.bar_open.into();
         value[NOTES_BAR_WIDTH] = f64::from(self.bar_width).into();
+        value[NODE_MAP_OPEN] = self.node_map_open.into();
+        value[TAG_POSITIONS] = saved::tag_positions_to_json(&self.tag_positions);
         value[SAVED_FILTERS] = saved::to_json(&self.saved_filters);
         value[ZOOMS] = state::zooms_to_json(&self.zooms);
         let text = value.to_string();

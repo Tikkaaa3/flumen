@@ -295,6 +295,22 @@ impl Theme {
         (rgb(fill).into(), rgb(text).into())
     }
 
+    /// A tag chip's vivid accent dot/border colour, matching Focus 2.0's
+    /// node map, left spines, and saved-filter dots in both palettes.
+    pub fn tag_dot(&self, color: TagColor) -> Hsla {
+        let (light, dark) = match color {
+            TagColor::Red => (0xd64545, 0xeb6f66),
+            TagColor::Orange => (0xd97a2b, 0xe89b5a),
+            TagColor::Yellow => (0xc29b1d, 0xdec058),
+            TagColor::Green => (0x419643, 0x6ec268),
+            TagColor::Teal => (0x2b8f94, 0x58baba),
+            TagColor::Blue => (0x3c70d6, 0x6b99ee),
+            TagColor::Purple => (0x8652bd, 0xad7fe6),
+            TagColor::Pink => (0xc94d8b, 0xe471a8),
+        };
+        rgb(if self.dark { dark } else { light }).into()
+    }
+
     /// A connection's or a border's colour: the text's, or a tag chip's text
     /// colour, which reads on the canvas in both palettes.
     pub fn tint(&self, tint: Tint) -> Hsla {

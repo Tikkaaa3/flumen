@@ -472,6 +472,39 @@ fn the_notes_bar_sorts_and_combines_its_filters() {
     assert_eq!(listed(&lib, both.clone()), vec![page], "filters combine");
     both.favorites = true;
     assert!(listed(&lib, both).is_empty());
+
+    // TagMatch::Any (OR) vs TagMatch::All (AND), #tag search, and structural sorts.
+    let api = lib
+        .tag_space(canvas, &TagName::parse("api").unwrap(), t(52))
+        .unwrap();
+    let rust = lib
+        .tag_space(page, &TagName::parse("rust").unwrap(), t(53))
+        .unwrap();
+    let or_filter = NoteFilter {
+        tags: BTreeSet::from([api, rust]),
+        tag_match: crate::TagMatch::Any,
+        ..NoteFilter::default()
+    };
+    assert_eq!(listed(&lib, or_filter), vec![canvas, page]);
+    let and_filter = NoteFilter {
+        tags: BTreeSet::from([api, rust]),
+        tag_match: crate::TagMatch::All,
+        ..NoteFilter::default()
+    };
+    assert!(listed(&lib, and_filter).is_empty());
+    assert_eq!(
+        listed(&lib, filter(|f| f.query = "#api".into())),
+        vec![canvas]
+    );
+    assert_eq!(
+        listed(&lib, sorted(NoteSort::MostLinked))[..2],
+        [canvas, page]
+    );
+    assert_eq!(
+        listed(&lib, sorted(NoteSort::Clustered))[0],
+        canvas,
+        "api cluster sorts before rust cluster"
+    );
 }
 
 #[test]

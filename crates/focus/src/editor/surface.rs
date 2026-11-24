@@ -113,6 +113,8 @@ struct Paper {
     /// Room at the top of the first sheet's text for a named note's name,
     /// which floats there with its link-to-task button.
     head: Pixels,
+    /// Extra room below the note page's title for its tag pills strip.
+    tags: Pixels,
 }
 
 /// 210 x 297 mm with 20 mm margins, rounded to whole units.
@@ -126,12 +128,16 @@ const A4: Paper = Paper {
     // 12 above the first sheet. A named note adds `HEAD_ROOM`.
     desk: px(12.),
     head: px(0.),
+    tags: px(0.),
 };
 
 /// The room a named note's heading takes above its first line, so the
 /// first line starts about 150 down a 1280 x 800 window. A note still named
 /// after its first line shows only its link button, in the top margin.
 const HEAD_ROOM: Pixels = px(26.);
+/// Extra room below the note page's title for its tag pills strip when the
+/// note carries tags, so the tags never overlap the first line of text.
+pub const TAGS_ROOM: Pixels = px(28.);
 
 impl Paper {
     fn top(&self, page: usize) -> Pixels {
@@ -139,7 +145,11 @@ impl Paper {
     }
 
     fn content_top(&self, page: usize) -> Pixels {
-        let head = if page == 0 { self.head } else { px(0.) };
+        let head = if page == 0 {
+            self.head + self.tags
+        } else {
+            px(0.)
+        };
         self.top(page) + self.margin + head
     }
 
@@ -179,10 +189,18 @@ impl Surface {
 
     /// A4, with room on the first sheet for the heading when the note is
     /// named.
+    #[cfg(test)]
     pub fn a4_named(named: bool) -> Surface {
+        Self::a4_headed(named, false)
+    }
+
+    /// A4, with room on the first sheet for the heading when the note is
+    /// named and for the tag pills strip below it when the note carries tags.
+    pub fn a4_headed(named: bool, has_tags: bool) -> Surface {
         let head = if named { HEAD_ROOM } else { px(0.) };
+        let tags = if has_tags { TAGS_ROOM } else { px(0.) };
         Surface {
-            paper: Paper { head, ..A4 },
+            paper: Paper { head, tags, ..A4 },
         }
     }
 
@@ -1262,7 +1280,7 @@ impl Frame {
 
     pub fn head(&self) -> Option<(PagePoint, Pixels)> {
         let paper = self.sheets()?.paper;
-        let y = paper.content_top(0) - HEAD_GAP - HEAD_ROW;
+        let y = paper.content_top(0) - paper.tags - HEAD_GAP - HEAD_ROW;
         Some((PagePoint(point(paper.margin, y)), paper.text_width()))
     }
 
@@ -4010,6 +4028,7 @@ mod tests {
                 gap: px(10.),
                 desk: px(10.),
                 head: px(0.),
+                tags: px(0.),
             },
         }
     }
@@ -4836,6 +4855,14 @@ mod tests {
         assert_eq!(first.0.y, px(12. + 76.));
         let (head, _) = unnamed.head().expect("a head on sheets");
         assert!(head.0.y > px(12.), "the button stays on the sheet");
+
+        // Tags on a note push the first line down by TAGS_ROOM while keeping
+        // the title at the same vertical position on the sheet.
+        let tagged = Surface::a4_headed(true, true).place(placed(vec![paragraph(1)]));
+        let tagged_first = tagged.first_line().expect("a first line");
+        let (tagged_head, _) = tagged.head().expect("a head on sheets");
+        assert_eq!(tagged_first.0.y, px(12. + 76. + 26. + 28.));
+        assert_eq!(tagged_head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM, tagged_first.0.y);
     }
 
     fn a4(blocks: Vec<(Metrics, Marker)>) -> Frame {

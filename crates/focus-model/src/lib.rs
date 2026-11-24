@@ -92,7 +92,7 @@ pub use library::{
     MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteSort, PageEdits, PageOp, Persist, Purged,
     Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
     ShapeLabel, Snapshot, SpaceFilter, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
-    ToTask, UpdatedCanvas, code_text, file_title, first_line, parse_allowlist_tag, shape_label,
+    TagMatch, ToTask, UpdatedCanvas, code_text, file_title, first_line, parse_allowlist_tag, shape_label,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{

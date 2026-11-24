@@ -7,17 +7,18 @@
 //! The code keeps the 1.0 names: a note is a Space, a note space is the
 //! Canvas layout, and a note page is the Pages layout.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use focus_model::{
     BlockId, Layout, Lifecycle, NoteFilter, NoteSort, Page, Space, SpaceId, TRASH_RETENTION_DAYS,
-    TagId, TaskId, Timestamp,
+    TagColor, TagId, TagMatch, TaskId, Timestamp,
 };
 use focus_store::Writer;
 use gpui::{
-    Action, Anchor, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
-    Focusable, Role,
+    Action, Anchor, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
+    Focusable, Pixels, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -45,6 +46,7 @@ use crate::theme::Theme;
 use crate::ticker::{mode_key, task_titles};
 
 mod export;
+mod node_map;
 mod review;
 mod review_card;
 mod row_menu;
@@ -55,7 +57,7 @@ pub use saved::SavedFilter;
 
 pub use review::ReviewMode;
 pub use row_menu::{NoteItem, NoteMenu};
-use tags::{Carried, Control, Controls, Dismiss, Popover};
+use tags::{Carried, Control, Controls, Dismiss, PickerFrom, Popover};
 
 gpui::actions!(spaces, [RenameNote]);
 
@@ -83,7 +85,7 @@ const CHIPS_RIGHT: f32 = 48.;
 const HEADING_SIZE: f32 = 24.;
 
 /// The notes bar's width until its edge is dragged.
-pub const BAR_WIDTH: f32 = 232.;
+pub const BAR_WIDTH: f32 = 296.;
 /// The notes bar's right edge, which drags to set its width.
 const BAR_EDGE: f32 = 6.;
 
@@ -98,15 +100,14 @@ impl Render for EdgeGhost {
         div()
     }
 }
-const ROW_HEIGHT: f32 = 32.;
+const ROW_HEIGHT: f32 = 50.;
 /// Each row in the Trash view shows title, deletion time, and Restore/Delete.
 const TRASH_ROW_HEIGHT: f32 = 58.;
-/// The most tag chips a row of the bar shows before "+n".
-const ROW_CHIPS: usize = 2;
+/// The most tag chips a 2-line row of the bar shows before "+n".
+const ROW_CHIPS: usize = 4;
 const LINKED_WIDTH: f32 = 280.;
 /// The glyphs of the bar's top row.
 const GLYPH_SEARCH: &str = "\u{E721}";
-const GLYPH_SORT: &str = "\u{E8CB}";
 const GLYPH_FILTER: &str = "\u{E71C}";
 const GLYPH_TRASH: &str = "\u{E74D}";
 /// A note page's and a note space's icons.
@@ -198,10 +199,20 @@ pub struct SpacesPage {
     review_focus: FocusHandle,
     /// What the bar lists, and in what order, for the session.
     filter: NoteFilter,
-    /// The bar's name search, while it is open.
-    search: Option<Entity<TextField>>,
-    /// Whether the bar shows its filter panel.
+    /// The bar's persistent inline name / `#tag` search field.
+    search: Entity<TextField>,
+    /// Whether the bar shows its Filter & Saved Views card.
     filter_open: bool,
+    /// Tag currently showing the inline color swatch strip inside the filter card.
+    recolor_tag: Option<TagId>,
+    /// Live drag state for a tag pill-node on the dot-grid canvas.
+    node_drag: Option<node_map::NodeDrag>,
+    /// Last painted bounds of the dot-grid canvas for drag coordinate mapping.
+    node_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Tag pill currently hovered on the dot-grid canvas.
+    hover_tag: Option<TagId>,
+    /// Note row currently hovered in the list (lights up its tags on the map).
+    hover_note: Option<SpaceId>,
     /// The saved filter under the pointer, which shows its `x`.
     saved_hover: Option<usize>,
     /// The tag whose colours Manage tags shows.
@@ -321,6 +332,37 @@ impl SpacesPage {
             page.sync(window, cx);
         })
         .detach();
+        let search = cx.new(|cx| {
+            TextField::new("Search notes or #tag\u{2026}", cx)
+                .named("Search notes or #tag")
+                .compact()
+                .bare()
+        });
+        cx.subscribe(&search, |page, _, Edited(text), cx| {
+            page.filter.query = text.to_string();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&search, window, |page, field, _: &Cancelled, window, cx| {
+            if !page.filter.query.is_empty() {
+                page.filter.query.clear();
+                field.update(cx, |field, cx| field.set_text("", cx));
+                cx.notify();
+            }
+            window.focus(&page.list_focus, cx);
+        })
+        .detach();
+        cx.subscribe_in(&search, window, |page, _, _: &Submitted, window, cx| {
+            let first = listed(&page.filter, page.library.read(cx)).first().copied();
+            if let Some(first) = first
+                && !page.filter.trash
+            {
+                page.open_note(first, window, cx);
+            } else {
+                window.focus(&page.list_focus, cx);
+            }
+        })
+        .detach();
         let mut page = SpacesPage {
             library,
             title,
@@ -340,8 +382,13 @@ impl SpacesPage {
             review_load_gen: 0,
             review_focus: cx.focus_handle(),
             filter: NoteFilter::default(),
-            search: None,
+            search,
             filter_open: false,
+            recolor_tag: None,
+            node_drag: None,
+            node_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            hover_tag: None,
+            hover_note: None,
             saved_hover: None,
             manage_color: None,
             popover: None,
@@ -702,21 +749,19 @@ impl SpacesPage {
             cx.defer_in(window, Self::leave_undrawn_row);
         }
         self.observe_list(&ids, empty, &carried, window, cx);
-        let top = self.bar_top(&theme, cx);
-        let saved = self.saved_rows(&theme, window, cx);
         let width = self.workspace.read(cx).bar_width();
+        let top = self.bar_top(&theme, window, cx);
         let edge = self.bar_edge(&theme, cx);
-        let search = self.search.clone().map(|field| {
-            div()
-                .relative()
-                .px(px(10.))
-                .pb(px(6.))
-                .child(field)
-                .child(probe("notes-search-field", 0))
-        });
+        let active_strip = (!self.filter_open)
+            .then(|| self.active_filter_strip(&theme, cx))
+            .flatten();
         let panel = self
             .filter_open
-            .then(|| self.filter_panel(&carried, &theme, cx));
+            .then(|| self.filter_panel(&carried, &theme, window, cx));
+        let node_map = (!self.filter_open)
+            .then(|| self.node_map(&carried, width, &theme, cx))
+            .flatten();
+        let list_head = self.list_head(ids.len(), &theme, cx);
         let trash_header = self
             .filter
             .trash
@@ -754,10 +799,11 @@ impl SpacesPage {
             }))
             .child(probe("notes-bar", 0))
             .child(top)
-            .children(saved)
-            .children(search)
+            .children(active_strip)
             .children(panel)
+            .children(node_map)
             .children(trash_header)
+            .child(list_head)
             .children(notice)
             .child(list)
             .child(study_due)
@@ -791,70 +837,181 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    /// "Notes", then search, sort, filter, and `+`.
-    fn bar_top(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let sort_open = matches!(self.popover, Some(Popover::Sort));
+    /// Clean top bar: inline search (`Search notes or #tag…`), original Focus
+    /// funnel filter button (with active indicator dot), dot-grid node map
+    /// toggle, and subtly raised `+` new-note button.
+    fn bar_top(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let plus_open = matches!(self.popover, Some(Popover::Plus));
-        let search = self
-            .bar_button(
-                Control::Search,
-                "notes-search",
-                "Search notes",
-                GLYPH_SEARCH,
-                theme,
-                cx,
+        let map_open = self.workspace.read(cx).node_map_open();
+        let has_filter = self.filter.kind.is_some()
+            || !self.filter.tags.is_empty()
+            || self.filter.favorites
+            || self.filter.scratch
+            || self.filter.trash;
+        let query_non_empty = !self.filter.query.is_empty();
+        let search_focused = self.search.focus_handle(cx).is_focused(window);
+        let (hover, accent) = (theme.hover, theme.accent);
+
+        let search_box = div()
+            .id("notes-search")
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(28.))
+            .px(px(7.))
+            .rounded(px(7.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(if search_focused { accent } else { theme.border })
+            .items_center()
+            .gap(px(5.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme.faint)
+                    .child(GLYPH_SEARCH),
             )
-            .when(self.search.is_some(), |b| b.bg(theme.selected))
-            .on_click(cx.listener(|page, _, window, cx| page.toggle_search(window, cx)));
-        let sort_menu = sort_open.then(|| self.sort_menu(theme, cx));
-        let sort = self
-            .bar_button(
-                Control::Sort,
-                "notes-sort",
-                "Sort notes",
-                GLYPH_SORT,
-                theme,
-                cx,
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.search.clone())
+                    .child(probe("notes-search-field", 0)),
             )
-            .aria_expanded(sort_open)
-            .when(sort_open, |b| b.bg(theme.selected))
-            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
-                page.pressed_open = matches!(page.popover, Some(Popover::Sort));
-            }))
-            .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
-                page.open_bar_menu(Popover::Sort, event, window, cx)
-            }));
+            .when(query_non_empty, |box_el| {
+                box_el.child(
+                    div()
+                        .id("notes-search-clear")
+                        .role(Role::Button)
+                        .aria_label("Clear search")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .rounded(px(4.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(8.))
+                        .text_color(theme.muted)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(GLYPH_CLOSE)
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.filter.query.clear();
+                            page.search.update(cx, |field, cx| field.set_text("", cx));
+                            window.focus(&page.list_focus, cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(probe("notes-search", 0));
+
+        // Original Focus Funnel Filter Icon (`GLYPH_FILTER`)
         let filter = self
             .bar_button(
                 Control::Filter,
                 "notes-filter",
-                "Filter notes",
+                "Filter & saved filters",
                 GLYPH_FILTER,
                 theme,
                 cx,
             )
             .aria_expanded(self.filter_open)
-            .when(self.filter_open || self.filter.narrows(), |b| {
+            .hover(move |s| s.bg(hover))
+            .when(has_filter, |b| {
+                b.bg(theme.accent_soft)
+                    .text_color(accent)
+                    .border_color(accent.opacity(0.32))
+            })
+            .when(!has_filter && self.filter_open, |b| {
                 b.bg(theme.selected)
+                    .text_color(theme.text)
+                    .border_color(theme.edge)
+            })
+            .when(has_filter, |b| {
+                b.child(
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.))
+                        .size(px(6.))
+                        .rounded(px(3.))
+                        .bg(accent),
+                )
             })
             .on_click(cx.listener(|page, _, _, cx| {
                 page.filter_open = !page.filter_open;
+                page.recolor_tag = None;
                 page.popover = None;
                 cx.notify();
             }));
+
+        // Dot-Grid Node Map toggle button
+        let map_handle = self.controls.handle(Control::MapToggle, cx);
+        let map_color = if map_open && !self.filter_open {
+            theme.text
+        } else {
+            theme.muted
+        };
+        let map_btn = div()
+            .id("notes-map-toggle")
+            .track_focus(&map_handle)
+            .role(Role::Button)
+            .aria_label("Toggle tag node map")
+            .aria_expanded(map_open)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if map_open && !self.filter_open {
+                theme.edge
+            } else {
+                gpui::transparent_black()
+            })
+            .when(map_open && !self.filter_open, |b| b.bg(theme.selected))
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .cursor_pointer()
+            .child(node_map::map_icon(map_color))
+            .child(probe("notes-map-toggle", 0))
+            .on_click(cx.listener(|page, _, _, cx| {
+                let next = !page.workspace.read(cx).node_map_open();
+                page.workspace
+                    .update(cx, |workspace, cx| workspace.set_node_map_open(next, cx));
+                if next {
+                    page.filter_open = false;
+                }
+                cx.notify();
+            }));
+
+        // Convenient `+` button to create notes
         let plus_menu = plus_open.then(|| self.plus_menu(theme, cx));
         let plus = self
             .bar_button(Control::Plus, "notes-new", "New note", GLYPH_ADD, theme, cx)
             .aria_expanded(plus_open)
             .text_size(px(11.))
-            .when(plus_open, |b| b.bg(theme.selected))
+            .bg(theme.surface)
+            .border_color(if plus_open { accent } else { theme.border })
+            .text_color(if plus_open { accent } else { theme.text })
+            .when(plus_open, |b| b.bg(theme.accent_soft))
+            .hover(move |s| s.border_color(accent).text_color(accent))
             .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                 page.pressed_open = matches!(page.popover, Some(Popover::Plus));
             }))
             .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
+                page.filter_open = false;
                 page.open_bar_menu(Popover::Plus, event, window, cx)
             }));
-        let popup = |body: AnyElement, cx: &mut Context<Self>| {
+
+        let plus_popup = plus_menu.map(|body| {
             div().absolute().top_full().right_0().child(popup_frame(
                 body,
                 Anchor::TopRight,
@@ -862,29 +1019,129 @@ impl SpacesPage {
                 cx,
                 |page, window, cx| page.close_popover(false, window, cx),
             ))
-        };
-        let sort_popup = sort_menu.map(|body| popup(body, cx));
-        let plus_popup = plus_menu.map(|body| popup(body, cx));
+        });
+
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(2.))
-            .h(px(40.))
-            .pl(px(12.))
-            .pr(px(6.))
+            .gap(px(4.))
+            .px(px(8.))
+            .pt(px(8.))
+            .pb(px(6.))
+            .child(search_box)
+            .child(filter)
+            .child(map_btn)
+            .child(div().relative().child(plus).children(plus_popup))
+            .into_any_element()
+    }
+
+    /// Compact list header between the map/filter and the note list: count +
+    /// active filter summary on the left, Sort selector dropdown on the right.
+    fn list_head(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let sort_open = matches!(self.popover, Some(Popover::Sort));
+        let active_saved = self.active_saved_filter(cx);
+        let summary = if self.filter.trash {
+            format!("Trash \u{b7} {count}")
+        } else {
+            let base = if count == 1 {
+                "1 note".to_owned()
+            } else {
+                format!("{count} notes")
+            };
+            if let Some(sv) = active_saved {
+                format!("{base} \u{b7} {}", sv.name)
+            } else if !self.filter.tags.is_empty() {
+                let library = self.library.read(cx);
+                let sep = match self.filter.tag_match {
+                    TagMatch::All => " + ",
+                    TagMatch::Any => " | ",
+                };
+                let names: Vec<String> = self
+                    .filter
+                    .tags
+                    .iter()
+                    .filter_map(|id| library.tag(*id))
+                    .map(|t| format!("#{}", t.name().as_str()))
+                    .collect();
+                if names.is_empty() {
+                    base
+                } else {
+                    format!("{base} \u{b7} {}", names.join(sep))
+                }
+            } else {
+                base
+            }
+        };
+        let sort_handle = self.controls.handle(Control::Sort, cx);
+        let (hover, accent) = (theme.hover, theme.accent);
+        let sort_menu = sort_open.then(|| self.sort_menu(theme, cx));
+        let sort_popup = sort_menu.map(|body| {
+            div().absolute().top_full().right_0().child(popup_frame(
+                body,
+                Anchor::TopRight,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
+        let sort_btn = div()
+            .id("notes-sort")
+            .track_focus(&sort_handle)
+            .role(Role::Button)
+            .aria_label("Sort notes")
+            .aria_expanded(sort_open)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(20.))
+            .px(px(6.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .text_size(px(10.5))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .when(sort_open, |b| b.bg(theme.selected).text_color(theme.text))
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(accent))
+            .child(self.filter.sort.label())
+            .child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(8.))
+                    .child(platform::GLYPH_DOWN),
+            )
+            .child(probe("notes-sort", 0))
+            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
+                page.pressed_open = matches!(page.popover, Some(Popover::Sort));
+            }))
+            .on_click(cx.listener(|page, event: &ClickEvent, window, cx| {
+                page.open_bar_menu(Popover::Sort, event, window, cx)
+            }));
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .pt(px(2.))
+            .pb(px(5.))
+            .border_b_1()
+            .border_color(theme.edge)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .child(if self.filter.trash { "Trash" } else { "Notes" }),
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(theme.faint)
+                    .child(summary),
             )
-            .child(search)
-            .child(div().relative().child(sort).children(sort_popup))
-            .child(filter)
-            .child(div().relative().child(plus).children(plus_popup))
+            .child(div().relative().child(sort_btn).children(sort_popup))
             .into_any_element()
     }
 
@@ -898,7 +1155,7 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let handle = self.controls.handle(control, cx);
-        let (hover, accent) = (theme.hover, theme.accent);
+        let accent = theme.accent;
         div()
             .id(id)
             .track_focus(&handle)
@@ -916,7 +1173,6 @@ impl SpacesPage {
             .font_family(CAPTION_FONT)
             .text_size(px(13.))
             .text_color(theme.muted)
-            .hover(move |s| s.bg(hover))
             .focus_visible(move |s| s.border_color(accent))
             .child(glyph)
             .child(probe(id, 0))
@@ -1038,43 +1294,10 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    /// Opens the name search with the keys in it, or closes it and lists
-    /// every note again.
-    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.take().is_some() {
-            self.filter.query.clear();
-            self.controls.focus(Control::Search, window, cx);
-            cx.notify();
-            return;
-        }
-        let field = cx.new(|cx| {
-            TextField::new("Find a note", cx)
-                .named("Find a note")
-                .compact()
-        });
-        cx.subscribe(&field, |page, _, Edited(text), cx| {
-            page.filter.query = text.to_string();
-            cx.notify();
-        })
-        .detach();
-        cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
-            page.toggle_search(window, cx)
-        })
-        .detach();
-        cx.subscribe_in(&field, window, |page, _, _: &Submitted, window, cx| {
-            // Enter opens the first note listed.
-            let first = listed(&page.filter, page.library.read(cx)).first().copied();
-            if let Some(first) = first
-                && !page.filter.trash
-            {
-                page.open_note(first, window, cx);
-            } else {
-                window.focus(&page.list_focus, cx);
-            }
-        })
-        .detach();
-        window.focus(&field.focus_handle(cx), cx);
-        self.search = Some(field);
+    /// Opens the inline search field with the keys in it.
+    #[allow(dead_code)]
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1451,9 +1674,6 @@ impl SpacesPage {
             query,
             ..NoteFilter::default()
         };
-        if self.search.is_none() {
-            self.filter.query.clear();
-        }
     }
 
     fn row(
@@ -1600,49 +1820,81 @@ impl SpacesPage {
         }
         let shown = row.tags.len().min(ROW_CHIPS);
         let more = row.tags.len() - shown;
-        // On hover, what a narrow row cuts off: the whole name and every tag.
+        let kind = layout_label(row.layout);
+        // On hover, show a rich colored tooltip with the full title, kind, star, and colored tag pills.
         let tip = RowTip {
             title: row.title.clone(),
-            tags: (!row.tags.is_empty()).then(|| {
-                row.tags
-                    .iter()
-                    .map(|(name, _)| format!("#{name}"))
-                    .collect::<Vec<_>>()
-                    .join("  ")
-                    .into()
-            }),
+            kind,
+            star: row.star,
+            tags: row.tags.clone(),
         };
-        let chips = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(3.))
-            .children(row.tags.into_iter().take(ROW_CHIPS).map(|(name, color)| {
-                let (fill, text) = theme.tag(color);
-                div()
-                    .flex_none()
-                    .max_w(px(64.))
-                    .h(px(16.))
-                    .px(px(5.))
-                    .rounded(px(8.))
-                    .bg(fill)
-                    .text_size(px(10.))
-                    .line_height(px(16.))
-                    .text_color(text)
-                    .truncate()
-                    .child(name)
-            }))
-            .when(more > 0, |chips| {
-                chips.child(
+        // Vertical multi-color left spine matching the note's tags.
+        let spine = (!row.tags.is_empty()).then(|| {
+            let colors: Vec<gpui::Hsla> = row
+                .tags
+                .iter()
+                .take(4)
+                .map(|(_, color)| theme.tag_dot(*color))
+                .collect();
+            div()
+                .absolute()
+                .left(px(4.))
+                .top(px(6.))
+                .bottom(px(6.))
+                .w(px(3.))
+                .flex()
+                .flex_col()
+                .gap(px(1.5))
+                .children(colors.into_iter().map(|dot| {
+                    div().flex_1().w_full().rounded(px(2.)).bg(dot)
+                }))
+        });
+        // Second line: colored tag pills below the title so titles never crush.
+        let second_line = if row.tags.is_empty() {
+            div()
+                .flex()
+                .items_center()
+                .pl(px(20.))
+                .text_size(px(10.))
+                .text_color(theme.faint)
+                .child(kind)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .pl(px(20.))
+                .overflow_hidden()
+                .children(row.tags.into_iter().take(ROW_CHIPS).map(|(name, color)| {
+                    let (fill, text) = theme.tag(color);
                     div()
-                        .text_size(px(10.))
-                        .text_color(theme.muted)
-                        .child(format!("+{more}")),
-                )
-            });
+                        .flex_none()
+                        .max_w(px(74.))
+                        .h(px(16.))
+                        .px(px(6.))
+                        .rounded(px(7.))
+                        .bg(fill)
+                        .text_size(px(9.5))
+                        .line_height(px(16.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(text)
+                        .truncate()
+                        .child(format!("#{name}"))
+                }))
+                .when(more > 0, |chips| {
+                    chips.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(9.5))
+                            .text_color(theme.faint)
+                            .child(format!("+{more}")),
+                    )
+                })
+                .into_any_element()
+        };
         let renaming = self.row_rename_field(id);
         let drag_name = row.title.clone();
-        let kind = layout_label(row.layout);
         let name = format!("{}, {kind}", row.title);
         let title = match renaming.clone() {
             Some(field) => self.row_rename(field, cx),
@@ -1650,7 +1902,8 @@ impl SpacesPage {
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
+                .text_size(px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .truncate()
                 .child(row.title)
                 .child(probe("row-title", ix))
@@ -1659,69 +1912,12 @@ impl SpacesPage {
         let keys = self.row_keys(id, cx);
         let open = self.library.read(cx).ui().open_space() == Some(id)
             && self.library.read(cx).ui().page() == Page::Spaces;
-        let line = self
-            .row_stop(
-                keys::tab_stop(
-                    div().id(SharedString::from(id.to_string())),
-                    Role::ListItem,
-                    name,
-                    theme,
-                )
-                .track_focus(&keys),
-                cx,
-            )
-            .group(row_menu::ROW_GROUP)
-            .relative()
-            .child(probe("space-row", ix))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .pl(px(8.))
-            .pr(px(2.))
-            .rounded(px(6.))
-            .when(open, |line| line.bg(theme.selected))
-            .when(renaming.is_none(), |line| {
-                line.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(16.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child(layout_glyph(row.layout)),
-            )
-            .child(title)
-            .child(chips)
-            .when(self.library.read(cx).pdf_behind(id), |line| {
-                // A PDF whose file is behind what Focus holds.
-                line.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .size(px(7.))
-                        .rounded(px(4.))
-                        .bg(theme.accent)
-                        .child(probe("row-behind", ix)),
-                )
-            })
-            .when(row.linked, |line| {
-                line.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
-                        .child(GLYPH_LINK)
-                        .child(probe("row-linked", ix)),
-                )
-            });
-        // Filled while the note is starred, and on a row the pointer is
-        // over a click stars it without opening it.
+        let lit_by_tag = self.hover_tag.is_some_and(|ht| {
+            self.library
+                .read(cx)
+                .space(id)
+                .is_some_and(|space| space.tags().contains(&ht))
+        });
         let star = row.star;
         let muted = theme.muted;
         let row_star = div()
@@ -1745,8 +1941,7 @@ impl SpacesPage {
             .when(!star, |s| {
                 s.group_hover(row_menu::ROW_GROUP, move |s| s.text_color(muted))
             })
-            .child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR });
-        let row_star = row_star
+            .child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR })
             .hover(move |s| s.bg(hover))
             .child(probe("row-star", ix))
             .on_click(cx.listener(move |page, _, _, cx| {
@@ -1756,10 +1951,93 @@ impl SpacesPage {
                 })
             }))
             .into_any_element();
-        let line = line
+
+        let top_line = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(15.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.5))
+                    .text_color(theme.faint)
+                    .child(layout_glyph(row.layout)),
+            )
+            .child(title)
+            .when(self.library.read(cx).pdf_behind(id), |line| {
+                line.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .size(px(7.))
+                        .rounded(px(4.))
+                        .bg(theme.accent)
+                        .child(probe("row-behind", ix)),
+                )
+            })
+            .when(row.linked, |line| {
+                line.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(10.5))
+                        .text_color(theme.muted)
+                        .child(GLYPH_LINK)
+                        .child(probe("row-linked", ix)),
+                )
+            })
             .child(row_star)
+            .child(self.row_more(ix, id, row.star, theme, window, cx));
+
+        let line = self
+            .row_stop(
+                keys::tab_stop(
+                    div().id(SharedString::from(id.to_string())),
+                    Role::ListItem,
+                    name,
+                    theme,
+                )
+                .track_focus(&keys),
+                cx,
+            )
+            .group(row_menu::ROW_GROUP)
+            .relative()
+            .child(probe("space-row", ix))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(2.5))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .pl(px(12.))
+            .pr(px(4.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if lit_by_tag {
+                theme.border
+            } else {
+                gpui::transparent_black()
+            })
+            .when(open, |line| line.bg(theme.selected))
+            .when(!open && lit_by_tag, |line| line.bg(hover))
+            .when(renaming.is_none(), |line| {
+                line.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            })
+            .children(spine)
+            .child(top_line)
+            .child(second_line)
             .hover(move |s| s.bg(hover))
-            .child(self.row_more(ix, id, row.star, theme, window, cx))
+            .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
+                let next = hovered.then_some(id);
+                if page.hover_note != next && (*hovered || page.hover_note == Some(id)) {
+                    page.hover_note = next;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |page, _, window, cx| {
@@ -1783,7 +2061,7 @@ impl SpacesPage {
                     crate::tabs::start_drag(&workspace, drag, cx)
                 })
             });
-        div().px(px(6.)).child(line).into_any_element()
+        div().px(px(6.)).py(px(1.)).child(line).into_any_element()
     }
 
     /// A pane's note, with the same look in either pane. The pane with the
@@ -2075,6 +2353,70 @@ impl SpacesPage {
         });
         let Some((editor, width, zoom)) = head else {
             // A note space or a PDF, or a page still opening.
+            if space.layout() == Layout::Canvas {
+                let title_row = if let Some(field) = field {
+                    field
+                } else {
+                    let title: SharedString = if named {
+                        display_title(space)
+                    } else {
+                        "Untitled".into()
+                    };
+                    let label = if named {
+                        format!("{title}. Click to rename")
+                    } else {
+                        "Untitled. Click to add a title".to_owned()
+                    };
+                    let hover = theme.hover;
+                    let muted = theme.muted;
+                    let space_id = space.id();
+                    keys::keep_keys_on_click(div().id("canvas-heading"))
+                        .occlude()
+                        .role(Role::Heading)
+                        .aria_label(label)
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .h(px(28.))
+                        .max_w(px(280.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .text_size(px(14.))
+                        .font_weight(if named {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .text_color(if named { theme.text } else { theme.faint })
+                        .hover(move |s| {
+                            let s = s.bg(hover);
+                            if named { s } else { s.text_color(muted) }
+                        })
+                        .cursor_text()
+                        .truncate()
+                        .child(title)
+                        .child(probe("note-heading", self.nth()))
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            page.rename_from_heading(space_id, window, cx)
+                        }))
+                        .into_any_element()
+                };
+                let tag_strip = self.heading_tags(space, 1.0, false, theme, cx);
+                return Some(
+                    div()
+                        .absolute()
+                        .top(px(CORNER_TOP))
+                        .left(px(12.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(5.))
+                        .max_w(px(440.))
+                        .child(title_row)
+                        .children(tag_strip)
+                        .into_any_element(),
+                );
+            }
             if let Some(field) = field {
                 // Across the pane, so a long name stops at its far side.
                 return Some(
@@ -2088,61 +2430,10 @@ impl SpacesPage {
                         .into_any_element(),
                 );
             }
-            if space.layout() == Layout::Canvas && !self.passive {
-                let title: SharedString = if named {
-                    display_title(space)
-                } else {
-                    "Untitled".into()
-                };
-                let label = if named {
-                    format!("{title}. Click to rename")
-                } else {
-                    "Untitled. Click to add a title".to_owned()
-                };
-                let hover = theme.hover;
-                let muted = theme.muted;
-                return Some(
-                    div()
-                        .absolute()
-                        .top(px(CORNER_TOP))
-                        .left(px(12.))
-                        .child(
-                            keys::keep_keys_on_click(div().id("canvas-heading"))
-                                .occlude()
-                                .role(Role::Heading)
-                                .aria_label(label)
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .h(px(28.))
-                                .max_w(px(200.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .text_size(px(14.))
-                                .font_weight(if named {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .text_color(if named { theme.text } else { theme.faint })
-                                .hover(move |s| {
-                                    let s = s.bg(hover);
-                                    if named { s } else { s.text_color(muted) }
-                                })
-                                .cursor_text()
-                                .truncate()
-                                .child(title)
-                                .child(probe("note-heading", self.nth()))
-                                .on_click(cx.listener(|page, _, window, cx| {
-                                    page.start_note_rename(window, cx)
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
             return None;
         };
         let space_id = space.id();
+        let has_tags = !space.tags().is_empty();
         let name = (!renaming).then(|| {
             let title: SharedString = if named {
                 display_title(space)
@@ -2192,7 +2483,14 @@ impl SpacesPage {
         .top_0()
         .left_0()
         .size_0();
-        let row = div()
+        let inline_add_tag = (!has_tags)
+            .then(|| self.heading_add_tag_button(space_id, zoom, true, theme, cx))
+            .flatten();
+        let tags_below = has_tags
+            .then(|| self.heading_tags(space, zoom, true, theme, cx))
+            .flatten();
+        let head_height = if has_tags { 60. } else { 32. };
+        let title_row = div()
             .w(width)
             .h(px(32. * zoom))
             .flex()
@@ -2201,16 +2499,256 @@ impl SpacesPage {
             .children(field)
             .children(name)
             .children(link)
-            .child(painted)
+            .children(inline_add_tag)
+            .child(painted);
+        let row = div()
+            .w(width)
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(title_row)
+            .children(tags_below)
             .into_any_element();
         Some(
             SheetHead {
                 editor,
                 row,
+                head_height,
                 drawn: (width, zoom),
                 page: cx.weak_entity(),
             }
             .into_any_element(),
+        )
+    }
+
+    /// Tag pills strip shown directly below a note page's or note space's
+    /// title, with colored dots, click-to-filter in the Notes bar, inline `×`
+    /// removal, and a `+` / `+ Tag` button that opens the tag picker right there.
+    fn heading_tags(
+        &mut self,
+        space: &Space,
+        zoom: f32,
+        on_page: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let space_id = space.id();
+        let tags: Vec<(TagId, SharedString, TagColor)> = {
+            let library = self.library.read(cx);
+            tags::tag_names(library, space, &BTreeSet::new())
+                .into_iter()
+                .map(|(id, name)| {
+                    let color = library.tag(id).map_or(TagColor::Blue, |tag| tag.color());
+                    (id, name, color)
+                })
+                .collect()
+        };
+        let passive = self.passive;
+        if tags.is_empty() && passive {
+            return None;
+        }
+        let scale = zoom.clamp(0.75, 1.5);
+        let pill_h = 22. * scale;
+        let text_sz = 11. * scale;
+        let dot_sz = 6. * scale;
+        let pills: Vec<AnyElement> = tags
+            .iter()
+            .enumerate()
+            .map(|(ix, (tag_id, name, color))| {
+                let tag_id = *tag_id;
+                let (fill_bg, fg) = theme.tag(*color);
+                let dot = theme.tag_dot(*color);
+                div()
+                    .id(SharedString::from(format!("note-head-tag-{tag_id}")))
+                    .occlude()
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("Filter by #{name}")))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.5 * scale))
+                    .h(px(pill_h))
+                    .pl(px(8. * scale))
+                    .pr(px(if passive { 8. } else { 5. } * scale))
+                    .rounded(px(11. * scale))
+                    .bg(fill_bg)
+                    .text_size(px(text_sz))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(dot_sz))
+                            .rounded(px(dot_sz * 0.5))
+                            .bg(dot),
+                    )
+                    .child(format!("#{name}"))
+                    .when(!passive, |pill| {
+                        pill.child(
+                            div()
+                                .id(SharedString::from(format!("note-head-untag-{tag_id}")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(14. * scale))
+                                .rounded(px(7. * scale))
+                                .font_family(CAPTION_FONT)
+                                .text_size(px(7. * scale))
+                                .opacity(0.65)
+                                .hover(|s| s.opacity(1.).bg(gpui::black().opacity(0.10)))
+                                .child(GLYPH_CLOSE)
+                                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                                    cx.stop_propagation();
+                                    window.prevent_default();
+                                })
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    cx.stop_propagation();
+                                    page.edit(cx, |library, _| {
+                                        let _ = library.untag_space(space_id, tag_id);
+                                    });
+                                })),
+                        )
+                    })
+                    .child(probe("note-heading-tag", ix))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.workspace
+                            .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
+                        page.filter.trash = false;
+                        page.filter.favorites = false;
+                        page.filter.scratch = false;
+                        page.filter.tags.clear();
+                        page.filter.tags.insert(tag_id);
+                        page.notice = None;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let add_btn = self.heading_add_tag_button(space_id, zoom, tags.is_empty(), theme, cx);
+        Some(
+            div()
+                .id("note-heading-tags")
+                .relative()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5. * scale))
+                .when(on_page, |d| d.mt(px(4. * scale)))
+                .when(!on_page, |d| d.pl(px(8.)))
+                .child(probe("note-heading-tags", tags.len()))
+                .children(pills)
+                .children(add_btn)
+                .into_any_element(),
+        )
+    }
+
+    /// The compact `+` / `+ Tag` button in a note's heading that opens the tag
+    /// picker right below the title.
+    fn heading_add_tag_button(
+        &mut self,
+        space: SpaceId,
+        zoom: f32,
+        show_label: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.passive {
+            return None;
+        }
+        let scale = zoom.clamp(0.75, 1.5);
+        let picker = self
+            .popover
+            .as_ref()
+            .and_then(|p| p.heading_picker(space))
+            .cloned();
+        let typed = picker.as_ref().map(|p| tags::typed_probe(p, cx));
+        let (hover, accent) = (theme.hover, theme.accent);
+        let handle = self.controls.handle(Control::HeadingTagAdd, cx);
+        let btn = div()
+            .id("note-heading-add-tag")
+            .occlude()
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label("Add tag")
+            .aria_expanded(picker.is_some())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(3. * scale))
+            .h(px(22. * scale))
+            .px(px(if show_label { 8. } else { 6. } * scale))
+            .rounded(px(11. * scale))
+            .border_1()
+            .border_color(if picker.is_some() {
+                accent
+            } else {
+                theme.border.opacity(0.65)
+            })
+            .bg(if picker.is_some() {
+                theme.selected
+            } else {
+                theme.surface.opacity(0.72)
+            })
+            .text_size(px(10.5 * scale))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover).text_color(theme.text))
+            .focus_visible(move |s| s.border_color(accent))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
+            .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
+                page.pressed_open = page
+                    .popover
+                    .as_ref()
+                    .is_some_and(|p| p.heading_picker(space).is_some());
+            }))
+            .child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(8.5 * scale))
+                    .child(GLYPH_ADD),
+            )
+            .when(show_label, |b| b.child("Tag"))
+            .child(probe("note-heading-add-tag", 0))
+            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                let by_key = matches!(event, ClickEvent::Keyboard(_));
+                if page
+                    .popover
+                    .as_ref()
+                    .is_some_and(|p| p.heading_picker(space).is_some())
+                {
+                    page.close_popover(true, window, cx);
+                } else if by_key || !page.pressed_open {
+                    page.open_tag_picker(space, PickerFrom::Heading, window, cx);
+                }
+            }));
+        let popup = picker.map(|picker| {
+            div().absolute().top_full().left_0().child(popup_frame(
+                picker.into_any_element(),
+                Anchor::TopLeft,
+                theme,
+                cx,
+                |page, window, cx| page.close_popover(false, window, cx),
+            ))
+        });
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(btn)
+                .children(typed)
+                .children(popup)
+                .into_any_element(),
         )
     }
 
@@ -2877,33 +3415,74 @@ fn deleted_when(at: Timestamp, today: focus_model::Day) -> String {
     }
 }
 
-/// A row of the bar, read from its note.
-/// A notes-bar row's hover text: its whole name, and its tags under it.
+/// A notes-bar row's rich hover tooltip: its full title, kind/star metadata,
+/// and colored tag pills matching Focus's tag palette.
 #[derive(Clone)]
 struct RowTip {
     title: SharedString,
-    tags: Option<SharedString>,
+    kind: &'static str,
+    star: bool,
+    tags: Vec<(SharedString, TagColor)>,
 }
 
 impl Render for RowTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
+        let sub = if self.star {
+            format!("{} \u{b7} \u{2605} Favorite", self.kind)
+        } else {
+            self.kind.to_owned()
+        };
         div()
-            .max_w(px(360.))
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(4.))
+            .max_w(px(290.))
+            .p(px(9.))
+            .rounded(px(9.))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.title.clone())
-            .children(
-                self.tags
-                    .clone()
-                    .map(|tags| div().text_color(theme.muted).child(tags)),
+            .bg(theme.raised)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(self.title.clone()),
             )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.faint)
+                    .child(sub),
+            )
+            .when(!self.tags.is_empty(), |tip| {
+                tip.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .pt(px(2.))
+                        .children(self.tags.iter().map(|(name, color)| {
+                            let (fill_bg, fg) = theme.tag(*color);
+                            let dot = theme.tag_dot(*color);
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(7.))
+                                .py(px(1.5))
+                                .rounded(px(10.))
+                                .bg(fill_bg)
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(div().size(px(6.)).rounded(px(3.)).bg(dot))
+                                .child(format!("#{name}"))
+                        })),
+                )
+            })
     }
 }
 
@@ -3121,11 +3700,7 @@ impl SpacesPage {
             .is_some_and(|field| field.focus_handle(cx).is_focused(window))
         {
             "rename".to_owned()
-        } else if self
-            .search
-            .as_ref()
-            .is_some_and(|field| field.focus_handle(cx).is_focused(window))
-        {
+        } else if self.search.focus_handle(cx).is_focused(window) {
             "search".to_owned()
         } else if picker.is_some_and(|picker| picker.is_focused(window, cx)) {
             "picker".to_owned()
@@ -3226,6 +3801,7 @@ impl Render for SpacesPage {
 struct SheetHead {
     editor: Entity<DocumentEditor>,
     row: AnyElement,
+    head_height: f32,
     /// The sheet's width and zoom the row was built at, from the frame
     /// before. When the sheet has since changed, as it does while the pane
     /// narrows or widens with the notes bar, the page draws again next
@@ -3293,7 +3869,7 @@ impl gpui::Element for SheetHead {
         }
         let space = gpui::size(
             gpui::AvailableSpace::Definite(width),
-            gpui::AvailableSpace::Definite(px(32. * zoom)),
+            gpui::AvailableSpace::Definite(px(self.head_height * zoom)),
         );
         self.row
             .prepaint_as_root(bounds.origin + at, space, window, cx);

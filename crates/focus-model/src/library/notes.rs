@@ -51,14 +51,20 @@ pub enum NoteSort {
     Created,
     /// By name, ignoring case, untitled notes last.
     Name,
+    /// Grouped by primary tag cluster, then by tag count and recency.
+    Clustered,
+    /// Most tags first, then newest changed.
+    MostLinked,
 }
 
 impl NoteSort {
-    pub const ALL: [NoteSort; 4] = [
+    pub const ALL: [NoteSort; 6] = [
         NoteSort::LastOpened,
         NoteSort::LastChanged,
         NoteSort::Created,
         NoteSort::Name,
+        NoteSort::Clustered,
+        NoteSort::MostLinked,
     ];
 
     pub fn label(self) -> &'static str {
@@ -67,6 +73,8 @@ impl NoteSort {
             NoteSort::LastChanged => "Last changed",
             NoteSort::Created => "Created",
             NoteSort::Name => "Name",
+            NoteSort::Clustered => "Clustered",
+            NoteSort::MostLinked => "Most linked",
         }
     }
 
@@ -76,24 +84,37 @@ impl NoteSort {
             NoteSort::LastChanged => "changed",
             NoteSort::Created => "created",
             NoteSort::Name => "name",
+            NoteSort::Clustered => "clustered",
+            NoteSort::MostLinked => "linked",
         }
     }
 }
 
+/// How multiple picked tags combine in [`NoteFilter`].
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum TagMatch {
+    /// A note must carry every picked tag (`AND ∩`).
+    #[default]
+    All,
+    /// A note must carry at least one picked tag (`OR ∪`).
+    Any,
+}
+
 /// Which notes the notes bar lists, and in what order. Every part narrows
 /// the list, so they combine: a note must be of `kind` when one is set,
-/// carry every tag in `tags`, be starred under `favorites`, carry the
-/// scratch tag under `scratch`, and hold `query` in its name.
+/// carry picked `tags` according to `tag_match`, be starred under `favorites`,
+/// carry the scratch tag under `scratch`, and hold `query` in its name or tags.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct NoteFilter {
     pub sort: NoteSort,
     pub kind: Option<Layout>,
     pub tags: BTreeSet<TagId>,
+    pub tag_match: TagMatch,
     pub favorites: bool,
     pub scratch: bool,
     /// The Trash's notes in place of the active ones.
     pub trash: bool,
-    /// Text the name must hold, ignoring case.
+    /// Text the name or a tag must hold, ignoring case.
     pub query: String,
 }
 
@@ -177,22 +198,35 @@ impl<P: Persist> Library<P> {
     /// Inbox, or the Trash's. A page calls this on every frame, so it is one
     /// pass and one sort.
     pub fn notes(&self, filter: &NoteFilter) -> Vec<&Space> {
-        let query = filter.query.trim().to_lowercase();
+        let raw_query = filter.query.trim().to_lowercase();
+        let tag_query = raw_query.strip_prefix('#').unwrap_or(&raw_query);
         let scratch = self.scratch_tag();
         let mut notes: Vec<&Space> = self
             .spaces
             .values()
             .filter(|space| {
+                let tags_match = filter.tags.is_empty()
+                    || match filter.tag_match {
+                        TagMatch::All => filter.tags.is_subset(space.tags()),
+                        TagMatch::Any => filter.tags.iter().any(|tag| space.tags().contains(tag)),
+                    };
+                let query_match = tag_query.is_empty()
+                    || (!raw_query.starts_with('#')
+                        && space
+                            .title()
+                            .is_some_and(|title| title.as_str().to_lowercase().contains(&raw_query)))
+                    || space.tags().iter().any(|tag_id| {
+                        self.tags
+                            .get(*tag_id)
+                            .is_some_and(|tag| tag.name().as_str().to_lowercase().contains(tag_query))
+                    });
                 space.is_active() != filter.trash
                     && !space.is_inbox()
                     && filter.kind.is_none_or(|kind| space.layout() == kind)
-                    && filter.tags.is_subset(space.tags())
+                    && tags_match
                     && (!filter.favorites || space.is_favorite())
                     && (!filter.scratch || scratch.is_some_and(|tag| space.tags().contains(&tag)))
-                    && (query.is_empty()
-                        || space
-                            .title()
-                            .is_some_and(|title| title.as_str().to_lowercase().contains(&query)))
+                    && query_match
             })
             .collect();
         match filter.sort {
@@ -206,6 +240,24 @@ impl<P: Persist> Library<P> {
                     s.id(),
                 )
             }),
+            NoteSort::Clustered => notes.sort_by_cached_key(|s| {
+                let primary = s
+                    .tags()
+                    .iter()
+                    .filter_map(|id| self.tags.get(*id))
+                    .map(|tag| tag.key().to_owned())
+                    .min();
+                (
+                    primary.is_none(),
+                    primary,
+                    Reverse(s.tags().len()),
+                    Reverse(s.updated_at()),
+                    Reverse(s.id()),
+                )
+            }),
+            NoteSort::MostLinked => {
+                notes.sort_by_key(|s| Reverse((s.tags().len(), s.updated_at(), s.id())))
+            }
         }
         notes
     }

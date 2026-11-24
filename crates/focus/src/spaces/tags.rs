@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use focus_model::{
     Layout, Renamed, Space, SpaceId, TAG_NAME_MAX, Tag, TagColor, TagId, TagName, TagNameError,
+    TagMatch,
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -54,10 +55,12 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Control {
     /// The bar's top row.
-    Search,
     Sort,
     Filter,
+    MapToggle,
     Plus,
+    /// The `+ Tag` trigger below a note's heading.
+    HeadingTagAdd,
     /// An item of the sort or `+` menu, by its place.
     MenuItem(usize),
     /// A toggle of the filter panel, by its place in `TOGGLES`.
@@ -154,10 +157,11 @@ impl Control {
                 .map_or("?".to_owned(), |tag| format!("{:?}", tag.name().as_str()))
         };
         match self {
-            Control::Search => "search".into(),
             Control::Sort => "sort".into(),
             Control::Filter => "filter".into(),
+            Control::MapToggle => "map-toggle".into(),
             Control::Plus => "new".into(),
+            Control::HeadingTagAdd => "heading-tag-add".into(),
             Control::MenuItem(k) => format!("menu-item:{k}"),
             Control::Toggle(k) => format!("toggle:{}", TOGGLES[k].1),
             Control::Link => "link".into(),
@@ -243,10 +247,13 @@ fn space_name(library: &AppLibrary, id: SpaceId) -> String {
 }
 
 /// Where a tag picker opened from, which is where the keys go back to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum PickerFrom {
     /// A row's menu, so the picker stands at the row and closing it gives
     /// the keys to the row's `...`.
     Row,
+    /// The tag strip below a note page's or note space's title.
+    Heading,
 }
 
 /// What floats over the page, or stands in for a filter chip or a row's
@@ -353,6 +360,18 @@ impl Popover {
                 from: PickerFrom::Row,
                 ..
             } => Some(picker),
+            _ => None,
+        }
+    }
+
+    /// The heading tag picker for `space`, while it is open.
+    pub(super) fn heading_picker(&self, space: SpaceId) -> Option<&Entity<Picker>> {
+        match self {
+            Popover::Picker {
+                picker,
+                space: at,
+                from: PickerFrom::Heading,
+            } if *at == space => Some(picker),
             _ => None,
         }
     }
@@ -686,6 +705,10 @@ impl SpacesPage {
                 anchor: ExportAnchor::RowMenu,
                 ..
             } => Some(Control::RowMore(*space)),
+            Popover::Picker {
+                from: PickerFrom::Heading,
+                ..
+            } => None,
             Popover::Manage => Some(Control::Manage),
             Popover::SaveFilter { at: None, .. } => Some(Control::SaveFilter),
             Popover::SaveFilter { at: Some(k), .. } => Some(Control::Saved(*k)),
@@ -731,6 +754,11 @@ impl SpacesPage {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popover.is_some() {
             self.close_popover(true, window, cx);
+        } else if self.filter_open {
+            self.filter_open = false;
+            self.recolor_tag = None;
+            cx.notify();
+            window.focus(&self.list_focus, cx);
         } else if let Some(home) = self.keys_home(cx) {
             window.focus(&home, cx);
         }
@@ -753,70 +781,195 @@ impl SpacesPage {
         })
     }
 
-    /// The filter panel under the bar's top row: a toggle for each kind,
-    /// Favorites, Scratch, and Trash, then a chip per tag and `...`. Every
-    /// picked toggle and chip narrows the list, so they combine.
+    /// The modern Filter & Saved Views card under the bar's top row:
+    /// Type segmented control (All / Pages / Spaces / PDFs), Scope flags
+    /// (Favorites / Scratch / Trash), live-count Tag Nodes with click-dot
+    /// inline color swatches and AND/OR toggle, Save filter, and Saved Filters
+    /// list with stacked color dots.
     pub(super) fn filter_panel(
         &mut self,
         carried: &Carried,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tags: Vec<(TagId, SharedString, TagColor)> = self
-            .chip_tags(self.library.read(cx), carried)
-            .map(|tag| (tag.id(), tag.name().as_str().to_owned().into(), tag.color()))
-            .collect();
-        let (hover, accent, selection) = (theme.hover, theme.accent, theme.selection);
-        let filter = &self.filter;
-        let on = [
-            filter.kind == Some(Layout::Pages),
-            filter.kind == Some(Layout::Canvas),
-            filter.favorites,
-            filter.scratch,
-            filter.trash,
-            filter.kind == Some(Layout::Pdf),
+        let (tags, live_counts) = {
+            let library = self.library.read(cx);
+            let tags: Vec<(TagId, SharedString, TagColor)> = self
+                .chip_tags(library, carried)
+                .map(|tag| (tag.id(), tag.name().as_str().to_owned().into(), tag.color()))
+                .collect();
+            let (_, counts) = super::node_map::live_tag_counts(library, &self.filter);
+            (tags, counts)
+        };
+        if self
+            .recolor_tag
+            .is_some_and(|tag| !tags.iter().any(|(id, _, _)| *id == tag))
+        {
+            self.recolor_tag = None;
+        }
+        let (hover, accent) = (theme.hover, theme.accent);
+        let has_filter = self.filter.kind.is_some()
+            || !self.filter.tags.is_empty()
+            || self.filter.favorites
+            || self.filter.scratch
+            || self.filter.trash;
+
+        // Section header helper
+        let section_head = |title: &'static str, right: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(10.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.faint)
+                .child(title)
+                .child(right)
+        };
+
+        let top_right = if has_filter {
+            div()
+                .id("fp-clear-all")
+                .cursor_pointer()
+                .text_size(px(10.5))
+                .text_color(theme.accent)
+                .hover(|s| s.underline())
+                .child("Clear all")
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.clear_filters();
+                    page.recolor_tag = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .id("fp-done")
+                .cursor_pointer()
+                .text_size(px(10.5))
+                .text_color(theme.text)
+                .hover(|s| s.underline())
+                .child("Done")
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.filter_open = false;
+                    page.recolor_tag = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+
+        // 1. Type segmented control: All | Pages (toggle 0) | Spaces (toggle 1) | PDFs (toggle 5)
+        let seg_items: [(Option<Layout>, &'static str, Option<usize>); 4] = [
+            (None, "All", None),
+            (Some(Layout::Pages), "Pages", Some(0)),
+            (Some(Layout::Canvas), "Spaces", Some(1)),
+            (Some(Layout::Pdf), "PDFs", Some(5)),
         ];
-        let toggles: Vec<AnyElement> = TOGGLES
+        let seg_buttons: Vec<AnyElement> = seg_items
             .into_iter()
-            .enumerate()
-            .map(|(k, (label, key))| {
-                let handle = self.controls.handle(Control::Toggle(k), cx);
-                let picked = on[k];
-                pill(SharedString::from(format!("filter-{key}")), theme)
-                    .track_focus(&handle)
+            .map(|(kind, label, toggle_ix)| {
+                let active = self.filter.kind == kind;
+                let mut btn = div()
+                    .id(SharedString::from(format!("fp-kind-{label}")))
                     .role(Role::CheckBox)
                     .aria_label(label)
-                    .aria_toggled(if picked {
-                        Toggled::True
+                    .aria_toggled(if active { Toggled::True } else { Toggled::False })
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(23.))
+                    .rounded(px(5.))
+                    .text_size(px(10.5))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
                     } else {
-                        Toggled::False
+                        gpui::FontWeight::MEDIUM
                     })
-                    .h(px(22.))
-                    .px(px(8.))
-                    .text_size(px(11.))
-                    .when(picked, |chip| {
-                        chip.bg(selection).border_color(accent).text_color(accent)
+                    .text_color(if active { theme.text } else { theme.muted })
+                    .cursor_pointer()
+                    .when(active, |b| b.bg(theme.surface).shadow_xs())
+                    .when(!active, |b| b.hover(move |s| s.bg(hover)))
+                    .child(label);
+                if let Some(k) = toggle_ix {
+                    let handle = self.controls.handle(Control::Toggle(k), cx);
+                    btn = btn
+                        .track_focus(&handle)
+                        .focus_visible(move |s| s.border_1().border_color(accent))
+                        .child(probe("filter-toggle", k));
+                }
+                btn.on_click(cx.listener(move |page, _, _, cx| {
+                    page.filter.kind = match kind {
+                        None => None,
+                        Some(k) => (page.filter.kind != Some(k)).then_some(k),
+                    };
+                    page.notice = None;
+                    page.popover = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let type_seg = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(7.))
+            .bg(theme.chrome)
+            .border_1()
+            .border_color(theme.edge)
+            .children(seg_buttons);
+
+        // 2. Scope flags: Favorites (toggle 2) | Scratch (toggle 3) | Trash (toggle 4)
+        let flag_items: [(usize, &'static str, bool); 3] = [
+            (2, "\u{2605} Favorites", self.filter.favorites),
+            (3, "Scratch", self.filter.scratch),
+            (4, "Trash", self.filter.trash),
+        ];
+        let flag_buttons: Vec<AnyElement> = flag_items
+            .into_iter()
+            .map(|(k, label, picked)| {
+                let handle = self.controls.handle(Control::Toggle(k), cx);
+                div()
+                    .id(SharedString::from(format!("filter-{}", TOGGLES[k].1)))
+                    .track_focus(&handle)
+                    .role(Role::CheckBox)
+                    .aria_label(TOGGLES[k].0)
+                    .aria_toggled(if picked { Toggled::True } else { Toggled::False })
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(24.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if picked { accent } else { theme.edge })
+                    .bg(if picked {
+                        theme.accent_soft
+                    } else {
+                        theme.surface
                     })
-                    .when(!picked, |chip| {
-                        chip.text_color(theme.muted).hover(move |s| s.bg(hover))
+                    .text_size(px(10.5))
+                    .font_weight(if picked {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
                     })
+                    .text_color(if picked { accent } else { theme.muted })
+                    .cursor_pointer()
+                    .when(!picked, |b| b.hover(move |s| s.bg(hover)))
                     .focus_visible(move |s| s.border_color(accent))
                     .child(probe("filter-toggle", k))
                     .child(label)
                     .on_click(cx.listener(move |page, _, _, cx| {
-                        let filter = &mut page.filter;
                         match k {
-                            0 | 1 => {
-                                let kind = [Layout::Pages, Layout::Canvas][k];
-                                filter.kind = (filter.kind != Some(kind)).then_some(kind);
-                            }
-                            2 => filter.favorites = !filter.favorites,
-                            3 => filter.scratch = !filter.scratch,
-                            4 => filter.trash = !filter.trash,
-                            _ => {
-                                let kind = Layout::Pdf;
-                                filter.kind = (filter.kind != Some(kind)).then_some(kind);
-                            }
+                            2 => page.filter.favorites = !page.filter.favorites,
+                            3 => page.filter.scratch = !page.filter.scratch,
+                            _ => page.filter.trash = !page.filter.trash,
                         }
                         page.notice = None;
                         page.popover = None;
@@ -825,14 +978,17 @@ impl SpacesPage {
                     .into_any_element()
             })
             .collect();
+        let flags_row = div().flex().items_center().gap(px(5.)).children(flag_buttons);
+
+        // 3. Tag nodes chips with live counts & click-dot inline swatch recolor
         let chips: Vec<AnyElement> = tags
             .into_iter()
             .enumerate()
             .map(|(k, (tag, name, color))| {
-                self.filter_chip(k, tag, name, color, carried, theme, cx)
+                let count = live_counts.get(&tag).copied().unwrap_or(0);
+                self.filter_chip(k, tag, name, color, count, carried, theme, cx)
             })
             .collect();
-        // A tag only the Trash carries has no chip, but `...` still lists it.
         let has_tags = self.library.read(cx).tags().next().is_some();
         let manage = self.controls.handle(Control::Manage, cx);
         let manage_open = matches!(self.popover, Some(Popover::Manage));
@@ -859,12 +1015,12 @@ impl SpacesPage {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(22.))
-                    .rounded(px(6.))
+                    .size(px(20.))
+                    .rounded(px(5.))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .font_family(CAPTION_FONT)
-                    .text_size(px(12.))
+                    .text_size(px(11.))
                     .text_color(theme.muted)
                     .hover(move |s| s.bg(hover))
                     .when(manage_open, |more| more.bg(theme.selected))
@@ -894,6 +1050,101 @@ impl SpacesPage {
                     })),
             )
             .children(manage_popup);
+
+        let logic_label = match self.filter.tag_match {
+            TagMatch::All => "All (AND \u{2229})",
+            TagMatch::Any => "Any (OR \u{222a})",
+        };
+        let tags_right = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(
+                div()
+                    .id("fp-logic-toggle")
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .text_color(theme.text)
+                    .hover(|s| s.underline())
+                    .child(logic_label)
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.filter.tag_match = match page.filter.tag_match {
+                            TagMatch::All => TagMatch::Any,
+                            TagMatch::Any => TagMatch::All,
+                        };
+                        cx.notify();
+                    })),
+            )
+            .child(more)
+            .into_any_element();
+
+        // Inline swatch recolor strip when a tag dot was clicked
+        let recolor_bar = self.recolor_tag.and_then(|tag| {
+            let (name, picked, auto) = {
+                let library = self.library.read(cx);
+                let t = library.tag(tag)?;
+                (
+                    t.name().as_str().to_owned(),
+                    t.picked_color(),
+                    TagColor::from_name(&t.key()),
+                )
+            };
+            let dots: Vec<AnyElement> = TagColor::ALL
+                .into_iter()
+                .map(Some)
+                .chain([None])
+                .enumerate()
+                .map(|(k, color)| {
+                    let shown = color.unwrap_or(auto);
+                    let dot = theme.tag_dot(shown);
+                    let on = picked == color;
+                    div()
+                        .id(SharedString::from(format!("fp-recolor-{k}")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(16.))
+                        .rounded(px(8.))
+                        .bg(dot)
+                        .border_2()
+                        .border_color(if on { theme.text } else { dot })
+                        .text_size(px(8.5))
+                        .text_color(theme.on_accent)
+                        .cursor_pointer()
+                        .when(color.is_none(), |s| s.child("A"))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.edit(cx, |library, _| {
+                                let _ = library.set_tag_color(tag, color);
+                            });
+                            page.recolor_tag = None;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .bg(theme.desk)
+                    .border_1()
+                    .border_color(theme.edge)
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.muted)
+                            .mr(px(2.))
+                            .child(format!("#{name}:")),
+                    )
+                    .children(dots),
+            )
+        });
+
         let save = self.save_filter_button(theme, cx);
         let study_filtered = (!self.filter.tags.is_empty() && !self.filter.trash).then(|| {
             let picked_tags: Vec<TagId> = self.filter.tags.iter().copied().collect();
@@ -932,7 +1183,7 @@ impl SpacesPage {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.surface)
-                .text_size(px(12.))
+                .text_size(px(11.5))
                 .text_color(theme.text)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -950,44 +1201,65 @@ impl SpacesPage {
                 }))
                 .into_any_element()
         });
+
+        // 4. Saved Filters list inside the Filter & Saved Views card
+        let saved_count = self.workspace.read(cx).saved_filters().len();
+        let saved_list = self.saved_rows(theme, window, cx);
+
         div()
+            .id("notes-filter-card")
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(6.))
-            .px(px(10.))
-            .pb(px(8.))
-            .child(div().flex().flex_wrap().gap(px(4.)).children(toggles))
+            .gap(px(8.))
+            .mx(px(8.))
+            .mb(px(6.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .child(section_head("TYPE & SCOPE", top_right))
+            .child(type_seg)
+            .child(flags_row)
             .when(has_tags, |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(4.))
-                                .child(probe("filter-chips", chips.len()))
-                                .children(chips),
-                        )
-                        .child(more),
-                )
+                panel
+                    .child(section_head("TAG NODES \u{b7} CLICK DOT TO RECOLOR", tags_right))
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(probe("filter-chips", chips.len()))
+                            .children(chips),
+                    )
+                    .children(recolor_bar)
             })
             .when(study_filtered.is_some() || save.is_some(), |panel| {
                 panel.child(
                     div()
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(px(6.))
-                        .children(study_filtered)
-                        .children(save),
+                        .children(save)
+                        .children(study_filtered),
                 )
+            })
+            .when(saved_list.is_some(), |panel| {
+                panel
+                    .child(section_head(
+                        "SAVED FILTERS",
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.faint)
+                            .child(saved_count.to_string())
+                            .into_any_element(),
+                    ))
+                    .children(saved_list)
             })
             .into_any_element()
     }
@@ -999,6 +1271,7 @@ impl SpacesPage {
         tag: TagId,
         name: SharedString,
         color: TagColor,
+        live_count: usize,
         carried: &Carried,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -1021,6 +1294,11 @@ impl SpacesPage {
         let picked = self.filter.tags.contains(&tag);
         let accent = theme.accent;
         let (fill, text) = theme.tag(color);
+        let dot = theme.tag_dot(color);
+        let dim = self.filter.tag_match == TagMatch::All
+            && !self.filter.tags.is_empty()
+            && !picked
+            && live_count == 0;
         let popup = match &self.popover {
             Some(Popover::Menu(at)) if *at == tag => Some(self.chip_menu(theme, cx)),
             Some(Popover::Delete(at)) if *at == tag => {
@@ -1050,15 +1328,39 @@ impl SpacesPage {
                         Toggled::False
                     })
                     .key_context(CHIP)
-                    .h(px(22.))
-                    .px(px(8.))
+                    .h(px(23.))
+                    .px(px(7.))
+                    .gap(px(4.5))
                     .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .bg(fill)
                     .text_color(text)
-                    .border_color(fill)
-                    .when(picked, |chip| chip.border_color(text))
-                    .when(!picked, |chip| chip.opacity(0.85).hover(|s| s.opacity(1.)))
+                    .border(px(1.5))
+                    .border_color(if picked { dot } else { fill })
+                    .when(dim, |chip| chip.opacity(0.38))
+                    .when(!picked && !dim, |chip| {
+                        chip.opacity(0.92).hover(|s| s.opacity(1.))
+                    })
                     .focus_visible(move |s| s.border_color(accent))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("filter-tag-dot-{tag}")))
+                            .flex_none()
+                            .size(px(7.5))
+                            .rounded(px(4.))
+                            .bg(dot)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                cx.stop_propagation();
+                                page.recolor_tag = (page.recolor_tag != Some(tag)).then_some(tag);
+                                cx.notify();
+                            })),
+                    )
                     .when(picked, |chip| {
                         chip.child(
                             div()
@@ -1068,7 +1370,18 @@ impl SpacesPage {
                         )
                     })
                     .child(probe("filter-tag", k))
-                    .child(div().max_w(px(140.)).truncate().child(name))
+                    .child(
+                        div()
+                            .max_w(px(124.))
+                            .truncate()
+                            .child(format!("#{name}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .opacity(0.76)
+                            .child(live_count.to_string()),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("filter-tag-menu-{tag}")))
@@ -1077,12 +1390,12 @@ impl SpacesPage {
                             .items_center()
                             .justify_center()
                             .h(px(16.))
-                            .w(px(14.))
-                            .mr(px(-4.))
+                            .w(px(13.))
+                            .mr(px(-3.))
                             .rounded(px(4.))
                             .font_family(CAPTION_FONT)
                             .text_size(px(7.))
-                            .opacity(0.7)
+                            .opacity(0.68)
                             .hover(|s| s.opacity(1.).bg(gpui::black().opacity(0.08)))
                             .child(GLYPH_DOWN)
                             .child(probe("filter-tag-menu", k))
@@ -1130,7 +1443,7 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    fn open_menu(&mut self, tag: TagId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(&mut self, tag: TagId, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = Some(Popover::Menu(tag));
         self.notice = None;
         self.controls.focus(Control::MenuRename, window, cx);

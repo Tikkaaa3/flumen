@@ -981,7 +981,7 @@ pub use focus::{Blocked, Chime};
 use links::Links;
 pub use notes::{
     FIRST_LINE_MAX, NoteFilter, NoteSort, Purged, SCRATCH_TAG, TRASH_RETENTION_DAYS,
-    TRASH_RETENTION_MS, first_line,
+    TRASH_RETENTION_MS, TagMatch, first_line,
 };
 pub use pdfs::{Added, file_title};
 pub use quick::{Quick, QuickRefused, QuickTo, code_text};
