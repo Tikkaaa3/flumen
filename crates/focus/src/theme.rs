@@ -185,11 +185,12 @@ impl Theme {
     /// The canonical light paper palette.
     pub fn light() -> Theme {
         Theme {
-            // The demo's neutral greys, agreed on 2026-11-20, with a lighter
-            // frame and softer code blocks from the 2026-11-24 refresh.
+            // The demo's neutral greys, agreed on 2026-11-20, with softer code
+            // blocks from the 2026-11-24 refresh. The frame (title bar and
+            // rail) stays a clear step below the white sheet and the desk.
             background: rgb(0xffffff).into(),
             desk: rgb(0xf4f4f6).into(),
-            chrome: rgb(0xefeff2).into(),
+            chrome: rgb(0xe5e5ea).into(),
             surface: rgb(0xffffff).into(),
             hover: rgba(0x0000000b).into(),
             selected: rgba(0x00000011).into(),

@@ -2106,7 +2106,7 @@ mod tests {
             !svg.contains("<image "),
             "corrupt PNG must fall back to placeholder rect"
         );
-        assert!(svg.contains(r##"fill="#efeff2""##), "placeholder fill");
+        assert!(svg.contains(r##"fill="#e5e5ea""##), "placeholder fill");
     }
 
     #[test]
