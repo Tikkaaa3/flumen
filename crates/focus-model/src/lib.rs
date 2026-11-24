@@ -1,6 +1,7 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
 mod calendar;
+mod card_image;
 mod cards_tsv;
 mod cloze;
 mod code_lang;
@@ -40,6 +41,7 @@ pub use calendar::{
     Calendar, CalendarEntry, CalendarRead, CalendarSource, EventState, GoogleAccount, IcsRefused,
     ListedCalendar, Synced, TaskEvent, TaskFields, TaskSync, clean_ics_link,
 };
+pub use card_image::{CardDisplay, card_display, image_token, image_tokens};
 pub use cards_tsv::{
     cards_tsv_file_name, export_cards_tsv, group_cards_tsv_file_name, parse_cards_tsv,
 };
@@ -72,7 +74,7 @@ pub use export::{
     file_name, file_stem, files_dir_name, is_asset_name, json_canvas, markdown, markdown_with,
     png_file_name, sanitize_file_stem, sniff_ext, svg_file_name,
 };
-pub use fsrs::{CardSchedule, format_interval};
+pub use fsrs::{CardSchedule, format_interval, format_minutes};
 pub use id::{
     BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, MarkupId,
     SessionId, ShapeId, SpaceId, StrokeId, TagId, TaskId,
@@ -85,12 +87,12 @@ pub use ink::{
 pub use library::{
     Added, AddedCards, AiNoteError, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
-    CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, Change, Chime, CreatedCanvas,
-    DEFAULT_AI_TAG, FIRST_LINE_MAX, InsertAt, LabelAt, Library, MeasureBox, MoveError,
-    NeedsDocument, NoteFilter, NoteSort, PageEdits, PageOp, Persist, Purged, Quick, QuickRefused,
-    QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG, ShapeLabel, Snapshot,
-    SpaceFilter, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, ToTask, UpdatedCanvas,
-    code_text, file_title, first_line, parse_allowlist_tag, shape_label,
+    CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,
+    CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, InsertAt, LabelAt, Library,
+    MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteSort, PageEdits, PageOp, Persist, Purged,
+    Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
+    ShapeLabel, Snapshot, SpaceFilter, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
+    ToTask, UpdatedCanvas, code_text, file_title, first_line, parse_allowlist_tag, shape_label,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{
@@ -105,7 +107,10 @@ pub use pdf::{
 };
 pub use prefs::{Prefs, ReminderMode};
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
-pub use review::{CardRef, Face, Grade, GradedCard, Review, Side};
+pub use review::{
+    AGAIN_STEP_MINUTES, CardRef, Face, Grade, GradedCard, LEARN_STEP_MINUTES, Outcome, Review,
+    Side, Sight, StudyItems,
+};
 pub use session::{Ending, FocusSession, Mode};
 pub use shape::{Dash, Fill, Group, Look, Rough, Shape, ShapeError, ShapeKind};
 pub use space::{Layout, Lifecycle, Space, Title};

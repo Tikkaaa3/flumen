@@ -13,11 +13,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    Block, BlockId, BlockKind, CardParts, Document, Point as Caret, Selection, Side,
+    Block, BlockId, BlockKind, CardParts, Document, Edit, Image, InsertBy, MarkSet, Point as Caret,
+    Selection, Side, image_token,
 };
 use gpui::{
-    App, Bounds, Context, Corners, CursorStyle, Edges, KeyDownEvent, MouseDownEvent, Pixels, Point,
-    Window, fill, point, px, size,
+    App, Bounds, Context, Corners, CursorStyle, Edges, Hsla, KeyDownEvent, MouseDownEvent, Pixels,
+    Point, Window, fill, point, px, size,
 };
 
 use super::layout::{Affinity, BlockLayout, BlockStyle, FaceRows};
@@ -321,9 +322,11 @@ pub fn text_shows(done: f32) -> f32 {
 /// A face's frame, with the letter of its side and the words for an empty
 /// side. The answer side wears the accent, so the two sides can be told
 /// apart at a glance. `done` is how far a flip on screen has gone.
+#[expect(clippy::too_many_arguments, reason = "what one face paints with")]
 pub fn paint_face(
     face: &FacePiece,
     style: &BlockStyle,
+    edge: Hsla,
     text: Text,
     done: Option<f32>,
     view: &ViewMap,
@@ -356,6 +359,7 @@ pub fn paint_face(
             })
             .border_color(border),
     );
+    super::surface::paint_card_edge(frame, face.top, face.bottom, edge, view, window);
     let shows = done.map_or(1., text_shows);
     let Some(top) = face.text_top.filter(|_| shows > 0. && text == Text::Glyphs) else {
         return;
@@ -421,6 +425,82 @@ impl DocumentEditor {
     /// Whether the caret is on a face, where typing changes nothing.
     pub(super) fn caret_on_face(&self, cx: &App) -> bool {
         self.selection.is_some() && self.picked_card(cx).is_some()
+    }
+
+    /// `Ctrl+Shift+C` and the Cloze button: the selected words become the
+    /// card's next cloze, so nobody types `{{c1::...}}`. A paragraph becomes
+    /// a card. One undo step.
+    pub(super) fn make_cloze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() || self.selection.is_none_or(|s| s.is_caret()) {
+            return;
+        }
+        self.begin_input();
+        self.apply(
+            |doc, at| {
+                Some(Edit::MakeCloze {
+                    range: doc.range(at.anchor, at.head)?,
+                })
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// A paste or a drop with the caret in a card puts its images in the
+    /// card, as tokens its face and Study show as images: at the caret while
+    /// writing, or at the end of the side a face shows. One undo step. False
+    /// when the caret is in no card.
+    pub(super) fn land_in_card(
+        &mut self,
+        images: &[Image],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selection) = self.selection else {
+            return false;
+        };
+        let doc = self.document(cx);
+        let id = selection.head.block;
+        let Some(block) = doc.block(id).filter(|b| b.kind() == BlockKind::Card) else {
+            return false;
+        };
+        let text = block.text();
+        let parts = CardParts::of(text);
+        let (anchor, head, line) = if self.cards.is_face(doc, id) {
+            let at = match self.cards.side(id) {
+                Side::Question => parts.question.end,
+                Side::Answer => text.len() as u32,
+            };
+            let line = self.cards.side(id) == Side::Answer && parts.answer.is_none();
+            let at = Caret {
+                block: id,
+                offset: at,
+            };
+            (at, at, line)
+        } else {
+            (selection.anchor, selection.head, false)
+        };
+        let start = anchor.offset.min(head.offset) as usize;
+        let spaced = start > 0 && !text[..start].ends_with([' ', '\n']);
+        let tokens: Vec<String> = images.iter().map(|i| image_token(i.hash)).collect();
+        let lead = match (line, spaced) {
+            (true, _) => "\n",
+            (false, true) => " ",
+            (false, false) => "",
+        };
+        let inserted = format!("{lead}{}", tokens.join(" "));
+        self.apply(
+            |doc, _| {
+                Some(Edit::Insert {
+                    range: doc.range(anchor, head)?,
+                    text: inserted,
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Paste,
+                })
+            },
+            window,
+            cx,
+        )
     }
 
     /// Turns a card over. Nothing is written, so there is no undo step.

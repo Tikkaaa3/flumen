@@ -10,6 +10,7 @@ use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
 use crate::shape::Shape;
 use crate::space::Layout;
+use crate::tag::TagColor;
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
 use crate::viewport::Viewport;
@@ -112,6 +113,9 @@ pub struct Block {
     /// An image's alt text: what it shows, in a line. Empty for none, and
     /// always for any other kind.
     alt: String,
+    /// A card's colour, from the tag palette, which its face's edge and
+    /// Study show. `None` for none, and always for any other kind.
+    color: Option<TagColor>,
 }
 
 /// The most characters an image's alt text keeps.
@@ -177,7 +181,19 @@ impl Block {
             marks,
             created_at,
             alt: String::new(),
+            color: None,
         })
+    }
+
+    /// The block with `color` as its colour. Only a card keeps one.
+    pub fn with_color(mut self, color: Option<TagColor>) -> Block {
+        self.color = color.filter(|_| self.kind == BlockKind::Card);
+        self
+    }
+
+    /// A card's colour, `None` when it has none.
+    pub fn color(&self) -> Option<TagColor> {
+        self.color
     }
 
     /// The block with `alt` as its alt text, cleaned. Only an image keeps
@@ -242,8 +258,14 @@ impl Block {
     }
 
     /// No text and no image: what an empty line and an empty box lack.
+    /// Whether the block holds nothing: no text, or for a card only the
+    /// line between its empty question and answer. An image is never blank.
     pub fn is_blank(&self) -> bool {
-        self.text.is_empty() && !self.kind.is_image()
+        match self.kind {
+            BlockKind::Image { .. } => false,
+            BlockKind::Card => self.text.bytes().all(|b| b == b'\n'),
+            _ => self.text.is_empty(),
+        }
     }
 
     pub(crate) fn len(&self) -> u32 {
@@ -267,6 +289,7 @@ impl Block {
             marks: Marks::default(),
             created_at,
             alt: String::new(),
+            color: None,
         }
     }
 }
@@ -325,6 +348,9 @@ impl Block {
             self.kind.is_image() == kind.is_image(),
             "a block never turns into an image or out of one"
         );
+        if kind != BlockKind::Card {
+            self.color = None;
+        }
         if kind.is_code() {
             self.marks = Marks::plain(self.len());
         }
@@ -355,7 +381,7 @@ impl Block {
             self.text.is_empty(),
             "a copy is written into an empty block"
         );
-        let (kind, text, marks, created_at, alt) = copy.into_parts();
+        let (kind, text, marks, created_at, alt, color) = copy.into_parts();
         self.kind = kind;
         self.text = text;
         self.marks = marks;
@@ -364,12 +390,17 @@ impl Block {
             true => alt,
             false => String::new(),
         };
+        self.color = color.filter(|_| kind == BlockKind::Card);
     }
 
     fn set_alt(&mut self, alt: &str) {
         if self.kind.is_image() {
             self.alt = clean_alt(alt);
         }
+    }
+
+    fn set_color(&mut self, color: Option<TagColor>) {
+        self.color = color.filter(|_| self.kind == BlockKind::Card);
     }
 }
 

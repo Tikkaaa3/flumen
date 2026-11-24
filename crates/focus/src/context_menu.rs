@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Pixels, Point, Role, SharedString, Window, anchored, deferred, div,
+    AnyElement, Context, Hsla, Pixels, Point, Role, SharedString, Window, anchored, deferred, div,
     prelude::*, px,
 };
 
@@ -25,6 +25,38 @@ pub struct MenuRow<V> {
     /// A thin line above it, which starts a new group of rows.
     rule: bool,
     act: Act<V>,
+    /// Colour swatches in place of keys, each acting on its own.
+    swatches: Vec<Swatch<V>>,
+}
+
+/// One colour of a row of swatches.
+pub struct Swatch<V> {
+    pub id: &'static str,
+    /// What a screen reader and the tooltip call it.
+    pub name: &'static str,
+    /// `None` shows an empty ring, for no colour.
+    pub color: Option<Hsla>,
+    /// The colour in use, which shows a ring around it.
+    pub on: bool,
+    pub act: Act<V>,
+}
+
+impl<V: 'static> Swatch<V> {
+    pub fn new(
+        id: &'static str,
+        name: &'static str,
+        color: Option<Hsla>,
+        on: bool,
+        act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        Swatch {
+            id,
+            name,
+            color,
+            on,
+            act: Rc::new(act),
+        }
+    }
 }
 
 impl<V: 'static> MenuRow<V> {
@@ -42,6 +74,16 @@ impl<V: 'static> MenuRow<V> {
             enabled: true,
             rule: false,
             act: Rc::new(act),
+            swatches: vec![],
+        }
+    }
+
+    /// A row of colours: its words on the left and a click on a swatch
+    /// picks that colour. The row itself does nothing.
+    pub fn swatches(id: &'static str, label: &'static str, swatches: Vec<Swatch<V>>) -> Self {
+        MenuRow {
+            swatches,
+            ..MenuRow::new(id, label, |_: &mut V, _, _| {})
         }
     }
 
@@ -85,7 +127,59 @@ pub fn menu<V: 'static>(
             enabled,
             rule,
             act,
+            swatches,
         } = row;
+        if !swatches.is_empty() {
+            let text = theme.text;
+            let dots = swatches.into_iter().map(|swatch| {
+                let Swatch {
+                    id,
+                    name,
+                    color,
+                    on,
+                    act,
+                } = swatch;
+                let dot = div()
+                    .size(px(14.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color.unwrap_or(muted))
+                    .when_some(color, |dot, color| dot.bg(color));
+                keys::tab_stop(div().id(id), Role::MenuItemRadio, name, theme)
+                    .relative()
+                    .p(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if on { text } else { gpui::transparent_black() })
+                    .hover(move |s| s.bg(hover))
+                    .child(dot)
+                    .child(probe(id, 0))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        close(view, cx);
+                        act(view, window, cx);
+                        cx.notify();
+                    }))
+            });
+            return div()
+                .when(rule && k > 0, |group| {
+                    group.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(border))
+                })
+                .child(
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .text_size(px(13.))
+                        .relative()
+                        .child(label)
+                        .child(div().flex().gap(px(2.)).children(dots))
+                        .child(probe(id, 0)),
+                );
+        }
         let line = keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
             .relative()
             .flex()

@@ -540,7 +540,8 @@ impl Rows {
                 | Change::Pdf(_)
                 | Change::PdfText { .. }
                 | Change::CardSchedule(_)
-                | Change::CardScheduleRemoved { .. } => {}
+                | Change::CardScheduleRemoved { .. }
+                | Change::CardSuspended { .. } => {}
             }
         }
         let mut boxes: Vec<TextBox> = self.boxes.values().cloned().collect();

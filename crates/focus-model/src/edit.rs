@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::code_lang::CodeLang;
 use crate::connection::{BoxSide, ConnectionChange, End, EndAt, Head, LineStyle, Tint};
 use crate::document::{
-    Block, BlockKind, Cut, Document, HeadingLevel, Held, Layered, Point, Selected, Selection,
-    TextRange, Tx,
+    Block, BlockKind, CardParts, Cut, Document, HeadingLevel, Held, Layered, Point, Selected,
+    Selection, TextRange, Tx,
 };
 use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
@@ -12,6 +12,7 @@ use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook, check_points
 use crate::marks::{Mark, MarkSet};
 use crate::shape::{Dash, Fill, Look, Rough, ShapeKind, check_box, within_reach};
 use crate::space::Layout;
+use crate::tag::TagColor;
 use crate::textbox::TextBox;
 
 /// One user intent. The view turns geometry, graphemes, and words into
@@ -63,6 +64,12 @@ pub enum Edit {
         range: TextRange,
         mark: Mark,
     },
+    /// Makes the words in `range`, within one card or paragraph, the
+    /// card's next cloze: `{{cN::words}}`, with N one past its highest. A
+    /// paragraph becomes a card. The words stay selected.
+    MakeCloze {
+        range: TextRange,
+    },
     ToggleDone {
         block: BlockId,
     },
@@ -113,6 +120,11 @@ pub enum Edit {
     MoveImage {
         block: BlockId,
         before: Option<BlockId>,
+    },
+    /// A card's colour from the tag palette; `None` clears it.
+    SetColor {
+        block: BlockId,
+        color: Option<TagColor>,
     },
     /// An image's alt text, cleaned; empty clears it.
     SetAlt {
@@ -714,6 +726,15 @@ impl Edit {
                 range: range(r)?,
                 mark,
             },
+            Edit::MakeCloze { range: r } => {
+                let r = range(r)?;
+                let (start, end) = (r.start(), r.end());
+                let kind = doc.block(start.block)?.kind();
+                let fits = start.block == end.block
+                    && start.offset < end.offset
+                    && matches!(kind, BlockKind::Card | BlockKind::Paragraph);
+                fits.then_some(Edit::MakeCloze { range: r })?
+            }
             Edit::ToggleDone { block: b } => Edit::ToggleDone { block: block(b)? },
             Edit::AddStroke {
                 anchor,
@@ -733,11 +754,14 @@ impl Edit {
                 marks,
                 by,
             } => {
+                // A card or code box starts empty at a click, as the
+                // toolbar's Card and Code place them.
+                let starts_empty = matches!(kind, BlockKind::Card | BlockKind::Code(_));
                 let fits = doc.layout().is_free()
                     && finite(&origin)
                     && !kind.is_image()
                     && by != InsertBy::CompositionUpdate
-                    && !clean(&text).is_empty();
+                    && (starts_empty || !clean(&text).is_empty());
                 fits.then_some(Edit::AddBox {
                     origin,
                     text,
@@ -792,6 +816,12 @@ impl Edit {
                     )
                 });
                 (own && width.is_finite()).then_some(Edit::ResizeImage { block: b, width })?
+            }
+            Edit::SetColor { block: b, color } => {
+                let fits = doc
+                    .block(b)
+                    .is_some_and(|b| b.kind() == BlockKind::Card && b.color() != color);
+                fits.then_some(Edit::SetColor { block: b, color })?
             }
             Edit::SetAlt { block: b, alt } => {
                 let image = doc.block(b).is_some_and(|b| b.kind().is_image());
@@ -1125,6 +1155,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 *marks
             };
             let end = place_text(tx, start, &text, applied_marks);
+            if *kind == BlockKind::Card && !text.contains('\n') {
+                let len = tx.block(ix).len();
+                tx.insert_text(ix, len, "\n", MarkSet::EMPTY);
+            }
             Applied {
                 selected: caret(end),
                 class: inserted(*by, &text),
@@ -1187,6 +1221,11 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 block: *block,
                 offset: 0,
             }))
+        }
+        Edit::SetColor { block, color } => {
+            let ix = tx.ix(*block);
+            tx.set_color(ix, *color);
+            standalone(at.clone())
         }
         Edit::SetAlt { block, alt } => {
             let ix = tx.ix(*block);
@@ -1292,6 +1331,31 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             at.text()?;
             toggle_mark(tx, *range, *mark);
             standalone(at.clone())
+        }
+        Edit::MakeCloze { range } => {
+            at.text()?;
+            let (start, end) = (range.start(), range.end());
+            let ix = tx.ix(start.block);
+            let next = crate::cloze::cloze_indices(tx.block(ix).text())
+                .last()
+                .map_or(1, |last| last.saturating_add(1));
+            let open = format!("{{{{c{next}::");
+            tx.insert_text(ix, end.offset, "}}", MarkSet::EMPTY);
+            tx.insert_text(ix, start.offset, &open, MarkSet::EMPTY);
+            if tx.block(ix).kind() != BlockKind::Card {
+                set_kind(tx, ix, BlockKind::Card, &mut []);
+            }
+            let shift = open.len() as u32;
+            standalone(Selected::Text(Selection {
+                anchor: Point {
+                    block: start.block,
+                    offset: start.offset + shift,
+                },
+                head: Point {
+                    block: start.block,
+                    offset: end.offset + shift,
+                },
+            }))
         }
         Edit::ToggleDone { block } => {
             at.text()?;
@@ -1884,11 +1948,35 @@ fn landing(tx: &Tx, ix: usize) -> Point {
 /// Changes one block's kind. Going from a code block or a card to a one-line
 /// kind, its lines become blocks through `append_lines`, and `points` inside
 /// it move to the block of their line.
+/// Gives block `ix` `kind`. A card made from another kind gets its answer
+/// line at once, so both parts show while it is written, and a card made
+/// into another kind drops an answer line left empty.
 fn set_kind(tx: &mut Tx, ix: usize, kind: BlockKind, points: &mut [Point]) {
     let block = tx.block(ix);
     let id = block.id();
+    let len = block.len();
+    let empty_answer = CardParts::of(block.text())
+        .answer
+        .is_some_and(|answer| answer.is_empty());
+    if block.kind() == BlockKind::Card && kind != BlockKind::Card && empty_answer {
+        tx.remove_text(ix, len - 1..len);
+        for point in points
+            .iter_mut()
+            .filter(|p| p.block == id && p.offset == len)
+        {
+            point.offset = len - 1;
+        }
+    }
+    let block = tx.block(ix);
     if !block.kind().is_multiline() || kind.is_multiline() || !block.text().contains('\n') {
+        let made_card = kind == BlockKind::Card
+            && block.kind() != BlockKind::Card
+            && !block.text().contains('\n');
         tx.set_kind(ix, kind);
+        if made_card {
+            let len = tx.block(ix).len();
+            tx.insert_text(ix, len, "\n", MarkSet::EMPTY);
+        }
         return;
     }
     let code = tx.split_off(ix, 0);
@@ -1913,10 +2001,45 @@ fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {
     }
 }
 
+/// What a typed character asks of a paragraph besides its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Shortcut {
+    /// A Markdown prefix: the block becomes this kind.
+    Kind(BlockKind),
+    /// `question ?? ` with text before the `??`, whose question ends at
+    /// this offset: the paragraph becomes a card, the text before it its
+    /// question and the text after the caret its answer.
+    CardLine(u32),
+}
+
+/// What a character just typed into a paragraph asks for: a Markdown
+/// prefix, when the text before the caret is exactly the prefix, or a card
+/// when it ends in ` ?? ` after a question.
+pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Shortcut> {
+    if let Some(kind) = prefix_shortcut(doc, edit, caret) {
+        return Some(Shortcut::Kind(kind));
+    }
+    let Edit::Insert {
+        text,
+        by: InsertBy::Typing,
+        ..
+    } = edit
+    else {
+        return None;
+    };
+    let block = doc.block(caret.block)?;
+    if text != " " || block.kind() != BlockKind::Paragraph {
+        return None;
+    }
+    let before = block.text()[..caret.offset as usize].strip_suffix("?? ")?;
+    let question = before.trim_end();
+    (!question.trim_start().is_empty()).then_some(Shortcut::CardLine(question.len() as u32))
+}
+
 /// The kind a Markdown prefix typed into a paragraph asks for. It fires
 /// after one typed character, when the text before the caret is exactly the
 /// prefix.
-pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKind> {
+fn prefix_shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKind> {
     let Edit::Insert {
         text,
         by: InsertBy::Typing,
@@ -1942,9 +2065,26 @@ pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Bloc
     })
 }
 
-/// Removes the prefix before `caret` and gives the block `kind`.
-pub(crate) fn apply_shortcut(tx: &mut Tx, caret: Point, kind: BlockKind) -> Applied {
+/// Does what `shortcut` found. A prefix goes and the block takes its kind.
+/// A card line's ` ?? ` becomes the line between the question and the
+/// answer, with the caret at the answer's start.
+pub(crate) fn apply_shortcut(tx: &mut Tx, caret: Point, shortcut: Shortcut) -> Applied {
     let ix = tx.ix(caret.block);
+    let kind = match shortcut {
+        Shortcut::Kind(kind) => kind,
+        Shortcut::CardLine(question) => {
+            tx.remove_text(ix, question..caret.offset);
+            tx.set_kind(ix, BlockKind::Card);
+            tx.insert_text(ix, question, "\n", MarkSet::EMPTY);
+            return Applied {
+                selected: Selected::Text(Selection::caret(Point {
+                    block: caret.block,
+                    offset: question + 1,
+                })),
+                class: Class::Standalone,
+            };
+        }
+    };
     tx.remove_text(ix, 0..caret.offset);
     set_kind(tx, ix, kind, &mut []);
     Applied {

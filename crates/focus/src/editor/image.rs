@@ -325,25 +325,32 @@ impl DocumentEditor {
         frame: &Frame,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> HashMap<usize, ImagePaint> {
+    ) -> (HashMap<usize, ImagePaint>, HashMap<ImageHash, ImagePaint>) {
         let document = self.document(cx);
         if self.images.checked != Some(document.rev()) {
             let live: HashSet<ImageHash> = document
                 .iter()
-                .filter_map(|(block, _)| match block.kind() {
-                    BlockKind::Image { image, .. } => Some(image.hash),
-                    _ => None,
+                .flat_map(|(block, _)| match block.kind() {
+                    BlockKind::Image { image, .. } => vec![image.hash],
+                    BlockKind::Card => focus_model::image_tokens(block.text())
+                        .into_iter()
+                        .map(|(_, hash)| hash)
+                        .collect(),
+                    _ => vec![],
                 })
                 .collect();
             self.images.checked = Some(document.rev());
             self.images.retain(&live);
         }
         let pieces = frame.image_pieces();
+        let faces = frame.face_images();
         let view = self.view.page_bounds();
         let reach = f32::from(view.size.height);
         let mut near: Vec<(f32, ImageHash)> = pieces
             .iter()
-            .map(|piece| (distance(piece.bounds, view), piece.hash))
+            .map(|piece| (piece.bounds, piece.hash))
+            .chain(faces.iter().map(|(_, bounds, hash)| (*bounds, *hash)))
+            .map(|(bounds, hash)| (distance(bounds, view), hash))
             .filter(|(d, _)| *d <= reach)
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -394,10 +401,16 @@ impl DocumentEditor {
         for image in drops {
             let _ = window.drop_image(image);
         }
-        shown
+        let on_faces = faces
+            .iter()
+            .filter(|(_, bounds, _)| distance(*bounds, view) == 0.)
+            .filter_map(|(_, _, hash)| Some((*hash, asked.paints.get(hash)?.clone())))
+            .collect();
+        let shown = shown
             .into_iter()
             .map(|(piece, paint)| (piece.block, paint))
-            .collect()
+            .collect();
+        (shown, on_faces)
     }
 
     fn decode_image(&mut self, hash: ImageHash, window: &Window, cx: &mut Context<Self>) {

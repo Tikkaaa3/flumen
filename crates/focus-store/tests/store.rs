@@ -922,36 +922,51 @@ fn card_schedules_survive_a_restart_and_clean_up_on_delete() {
         .unwrap();
     assert_eq!(imported, 2);
 
-    let cards: Vec<_> = focus_model::Review::cards(library.document(space).unwrap()).collect();
-    assert_eq!(cards.len(), 2);
+    let items = focus_model::Review::card_items(space, library.document(space).unwrap());
+    assert_eq!(items.len(), 2);
+    let (plain, cloze) = (items[0], items[1]);
+    assert_eq!((plain.cloze, cloze.cloze), (0, 1));
     let today = focus_model::Day::from_days(20_500);
+    let first = focus_model::Sight::First;
     let s0 = library
-        .grade_card(space, cards[0], focus_model::Grade::Good, today)
+        .grade_card(plain, focus_model::Grade::Good, first, today)
+        .and_then(|step| step.wrote)
         .unwrap();
     let s1 = library
-        .grade_card(space, cards[1], focus_model::Grade::Again, today)
+        .grade_card(cloze, focus_model::Grade::Again, first, today)
+        .and_then(|step| step.wrote)
         .unwrap();
+    assert!(library.set_card_suspended(space, plain.block, true));
     writer.flush(Duration::from_secs(2)).unwrap();
     drop((library, writer));
 
     let (writer, reopened) = start(path.clone()).wait().unwrap();
     let mut library = Library::open(reopened, writer.clone(), Timestamp::now());
-    assert_eq!(library.card_schedule(cards[0]), Some(&s0));
-    assert_eq!(library.card_schedule(cards[1]), Some(&s1));
-    assert!(!library.is_card_due(cards[0], today));
-    assert!(library.is_card_due(cards[1], today));
+    assert_eq!(library.card_schedule(plain.block, 0), Some(&s0));
+    assert_eq!(library.card_schedule(cloze.block, 1), Some(&s1));
+    assert!(library.card_suspended(plain.block));
+    assert_eq!(
+        library.card_status(cloze, today),
+        focus_model::CardStatus::Due
+    );
+    assert_eq!(
+        library.card_status(plain, today),
+        focus_model::CardStatus::Suspended
+    );
 
-    // Deleting the space permanently removes its card schedules via cascade.
+    // Deleting the space permanently removes its card rows via cascade.
     library.trash_space(space, Timestamp::now());
     library
         .delete_space_for_good(space, Timestamp::now())
         .unwrap();
-    assert!(library.card_schedule(cards[0]).is_none());
+    assert!(library.card_schedule(plain.block, 0).is_none());
+    assert!(!library.card_suspended(plain.block));
     writer.flush(Duration::from_secs(2)).unwrap();
     drop((library, writer));
 
     let (_writer, after_delete) = start(path).wait().unwrap();
     assert!(after_delete.card_schedules.is_empty());
+    assert!(after_delete.card_suspended.is_empty());
 }
 
 /// Boxes, blocks, and strokes, as a reopened canvas compares them.

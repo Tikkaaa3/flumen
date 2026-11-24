@@ -71,6 +71,12 @@ pub struct OpenLine {
     pub block: BlockId,
 }
 
+/// Studies every due and new flashcard in every note, from the notes bar or
+/// the Focus page.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct StudyDue;
+
 /// Starts a multi-note flashcard Study session across `spaces` (e.g. from the
 /// Focus page's linked notes).
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -990,6 +996,12 @@ impl Render for Shell {
                     shell.toggle_notes(true, window, cx)
                 }),
             )
+            .on_action(cx.listener(|shell, _: &StudyDue, window, cx| {
+                shell.close_settings_for_view(cx);
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.start_due_review(window, cx));
+            }))
             .on_action(cx.listener(|shell, study: &StudySpaces, window, cx| {
                 shell.close_settings_for_view(cx);
                 let title = study.title.clone();

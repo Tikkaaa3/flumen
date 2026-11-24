@@ -116,7 +116,8 @@ enum Key {
     Pdf(SpaceId),
     PdfText(SpaceId),
     PdfMarks(SpaceId),
-    CardSchedule(BlockId),
+    CardSchedule(BlockId, u16),
+    CardSuspended(BlockId),
 }
 
 fn key(change: &Change) -> Key {
@@ -161,8 +162,28 @@ fn key(change: &Change) -> Key {
         Change::Pdf(pdf) => Key::Pdf(pdf.space()),
         Change::PdfText { space, .. } => Key::PdfText(*space),
         Change::PdfMarks(marks) => Key::PdfMarks(marks.space()),
-        Change::CardSchedule(schedule) => Key::CardSchedule(schedule.block),
-        Change::CardScheduleRemoved { block, .. } => Key::CardSchedule(*block),
+        Change::CardSchedule(schedule) => Key::CardSchedule(schedule.block, schedule.cloze),
+        Change::CardScheduleRemoved { block, cloze, .. } => Key::CardSchedule(*block, *cloze),
+        Change::CardSuspended { block, .. } => Key::CardSuspended(*block),
+    }
+}
+
+/// The block a card row that needs its block's row belongs to.
+fn card_row_of(change: &Change) -> Option<BlockId> {
+    match change {
+        Change::CardSchedule(schedule) => Some(schedule.block),
+        Change::CardSuspended {
+            block, on: true, ..
+        } => Some(*block),
+        _ => None,
+    }
+}
+
+/// The block a pending card row's key belongs to.
+fn card_row_key(key: &Key) -> Option<BlockId> {
+    match key {
+        Key::CardSchedule(block, _) | Key::CardSuspended(block) => Some(*block),
+        _ => None,
     }
 }
 
@@ -200,6 +221,7 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::PdfMarks(marks) => marks.space() == space,
         Change::CardSchedule(schedule) => schedule.space == space,
         Change::CardScheduleRemoved { space: of, .. } => *of == space,
+        Change::CardSuspended { space: of, .. } => *of == space,
         Change::Space(_)
         | Change::Ui(_)
         | Change::Task(_)
@@ -355,10 +377,12 @@ impl Storage {
                     {
                         continue;
                     } else if let Change::BlockRemoved { id, .. } = change {
-                        self.pending.remove(&Key::CardSchedule(id));
-                    } else if let Change::CardSchedule(schedule) = &change
+                        // Its card rows go with it: a write still pending
+                        // would fail the deferred foreign key at commit.
+                        self.pending.retain(|key, _| card_row_key(key) != Some(id));
+                    } else if let Some(block) = card_row_of(&change)
                         && matches!(
-                            self.pending.get(&Key::Block(schedule.block)),
+                            self.pending.get(&Key::Block(block)),
                             Some(Change::BlockRemoved { .. })
                         )
                     {
@@ -506,7 +530,8 @@ impl Storage {
                                 | Key::Pdf(_)
                                 | Key::PdfText(_)
                                 | Key::PdfMarks(_)
-                                | Key::CardSchedule(_) => None,
+                                | Key::CardSchedule(..)
+                                | Key::CardSuspended(_) => None,
                             })
                             .collect(),
                     });

@@ -1396,9 +1396,14 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     };
     tables.insert("tag", tags);
     tables.insert("space_tag", space_tags);
-    tables.insert("card_schedule", Vec::new());
+    // Migration 25 moves schedules to one per cloze and adds suspended
+    // cards; the walk seeds no card rows.
+    tables.insert("card_cloze_schedule", Vec::new());
+    tables.insert("card_suspended", Vec::new());
     // Migration 24's alt text, which no seeded image has.
     tables.insert("block_alt", Vec::new());
+    // Migration 26's card colours, which no seeded card has.
+    tables.insert("block_color", Vec::new());
 
     tables
 }

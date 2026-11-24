@@ -1268,6 +1268,14 @@ impl FocusPage {
                 );
             })
         });
+        let due_button = text_button("focus-study-due", "Study due cards", theme)
+            .h(px(30.))
+            .text_size(px(12.5))
+            .text_color(theme.link)
+            .child(probe("focus-study-due", 0))
+            .on_click(|_, window, cx| {
+                window.dispatch_action(crate::shell::StudyDue.boxed_clone(), cx);
+            });
         let task_popup = self.popup_from(Place::Task, theme, cx);
         let spaces_open = matches!(self.popup, Some(Popup::Spaces(_)));
         let spaces_popup = self.popup_from(Place::Spaces, theme, cx);
@@ -1302,6 +1310,7 @@ impl FocusPage {
                     .children(task_chips)
                     .children(chips)
                     .children(study_button)
+                    .child(due_button)
                     .child(
                         div()
                             .relative()

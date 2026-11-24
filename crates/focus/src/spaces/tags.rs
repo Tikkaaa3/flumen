@@ -99,6 +99,8 @@ pub(super) enum Control {
     NoticeDismiss,
     /// The Trash toggle footer at the bottom of the notes bar.
     TrashToggle,
+    /// Study due cards, above the Trash toggle.
+    StudyDue,
     /// The Trash header's Empty Trash / confirm button.
     EmptyTrash,
     /// Cancels an armed Empty Trash confirmation.
@@ -184,6 +186,7 @@ impl Control {
             Control::ExportBg(k) => format!("export-bg:{k}"),
             Control::NoticeDismiss => "notice-dismiss".into(),
             Control::TrashToggle => "trash-toggle".into(),
+            Control::StudyDue => "study-due".into(),
             Control::EmptyTrash => "empty-trash".into(),
             Control::EmptyTrashCancel => "empty-trash-cancel".into(),
         }

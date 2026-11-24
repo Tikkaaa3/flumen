@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use super::{Change, Library, Loaded, Persist, changes, notes, prune_card_schedules, touch};
+use super::{Change, Library, Loaded, Persist, changes, notes, prune_card_study, touch};
 use crate::code_lang::CodeLang;
 use crate::connection::{BoxSide, Connection, ConnectionChange, End, EndAt, Head, LineStyle, Tint};
 use crate::document::{BlockKind, Copied, Document, HeadingLevel, Held, Layered, Selected, Tx};
@@ -1112,14 +1112,14 @@ impl<P: Persist> Library<P> {
                 documents,
                 tasks,
                 sink,
-                card_schedules,
+                card_study,
                 ..
             } = self;
             let loaded = documents
                 .get_mut(&space)
                 .ok_or(AiNoteError::NeedsDocument(space))?;
             let mut batch = changes(&loaded.document, &records, tasks, now);
-            prune_card_schedules(&loaded.document, &records, card_schedules, &mut batch);
+            prune_card_study(&loaded.document, &records, card_study, &mut batch);
             touch(spaces, space, now, &mut batch);
             notes::retitle(spaces, &loaded.document, &mut batch);
             sink.persist(batch);
@@ -1553,14 +1553,14 @@ impl<P: Persist> Library<P> {
                 documents,
                 tasks,
                 sink,
-                card_schedules,
+                card_study,
                 ..
             } = self;
             let loaded = documents
                 .get_mut(&space)
                 .ok_or(AiNoteError::NeedsDocument(space))?;
             let mut batch = changes(&loaded.document, &records, tasks, now);
-            prune_card_schedules(&loaded.document, &records, card_schedules, &mut batch);
+            prune_card_study(&loaded.document, &records, card_study, &mut batch);
             touch(spaces, space, now, &mut batch);
             notes::retitle(spaces, &loaded.document, &mut batch);
             sink.persist(batch);

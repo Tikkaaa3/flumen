@@ -30,6 +30,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_card_schedule.sql"),
     include_str!("../migrations/0023_one_paint_order.sql"),
     include_str!("../migrations/0024_image_alt.sql"),
+    include_str!("../migrations/0025_card_study.sql"),
+    include_str!("../migrations/0026_card_color.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -270,7 +272,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=24 => {
+            11..=26 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -358,7 +360,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=24 => {
+            11..=26 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -380,7 +382,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=24 => vec![
+            6..=26 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -708,6 +710,7 @@ mod tests {
                     focus_model::CardSchedule::from_stored(
                         row(0xb0, 5),
                         id(0x0a),
+                        0,
                         Day::from_days(20770),
                         Some(Day::from_days(20767)),
                         3.125,
@@ -724,6 +727,29 @@ mod tests {
             23 => expected(22),
             // Migration 24 adds alt text to images, which no seeded image has.
             24 => expected(23),
+            // Migration 26 adds card colours, which no seeded card has.
+            26 => expected(25),
+            // Migration 25 keys schedules by cloze, the old one becoming
+            // cloze 0, and adds suspended cards.
+            25 => {
+                let mut snapshot = expected(24);
+                snapshot.card_schedules.push(
+                    focus_model::CardSchedule::from_stored(
+                        row(0xb0, 5),
+                        id(0x0a),
+                        2,
+                        Day::from_days(20780),
+                        Some(Day::from_days(20770)),
+                        9.5,
+                        5.5,
+                        2,
+                        1,
+                    )
+                    .unwrap(),
+                );
+                snapshot.card_suspended = vec![(id(0x0a), row(0xb0, 5))];
+                snapshot
+            }
             _ => panic!("add the expected snapshot for fixture v{version}"),
         }
     }

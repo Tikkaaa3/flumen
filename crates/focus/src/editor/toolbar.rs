@@ -198,6 +198,8 @@ pub enum Does {
     Cycle(Cycle),
     Mark(Mark),
     Tool(Tool),
+    /// The selected words become the card's next cloze.
+    Cloze,
     /// Back to the main row, as `Esc` is.
     Done,
 }
@@ -239,6 +241,12 @@ const MAIN: &[&[Item]] = &[&[
     item("bar-hand", Icon::Pan, "Hand (hold Space)", Does::Hand),
     item("bar-select", Icon::Arrow, "Select", Does::Select),
     item("bar-text-tool", Icon::Label("A"), "Text", Does::TextRow),
+    item(
+        "bar-new-card",
+        Icon::Card,
+        "Flashcard (click to place one, or type ?? )",
+        Does::Shape(Shape::Card),
+    ),
     item(
         "bar-draw",
         Icon::Glyph("\u{EE56}"),
@@ -305,6 +313,12 @@ const TEXT: &[&[Item]] = &[
             Icon::Card,
             "Flashcard (type ?? )",
             Does::Shape(Shape::Card),
+        ),
+        item(
+            "bar-cloze",
+            Icon::Word("[\u{2026}]"),
+            "Cloze: hide the selected words (Ctrl+Shift+C)",
+            Does::Cloze,
         ),
     ],
     &[item(
@@ -389,10 +403,11 @@ const DRAW: &[&[Item]] = &[
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
     /// The main row. `canvas` shows the hand, and `hand` says it is the
-    /// tool.
+    /// tool. `card` says a click on the note space places a card.
     Main {
         canvas: bool,
         hand: bool,
+        card: bool,
     },
     /// The text row, with what the selection holds. `None` without a caret,
     /// which leaves every block and mark button inert.
@@ -471,7 +486,8 @@ impl State {
     fn lit(self, does: Does) -> bool {
         match (self, does) {
             (State::Main { hand, .. }, Does::Hand) => hand,
-            (State::Main { hand, .. }, Does::Select) => !hand,
+            (State::Main { hand, card, .. }, Does::Select) => !hand && !card,
+            (State::Main { card, .. }, Does::Shape(Shape::Card)) => card,
             (State::Text { at: Some(at) }, Does::Shape(shape)) => at.shape == Some(shape),
             (State::Text { at: Some(at) }, Does::Cycle(cycle)) => {
                 at.shape.is_some_and(|shape| cycle.holds(shape))
@@ -487,9 +503,10 @@ impl State {
     /// Why a press of `does` would do nothing, which its tooltip adds.
     fn inert(self, does: Does) -> Option<&'static str> {
         match (self, does) {
-            (State::Text { at: None }, Does::Shape(_) | Does::Cycle(_) | Does::Mark(_)) => {
-                Some(NO_CARET)
-            }
+            (
+                State::Text { at: None },
+                Does::Shape(_) | Does::Cycle(_) | Does::Mark(_) | Does::Cloze,
+            ) => Some(NO_CARET),
             (
                 State::Text {
                     at: Some(Target { marks: None, .. }),
@@ -967,28 +984,32 @@ mod tests {
         assert!(
             State::Main {
                 canvas: true,
-                hand: false
+                hand: false,
+                card: false
             }
             .shows(hand)
         );
         assert!(
             !State::Main {
                 canvas: false,
-                hand: false
+                hand: false,
+                card: false
             }
             .shows(hand)
         );
         assert!(
             State::Main {
                 canvas: false,
-                hand: false
+                hand: false,
+                card: false
             }
             .lit(Does::Select)
         );
         assert!(
             State::Main {
                 canvas: true,
-                hand: true
+                hand: true,
+                card: false
             }
             .lit(Does::Hand)
         );

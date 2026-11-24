@@ -568,9 +568,15 @@ fn every_markdown_prefix_converts_a_paragraph() {
             InsertBy::Typing,
         );
 
+        // A card shows its answer line from the start.
+        let text = if kind == BlockKind::Card {
+            "rest\n"
+        } else {
+            "rest"
+        };
         assert_eq!(
             blocks(&lib),
-            vec![(kind, "rest".to_owned())],
+            vec![(kind, text.to_owned())],
             "{before}{typed} makes {kind:?}"
         );
     }

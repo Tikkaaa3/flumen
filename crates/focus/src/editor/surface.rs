@@ -11,7 +11,9 @@ use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use focus_model::{BlockId, BlockKind, BoxId, BoxSide, ImageHash, Marker, TextBox, Tint, Viewport};
+use focus_model::{
+    BlockId, BlockKind, BoxId, BoxSide, ImageHash, Marker, TagColor, TextBox, Tint, Viewport,
+};
 use gpui::{
     BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels, Point,
     ShapedLine, SharedString, Size, TextRun, Window, black, fill, font, point, px, quad, size,
@@ -21,7 +23,7 @@ use gpui::{
 use super::card_face::{self, FacePiece};
 use super::connect::{Drawn, LinePaint};
 use super::image::ImagePaint;
-use super::layout::{Affinity, BlockLayout, BlockStyle, Room, RowInk, label_ink};
+use super::layout::{Affinity, BlockLayout, BlockStyle, FACE_IMAGE_ROWS, Room, RowInk, label_ink};
 use super::painter::{self, Ink, Place};
 use crate::highlight::Span;
 use crate::motion;
@@ -39,6 +41,8 @@ pub(super) const PANEL_RADIUS: Pixels = px(6.);
 /// A card's Q and A, in the card's left inset.
 pub(super) const CARD_LETTER_SIZE: Pixels = px(12.);
 pub(super) const CARD_LETTER_X: Pixels = px(12.);
+/// How wide the coloured strip down a card's left edge is.
+const CARD_EDGE: Pixels = px(4.);
 /// The least desk that shows left and right of the sheet, in screen pixels.
 const DESK_SIDE: Pixels = px(16.);
 /// How thick the line is that shows where a dragged image lands, in page
@@ -1100,6 +1104,13 @@ pub struct Overlay {
     /// What each image in view paints, by block index. A piece missing
     /// here paints its placeholder.
     pub images: HashMap<usize, ImagePaint>,
+    /// What each image on a card's face in view paints.
+    pub face_images: HashMap<ImageHash, ImagePaint>,
+    /// Each card that has a colour, by block index, which its edge shows.
+    pub card_colors: HashMap<usize, TagColor>,
+    /// The cards suspended from Study, by block index, which their faces
+    /// say.
+    pub suspended: std::collections::HashSet<usize>,
     /// The connections in view, oldest first.
     pub lines: Vec<LinePaint>,
     /// The line of a connection being made.
@@ -2399,6 +2410,40 @@ impl Frame {
             .collect()
     }
 
+    /// Each image on a card's face, by the card's block index, with where
+    /// it may show, in page units: under the line it is in, as wide as the
+    /// face's text and `FACE_IMAGE_ROWS` rows tall.
+    pub fn face_images(&self) -> Vec<(usize, Bounds<Pixels>, ImageHash)> {
+        let mut found = vec![];
+        for piece in &self.pieces {
+            let (Some(face), Some(layout)) =
+                (self.face_piece(piece), self.blocks[piece.block].layout())
+            else {
+                continue;
+            };
+            let style = &layout.style;
+            let left = piece.origin.x + style.inset;
+            let right = face.frame.right() - style.right;
+            let line = layout.line_height();
+            let gap = line / 4.;
+            for (row, hash) in &layout.face_images {
+                if !piece.rows.contains(row) {
+                    continue;
+                }
+                let top = piece.origin.y + line * (row - piece.rows.start) as f32 + gap;
+                let bounds = Bounds::new(
+                    point(left, top),
+                    size(
+                        (right - left).max(px(1.)),
+                        line * FACE_IMAGE_ROWS as f32 - gap * 2.,
+                    ),
+                );
+                found.push((piece.block, bounds, *hash));
+            }
+        }
+        found
+    }
+
     pub fn image_pieces(&self) -> Vec<ImagePiece> {
         self.pieces
             .iter()
@@ -2735,11 +2780,16 @@ impl Frame {
                 .filter(|(block, _)| *block == piece.block)
                 .map(|(_, done)| done)
         };
+        let edge = |block: usize| card_edge(overlay.card_colors.get(&block).copied(), theme);
         for piece in pieces {
             if let Some(face) = self.face_piece(piece) {
                 let style = self.blocks[piece.block].style();
                 let done = turning(piece);
-                card_face::paint_face(&face, style, text, done, view, theme, window);
+                let edge = edge(piece.block);
+                card_face::paint_face(&face, style, edge, text, done, view, theme, window);
+                if overlay.suspended.contains(&piece.block) && face.top && text == Text::Glyphs {
+                    paint_suspended(&face, style, view, theme, window);
+                }
             } else if let Some(card) = self.card_piece(piece) {
                 let style = self.blocks[piece.block].style();
                 // On a canvas a card has no fill, as no box there has.
@@ -2747,7 +2797,8 @@ impl Frame {
                     Ground::Sheets(_) => theme.card,
                     Ground::Canvas(_) => transparent_black(),
                 };
-                paint_card(&card, style, ground, text, view, theme, window);
+                let edge = edge(piece.block);
+                paint_card(&card, style, ground, edge, text, view, theme, window);
             } else if let Some((bounds, first, last)) = self.panel(piece) {
                 let round = |yes: bool| if yes { radius } else { px(0.) };
                 let corners = Corners {
@@ -2757,6 +2808,15 @@ impl Frame {
                     bottom_left: round(last),
                 };
                 window.paint_quad(fill(view.rect(bounds), theme.chrome).corner_radii(corners));
+            }
+        }
+        let faces = self.face_images();
+        for (block, bounds, hash) in faces {
+            let shows = pieces.iter().any(|piece| piece.block == block)
+                && turning_block(overlay, block)
+                    .is_none_or(|done| card_face::text_shows(done) > 0.);
+            if shows && text == Text::Glyphs {
+                paint_face_image(bounds, overlay.face_images.get(&hash), view, theme, window);
             }
         }
         let mut images_took = None;
@@ -3061,10 +3121,12 @@ pub(super) fn paint_label(
 /// the left inset a muted letter on each part's first row, with the muted
 /// name of a part that is empty. The border and the divider are one screen
 /// pixel at any zoom.
+#[expect(clippy::too_many_arguments, reason = "what one card paints with")]
 fn paint_card(
     card: &CardPiece,
     style: &BlockStyle,
     ground: Hsla,
+    strip: Hsla,
     text: Text,
     view: &ViewMap,
     theme: &Theme,
@@ -3090,6 +3152,7 @@ fn paint_card(
             })
             .border_color(theme.border),
     );
+    paint_card_edge(card.frame, card.top, card.bottom, strip, view, window);
     let left = card.frame.left() + style.inset;
     let right = card.frame.right() - style.right;
     if let Some(y) = card.divider() {
@@ -3136,6 +3199,52 @@ fn paint_card(
     }
 }
 
+/// "Suspended" in a suspended card face's top-right corner.
+fn paint_suspended(
+    face: &FacePiece,
+    style: &BlockStyle,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let words = label("Suspended".into(), CARD_LETTER_SIZE, window);
+    let x = face.frame.right() - style.right - words.width;
+    let at = Place {
+        origin: view.point(point(x, face.frame.top() + px(2.))),
+        line_height: style.line_height,
+        zoom: view.zoom,
+        text_zoom: view.text_zoom,
+    };
+    paint_label(&words, CARD_LETTER_SIZE, at, theme.muted, window);
+}
+
+/// The colour of a card's edge: its own from the tag palette, or a quiet
+/// grey when it has none.
+pub fn card_edge(color: Option<TagColor>, theme: &Theme) -> Hsla {
+    color.map_or(theme.tab_stroke, |color| theme.tag(color).1)
+}
+
+/// The strip down a card's left edge, in its colour, rounded where the
+/// card's frame is.
+pub(super) fn paint_card_edge(
+    frame: Bounds<Pixels>,
+    top: bool,
+    bottom: bool,
+    color: Hsla,
+    view: &ViewMap,
+    window: &mut Window,
+) {
+    let radius = PANEL_RADIUS * view.zoom;
+    let round = |yes: bool| if yes { radius } else { px(0.) };
+    let strip = Bounds::new(frame.origin, size(CARD_EDGE, frame.size.height));
+    window.paint_quad(fill(view.rect(strip), color).corner_radii(Corners {
+        top_left: round(top),
+        top_right: px(0.),
+        bottom_right: px(0.),
+        bottom_left: round(bottom),
+    }));
+}
+
 /// A card letter's ink on the baseline its row's text sits on, which is
 /// lower in the line box than a smaller font's own.
 pub(super) fn letter_ink(letter: &ShapedLine, style: &BlockStyle) -> RowInk {
@@ -3152,6 +3261,38 @@ fn add(total: Option<Duration>, took: Option<Duration>) -> Option<Duration> {
         (Some(a), Some(b)) => Some(a + b),
         (a, b) => a.or(b),
     }
+}
+
+/// How far the card at `block` has turned, while it flips.
+fn turning_block(overlay: &Overlay, block: usize) -> Option<f32> {
+    overlay
+        .flip
+        .filter(|(flipping, _)| *flipping == block)
+        .map(|(_, done)| done)
+}
+
+/// An image on a card's face, as large as fits `room`, in page units, at
+/// its own shape and never above its own size, from its left edge. A
+/// placeholder fills `room` until it is ready.
+fn paint_face_image(
+    room: Bounds<Pixels>,
+    paint: Option<&ImagePaint>,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let fitted = match paint {
+        Some(ImagePaint::Ready(image)) => {
+            let own = image.size(0);
+            let (w, h) = (own.width.0.max(1) as f32, own.height.0.max(1) as f32);
+            let scale = (f32::from(room.size.width) / w)
+                .min(f32::from(room.size.height) / h)
+                .min(1.);
+            Bounds::new(room.origin, size(px(w * scale), px(h * scale)))
+        }
+        _ => room,
+    };
+    paint_image(view.rect(fitted), paint, theme, window);
 }
 
 /// An image at `rect` on screen: its copy when ready, a hairline frame on

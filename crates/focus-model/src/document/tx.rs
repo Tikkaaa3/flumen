@@ -15,6 +15,7 @@ use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
 use crate::shape::{Look, Shape, ShapeKind};
 use crate::space::Layout;
+use crate::tag::TagColor;
 use crate::textbox::TextBox;
 use crate::time::Timestamp;
 
@@ -132,6 +133,8 @@ pub(crate) struct Copied {
     created_at: Option<Timestamp>,
     /// An image's alt text.
     alt: String,
+    /// A card's colour.
+    color: Option<TagColor>,
 }
 
 impl Copied {
@@ -145,6 +148,7 @@ impl Copied {
             text,
             created_at: Some(created_at),
             alt: String::new(),
+            color: None,
         }
     }
 
@@ -178,6 +182,7 @@ impl Copied {
             text,
             created_at: Some(created_at),
             alt: String::new(),
+            color: None,
         }
     }
 
@@ -190,11 +195,28 @@ impl Copied {
             marks: Marks::default(),
             created_at: Some(created_at),
             alt: crate::clean_alt(alt),
+            color: None,
         }
     }
 
-    pub(super) fn into_parts(self) -> (BlockKind, String, Marks, Option<Timestamp>, String) {
-        (self.kind, self.text, self.marks, self.created_at, self.alt)
+    pub(super) fn into_parts(
+        self,
+    ) -> (
+        BlockKind,
+        String,
+        Marks,
+        Option<Timestamp>,
+        String,
+        Option<TagColor>,
+    ) {
+        (
+            self.kind,
+            self.text,
+            self.marks,
+            self.created_at,
+            self.alt,
+            self.color,
+        )
     }
 }
 
@@ -206,6 +228,7 @@ impl Block {
             marks: self.marks().clone(),
             created_at: self.created_at(),
             alt: self.alt().to_owned(),
+            color: self.color(),
         }
     }
 }
@@ -1113,7 +1136,7 @@ impl<'d> Tx<'d> {
             if self.block(ix).kind().is_image() {
                 continue;
             }
-            let (kind, text, marks, _, _) = copy.into_parts();
+            let (kind, text, marks, _, _, _) = copy.into_parts();
             self.replace_block_in_place(ix, kind, text, marks);
         }
         // Append extra blocks after the last reused block.
@@ -1221,6 +1244,11 @@ impl<'d> Tx<'d> {
     /// Gives an image its alt text, cleaned; empty clears it.
     pub(crate) fn set_alt(&mut self, ix: usize, alt: &str) {
         self.block_mut(ix).set_alt(alt);
+    }
+
+    /// Gives a card its colour; `None` clears it.
+    pub(crate) fn set_color(&mut self, ix: usize, color: Option<TagColor>) {
+        self.block_mut(ix).set_color(color);
     }
 
     pub(crate) fn set_mark(&mut self, ix: usize, range: Range<u32>, mark: Mark, on: bool) {

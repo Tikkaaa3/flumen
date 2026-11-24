@@ -12,18 +12,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use focus_model::{
-    BlockId, CardRef, CardSchedule, Document, Face, Grade, ImageHash, Layout, Page, Review, Side,
-    SpaceId, format_interval,
+    Block, BlockId, CardRef, CardSchedule, Day, Document, Face, Grade, GradeStep, ImageHash,
+    Layout, Outcome, Page, Review, Side, Sight, SpaceId, StudyItems, format_interval,
+    format_minutes,
 };
 use gpui::{
-    AnyElement, App, Context, FocusHandle, KeyBinding, KeyDownEvent, RenderImage, Role,
-    SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, FocusHandle, Hsla, KeyBinding, KeyDownEvent, RenderImage, Role,
+    SharedString, Window, actions, div, prelude::*, px, relative,
 };
 use image::Frame as ImageFrame;
 
 use super::review_card::{ReviewImage, build_rich_card, render_segments, segments_spoken};
 use super::tags::Control;
-use super::{FocusNext, FocusPrev, SpacesPage, button, display_title};
+use super::{FocusNext, FocusPrev, Landing, SpacesPage, button, display_title, text_button};
 use crate::clock::Clock;
 use crate::images::Images;
 use crate::keys;
@@ -34,7 +35,7 @@ use crate::report::{FocusReport, ReviewProgress, ReviewShows, ReviewSnapshot};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
 
-actions!(review, [CloseReview]);
+actions!(review, [CloseReview, UndoGrade]);
 
 const CONTEXT: &str = "Review";
 const CARD_WIDTH: f32 = 580.;
@@ -51,7 +52,10 @@ pub(super) struct StudyButton {
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseReview, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseReview, Some(CONTEXT)),
+        KeyBinding::new("ctrl-z", UndoGrade, Some(CONTEXT)),
+    ]);
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -83,6 +87,9 @@ pub enum ReviewMode {
     Due,
     /// Every card in the scope ("Study all").
     All,
+    /// Due and new cards only, with no fall back: "Study due cards" across
+    /// every note.
+    DueOnly,
 }
 
 enum ReviewSessionState {
@@ -90,13 +97,26 @@ enum ReviewSessionState {
         mode: ReviewMode,
         review: Review,
         total_in_scope: usize,
-        /// Most conservative non-Again grade seen so far for a multi-cloze
-        /// card block that still has other cloze items queued in this session.
-        pending_block_grade: HashMap<BlockId, Grade>,
+        /// What each step `Review::undo` can take back did outside the
+        /// review, newest last, one per step.
+        undo: Vec<StudyUndo>,
     },
     /// Calm empty state shown when a multi-note scope has no flashcards yet
     /// (so launching from Focus page always gives clear visual feedback).
     Empty { message: String },
+}
+
+/// What a step of a study session did outside the review itself, so undo
+/// can put it back.
+enum StudyUndo {
+    /// A grade, and what it wrote, if it reached the card.
+    Grade(Option<GradeStep>),
+    Skip,
+    /// A card suspended from Study.
+    Suspend {
+        space: SpaceId,
+        block: BlockId,
+    },
 }
 
 /// Active card transition in the Study overlay. Cleared as soon as it settles
@@ -159,6 +179,56 @@ fn live_review_doc(library: &AppLibrary, space: SpaceId) -> Option<&Document> {
         .space(space)
         .filter(|s| s.is_active() && s.layout() != Layout::Pdf && library.may_open(space))?;
     library.document(space)
+}
+
+/// The cards of `spaces` a session can take: every card item of each live
+/// note that isn't suspended.
+fn scope_items(library: &AppLibrary, spaces: &[SpaceId]) -> Vec<CardRef> {
+    spaces
+        .iter()
+        .filter(|space| live_review_doc(library, **space).is_some())
+        .flat_map(|space| library.studied_items(*space))
+        .collect()
+}
+
+/// What a session in `mode` takes of `all` on `today`, and the mode it
+/// runs in: Due falls back to every card when none is due or new.
+fn session_items(
+    library: &AppLibrary,
+    all: Vec<CardRef>,
+    mode: ReviewMode,
+    today: Day,
+) -> (StudyItems, ReviewMode) {
+    match mode {
+        ReviewMode::All => (library.study_items(all, today, true), ReviewMode::All),
+        ReviewMode::Due | ReviewMode::DueOnly => {
+            let items = library.study_items(all.iter().copied(), today, false);
+            if items.is_empty() && mode == ReviewMode::Due {
+                (library.study_items(all, today, true), ReviewMode::All)
+            } else {
+                (items, mode)
+            }
+        }
+    }
+}
+
+/// How many of `cards` are due by tomorrow.
+fn due_tomorrow(library: &AppLibrary, cards: &[CardRef], today: Day) -> usize {
+    let tomorrow = today.plus(1);
+    cards
+        .iter()
+        .filter(|card| {
+            library
+                .card_schedule(card.block, card.cloze)
+                .is_some_and(|schedule| schedule.is_due(tomorrow))
+        })
+        .count()
+}
+
+/// The colour of the strip along the top of a card in Study.
+fn card_strip_color(block: &Block, theme: &Theme) -> Hsla {
+    // The edge a card has in its note, so it reads as the same card.
+    crate::editor::card_edge(block.color(), theme)
 }
 
 impl SpacesPage {
@@ -230,41 +300,28 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         self.review_load_gen = self.review_load_gen.wrapping_add(1);
-        let seed = Clock::now(cx).as_millis() as u64;
+        let now = Clock::now(cx);
+        let seed = now.as_millis() as u64;
         let today = Clock::today(cx);
         let library = self.library.read(cx);
-        let Some(doc) = live_review_doc(library, space) else {
+        if live_review_doc(library, space).is_none() {
             self.close_review(window, cx);
             return;
-        };
-        let all = Review::card_items(space, doc);
+        }
+        let all = scope_items(library, &[space]);
         let total_in_scope = all.len();
         if total_in_scope == 0 {
             self.close_review(window, cx);
             return;
         }
-        let (items, chosen_mode) = match mode {
-            ReviewMode::All => (all, ReviewMode::All),
-            ReviewMode::Due => {
-                let due: Vec<CardRef> = all
-                    .iter()
-                    .copied()
-                    .filter(|item| library.is_card_due(item.block, today))
-                    .collect();
-                if due.is_empty() {
-                    (all, ReviewMode::All)
-                } else {
-                    (due, ReviewMode::Due)
-                }
-            }
-        };
+        let (items, chosen_mode) = session_items(library, all, mode, today);
         let return_focus = self
             .reviewing
             .as_ref()
             .and_then(|r| r.return_focus.clone())
             .or_else(|| window.focused(cx));
         self.clear_review(window);
-        match Review::start_items(items, seed) {
+        match Review::study(items, seed, now) {
             Some(review) => {
                 self.reviewing = Some(Reviewing {
                     scope: ReviewScope::Space(space),
@@ -272,7 +329,7 @@ impl SpacesPage {
                         mode: chosen_mode,
                         review,
                         total_in_scope,
-                        pending_block_grade: HashMap::new(),
+                        undo: Vec::new(),
                     },
                     return_focus,
                     images: HashMap::new(),
@@ -398,23 +455,15 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let seed = Clock::now(cx).as_millis() as u64;
+        let now = Clock::now(cx);
+        let seed = now.as_millis() as u64;
         let today = Clock::today(cx);
-        let (all, due, total_in_scope) = {
+        let (items, chosen_mode, total_in_scope) = {
             let library = self.library.read(cx);
-            let mut all = Vec::new();
-            for &space in &spaces {
-                if let Some(doc) = live_review_doc(library, space) {
-                    all.extend(Review::card_items(space, doc));
-                }
-            }
+            let all = scope_items(library, &spaces);
             let total_in_scope = all.len();
-            let due: Vec<CardRef> = all
-                .iter()
-                .copied()
-                .filter(|item| library.is_card_due(item.block, today))
-                .collect();
-            (all, due, total_in_scope)
+            let (items, chosen_mode) = session_items(library, all, mode, today);
+            (items, chosen_mode, total_in_scope)
         };
         if total_in_scope == 0 {
             self.show_empty_multi_review(
@@ -426,25 +475,25 @@ impl SpacesPage {
             );
             return;
         }
-        let (items, chosen_mode) = match mode {
-            ReviewMode::All => (all, ReviewMode::All),
-            ReviewMode::Due => {
-                if due.is_empty() {
-                    (all, ReviewMode::All)
-                } else {
-                    (due, ReviewMode::Due)
-                }
-            }
-        };
+        if items.is_empty() {
+            self.show_empty_multi_review(
+                title,
+                "Nothing to study today.".to_owned(),
+                return_focus,
+                window,
+                cx,
+            );
+            return;
+        }
         self.clear_review(window);
-        if let Some(review) = Review::start_items(items, seed) {
+        if let Some(review) = Review::study(items, seed, now) {
             self.reviewing = Some(Reviewing {
                 scope: ReviewScope::Multi { title, spaces },
                 state: ReviewSessionState::Active {
                     mode: chosen_mode,
                     review,
                     total_in_scope,
-                    pending_block_grade: HashMap::new(),
+                    undo: Vec::new(),
                 },
                 return_focus,
                 images: HashMap::new(),
@@ -455,6 +504,26 @@ impl SpacesPage {
             window.focus(&self.review_focus, cx);
             cx.notify();
         }
+    }
+
+    /// Studies every due and new card in every note, as the notes bar's and
+    /// the Focus page's Study due cards do. Trashed notes and PDFs are left
+    /// out, as is any note a running session keeps closed.
+    pub fn start_due_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let spaces: Vec<SpaceId> = self
+            .library
+            .read(cx)
+            .active()
+            .filter(|space| space.layout() != Layout::Pdf)
+            .map(|space| space.id())
+            .collect();
+        self.start_multi_review(
+            "Due cards".to_owned(),
+            spaces,
+            ReviewMode::DueOnly,
+            window,
+            cx,
+        );
     }
 
     /// Restarts the active Study session in `mode` (e.g. "Study all").
@@ -533,7 +602,7 @@ impl SpacesPage {
     }
 
     fn grade_review(&mut self, grade: Grade, cx: &mut Context<Self>) {
-        let today = Clock::today(cx);
+        let (now, today) = (Clock::now(cx), Clock::today(cx));
         let outcome = {
             let Some(reviewing) = &mut self.reviewing else {
                 return;
@@ -542,54 +611,144 @@ impl SpacesPage {
                 return;
             };
             let library = self.library.read(cx);
-            review.grade_in(|space| live_review_doc(library, space), grade)
+            review.grade_in(|space| live_review_doc(library, space), grade, now)
         };
         let Some(graded) = outcome else {
             return;
         };
+        if let Some(graded) = graded {
+            let step = self.library.update(cx, |library, cx| {
+                let step = library.grade_card(graded.card, graded.grade, graded.sight, today);
+                cx.notify();
+                step
+            });
+            self.push_study_undo(StudyUndo::Grade(step));
+        }
+        self.next_card_anim();
+        cx.notify();
+    }
+
+    fn push_study_undo(&mut self, step: StudyUndo) {
+        if let Some(reviewing) = &mut self.reviewing
+            && let ReviewSessionState::Active { undo, .. } = &mut reviewing.state
+        {
+            undo.push(step);
+        }
+    }
+
+    fn next_card_anim(&mut self) {
         if let Some(reviewing) = &mut self.reviewing {
             reviewing.card_anim = motion::enabled().then(|| CardAnim::Next {
                 started: Instant::now(),
             });
         }
-        if let Some(graded) = graded {
-            let persist_grade = if let Some(reviewing) = &mut self.reviewing
-                && let ReviewSessionState::Active {
-                    pending_block_grade,
-                    ..
-                } = &mut reviewing.state
-            {
-                if graded.grade == Grade::Again {
-                    pending_block_grade.remove(&graded.card.block);
-                    Some(Grade::Again)
-                } else if graded.block_still_queued {
-                    pending_block_grade
-                        .entry(graded.card.block)
-                        .and_modify(|prev| {
-                            if graded.grade.index() < prev.index() {
-                                *prev = graded.grade;
-                            }
-                        })
-                        .or_insert(graded.grade);
-                    None
-                } else {
-                    let combined = match pending_block_grade.remove(&graded.card.block) {
-                        Some(prev) if prev.index() < graded.grade.index() => prev,
-                        _ => graded.grade,
-                    };
-                    Some(combined)
-                }
-            } else {
-                None
+    }
+
+    /// `Ctrl+Z` or Undo: takes back the last grade, skip, or suspend, putting
+    /// back the schedule it wrote. Each press goes one step further back.
+    fn undo_review(&mut self, cx: &mut Context<Self>) {
+        let step = {
+            let Some(reviewing) = &mut self.reviewing else {
+                return;
             };
-            if let Some(final_grade) = persist_grade {
-                self.library.update(cx, |library, cx| {
-                    library.grade_card(graded.card.space, graded.card.block, final_grade, today);
-                    cx.notify();
-                });
+            let ReviewSessionState::Active { review, undo, .. } = &mut reviewing.state else {
+                return;
+            };
+            if !review.undo() {
+                return;
             }
+            undo.pop()
+        };
+        self.library.update(cx, |library, cx| {
+            match step {
+                Some(StudyUndo::Grade(Some(step))) => {
+                    library.undo_grade(step);
+                }
+                Some(StudyUndo::Suspend { space, block }) => {
+                    library.set_card_suspended(space, block, false);
+                }
+                Some(StudyUndo::Grade(None) | StudyUndo::Skip) | None => {}
+            }
+            cx.notify();
+        });
+        self.next_card_anim();
+        cx.notify();
+    }
+
+    /// Skip: takes the card showing out of this session, ungraded.
+    fn skip_review(&mut self, cx: &mut Context<Self>) {
+        let now = Clock::now(cx);
+        let skipped = {
+            let Some(reviewing) = &mut self.reviewing else {
+                return;
+            };
+            let ReviewSessionState::Active { review, .. } = &mut reviewing.state else {
+                return;
+            };
+            let library = self.library.read(cx);
+            review.skip_in(|space| live_review_doc(library, space), now)
+        };
+        if skipped.is_some() {
+            self.push_study_undo(StudyUndo::Skip);
+            self.next_card_anim();
         }
         cx.notify();
+    }
+
+    /// Suspend: the card showing, every cloze of it, stays out of Study
+    /// until it is turned back on from the card.
+    fn suspend_review(&mut self, cx: &mut Context<Self>) {
+        let now = Clock::now(cx);
+        let Some(card) = self.review_card(cx) else {
+            return;
+        };
+        let suspended = self.library.update(cx, |library, cx| {
+            let on = library.set_card_suspended(card.space, card.block, true);
+            cx.notify();
+            on
+        });
+        if !suspended {
+            return;
+        }
+        let dropped = {
+            let Some(reviewing) = &mut self.reviewing else {
+                return;
+            };
+            let ReviewSessionState::Active { review, .. } = &mut reviewing.state else {
+                return;
+            };
+            let library = self.library.read(cx);
+            review.drop_block_in(|space| live_review_doc(library, space), card.block, now)
+        };
+        if dropped {
+            self.push_study_undo(StudyUndo::Suspend {
+                space: card.space,
+                block: card.block,
+            });
+            self.next_card_anim();
+        }
+        cx.notify();
+    }
+
+    /// Edit: closes Study and opens the card's note with the caret in the
+    /// card, to write in it.
+    fn edit_review_card(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.review_card(cx) else {
+            return;
+        };
+        self.open_at(card.space, Landing::Card(card.block), cx);
+    }
+
+    /// The card showing, if one does.
+    fn review_card(&mut self, cx: &mut Context<Self>) -> Option<CardRef> {
+        let reviewing = self.reviewing.as_mut()?;
+        let ReviewSessionState::Active { review, .. } = &mut reviewing.state else {
+            return None;
+        };
+        let library = self.library.read(cx);
+        review
+            .current_in(|space| live_review_doc(library, space))
+            .map(|(card, ..)| card)
     }
 
     /// `Enter`: shows the answer, grades it `Good`, starts `Study all` on the
@@ -680,20 +839,14 @@ impl SpacesPage {
         }
     }
 
-    /// Counts `(total_items, due_items)` for `space` today.
+    /// Counts `(total_items, to_study)` for `space` today: the cards that
+    /// aren't suspended, and those due or new among them.
     pub(super) fn note_card_counts(&self, space: SpaceId, cx: &App) -> (usize, usize) {
         let today = Clock::today(cx);
         let library = self.library.read(cx);
-        let Some(doc) = live_review_doc(library, space) else {
-            return (0, 0);
-        };
-        let items = Review::card_items(space, doc);
-        let total = items.len();
-        let due = items
-            .iter()
-            .filter(|item| library.is_card_due(item.block, today))
-            .count();
-        (total, due)
+        let all = scope_items(library, &[space]);
+        let items = library.study_items(all.iter().copied(), today, false);
+        (all.len(), items.len())
     }
 
     /// The Study button of the open note, showing a calm "N due" hint when
@@ -712,14 +865,10 @@ impl SpacesPage {
         let library = self.library.read(cx);
         let doc = live_review_doc(library, space);
         let cards = doc.map_or(0, |doc| Review::cards(doc).count());
-        let (total_items, due_items) = doc.map_or((0, 0), |doc| {
-            let items = Review::card_items(space, doc);
-            let due = items
-                .iter()
-                .filter(|item| library.is_card_due(item.block, today))
-                .count();
-            (items.len(), due)
-        });
+        let all = scope_items(library, &[space]);
+        let total_items = all.len();
+        let study = library.study_items(all, today, false);
+        let (due_items, new_items) = (study.due.len(), study.new.len());
         let shows = match (&mut self.reviewing, doc) {
             (Some(reviewing), Some(_)) if reviewing.scope == ReviewScope::Space(space) => {
                 match &mut reviewing.state {
@@ -745,7 +894,7 @@ impl SpacesPage {
         if total_items == 0 {
             return None;
         }
-        let label = study_label(total_items, due_items);
+        let label = study_label(total_items, due_items, new_items);
         let handle = self.controls.handle(Control::Study, cx);
         let keys = div()
             .id("review")
@@ -777,7 +926,7 @@ impl SpacesPage {
                 .text_size(px(12.5))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .child(if due_items > 0 {
+                .child(if due_items + new_items > 0 {
                     div()
                         .flex()
                         .items_center()
@@ -787,7 +936,7 @@ impl SpacesPage {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(theme.muted)
-                                .child(format!("{due_items} due")),
+                                .child(study_counts(due_items, new_items)),
                         )
                         .into_any_element()
                 } else {
@@ -888,15 +1037,17 @@ impl SpacesPage {
                     mode,
                     review,
                     total_in_scope,
-                    pending_block_grade,
+                    ..
                 } => {
                     let library = self.library.read(cx);
                     let mode = *mode;
                     let total_in_scope = *total_in_scope;
+                    let can_undo = review.can_undo();
                     let face = review.face_in(|s| live_review_doc(library, s));
                     match face {
                         Face::Card {
                             side,
+                            seen,
                             left,
                             again,
                             total,
@@ -912,21 +1063,14 @@ impl SpacesPage {
                                     .map(display_title)
                                     .unwrap_or_else(|| "Untitled".into())
                             });
-                            let mut intervals = CardSchedule::preview_intervals(
-                                library.card_schedule(card_ref.block),
+                            let intervals = grade_hints(
+                                review.outcomes(),
+                                review.sight(),
+                                library.card_schedule(card_ref.block, card_ref.cloze),
+                                card_ref,
                                 today,
                             );
-                            // If an earlier cloze of this same block already parked a
-                            // stricter grade (e.g. Hard), cap Good/Easy previews so the
-                            // button hints match what FSRS will actually persist.
-                            if let Some(&parked) = pending_block_grade.get(&card_ref.block) {
-                                let cap = intervals[parked.index()];
-                                for g in [Grade::Hard, Grade::Good, Grade::Easy] {
-                                    if g.index() > parked.index() {
-                                        intervals[g.index()] = intervals[g.index()].min(cap);
-                                    }
-                                }
-                            }
+                            let strip = card_strip_color(block, theme);
                             let q_spoken = segments_spoken(&rich.question);
                             let shown = match side {
                                 Side::Question => q_spoken,
@@ -947,27 +1091,38 @@ impl SpacesPage {
                                     side,
                                     rich,
                                     source_title,
-                                    intervals,
-                                    left,
-                                    again,
-                                    total,
+                                    intervals: Box::new(intervals),
+                                    progress: Progress {
+                                        seen,
+                                        left,
+                                        again,
+                                        total,
+                                    },
+                                    can_undo,
+                                    strip,
                                     shown,
                                 },
                                 needed,
                             )
                         }
-                        Face::Finished {
-                            total,
-                            needed_again,
-                        } => (
-                            scope,
-                            OverlayBody::Finished {
-                                total_in_scope,
-                                total,
-                                needed_again,
-                            },
-                            Vec::new(),
-                        ),
+                        Face::Finished { total, .. } => {
+                            let spaces = match &scope {
+                                ReviewScope::Space(space) => vec![*space],
+                                ReviewScope::Multi { spaces, .. } => spaces.clone(),
+                            };
+                            let tomorrow =
+                                due_tomorrow(library, &scope_items(library, &spaces), today);
+                            (
+                                scope,
+                                OverlayBody::Finished {
+                                    total_in_scope,
+                                    total,
+                                    tomorrow,
+                                    can_undo,
+                                },
+                                Vec::new(),
+                            )
+                        }
                     }
                 }
             }
@@ -995,23 +1150,27 @@ impl SpacesPage {
                 rich,
                 source_title,
                 intervals,
-                left,
-                again,
-                total,
+                progress,
+                can_undo,
+                strip,
                 shown,
             } => {
-                let can_study_all = mode == ReviewMode::Due && total_in_scope > total as usize;
+                let can_study_all =
+                    mode != ReviewMode::All && total_in_scope > progress.total as usize;
                 let el = card_face(
-                    &scope,
-                    side,
-                    &rich,
-                    source_title,
-                    intervals,
-                    left,
-                    again,
-                    can_study_all.then_some(total_in_scope),
-                    transition,
-                    &images,
+                    CardView {
+                        scope: &scope,
+                        side,
+                        rich: &rich,
+                        source_title,
+                        intervals: *intervals,
+                        progress,
+                        can_undo,
+                        strip,
+                        study_all_count: can_study_all.then_some(total_in_scope),
+                        transition,
+                        images: &images,
+                    },
                     theme,
                     cx,
                 );
@@ -1020,10 +1179,19 @@ impl SpacesPage {
             OverlayBody::Finished {
                 total_in_scope,
                 total,
-                needed_again,
+                tomorrow,
+                can_undo,
             } => {
-                let done = done_text(total, needed_again);
-                let el = end_face(&scope, done.clone(), total_in_scope, transition, theme, cx);
+                let done = done_text(total, tomorrow);
+                let el = end_face(
+                    &scope,
+                    done.clone(),
+                    total_in_scope,
+                    can_undo,
+                    transition,
+                    theme,
+                    cx,
+                );
                 (el, done)
             }
         };
@@ -1040,6 +1208,7 @@ impl SpacesPage {
                 .on_action(
                     cx.listener(|page, _: &CloseReview, window, cx| page.close_review(window, cx)),
                 )
+                .on_action(cx.listener(|page, _: &UndoGrade, _, cx| page.undo_review(cx)))
                 .on_action(|_: &FocusPrev, _, _| {})
                 .on_action(|_: &FocusNext, _, _| {})
                 .on_mouse_down(
@@ -1095,17 +1264,70 @@ enum OverlayBody {
         side: Side,
         rich: super::review_card::RichCard,
         source_title: Option<SharedString>,
-        intervals: [i32; 4],
-        left: u32,
-        again: u32,
-        total: u32,
+        intervals: Box<[String; 4]>,
+        progress: Progress,
+        can_undo: bool,
+        strip: Hsla,
         shown: String,
     },
     Finished {
         total_in_scope: usize,
         total: u32,
-        needed_again: u32,
+        tomorrow: usize,
+        can_undo: bool,
     },
+}
+
+/// Where a session is, as Study shows it.
+#[derive(Clone, Copy)]
+struct Progress {
+    seen: u32,
+    left: u32,
+    again: u32,
+    total: u32,
+}
+
+impl Progress {
+    /// "12 of 100 · 4 to see again".
+    fn text(self) -> String {
+        let at = format!("{} of {}", self.seen, self.total);
+        match self.again {
+            0 => at,
+            n => format!("{at} \u{00b7} {n} to see again"),
+        }
+    }
+
+    /// How much of the session is done, `0.0..=1.0`.
+    fn done(self) -> f32 {
+        match self.total {
+            0 => 0.,
+            total => (total - self.left) as f32 / total as f32,
+        }
+    }
+}
+
+/// Each grade button's hint: the learning step it takes the card to, or
+/// the days until it is due again.
+fn grade_hints(
+    outcomes: Option<[Outcome; 4]>,
+    sight: Option<Sight>,
+    stored: Option<&CardSchedule>,
+    card: CardRef,
+    today: Day,
+) -> [String; 4] {
+    let sight = sight.unwrap_or(Sight::First);
+    Grade::ALL.map(|grade| match outcomes.map(|o| o[grade.index()]) {
+        Some(Outcome::Minutes(minutes)) => format_minutes(minutes),
+        Some(Outcome::Graduates) | None => {
+            let key = (card.block, card.space, card.cloze);
+            let next = CardSchedule::after_session_grade(stored, sight, grade, key, today);
+            let due = next
+                .as_ref()
+                .or(stored)
+                .map_or(1, |schedule| schedule.due_day.days() - today.days());
+            format_interval(due.max(1))
+        }
+    })
 }
 
 fn shows(face: Face<'_>) -> ReviewShows {
@@ -1173,26 +1395,35 @@ fn empty_face(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn card_face(
-    scope: &ReviewScope,
+/// What the Study card shows.
+struct CardView<'a> {
+    scope: &'a ReviewScope,
     side: Side,
-    rich: &super::review_card::RichCard,
+    rich: &'a super::review_card::RichCard,
     source_title: Option<SharedString>,
-    intervals: [i32; 4],
-    left: u32,
-    again: u32,
+    intervals: [String; 4],
+    progress: Progress,
+    can_undo: bool,
+    strip: Hsla,
     study_all_count: Option<usize>,
     transition: CardTransition,
-    images: &HashMap<ImageHash, ReviewImage>,
-    theme: &Theme,
-    cx: &mut Context<SpacesPage>,
-) -> AnyElement {
-    let progress = if again > 0 {
-        format!("{left} left, {again} needed Again")
-    } else {
-        format!("{left} left")
-    };
+    images: &'a HashMap<ImageHash, ReviewImage>,
+}
+
+fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) -> AnyElement {
+    let CardView {
+        scope,
+        side,
+        rich,
+        source_title,
+        intervals,
+        progress,
+        can_undo,
+        strip,
+        study_all_count,
+        transition,
+        images,
+    } = view;
     let scope_badge = match scope {
         ReviewScope::Multi { title, .. } => Some(
             div()
@@ -1252,9 +1483,6 @@ fn card_face(
 
     let card = div()
         .id("review-card")
-        .relative()
-        .when(card_offset_y.abs() > 0.01, |card| card.top(px(card_offset_y)))
-        .when(card_opacity < 1., |card| card.opacity(card_opacity))
         .flex()
         .flex_col()
         .flex_shrink(1.)
@@ -1262,14 +1490,8 @@ fn card_face(
         .items_center()
         .gap(px(16.))
         .w_full()
-        .max_w(px(CARD_WIDTH))
-        .max_h(px(460.))
         .overflow_y_scroll()
         .p(px(32.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(border_color)
-        .bg(theme.surface)
         .child(probe("review-card", 0))
         .when_some(source_title, |card, title| {
             card.child(
@@ -1312,7 +1534,29 @@ fn card_face(
                     .when(content_alpha < 1., |d| d.opacity(content_alpha))
                     .children(a_elements),
             )
+        });
+    // Today's card with a 4 px strip along its top in the card's colour.
+    let card = div()
+        .id("review-card-frame")
+        .relative()
+        .when(card_offset_y.abs() > 0.01, |card| {
+            card.top(px(card_offset_y))
         })
+        .when(card_opacity < 1., |card| card.opacity(card_opacity))
+        .flex()
+        .flex_col()
+        .flex_shrink(1.)
+        .min_h_0()
+        .w_full()
+        .max_w(px(CARD_WIDTH))
+        .max_h(px(460.))
+        .overflow_hidden()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(border_color)
+        .bg(theme.surface)
+        .child(div().flex_none().w_full().h(px(4.)).bg(strip))
+        .child(card)
         .when(side == Side::Question, |card| {
             card.cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| page.flip_review(cx)))
@@ -1331,7 +1575,7 @@ fn card_face(
                              key_hint: &'static str,
                              grade: Grade,
                              primary: bool| {
-                let ivl = format_interval(intervals[grade.index()]);
+                let ivl = intervals[grade.index()].clone();
                 button(id, grade.label(), theme)
                     .relative()
                     .flex()
@@ -1392,6 +1636,8 @@ fn card_face(
         }
     };
 
+    let tools = study_tools(can_undo, true, content_alpha, theme, cx);
+
     let study_all_btn = study_all_count.map(|total| {
         button("review-study-all", format!("Study all ({total})"), theme)
             .relative()
@@ -1421,31 +1667,107 @@ fn card_face(
                 .text_size(px(13.))
                 .text_color(theme.muted)
                 .children(scope_badge)
-                .child(div().flex_1().child(progress))
+                .child(div().flex_1().child(progress.text()))
                 .children(study_all_btn)
                 .child(close_button(theme, cx)),
         )
+        .child(
+            div()
+                .id("review-progress")
+                .flex_none()
+                .w_full()
+                .max_w(px(CARD_WIDTH))
+                .h(px(3.))
+                .mt(px(-14.))
+                .rounded(px(2.))
+                .bg(theme.border)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(progress.done()))
+                        .rounded(px(2.))
+                        .bg(theme.accent),
+                ),
+        )
         .child(card)
         .child(actions)
+        .child(tools)
         .into_any_element()
 }
 
-fn done_text(total: u32, needed_again: u32) -> String {
+/// The small row under the grade buttons: Undo, Edit, Skip, and Suspend.
+/// With no card showing, only Undo.
+fn study_tools(
+    can_undo: bool,
+    card: bool,
+    alpha: f32,
+    theme: &Theme,
+    cx: &mut Context<SpacesPage>,
+) -> AnyElement {
+    let dot = || {
+        div()
+            .text_size(px(12.))
+            .text_color(theme.faint)
+            .child("\u{00b7}")
+    };
+    let undo = text_button("review-undo", "\u{21b6} Undo".to_owned(), theme)
+        .relative()
+        .when(!can_undo, |b| b.opacity(0.45))
+        .child(probe("review-undo", 0))
+        .on_click(cx.listener(|page, _, _, cx| page.undo_review(cx)));
+    let mut row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .when(alpha < 1., |row| row.opacity(alpha))
+        .child(undo);
+    if card {
+        row = row
+            .child(dot())
+            .child(
+                text_button("review-edit", "Edit".to_owned(), theme)
+                    .relative()
+                    .child(probe("review-edit", 0))
+                    .on_click(cx.listener(|page, _, _, cx| page.edit_review_card(cx))),
+            )
+            .child(dot())
+            .child(
+                text_button("review-skip", "Skip".to_owned(), theme)
+                    .relative()
+                    .child(probe("review-skip", 0))
+                    .on_click(cx.listener(|page, _, _, cx| page.skip_review(cx))),
+            )
+            .child(dot())
+            .child(
+                text_button("review-suspend", "Suspend".to_owned(), theme)
+                    .relative()
+                    .child(probe("review-suspend", 0))
+                    .on_click(cx.listener(|page, _, _, cx| page.suspend_review(cx))),
+            );
+    }
+    row.into_any_element()
+}
+
+/// "Done. 100 cards. 37 due tomorrow."
+fn done_text(total: u32, tomorrow: usize) -> String {
     let cards = match total {
         1 => "1 card".to_owned(),
         n => format!("{n} cards"),
     };
-    let again = match needed_again {
-        0 => "none needed Again".to_owned(),
-        n => format!("{n} needed Again"),
+    let due = match tomorrow {
+        0 => "None due tomorrow".to_owned(),
+        n => format!("{n} due tomorrow"),
     };
-    format!("Done. {cards}, {again}.")
+    format!("Done. {cards}. {due}.")
 }
 
 fn end_face(
     scope: &ReviewScope,
     done: String,
     total_in_scope: usize,
+    can_undo: bool,
     transition: CardTransition,
     theme: &Theme,
     cx: &mut Context<SpacesPage>,
@@ -1500,6 +1822,9 @@ fn end_face(
                 )
                 .child(close_button(theme, cx)),
         )
+        .when(can_undo, |face| {
+            face.child(study_tools(true, false, 1., theme, cx))
+        })
         .into_any_element()
 }
 
@@ -1510,10 +1835,12 @@ fn close_button(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement
         .on_click(cx.listener(|page, _, window, cx| page.close_review(window, cx)))
 }
 
-/// The Study button's calm words for a note with `total` cards and `due` due.
-fn study_label(total: usize, due: usize) -> String {
-    if due > 0 {
-        format!("Study \u{00b7} {due} due")
+/// The Study button's calm words for a note with `total` cards, `due` of
+/// them due and `new` never studied: "Study · 3 due · 5 new", or
+/// "Study all (10)" when there is nothing to study.
+fn study_label(total: usize, due: usize, new: usize) -> String {
+    if due + new > 0 {
+        format!("Study \u{00b7} {}", study_counts(due, new))
     } else {
         match total {
             1 => "Study all (1)".to_owned(),
@@ -1522,15 +1849,41 @@ fn study_label(total: usize, due: usize) -> String {
     }
 }
 
+/// "3 due · 5 new", leaving out a part that is none.
+fn study_counts(due: usize, new: usize) -> String {
+    match (due, new) {
+        (0, new) => format!("{new} new"),
+        (due, 0) => format!("{due} due"),
+        (due, new) => format!("{due} due \u{00b7} {new} new"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::study_label;
+    use super::{Progress, done_text, study_label};
 
     #[test]
-    fn the_study_button_shows_due_hint_or_study_all() {
-        assert_eq!(study_label(5, 3), "Study \u{00b7} 3 due");
-        assert_eq!(study_label(1, 1), "Study \u{00b7} 1 due");
-        assert_eq!(study_label(10, 0), "Study all (10)");
-        assert_eq!(study_label(1, 0), "Study all (1)");
+    fn the_study_button_shows_due_and_new_or_study_all() {
+        assert_eq!(study_label(5, 3, 0), "Study \u{00b7} 3 due");
+        assert_eq!(study_label(9, 3, 4), "Study \u{00b7} 3 due \u{00b7} 4 new");
+        assert_eq!(study_label(4, 0, 4), "Study \u{00b7} 4 new");
+        assert_eq!(study_label(10, 0, 0), "Study all (10)");
+        assert_eq!(study_label(1, 0, 0), "Study all (1)");
+    }
+
+    #[test]
+    fn progress_says_where_you_are_and_the_end_what_is_due_tomorrow() {
+        let at = Progress {
+            seen: 12,
+            left: 90,
+            again: 4,
+            total: 100,
+        };
+        assert_eq!(at.text(), "12 of 100 \u{00b7} 4 to see again");
+        assert!((at.done() - 0.1).abs() < 1e-6);
+        let none = Progress { again: 0, ..at };
+        assert_eq!(none.text(), "12 of 100");
+        assert_eq!(done_text(100, 37), "Done. 100 cards. 37 due tomorrow.");
+        assert_eq!(done_text(1, 0), "Done. 1 card. None due tomorrow.");
     }
 }

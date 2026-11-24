@@ -240,6 +240,36 @@ pub(super) fn parse_segments(
                 (lo < hi).then(|| (lo - line_start)..(hi - line_start))
             })
             .collect();
+        // An image a paste put after a line's words shows under them.
+        if let Some(shown) = focus_model::card_display(line, &line_marks) {
+            let at = |offset: usize| {
+                shown
+                    .source
+                    .partition_point(|source| (*source as usize) < offset)
+            };
+            let clozes = line_clozes
+                .iter()
+                .map(|r| at(r.start)..at(r.end))
+                .filter(|r| r.start < r.end)
+                .collect();
+            if !shown.text.trim().is_empty() {
+                segments.push(CardSegment::Text {
+                    text: shown.text,
+                    marks: shown.marks,
+                    clozes,
+                });
+            }
+            segments.extend(
+                shown
+                    .images
+                    .into_iter()
+                    .map(|(_, hash)| CardSegment::Image {
+                        hash,
+                        caption: String::new(),
+                    }),
+            );
+            continue;
+        }
         segments.push(CardSegment::Text {
             text: line.to_owned(),
             marks: line_marks,
@@ -675,5 +705,16 @@ mod tests {
         let doc = Document::pages(space, vec![card.clone(), img], vec![]).unwrap();
         let rich = build_rich_card(&card, &doc, 0, Side::Answer);
         assert_eq!(rich.image_hashes, vec![ImageHash::parse(HASH).unwrap()]);
+    }
+
+    #[test]
+    fn an_image_after_a_lines_words_shows_under_them() {
+        let text = format!("What is this? ![image](image:{HASH})");
+        let segments = parse_segments(&text, &Marks::plain(text.len() as u32), &[]);
+        assert!(
+            matches!(&segments[..], [CardSegment::Text { text, .. }, CardSegment::Image { hash, .. }]
+                if text == "What is this?" && *hash == ImageHash::parse(HASH).unwrap()),
+            "{segments:?}"
+        );
     }
 }

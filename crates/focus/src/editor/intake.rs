@@ -316,7 +316,7 @@ impl DocumentEditor {
         }
         let landed = images.is_empty() || {
             self.begin_input();
-            self.add_images(&images, place, window, cx)
+            self.land_in_card(&images, window, cx) || self.add_images(&images, place, window, cx)
         };
         if probing(cx) {
             let hashes: Vec<String> = images.iter().map(|i| i.hash.to_hex()).collect();

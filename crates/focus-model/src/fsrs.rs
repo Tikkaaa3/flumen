@@ -3,7 +3,7 @@
 
 use crate::day::Day;
 use crate::id::{BlockId, SpaceId};
-use crate::review::Grade;
+use crate::review::{Grade, Sight};
 
 /// Standard FSRS-4.5 default parameters.
 const W: [f64; 17] = [
@@ -18,11 +18,13 @@ const MIN_DIFFICULTY: f64 = 1.0;
 const MAX_DIFFICULTY: f64 = 10.0;
 const MAX_INTERVAL_DAYS: i32 = 36_500;
 
-/// Stored FSRS scheduling state for a single flashcard block.
+/// Stored FSRS scheduling state for one study item: a flashcard block and
+/// its cloze, where cloze `0` is a plain question and answer card.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct CardSchedule {
     pub block: BlockId,
     pub space: SpaceId,
+    pub cloze: u16,
     pub due_day: Day,
     pub last_day: Option<Day>,
     pub stability: f32,
@@ -38,6 +40,7 @@ impl CardSchedule {
     pub fn from_stored(
         block: BlockId,
         space: SpaceId,
+        cloze: u16,
         due_day: Day,
         last_day: Option<Day>,
         stability: f32,
@@ -55,6 +58,7 @@ impl CardSchedule {
         Some(CardSchedule {
             block,
             space,
+            cloze,
             due_day,
             last_day,
             stability,
@@ -75,6 +79,7 @@ impl CardSchedule {
         current: Option<&CardSchedule>,
         block: BlockId,
         space: SpaceId,
+        cloze: u16,
         grade: Grade,
         today: Day,
     ) -> CardSchedule {
@@ -101,12 +106,51 @@ impl CardSchedule {
         CardSchedule {
             block,
             space,
+            cloze,
             due_day: today.plus(interval),
             last_day: Some(today),
             stability: stability as f32,
             difficulty: difficulty as f32,
             reps,
             lapses,
+        }
+    }
+
+    /// The schedule to store after `grade` in a study session, or `None` to
+    /// leave `stored` as it is. In the spirit of FSRS-4.5, which ignores
+    /// same-day reviews:
+    ///
+    /// - The first sight in a session is an ordinary review: a new card takes
+    ///   its initial state, a review card its next one.
+    /// - A repeat graded Hard, Good, or Easy leaves a schedule that is already
+    ///   past today alone. One still due today (after an Again) graduates
+    ///   with the same-day maths, so it is never left due today.
+    /// - A repeat graded Again of a card that was new this session is stored
+    ///   as a failed first sight. A review card lapses once: a repeat Again
+    ///   while it is still due today changes nothing.
+    pub fn after_session_grade(
+        stored: Option<&CardSchedule>,
+        sight: Sight,
+        grade: Grade,
+        (block, space, cloze): (BlockId, SpaceId, u16),
+        today: Day,
+    ) -> Option<CardSchedule> {
+        let review = |current| {
+            Some(CardSchedule::review(
+                current, block, space, cloze, grade, today,
+            ))
+        };
+        match (sight, grade) {
+            (Sight::First, _) => review(stored),
+            (Sight::Repeat { new: true }, Grade::Again) => review(None),
+            (Sight::Repeat { new: false }, Grade::Again) => match stored {
+                Some(stored) if stored.due_day <= today => None,
+                other => review(other),
+            },
+            (Sight::Repeat { .. }, _) => match stored {
+                Some(stored) if stored.due_day > today => None,
+                other => review(other),
+            },
         }
     }
 
@@ -172,6 +216,11 @@ pub fn format_interval(days: i32) -> String {
     } else {
         format!("{years:.1}y")
     }
+}
+
+/// A learning step's wait for a grading button hint (`1 min`, `10 min`).
+pub fn format_minutes(minutes: u32) -> String {
+    format!("{minutes} min")
 }
 
 fn rating(grade: Grade) -> f64 {
@@ -274,13 +323,13 @@ mod tests {
     #[test]
     fn repeated_good_reviews_grow_intervals_smoothly() {
         let mut day = Day::from_days(20_000);
-        let mut sched = CardSchedule::review(None, bid(1), sid(1), Grade::Good, day);
+        let mut sched = CardSchedule::review(None, bid(1), sid(1), 0, Grade::Good, day);
         let mut prev_interval = sched.due_day.days() - day.days();
         assert_eq!(sched.reps, 1);
         assert_eq!(sched.lapses, 0);
         for _ in 0..4 {
             day = sched.due_day;
-            sched = CardSchedule::review(Some(&sched), bid(1), sid(1), Grade::Good, day);
+            sched = CardSchedule::review(Some(&sched), bid(1), sid(1), 0, Grade::Good, day);
             let ivl = sched.due_day.days() - day.days();
             assert!(
                 ivl > prev_interval,
@@ -295,18 +344,18 @@ mod tests {
     #[test]
     fn lapse_reduces_stability_and_schedules_due_today() {
         let day0 = Day::from_days(20_000);
-        let s1 = CardSchedule::review(None, bid(1), sid(1), Grade::Easy, day0);
+        let s1 = CardSchedule::review(None, bid(1), sid(1), 0, Grade::Easy, day0);
         let day1 = s1.due_day;
-        let s2 = CardSchedule::review(Some(&s1), bid(1), sid(1), Grade::Good, day1);
+        let s2 = CardSchedule::review(Some(&s1), bid(1), sid(1), 0, Grade::Good, day1);
         let day2 = s2.due_day;
-        let lapsed = CardSchedule::review(Some(&s2), bid(1), sid(1), Grade::Again, day2);
+        let lapsed = CardSchedule::review(Some(&s2), bid(1), sid(1), 0, Grade::Again, day2);
         assert_eq!(lapsed.due_day, day2);
         assert_eq!(lapsed.lapses, 1);
         assert!(lapsed.stability <= s2.stability);
         assert!(lapsed.is_due(day2));
 
         // Passing it later the same session graduates it to at least tomorrow.
-        let recovered = CardSchedule::review(Some(&lapsed), bid(1), sid(1), Grade::Good, day2);
+        let recovered = CardSchedule::review(Some(&lapsed), bid(1), sid(1), 0, Grade::Good, day2);
         assert!(recovered.due_day > day2);
         assert!(!recovered.is_due(day2));
     }
@@ -314,15 +363,75 @@ mod tests {
     #[test]
     fn from_stored_rejects_invalid_values() {
         let day = Day::from_days(20_000);
-        assert!(CardSchedule::from_stored(bid(1), sid(1), day, None, 0.0, 5.0, 1, 0).is_none());
-        assert!(CardSchedule::from_stored(bid(1), sid(1), day, None, f32::NAN, 5.0, 1, 0).is_none());
-        assert!(CardSchedule::from_stored(bid(1), sid(1), day, None, 3.0, 0.5, 1, 0).is_none());
-        assert!(CardSchedule::from_stored(bid(1), sid(1), day, None, 3.0, 10.5, 1, 0).is_none());
-        assert!(CardSchedule::from_stored(bid(1), sid(1), day, Some(day), 3.0, 5.0, 1, 0).is_some());
+        assert!(CardSchedule::from_stored(bid(1), sid(1), 0, day, None, 0.0, 5.0, 1, 0).is_none());
+        assert!(
+            CardSchedule::from_stored(bid(1), sid(1), 0, day, None, f32::NAN, 5.0, 1, 0).is_none()
+        );
+        assert!(CardSchedule::from_stored(bid(1), sid(1), 0, day, None, 3.0, 0.5, 1, 0).is_none());
+        assert!(CardSchedule::from_stored(bid(1), sid(1), 0, day, None, 3.0, 10.5, 1, 0).is_none());
+        assert!(
+            CardSchedule::from_stored(bid(1), sid(1), 0, day, Some(day), 3.0, 5.0, 1, 0).is_some()
+        );
+    }
+
+    #[test]
+    fn a_session_writes_the_first_sight_and_leaves_right_repeats_alone() {
+        let today = Day::from_days(20_000);
+        let key = (bid(1), sid(1), 2);
+        let first =
+            CardSchedule::after_session_grade(None, Sight::First, Grade::Good, key, today).unwrap();
+        assert_eq!(
+            (first.cloze, first.reps, first.due_day),
+            (2, 1, today.plus(3))
+        );
+        let repeat = Sight::Repeat { new: true };
+        for grade in [Grade::Hard, Grade::Good, Grade::Easy] {
+            assert_eq!(
+                CardSchedule::after_session_grade(Some(&first), repeat, grade, key, today),
+                None
+            );
+        }
+        // Again on the repeat of a card new this session is a failed first sight.
+        let failed =
+            CardSchedule::after_session_grade(Some(&first), repeat, Grade::Again, key, today)
+                .unwrap();
+        assert_eq!(
+            failed,
+            CardSchedule::review(None, bid(1), sid(1), 2, Grade::Again, today)
+        );
+        assert!(failed.is_due(today));
+        // A right repeat of a card due today graduates it past today.
+        let passed =
+            CardSchedule::after_session_grade(Some(&failed), repeat, Grade::Good, key, today)
+                .unwrap();
+        assert!(passed.due_day > today);
+    }
+
+    #[test]
+    fn a_review_card_lapses_once_and_graduates_with_same_day_maths() {
+        let day0 = Day::from_days(20_000);
+        let key = (bid(1), sid(1), 0);
+        let s1 = CardSchedule::review(None, bid(1), sid(1), 0, Grade::Good, day0);
+        let day1 = s1.due_day;
+        let lapsed =
+            CardSchedule::after_session_grade(Some(&s1), Sight::First, Grade::Again, key, day1)
+                .unwrap();
+        assert_eq!((lapsed.lapses, lapsed.due_day), (1, day1));
+        let repeat = Sight::Repeat { new: false };
+        assert_eq!(
+            CardSchedule::after_session_grade(Some(&lapsed), repeat, Grade::Again, key, day1),
+            None
+        );
+        let back = CardSchedule::after_session_grade(Some(&lapsed), repeat, Grade::Good, key, day1)
+            .unwrap();
+        assert!(back.due_day > day1);
+        assert_eq!(back.lapses, 1);
     }
 
     #[test]
     fn format_interval_is_concise() {
+        assert_eq!(format_minutes(1), "1 min");
+        assert_eq!(format_minutes(10), "10 min");
         assert_eq!(format_interval(0), "now");
         assert_eq!(format_interval(1), "1d");
         assert_eq!(format_interval(13), "13d");

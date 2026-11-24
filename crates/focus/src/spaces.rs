@@ -262,6 +262,8 @@ pub enum Landing {
     Match { block: BlockId, query: String },
     /// A PDF's page, from 0, as a search hit in its text asks.
     Page(u32),
+    /// Writing in a card, at its question's end, as Study's Edit asks.
+    Card(BlockId),
     /// Where the editor already has it.
     Open,
 }
@@ -550,6 +552,9 @@ impl SpacesPage {
                     .unwrap_or(0);
                 editor.update(cx, |editor, cx| editor.jump_to(block, offset, window, cx))
             }
+            Landing::Card(block) => {
+                editor.update(cx, |editor, cx| editor.edit_card(block, window, cx));
+            }
             Landing::Open | Landing::Page(_) => {}
         }
 
@@ -719,6 +724,7 @@ impl SpacesPage {
         let notice = self.notice_line(&theme, cx);
         let list = self.list(ids, empty, &theme, cx);
         let trash_footer = self.trash_footer(trashed_count, &theme, cx);
+        let study_due = self.study_due_entry(&theme, cx);
         div()
             .id("notes-bar")
             .role(Role::Navigation)
@@ -754,6 +760,7 @@ impl SpacesPage {
             .children(trash_header)
             .children(notice)
             .child(list)
+            .child(study_due)
             .child(trash_footer)
             .child(edge)
             .into_any_element()
@@ -1254,6 +1261,46 @@ impl SpacesPage {
                     )),
             )
             .children(actions)
+            .into_any_element()
+    }
+
+    /// Study due cards at the foot of the notes bar, which studies every
+    /// due and new card in every note.
+    fn study_due_entry(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let handle = self.controls.handle(Control::StudyDue, cx);
+        let (hover, accent) = (theme.hover, theme.accent);
+        div()
+            .flex_none()
+            .px(px(6.))
+            .pt(px(6.))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id("notes-study-due")
+                    .track_focus(&handle)
+                    .role(Role::Button)
+                    .aria_label("Study due cards")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_size(px(12.5))
+                    .text_color(theme.muted)
+                    .hover(move |s| s.bg(hover))
+                    .focus_visible(move |s| s.border_color(accent))
+                    .child(div().flex_1().child("Study due cards"))
+                    .child(probe("notes-study-due", 0))
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.popover = None;
+                        page.start_due_review(window, cx);
+                    })),
+            )
             .into_any_element()
     }
 

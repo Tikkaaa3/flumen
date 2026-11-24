@@ -129,9 +129,11 @@ impl Element for DocumentElement {
                 prepared,
                 overlay: {
                     let (lines, preview) = editor.line_paints(&frame, &theme, cx);
+                    let (images, face_images) = editor.show_images(&frame, window, cx);
                     Overlay {
                         code: editor.color_code(&frame, window, cx),
-                        images: editor.show_images(&frame, window, cx),
+                        images,
+                        face_images,
                         lines,
                         preview,
                         ..editor.overlay(&frame, focused, cx)

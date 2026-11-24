@@ -1364,7 +1364,15 @@ impl DocumentEditor {
             }
             pointer => pointer,
         };
+        let placed = matches!(next, Pointer::Pending { .. })
+            && matches!(self.pending_kind, BlockKind::Card | BlockKind::Code(_));
         self.set_pointer(next);
+        if placed {
+            // Card and Code place an empty one at the click at once, with
+            // the caret in it. Left empty, it goes when the caret leaves.
+            self.begin_input();
+            self.start_box("", InsertBy::Typing, window, cx);
+        }
         cx.notify();
     }
 

@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap};
 use crate::calendar::{Calendar, CalendarEntry, GoogleAccount, TaskEvent};
 use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::connection::Connection;
-use crate::day::Day;
 use crate::document::{
     Block, BlockKind, Copied, Document, RecordId, Records, Selected, Selection, Tx,
 };
@@ -21,7 +20,6 @@ use crate::marks::Marks;
 use crate::pdf::{PdfFile, PdfMarks};
 use crate::prefs::Prefs;
 use crate::repeat::Completion;
-use crate::review::Grade;
 use crate::session::FocusSession;
 use crate::shape::Shape;
 use crate::space::{Layout, Lifecycle, Space, Title};
@@ -148,12 +146,20 @@ pub enum Change {
     /// A PDF note's markups and whether its file is behind. Keyed by its
     /// Space.
     PdfMarks(PdfMarks),
-    /// FSRS scheduling state for a flashcard block. Keyed by its block.
+    /// FSRS scheduling state for one cloze of a flashcard block, cloze 0
+    /// for a plain card. Keyed by its block and cloze.
     CardSchedule(CardSchedule),
     /// Keyed like `CardSchedule`.
     CardScheduleRemoved {
         space: SpaceId,
         block: BlockId,
+        cloze: u16,
+    },
+    /// Whether a flashcard block is left out of study. Keyed by its block.
+    CardSuspended {
+        space: SpaceId,
+        block: BlockId,
+        on: bool,
     },
 }
 
@@ -237,8 +243,10 @@ pub struct Snapshot {
     pub pdfs: Vec<PdfFile>,
     /// Every PDF note's markups and save state that has any.
     pub pdf_marks: Vec<PdfMarks>,
-    /// Stored FSRS schedules for reviewed flashcard blocks.
+    /// Stored FSRS schedules for reviewed flashcard blocks and clozes.
     pub card_schedules: Vec<CardSchedule>,
+    /// Every suspended flashcard block, with its Space.
+    pub card_suspended: Vec<(SpaceId, BlockId)>,
 }
 
 /// The single owner of the state the UI renders.
@@ -279,8 +287,8 @@ pub struct Library<P: Persist> {
     /// Each PDF note's markups and save state, by its Space. A note with no
     /// entry has none and is not behind.
     pdf_marks: BTreeMap<SpaceId, PdfMarks>,
-    /// Stored FSRS scheduling state per flashcard block.
-    card_schedules: BTreeMap<BlockId, CardSchedule>,
+    /// Each card's schedules and suspension.
+    card_study: study::CardStudy,
     sink: P,
 }
 
@@ -355,11 +363,7 @@ impl<P: Persist> Library<P> {
                 .into_iter()
                 .map(|marks| (marks.space(), marks))
                 .collect(),
-            card_schedules: snapshot
-                .card_schedules
-                .into_iter()
-                .map(|schedule| (schedule.block, schedule))
-                .collect(),
+            card_study: study::CardStudy::new(snapshot.card_schedules, snapshot.card_suspended),
             sink,
         };
         for document in [snapshot.open_document, snapshot.inbox_document]
@@ -606,7 +610,7 @@ impl<P: Persist> Library<P> {
             sink,
             pdfs,
             pdf_marks,
-            card_schedules,
+            card_study,
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
@@ -623,20 +627,20 @@ impl<P: Persist> Library<P> {
             return Some(selected);
         }
         let mut batch = changes(document, &records, tasks, now);
-        prune_card_schedules(document, &records, card_schedules, &mut batch);
+        prune_card_study(document, &records, card_study, &mut batch);
         notes::touched(spaces, document, now, &mut batch);
         pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
         sink.persist(batch);
         history.record(document, records, at, selected.clone(), applied.class, now);
 
         if let Some(head) = selected.text().map(|s| s.head)
-            && let Some(kind) = shortcut(document, &edit, head)
+            && let Some(fired) = shortcut(document, &edit, head)
         {
             let mut tx = Tx::new(document, now);
-            let shortcut = apply_shortcut(&mut tx, head, kind);
+            let shortcut = apply_shortcut(&mut tx, head, fired);
             let records = tx.finish();
             let mut batch = changes(document, &records, tasks, now);
-            prune_card_schedules(document, &records, card_schedules, &mut batch);
+            prune_card_study(document, &records, card_study, &mut batch);
             notes::touched(spaces, document, now, &mut batch);
             pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
             sink.persist(batch);
@@ -696,7 +700,7 @@ impl<P: Persist> Library<P> {
             sink,
             pdfs,
             pdf_marks,
-            card_schedules,
+            card_study,
             ..
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
@@ -708,7 +712,7 @@ impl<P: Persist> Library<P> {
         let records = tx.finish();
         if !records.is_empty() {
             let mut batch = changes(document, &records, tasks, now);
-            prune_card_schedules(document, &records, card_schedules, &mut batch);
+            prune_card_study(document, &records, card_study, &mut batch);
             notes::touched(spaces, document, now, &mut batch);
             pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
             sink.persist(batch);
@@ -723,47 +727,6 @@ impl<P: Persist> Library<P> {
             },
         );
         Some(restored)
-    }
-
-    /// The stored FSRS schedule for a flashcard block, if it has been reviewed.
-    pub fn card_schedule(&self, block: BlockId) -> Option<&CardSchedule> {
-        self.card_schedules.get(&block)
-    }
-
-    /// True when `block` has never been reviewed yet or its FSRS `due_day` is
-    /// on or before `today`.
-    pub fn is_card_due(&self, block: BlockId, today: Day) -> bool {
-        self.card_schedules
-            .get(&block)
-            .is_none_or(|schedule| schedule.is_due(today))
-    }
-
-    /// Grades a flashcard block using FSRS and persists its updated schedule.
-    /// Does nothing if the Space is not active or the block is not a live card
-    /// in its loaded document.
-    pub fn grade_card(
-        &mut self,
-        space: SpaceId,
-        block: BlockId,
-        grade: Grade,
-        today: Day,
-    ) -> Option<CardSchedule> {
-        if !self.is_active(space) {
-            return None;
-        }
-        let is_live_card = self
-            .documents
-            .get(&space)
-            .and_then(|loaded| loaded.document.block(block))
-            .is_some_and(|b| b.kind() == BlockKind::Card && b.has_text());
-        if !is_live_card {
-            return None;
-        }
-        let next =
-            CardSchedule::review(self.card_schedules.get(&block), block, space, grade, today);
-        self.card_schedules.insert(block, next);
-        self.commit(vec![Change::CardSchedule(next)]);
-        Some(next)
     }
 
     /// Appends imported flashcards (preserving inline marks) to an active
@@ -922,25 +885,16 @@ impl<P: Persist> Library<P> {
     }
 }
 
-/// Drops stored FSRS schedules for any block that was removed or is no longer
-/// a card block, emitting `Change::CardScheduleRemoved` in the same batch.
-fn prune_card_schedules(
+/// Keeps the study state of any block that was removed or is no longer a
+/// card block, emitting its removal in the same batch, and brings it back
+/// for a block that undo or redo makes a card again.
+fn prune_card_study(
     document: &Document,
     records: &Records,
-    schedules: &mut BTreeMap<BlockId, CardSchedule>,
+    study: &mut study::CardStudy,
     batch: &mut Vec<Change>,
 ) {
-    let space = document.space();
-    for record in records {
-        if let RecordId::Block(id) = record.id() {
-            let still_card = document
-                .block(id)
-                .is_some_and(|block| block.kind() == BlockKind::Card);
-            if !still_card && schedules.remove(&id).is_some() {
-                batch.push(Change::CardScheduleRemoved { space, block: id });
-            }
-        }
-    }
+    study.follow(document, records, batch);
 }
 
 /// The current state of every block, stroke, and box in `records`, as
@@ -1011,6 +965,7 @@ mod notes;
 mod pdfs;
 mod quick;
 mod repeats;
+mod study;
 mod tags;
 mod tasks;
 
@@ -1031,6 +986,7 @@ pub use notes::{
 pub use pdfs::{Added, file_title};
 pub use quick::{Quick, QuickRefused, QuickTo, code_text};
 use repeats::Completions;
+pub use study::{CardStatus, CopiedBlocks, GradeStep};
 use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;

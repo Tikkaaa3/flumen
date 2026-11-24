@@ -147,11 +147,34 @@ pub struct BlockLayout {
     /// A cloze card's two faces, shaped from the text each shows, with
     /// their offsets in the card's own text. `None` for any other block.
     cloze: Option<Box<[BlockLayout; 2]>>,
+    /// A card with images: its text shaped without their tokens, with its
+    /// offsets in the card's own text, and the line each image shows under.
+    imaged: Option<Box<Imaged>>,
+    /// On a card's face, each image: the first of its `FACE_IMAGE_ROWS`
+    /// rows, and the image.
+    pub face_images: Vec<(usize, ImageHash)>,
 }
+
+/// A card's text shaped without its image tokens, and each image by the
+/// line it shows under.
+type Imaged = (BlockLayout, Vec<(usize, ImageHash)>);
 
 /// The fewest rows a card's face takes, so a short question still reads as
 /// a card.
 const FACE_ROWS: usize = 3;
+/// The rows an image on a card's face takes.
+pub const FACE_IMAGE_ROWS: usize = 5;
+
+/// One side of a card's face before it is centred: its rows, with each
+/// image's rows after the line it is in, and the offsets the empty rows
+/// above and below take.
+struct SideRows {
+    rows: Vec<Row>,
+    ink: Vec<RowInk>,
+    images: Vec<(usize, ImageHash)>,
+    start: u32,
+    end: u32,
+}
 
 /// What a card's face shows: one side's rows, centred in as many rows as the
 /// longer side needs, so a flip moves nothing on the page.
@@ -240,6 +263,8 @@ impl BlockLayout {
             card: None,
             face: None,
             image: None,
+            imaged: None,
+            face_images: vec![],
         }
     }
 
@@ -258,30 +283,40 @@ impl BlockLayout {
             } else {
                 answer
             };
-            return Some(shown.face_rows(0..shown.rows.len(), count, side, false));
+            let rows = shown.side_rows(0..shown.rows.len(), &[]);
+            return Some(shown.face_rows(rows, count, side, false));
         }
-        let split = card.answer.map_or(self.rows.len(), |answer| answer.first);
-        let (shown, blank) = match side {
-            Side::Question => (0..split, card.blank_question),
-            Side::Answer => (
-                split..self.rows.len(),
-                card.answer.is_none_or(|answer| answer.blank),
-            ),
+        // A card with images shows its text without their tokens, with
+        // room for each image under the line it is in.
+        let (from, card, images) = match &self.imaged {
+            Some(imaged) => (&imaged.0, imaged.0.card?, imaged.1.as_slice()),
+            None => (self, card, &[][..]),
         };
-        let answer_rows = (self.rows.len() - split).max(1);
-        let count = split.max(answer_rows).max(FACE_ROWS);
-        Some(self.face_rows(shown, count, side, blank))
+        let split = card.answer.map_or(from.rows.len(), |answer| answer.first);
+        let question = from.side_rows(0..split, images);
+        let answer = from.side_rows(split..from.rows.len(), images);
+        let count = question
+            .rows
+            .len()
+            .max(answer.rows.len().max(1))
+            .max(FACE_ROWS);
+        let (shown, blank) = match side {
+            Side::Question => {
+                let blank = card.blank_question && question.images.is_empty();
+                (question, blank)
+            }
+            Side::Answer => {
+                let blank =
+                    card.answer.is_none_or(|answer| answer.blank) && answer.images.is_empty();
+                (answer, blank)
+            }
+        };
+        Some(from.face_rows(shown, count, side, blank))
     }
 
-    /// The `shown` rows centred in `count`, as one side's face.
-    fn face_rows(
-        &self,
-        shown: std::ops::Range<usize>,
-        count: usize,
-        side: Side,
-        blank: bool,
-    ) -> BlockLayout {
-        let first = (count - shown.len().max(1)) / 2;
+    /// The `shown` rows as one side of a face, with `FACE_IMAGE_ROWS` empty
+    /// rows after each line that holds an image, one run per image.
+    fn side_rows(&self, shown: Range<usize>, images: &[(usize, ImageHash)]) -> SideRows {
         let end_of_text = self.rows.last().map_or(0, |row| row.bytes.end);
         let start = self
             .rows
@@ -292,6 +327,42 @@ impl BlockLayout {
             .checked_sub(1)
             .filter(|_| !shown.is_empty())
             .map_or(end_of_text, |last| self.rows[last].bytes.end);
+        let mut side = SideRows {
+            rows: vec![],
+            ink: vec![],
+            images: vec![],
+            start,
+            end,
+        };
+        for ix in shown {
+            let row = &self.rows[ix];
+            side.rows.push(row.clone());
+            side.ink.push(self.ink[ix].clone());
+            let ends_line = self
+                .rows
+                .get(ix + 1)
+                .is_none_or(|next| next.line != row.line);
+            if !ends_line {
+                continue;
+            }
+            for (_, hash) in images.iter().filter(|(line, _)| *line == row.line) {
+                side.images.push((side.rows.len(), *hash));
+                for _ in 0..FACE_IMAGE_ROWS {
+                    side.rows.push(Row {
+                        line: row.line,
+                        bytes: row.bytes.end..row.bytes.end,
+                        stops: vec![(row.bytes.end, px(0.))],
+                    });
+                    side.ink.push(RowInk::default());
+                }
+            }
+        }
+        side
+    }
+
+    /// One side's rows centred in `count`, as its face.
+    fn face_rows(&self, shown: SideRows, count: usize, side: Side, blank: bool) -> BlockLayout {
+        let first = (count - shown.rows.len().max(1)) / 2;
         let empty = |at: u32| Row {
             line: 0,
             bytes: at..at,
@@ -299,15 +370,15 @@ impl BlockLayout {
         };
         let mut rows = Vec::with_capacity(count);
         let mut ink = Vec::with_capacity(count);
+        let mut text = shown.rows.into_iter().zip(shown.ink);
         for row in 0..count {
-            let from = row.checked_sub(first).map(|k| shown.start + k);
-            match from.filter(|ix| shown.contains(ix)) {
-                Some(ix) => {
-                    rows.push(self.rows[ix].clone());
-                    ink.push(self.ink[ix].clone());
+            match (row >= first).then(|| text.next()).flatten() {
+                Some((r, i)) => {
+                    rows.push(r);
+                    ink.push(i);
                 }
                 None => {
-                    rows.push(empty(if row < first { start } else { end }));
+                    rows.push(empty(if row < first { shown.start } else { shown.end }));
                     ink.push(RowInk::default());
                 }
             }
@@ -321,6 +392,12 @@ impl BlockLayout {
             face: Some(FaceRows { side, first, blank }),
             image: None,
             cloze: None,
+            imaged: None,
+            face_images: shown
+                .images
+                .into_iter()
+                .map(|(row, hash)| (row + first, hash))
+                .collect(),
         }
     }
 
@@ -381,8 +458,53 @@ pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) 
     if block.kind() == BlockKind::Card && focus_model::has_clozes(block.text()) {
         let face = |revealed| cloze_face(block, revealed, width, text_system);
         layout.cloze = face(false).zip(face(true)).map(|(q, a)| Box::new([q, a]));
+    } else if block.kind() == BlockKind::Card
+        && let Some(shown) = focus_model::card_display(block.text(), block.marks())
+    {
+        layout.imaged = shaped_as(
+            block,
+            shown.text,
+            shown.marks,
+            &shown.source,
+            width,
+            text_system,
+        )
+        .map(|face| Box::new((face, shown.images)));
     }
     layout
+}
+
+/// `block` shaped from `text` it shows instead of its own, with its rows'
+/// offsets turned back into its own text by `source`, so a click lands
+/// where it points. `None` when that text can't make a block.
+fn shaped_as(
+    block: &Block,
+    text: String,
+    marks: focus_model::Marks,
+    source: &[u32],
+    width: Pixels,
+    text_system: &WindowTextSystem,
+) -> Option<BlockLayout> {
+    let shown = Block::from_stored(
+        block.id(),
+        block.space(),
+        None,
+        block.order().clone(),
+        BlockKind::Card,
+        text,
+        marks,
+        None,
+    )
+    .ok()?;
+    let mut layout = shape_text(&shown, width, text_system);
+    let source = |at: u32| source.get(at as usize).copied().unwrap_or(at);
+    for row in &mut layout.rows {
+        row.bytes = source(row.bytes.start)..source(row.bytes.end);
+        for (at, _) in &mut row.stops {
+            *at = source(*at);
+        }
+    }
+    Some(layout)
 }
 
 /// One side of a cloze card's face, shaped from the text it shows, with its
@@ -395,26 +517,14 @@ fn cloze_face(
     text_system: &WindowTextSystem,
 ) -> Option<BlockLayout> {
     let face = focus_model::note_face(block.text(), block.marks(), revealed);
-    let shown = Block::from_stored(
-        block.id(),
-        block.space(),
-        None,
-        block.order().clone(),
-        BlockKind::Card,
+    shaped_as(
+        block,
         face.text,
         face.marks,
-        None,
+        &face.source,
+        width,
+        text_system,
     )
-    .ok()?;
-    let mut layout = shape_text(&shown, width, text_system);
-    let source = |at: u32| face.source.get(at as usize).copied().unwrap_or(at);
-    for row in &mut layout.rows {
-        row.bytes = source(row.bytes.start)..source(row.bytes.end);
-        for (at, _) in &mut row.stops {
-            *at = source(*at);
-        }
-    }
-    Some(layout)
 }
 
 /// A block's text shaped at `width`, without a cloze card's faces.
@@ -467,6 +577,8 @@ fn shape_text(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> B
         face: None,
         image: None,
         cloze: None,
+        imaged: None,
+        face_images: vec![],
     }
 }
 
@@ -516,6 +628,8 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
             size,
         }),
         cloze: None,
+        imaged: None,
+        face_images: vec![],
     }
 }
 

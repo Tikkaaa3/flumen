@@ -206,11 +206,15 @@ fn used_images_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     for row in rows {
         used.insert(row?);
     }
-    // Also preserve images referenced inline in flashcard text (`![caption](image:<hash>)`).
+    // Also preserve images referenced inline in flashcard text (`![caption](image:<hash>)`),
+    // anywhere in a line, as a paste or a drop into a card puts them.
     let mut card_stmt = conn.prepare("SELECT text FROM block WHERE kind = 'card' AND text LIKE '%](%'")?;
     let card_rows = card_stmt.query_map([], |row| row.get::<_, String>(0))?;
     for row in card_rows {
         let text = row?;
+        for (_, hash) in focus_model::image_tokens(&text) {
+            used.insert(hash.to_hex());
+        }
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("![")

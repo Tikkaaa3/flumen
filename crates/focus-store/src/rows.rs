@@ -412,6 +412,9 @@ commit_statements! {
     BLOCK_ALT_UPSERT = "INSERT INTO block_alt (block, alt) VALUES (?1, ?2)
                  ON CONFLICT (block) DO UPDATE SET alt = excluded.alt";
     BLOCK_ALT_DELETE = "DELETE FROM block_alt WHERE block = ?1";
+    BLOCK_COLOR_UPSERT = "INSERT INTO block_color (block, color) VALUES (?1, ?2)
+                 ON CONFLICT (block) DO UPDATE SET color = excluded.color";
+    BLOCK_COLOR_DELETE = "DELETE FROM block_color WHERE block = ?1";
     STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points,
                      pen, opacity, pace, grp)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -651,17 +654,19 @@ commit_statements! {
                      rects = excluded.rects,
                      text = excluded.text,
                      seq = excluded.seq";
-    CARD_SCHEDULE_UPSERT = "INSERT INTO card_schedule (block, due_day, last_day, stability,
-                                                       difficulty, reps, lapses)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (block) DO UPDATE SET
+    CARD_SCHEDULE_UPSERT = "INSERT INTO card_cloze_schedule (block, cloze, due_day, last_day,
+                                                       stability, difficulty, reps, lapses)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (block, cloze) DO UPDATE SET
                      due_day = excluded.due_day,
                      last_day = excluded.last_day,
                      stability = excluded.stability,
                      difficulty = excluded.difficulty,
                      reps = excluded.reps,
                      lapses = excluded.lapses";
-    CARD_SCHEDULE_DELETE = "DELETE FROM card_schedule WHERE block = ?1";
+    CARD_SCHEDULE_DELETE = "DELETE FROM card_cloze_schedule WHERE block = ?1 AND cloze = ?2";
+    CARD_SUSPENDED_INSERT = "INSERT OR IGNORE INTO card_suspended (block) VALUES (?1)";
+    CARD_SUSPENDED_DELETE = "DELETE FROM card_suspended WHERE block = ?1";
 }
 
 /// Writes one full record, and with a Space its tag rows. A Space's `layout`
@@ -728,9 +733,19 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .prepare_cached(BLOCK_ALT_UPSERT)?
                     .execute(params![block.id().to_bytes(), alt])?,
             };
+            match block.color() {
+                None => conn
+                    .prepare_cached(BLOCK_COLOR_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+                Some(color) => conn
+                    .prepare_cached(BLOCK_COLOR_UPSERT)?
+                    .execute(params![block.id().to_bytes(), color.key()])?,
+            };
         }
         Change::BlockRemoved { id, .. } => {
             conn.prepare_cached(BLOCK_ALT_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_COLOR_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_DELETE)?
                 .execute(params![id.to_bytes()])?;
@@ -1076,6 +1091,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
         Change::CardSchedule(schedule) => {
             conn.prepare_cached(CARD_SCHEDULE_UPSERT)?.execute(params![
                 schedule.block.to_bytes(),
+                i64::from(schedule.cloze),
                 schedule.due_day.days(),
                 schedule.last_day.map(Day::days),
                 f64::from(schedule.stability),
@@ -1084,8 +1100,17 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 i64::from(schedule.lapses),
             ])?;
         }
-        Change::CardScheduleRemoved { block, .. } => {
+        Change::CardScheduleRemoved { block, cloze, .. } => {
             conn.prepare_cached(CARD_SCHEDULE_DELETE)?
+                .execute(params![block.to_bytes(), i64::from(*cloze)])?;
+        }
+        Change::CardSuspended { block, on, .. } => {
+            let sql = if *on {
+                CARD_SUSPENDED_INSERT
+            } else {
+                CARD_SUSPENDED_DELETE
+            };
+            conn.prepare_cached(sql)?
                 .execute(params![block.to_bytes()])?;
         }
         Change::Calendar(_)
@@ -1260,6 +1285,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         )?,
         pdf_marks: load_pdf_marks(conn)?,
         card_schedules: load_card_schedules(conn)?,
+        card_suspended: load_card_suspended(conn)?,
     })
 }
 
@@ -1268,26 +1294,28 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
 fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError> {
     let mut stmt = conn
         .prepare(
-            "SELECT c.block, b.space, c.due_day, c.last_day, c.stability, c.difficulty,
+            "SELECT c.block, b.space, c.cloze, c.due_day, c.last_day, c.stability, c.difficulty,
                     c.reps, c.lapses
-             FROM card_schedule c
+             FROM card_cloze_schedule c
              JOIN block b ON b.id = c.block
-             ORDER BY c.block",
+             ORDER BY c.block, c.cloze",
         )
         .map_err(sql_error)?;
     let rows = stmt
         .query_map([], |row| {
             let block_raw: Vec<u8> = row.get(0)?;
             let space_raw: Vec<u8> = row.get(1)?;
-            let due_day: i64 = row.get(2)?;
-            let last_day: Option<i64> = row.get(3)?;
-            let stability: f64 = row.get(4)?;
-            let difficulty: f64 = row.get(5)?;
-            let reps: i64 = row.get(6)?;
-            let lapses: i64 = row.get(7)?;
+            let cloze: i64 = row.get(2)?;
+            let due_day: i64 = row.get(3)?;
+            let last_day: Option<i64> = row.get(4)?;
+            let stability: f64 = row.get(5)?;
+            let difficulty: f64 = row.get(6)?;
+            let reps: i64 = row.get(7)?;
+            let lapses: i64 = row.get(8)?;
             let parsed = (|| {
                 let block = BlockId::from_bytes(&block_raw)?;
                 let space = SpaceId::from_bytes(&space_raw)?;
+                let cloze = u16::try_from(cloze).ok()?;
                 let due_day = Day::from_days(i32::try_from(due_day).ok()?);
                 let last_day = match last_day {
                     Some(d) => Some(Day::from_days(i32::try_from(d).ok()?)),
@@ -1298,6 +1326,7 @@ fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError
                 CardSchedule::from_stored(
                     block,
                     space,
+                    cloze,
                     due_day,
                     last_day,
                     stability as f32,
@@ -1313,6 +1342,32 @@ fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError
     for row in rows {
         if let Some(schedule) = row.map_err(sql_error)? {
             out.push(schedule);
+        }
+    }
+    Ok(out)
+}
+
+/// Every suspended card block with its Space. A row that doesn't parse is
+/// left out.
+fn load_card_suspended(conn: &Connection) -> Result<Vec<(SpaceId, BlockId)>, OpenError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.space, c.block FROM card_suspended c
+             JOIN block b ON b.id = c.block
+             ORDER BY c.block",
+        )
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let space: Vec<u8> = row.get(0)?;
+            let block: Vec<u8> = row.get(1)?;
+            Ok(SpaceId::from_bytes(&space).zip(BlockId::from_bytes(&block)))
+        })
+        .map_err(sql_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(pair) = row.map_err(sql_error)? {
+            out.push(pair);
         }
     }
     Ok(out)
@@ -2048,7 +2103,8 @@ pub(crate) fn load_document(
         .prepare_cached(
             "SELECT id, ord, kind, lang, done, text, marks, textbox, created_at,
                  image, image_w, image_h, width,
-                 (SELECT alt FROM block_alt WHERE block_alt.block = block.id)
+                 (SELECT alt FROM block_alt WHERE block_alt.block = block.id),
+                 (SELECT color FROM block_color WHERE block_color.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -2349,7 +2405,10 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     )
     .map(|block| {
         let alt: Option<String> = row.get(13).ok().flatten();
-        block.with_alt(alt.as_deref().unwrap_or(""))
+        let color: Option<String> = row.get(14).ok().flatten();
+        block
+            .with_alt(alt.as_deref().unwrap_or(""))
+            .with_color(color.as_deref().and_then(focus_model::TagColor::from_key))
     })
     .map_err(|e| bad(format!("{e:?}")))
 }

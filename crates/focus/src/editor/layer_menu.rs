@@ -5,13 +5,13 @@
 //! boxes and drawings, which share one paint order, then Cut, Copy, Paste,
 //! Duplicate, and Delete. On empty canvas it offers Paste, there.
 
-use focus_model::{BlockId, BlockKind, Point as Caret, Reorder};
+use focus_model::{Block, BlockId, BlockKind, Edit, Point as Caret, Reorder, TagColor};
 use gpui::{AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
 
 use super::layout::Affinity;
 use super::motion::{Dir, Unit};
 use super::{Copy, Cut, DocumentEditor, Paste, SelectAll};
-use crate::context_menu::{MenuRow, menu};
+use crate::context_menu::{MenuRow, Swatch, menu};
 use crate::images::Images;
 use crate::replay;
 use crate::theme::Theme;
@@ -137,8 +137,8 @@ impl DocumentEditor {
         let rows = match kind {
             MenuKind::Text => {
                 let spans = self.selection.is_some_and(|s| !s.is_caret());
-                self.selection?;
-                vec![
+                let card = self.selection?.head.block;
+                let mut rows = vec![
                     MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
                         .keys("Ctrl+X")
                         .enabled(spans),
@@ -157,7 +157,9 @@ impl DocumentEditor {
                     })
                     .keys("Ctrl+A")
                     .rule(),
-                ]
+                ];
+                rows.extend(self.card_rows(card, theme, cx));
+                rows
             }
             MenuKind::Image(block) => {
                 if self.picked_image_block(cx) != Some(block) {
@@ -193,6 +195,7 @@ impl DocumentEditor {
             }
             MenuKind::Items => {
                 self.pick_now()?;
+                let card = self.picked_card(cx);
                 let mut rows = layer_rows();
                 rows.extend([
                     MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
@@ -217,6 +220,9 @@ impl DocumentEditor {
                     .keys("Del")
                     .rule(),
                 ]);
+                if let Some(card) = card {
+                    rows.extend(self.card_rows(card, theme, cx));
+                }
                 rows
             }
             MenuKind::Paste => vec![
@@ -241,6 +247,86 @@ impl DocumentEditor {
             |editor, _| editor.layer_menu = None,
             cx,
         ))
+    }
+
+    /// A card's own rows: its colour from the tag palette. None for a block
+    /// that isn't a card.
+    fn card_rows(&self, card: BlockId, theme: &Theme, cx: &Context<Self>) -> Vec<MenuRow<Self>> {
+        let Some(block) = self
+            .document(cx)
+            .block(card)
+            .filter(|b| b.kind() == BlockKind::Card)
+        else {
+            return vec![];
+        };
+        let now = block.color();
+        let pick = move |color: Option<TagColor>| {
+            move |e: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                e.set_card_color(card, color, w, cx)
+            }
+        };
+        let mut swatches = vec![Swatch::new(
+            "card-color-none",
+            "No colour",
+            None,
+            now.is_none(),
+            pick(None),
+        )];
+        swatches.extend(CARD_COLORS.into_iter().map(|(id, color)| {
+            Swatch::new(
+                id,
+                color.label(),
+                Some(theme.tag(color).1),
+                now == Some(color),
+                pick(Some(color)),
+            )
+        }));
+        let suspended = self.library.read(cx).card_suspended(card);
+        let study = match suspended {
+            true => MenuRow::new(
+                "menu-card-resume",
+                "Resume studying",
+                move |e: &mut Self, _, cx| e.suspend_card(card, false, cx),
+            ),
+            false => MenuRow::new(
+                "menu-card-suspend",
+                "Suspend from studying",
+                move |e: &mut Self, _, cx| e.suspend_card(card, true, cx),
+            ),
+        };
+        vec![
+            MenuRow::swatches("menu-card-color", "Colour", swatches).rule(),
+            study,
+        ]
+    }
+
+    /// Takes a card out of Study until it is turned back on, or turns it
+    /// back on.
+    fn suspend_card(&mut self, card: BlockId, on: bool, cx: &mut Context<Self>) {
+        let space = self.space;
+        self.library.update(cx, |library, cx| {
+            if library.set_card_suspended(space, card, on) {
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    /// Gives a card its colour, which its edge and Study show. One undo
+    /// step.
+    fn set_card_color(
+        &mut self,
+        card: BlockId,
+        color: Option<TagColor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document(cx).block(card).and_then(Block::color) == color {
+            return;
+        }
+        self.begin_input();
+        let at = self.canvas_selected();
+        self.commit(at, Edit::SetColor { block: card, color }, window, cx);
     }
 
     /// The menu's Delete: the pick, or a Pages image under the caret.
@@ -281,6 +367,18 @@ impl DocumentEditor {
         .detach();
     }
 }
+
+/// The card colours, with each swatch's probe, in the tag palette's order.
+const CARD_COLORS: [(&str, TagColor); 8] = [
+    ("card-color-red", TagColor::Red),
+    ("card-color-orange", TagColor::Orange),
+    ("card-color-yellow", TagColor::Yellow),
+    ("card-color-green", TagColor::Green),
+    ("card-color-teal", TagColor::Teal),
+    ("card-color-blue", TagColor::Blue),
+    ("card-color-purple", TagColor::Purple),
+    ("card-color-pink", TagColor::Pink),
+];
 
 /// Bring to front and Send to back. Stepping one place at a time stays on
 /// `Ctrl+]` and `Ctrl+[`.

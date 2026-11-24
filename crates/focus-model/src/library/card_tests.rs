@@ -84,9 +84,9 @@ fn typing_the_card_prefix_makes_a_card_as_a_second_step() {
         recorded(&mut lib),
         vec![
             vec![changed(id(1), &[0x10], P, "?? "), touched()],
-            vec![changed(id(1), &[0x10], CARD, "")],
+            vec![changed(id(1), &[0x10], CARD, "\n")],
         ],
-        "the typed space, then the conversion"
+        "the typed space, then the conversion, with the answer line showing"
     );
 
     undo(&mut lib);
@@ -96,7 +96,7 @@ fn typing_the_card_prefix_makes_a_card_as_a_second_step() {
         "undo takes back the card"
     );
     redo(&mut lib);
-    assert_eq!(blocks(&lib), owned(&[(CARD, "")]), "redo makes it again");
+    assert_eq!(blocks(&lib), owned(&[(CARD, "\n")]), "redo makes it again");
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn a_paragraph_becomes_a_card_with_its_marks() {
     assert_eq!(
         recorded(&mut lib),
         vec![vec![
-            Change::Block(block(id(1), &[0x10], CARD, "Q", &[bold(0, 1)])),
+            Change::Block(block(id(1), &[0x10], CARD, "Q\n", &[bold(0, 1)])),
             touched()
         ]],
         "a card keeps the paragraph's bold"
@@ -344,7 +344,7 @@ fn a_paragraph_becomes_a_card_with_its_marks() {
         "undo makes it a paragraph"
     );
     redo(&mut lib);
-    assert_eq!(blocks(&lib), owned(&[(CARD, "Q")]), "redo a card again");
+    assert_eq!(blocks(&lib), owned(&[(CARD, "Q\n")]), "redo a card again");
 }
 
 #[test]
@@ -555,4 +555,74 @@ fn a_line_after_a_last_card_takes_typing_and_goes_unseen_when_left_empty() {
         "a box ends where its text does"
     );
     redo(&mut lib);
+}
+
+#[test]
+fn question_then_a_typed_double_question_mark_makes_a_card() {
+    let mut lib = lib_with(&[(P, "Capital of France ??Paris")]);
+
+    let selection = type_text(&mut lib, at(1, 20), " ", InsertBy::Typing);
+
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(CARD, "Capital of France\nParis")]),
+        "the question, the line, then what followed the caret"
+    );
+    assert_eq!(
+        selection,
+        Some(caret(at(1, 18))),
+        "the caret starts the answer"
+    );
+    undo(&mut lib);
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(P, "Capital of France ?? Paris")]),
+        "undo leaves what was typed"
+    );
+}
+
+#[test]
+fn a_line_that_only_holds_the_question_marks_is_no_card_line() {
+    let mut lib = lib_with(&[(P, "   ??")]);
+    type_text(&mut lib, at(1, 5), " ", InsertBy::Typing);
+    assert_eq!(blocks(&lib), owned(&[(P, "   ?? ")]));
+}
+
+#[test]
+fn a_card_with_no_answer_leaves_no_empty_line_behind() {
+    let mut lib = lib_with(&[(CARD, "Q\n")]);
+    set_kind(&mut lib, at(1, 0), at(1, 0), P);
+    assert_eq!(blocks(&lib), owned(&[(P, "Q")]));
+}
+
+#[test]
+fn a_card_or_code_box_starts_empty_and_a_paragraph_never_does() {
+    let add = |kind| {
+        let mut lib = canvas_with(&[]);
+        let edit = Edit::AddBox {
+            origin: [40., 60.],
+            text: String::new(),
+            kind,
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Typing,
+        };
+        let at = lib.edit(space_id(), Selected::Nothing, edit, NOW);
+        (at, blocks(&lib))
+    };
+    let (at, made) = add(CARD);
+    assert_eq!(made, owned(&[(CARD, "\n")]), "both parts show at once");
+    assert!(
+        matches!(at, Some(Selected::Text(s)) if s.is_caret() && s.head.offset == 0),
+        "the caret is in the question: {at:?}"
+    );
+    assert_eq!(add(RUST).1, owned(&[(RUST, "")]));
+    assert_eq!(add(P).1, vec![], "an empty paragraph box is refused");
+}
+
+#[test]
+fn a_card_holding_only_its_line_is_blank() {
+    let lib = lib_with(&[(CARD, "\n"), (CARD, "Q\n"), (CARD, "\nA")]);
+    let doc = lib.document(space_id()).unwrap();
+    let blank: Vec<bool> = doc.iter().map(|(block, _)| block.is_blank()).collect();
+    assert_eq!(blank, vec![true, false, false]);
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use focus_model::{
     Block, BlockKind, CodeLang, Document, Edit, InsertBy, Layout, Library, Mark, MarkSet, MarkSpan,
-    Point, Selected, Selection, SpaceId, Timestamp,
+    Point, Selected, Selection, SpaceId, TagColor, Timestamp,
 };
 use focus_store::{Hit, HitAt, OpenError, start};
 use rusqlite::Connection;
@@ -79,14 +79,30 @@ fn a_card_and_a_code_block_of_every_language_survive_a_restart() {
         end,
         Edit::Insert {
             range,
-            text: "\nParis".into(),
+            // A card has its answer line from the start.
+            text: "Paris".into(),
             marks: MarkSet::EMPTY.with(Mark::Bold, true),
             by: InsertBy::Paste,
+        },
+    );
+    let card = end.block;
+    edit(
+        &mut library,
+        space,
+        end,
+        Edit::SetColor {
+            block: card,
+            color: Some(TagColor::Teal),
         },
     );
     writer.flush(Duration::from_secs(5)).unwrap();
     let written = blocks_of(library.document(space).unwrap());
     drop((library, writer));
+    assert_eq!(
+        written[0].color(),
+        Some(TagColor::Teal),
+        "the card's colour"
+    );
 
     assert_eq!(
         (
@@ -98,12 +114,12 @@ fn a_card_and_a_code_block_of_every_language_survive_a_restart() {
             BlockKind::Card,
             "Capital of France?\nParis",
             vec![MarkSpan {
-                start: 18,
+                start: 19,
                 end: 24,
                 mark: Mark::Bold
             }]
         ),
-        "the card holds its answer, bold from the line break on"
+        "the card holds its answer, bold"
     );
     let langs: Vec<BlockKind> = written[1..].iter().map(Block::kind).collect();
     let every: Vec<BlockKind> = CodeLang::ALL

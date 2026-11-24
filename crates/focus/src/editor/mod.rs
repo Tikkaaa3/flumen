@@ -7,6 +7,7 @@ mod canvas;
 mod canvas_check;
 mod canvas_export;
 mod capture;
+mod card_clip;
 mod card_face;
 mod code;
 mod connect;
@@ -79,6 +80,7 @@ use pointer::Pointer;
 pub use replay::{
     EditorReplay, EditorStep, parse_step as parse_replay_step, step_kind as replay_step_kind,
 };
+pub use surface::card_edge;
 use surface::{
     Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
@@ -221,6 +223,7 @@ actions!(
         SendToBack,
         GroupPick,
         UngroupPick,
+        MakeCloze,
         CopyStyle,
         PasteStyle,
         TrackLine,
@@ -320,6 +323,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-{", SendToBack, context),
         KeyBinding::new("ctrl-g", GroupPick, context),
         KeyBinding::new("ctrl-shift-g", UngroupPick, context),
+        KeyBinding::new("ctrl-shift-c", MakeCloze, context),
         KeyBinding::new("ctrl-alt-c", CopyStyle, context),
         KeyBinding::new("ctrl-alt-v", PasteStyle, context),
         // While the draw row is open a letter takes a tool, and typing waits
@@ -1560,6 +1564,19 @@ impl DocumentEditor {
             marks: self.canvas_marks(frame, cx),
             code: HashMap::new(),
             images: HashMap::new(),
+            face_images: HashMap::new(),
+            card_colors: self
+                .document(cx)
+                .iter()
+                .filter_map(|(block, _)| Some((frame.index_of(block.id())?, block.color()?)))
+                .collect(),
+            suspended: self
+                .document(cx)
+                .iter()
+                .filter(|(block, _)| block.kind() == BlockKind::Card)
+                .filter(|(block, _)| self.library.read(cx).card_suspended(block.id()))
+                .filter_map(|(block, _)| frame.index_of(block.id()))
+                .collect(),
             lines: vec![],
             preview: None,
             flip: self
@@ -1823,8 +1840,10 @@ impl DocumentEditor {
             toolbar::Does::Shape(_)
             | toolbar::Does::Cycle(_)
             | toolbar::Does::Mark(_)
+            | toolbar::Does::Cloze
             | toolbar::Does::Image
                 if composing => {}
+            toolbar::Does::Cloze => self.make_cloze(window, cx),
             toolbar::Does::Image => self.pick_images(window, cx),
             toolbar::Does::Hand => {
                 self.hand = self.canvas.is_some();
@@ -1942,6 +1961,7 @@ impl DocumentEditor {
             (None, false) => toolbar::State::Main {
                 canvas: self.canvas.is_some() && !self.pdf,
                 hand: self.hand,
+                card: self.can_preset_canvas_text() && self.pending_kind == BlockKind::Card,
             },
         }
     }
@@ -1961,10 +1981,37 @@ impl DocumentEditor {
         }
     }
 
+    /// Puts the caret in card `block` to write in it, at its question's
+    /// end, as Study's Edit does. False when it is no card of this note.
+    pub fn edit_card(
+        &mut self,
+        block: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(card) = self
+            .document(cx)
+            .block(block)
+            .filter(|b| b.kind() == BlockKind::Card)
+        else {
+            return false;
+        };
+        let offset = focus_model::CardParts::of(card.text()).question.end;
+        if self.canvas.is_some() {
+            self.land_canvas(
+                Selected::Text(Selection::caret(Caret { block, offset })),
+                cx,
+            );
+        }
+        self.write_in_card(block, offset, cx);
+        window.notify_text_input_changed(&self.focus);
+        true
+    }
+
     /// A picked image goes to the clipboard as its file. Text copies as
     /// text, which leaves out any image in the span.
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_pick(window, cx) {
+        if self.copy_pick(window, cx) || self.copy_cards(cx) {
             return;
         }
         if let Some(image) = self.picked_image(cx) {
@@ -1984,7 +2031,7 @@ impl DocumentEditor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cut_pick(window, cx) {
+        if self.cut_pick(window, cx) || self.cut_cards(window, cx) {
             return;
         }
         if self.picked_image(cx).is_some() {
@@ -2002,7 +2049,7 @@ impl DocumentEditor {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.paste_pick(window, cx) {
+        if self.paste_pick(window, cx) || self.paste_cards(window, cx) {
             return;
         }
         self.begin_input();
@@ -3311,6 +3358,7 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(|e, _: &GroupPick, w, cx| e.group_pick(w, cx)))
             .on_action(cx.listener(|e, _: &UngroupPick, w, cx| e.ungroup_pick(w, cx)))
+            .on_action(cx.listener(|e, _: &MakeCloze, w, cx| e.make_cloze(w, cx)))
             .on_action(cx.listener(|e, _: &CopyStyle, _, cx| e.copy_style(cx)))
             .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))

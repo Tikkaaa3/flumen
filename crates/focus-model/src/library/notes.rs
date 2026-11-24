@@ -402,14 +402,14 @@ impl<P: Persist> Library<P> {
         if let Some(loaded) = self.documents.remove(&id) {
             // Each block row a pending save would still write goes with it.
             for (block, _) in loaded.document.iter() {
-                self.card_schedules.remove(&block.id());
+                self.card_study.forget_block(block.id());
                 batch.push(Change::BlockRemoved {
                     space: id,
                     id: block.id(),
                 });
             }
         }
-        self.card_schedules.retain(|_, sched| sched.space != id);
+        self.card_study.forget_space(id);
         self.spaces.remove(&id);
         batch.push(Change::SpaceRemoved { id });
         if self.ui.open_space() == Some(id) {
@@ -529,7 +529,7 @@ impl<P: Persist> Library<P> {
                 candidate_hashes.insert(pdf.hash());
             }
             self.pdf_marks.remove(&id);
-            self.card_schedules.retain(|_, sched| sched.space != id);
+            self.card_study.forget_space(id);
             self.documents.remove(&id);
             self.spaces.remove(&id);
             batch.push(Change::SpaceRemoved { id });
