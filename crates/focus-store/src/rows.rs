@@ -18,6 +18,7 @@ use focus_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
     TaskEvent,
 };
+use focus_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
 use focus_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -389,11 +390,13 @@ commit_statements! {
     SPACE_DELETE = "DELETE FROM space WHERE id = ?1";
     SPACE_TAGS_CLEAR = "DELETE FROM space_tag WHERE space = ?1";
     SPACE_TAG_INSERT = "INSERT INTO space_tag (space, tag) VALUES (?1, ?2)";
-    UI_UPSERT = "INSERT INTO ui_state (id, page, open_space, tasks_view) VALUES (1, ?1, ?2, ?3)
+    UI_UPSERT = "INSERT INTO ui_state (id, page, open_space, tasks_view, tasks_board)
+                 VALUES (1, ?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE SET
                      page = excluded.page,
                      open_space = excluded.open_space,
-                     tasks_view = excluded.tasks_view";
+                     tasks_view = excluded.tasks_view,
+                     tasks_board = excluded.tasks_board";
     BLOCK_UPSERT = "INSERT INTO block (id, space, ord, kind, lang, done, text, marks, textbox, created_at,
                      image, image_w, image_h, width)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
@@ -524,8 +527,11 @@ commit_statements! {
                      zoom = excluded.zoom";
     TASK_UPSERT = "INSERT INTO task (id, title, done_at, due, line_space, line_block, joined,
                                    created_at, updated_at, deleted_at, estimate_min, repeat_from,
-                                   repeat_rule, remind_at, remind_days, remind_min, reminded_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                                   repeat_rule, remind_at, remind_days, remind_min, reminded_at,
+                                   card_column, card_ord, card_since, card_description,
+                                   card_steps, card_labels, card_cover)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                         ?18, ?19, ?20, ?21, ?22, ?23, ?24)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      done_at = excluded.done_at,
@@ -541,7 +547,30 @@ commit_statements! {
                      remind_at = excluded.remind_at,
                      remind_days = excluded.remind_days,
                      remind_min = excluded.remind_min,
-                     reminded_at = excluded.reminded_at";
+                     reminded_at = excluded.reminded_at,
+                     card_column = excluded.card_column,
+                     card_ord = excluded.card_ord,
+                     card_since = excluded.card_since,
+                     card_description = excluded.card_description,
+                     card_steps = excluded.card_steps,
+                     card_labels = excluded.card_labels,
+                     card_cover = excluded.card_cover";
+    LABEL_UPSERT = "INSERT INTO board_label (id, title, color, ord, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET
+                     title = excluded.title,
+                     color = excluded.color,
+                     ord = excluded.ord,
+                     updated_at = excluded.updated_at,
+                     deleted_at = excluded.deleted_at";
+    COLUMN_UPSERT = "INSERT INTO board_column (id, title, ord, done, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (id) DO UPDATE SET
+                     title = excluded.title,
+                     ord = excluded.ord,
+                     done = excluded.done,
+                     updated_at = excluded.updated_at,
+                     deleted_at = excluded.deleted_at";
     COMPLETION_INSERT = "INSERT OR REPLACE INTO completion (id, task, done_at, day, due)
                  VALUES (?1, ?2, ?3, ?4, ?5)";
     COMPLETION_DELETE = "DELETE FROM completion WHERE id = ?1";
@@ -719,6 +748,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 ui.page().key(),
                 ui.open_space().map(SpaceId::to_bytes),
                 ui.tasks_view().key(),
+                ui.tasks_board(),
             ])?;
         }
         Change::Block(block) => {
@@ -962,6 +992,38 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 remind_days,
                 remind_min,
                 task.reminded_at().map(Timestamp::as_millis),
+                task.card().map(|card| card.column().to_bytes()),
+                task.card().map(|card| card.ord().as_bytes().to_vec()),
+                task.card().and_then(Card::since).map(Timestamp::as_millis),
+                task.description(),
+                encode_steps(task.steps()),
+                task.labels()
+                    .iter()
+                    .flat_map(|label| label.to_bytes())
+                    .collect::<Vec<u8>>(),
+                task.cover().map(TagColor::key),
+            ])?;
+        }
+        Change::Label(label) => {
+            conn.prepare_cached(LABEL_UPSERT)?.execute(params![
+                label.id().to_bytes(),
+                label.title(),
+                label.color().key(),
+                label.ord().as_bytes(),
+                label.created_at().as_millis(),
+                label.updated_at().as_millis(),
+                label.deleted_at().map(Timestamp::as_millis),
+            ])?;
+        }
+        Change::Column(column) => {
+            conn.prepare_cached(COLUMN_UPSERT)?.execute(params![
+                column.id().to_bytes(),
+                column.title(),
+                column.ord().as_bytes(),
+                column.is_done(),
+                column.created_at().as_millis(),
+                column.updated_at().as_millis(),
+                column.deleted_at().map(Timestamp::as_millis),
             ])?;
         }
         Change::Completion(completion) => {
@@ -1263,9 +1325,10 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         return Err(corrupt(format!("space_tag: space {space} has no row")));
     }
 
-    let (page, open_space, tasks_view, capture_draft) = conn
+    let (page, open_space, tasks_view, capture_draft, tasks_board) = conn
         .query_row(
-            "SELECT page, open_space, tasks_view, capture_draft FROM ui_state WHERE id = 1",
+            "SELECT page, open_space, tasks_view, capture_draft, tasks_board
+             FROM ui_state WHERE id = 1",
             [],
             |row| {
                 Ok((
@@ -1273,6 +1336,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
                     row.get::<_, Option<Vec<u8>>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             },
         )
@@ -1292,16 +1356,31 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
 
     Ok(Snapshot {
         spaces,
-        ui: UiState::new(page, open_space).with_tasks_view(tasks_view),
+        ui: UiState::new(page, open_space)
+            .with_tasks_view(tasks_view)
+            .with_tasks_board(tasks_board),
         open_document: None,
         inbox_document: None,
         tasks: rows_of(
             conn,
             "SELECT id, title, done_at, due, line_space, line_block, joined, created_at,
                     updated_at, deleted_at, estimate_min, repeat_from, repeat_rule,
-                    remind_at, remind_days, remind_min, reminded_at
+                    remind_at, remind_days, remind_min, reminded_at, card_column, card_ord,
+                    card_since, card_description, card_steps, card_labels, card_cover
              FROM task ORDER BY created_at, id",
             task_from_row,
+        )?,
+        labels: rows_of(
+            conn,
+            "SELECT id, title, color, ord, created_at, updated_at, deleted_at
+             FROM board_label ORDER BY ord, id",
+            label_from_row,
+        )?,
+        columns: rows_of(
+            conn,
+            "SELECT id, title, ord, done, created_at, updated_at, deleted_at
+             FROM board_column ORDER BY ord, id",
+            column_from_row,
         )?,
         completions: rows_of(
             conn,
@@ -1763,6 +1842,31 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
     let remind_days: Option<i64> = row.get(14).map_err(column)?;
     let remind_min: Option<i64> = row.get(15).map_err(column)?;
     let reminded_at: Option<i64> = row.get(16).map_err(column)?;
+    // A place Focus can't read puts the card on no column, and it loads
+    // as a list task.
+    let card = match (
+        row.get::<_, Option<Vec<u8>>>(17).map_err(column)?,
+        row.get::<_, Option<Vec<u8>>>(18).map_err(column)?,
+    ) {
+        (Some(on), Some(ord)) => ColumnId::from_bytes(&on)
+            .zip(OrderKey::from_bytes(ord))
+            .map(|(on, ord)| Card::new(on, ord)),
+        _ => None,
+    };
+    let since: Option<i64> = row.get(19).map_err(column)?;
+    let card = card.map(|card| card.with_since(since.map(Timestamp::from_millis)));
+    let description: String = row.get(20).map_err(column)?;
+    let steps: String = row.get(21).map_err(column)?;
+    let labels: Vec<u8> = row.get(22).map_err(column)?;
+    let labels: Vec<LabelId> = labels
+        .chunks_exact(16)
+        .filter_map(LabelId::from_bytes)
+        .collect();
+    // A colour Focus can't read leaves the card without one.
+    let cover = row
+        .get::<_, Option<String>>(23)
+        .map_err(column)?
+        .and_then(|key| TagColor::from_key(&key));
     let reminder = match (remind_days, remind_min, remind_at) {
         (Some(days), Some(mins), _) => i16::try_from(days)
             .ok()
@@ -1785,7 +1889,59 @@ fn task_from_row(row: &Row) -> Result<Task, OpenError> {
         task.with_estimate(estimate)
             .with_repeat(repeat)
             .with_reminder(reminder, reminded_at.map(Timestamp::from_millis))
+            .with_card(card)
+            .with_card_details(&description, decode_steps(&steps), labels, cover)
     })
+    .map_err(|e| bad(format!("{e:?}")))
+}
+
+fn label_from_row(row: &Row) -> Result<Label, OpenError> {
+    let raw_id: Vec<u8> = row
+        .get(0)
+        .map_err(|e| corrupt(format!("board_label: {e}")))?;
+    let id: LabelId = id_from(&raw_id, || "board_label: id".into())?;
+    let bad = |what: String| corrupt(format!("board_label {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let title: String = row.get(1).map_err(column)?;
+    let key: String = row.get(2).map_err(column)?;
+    let color = TagColor::from_key(&key).ok_or_else(|| bad(format!("unknown color {key:?}")))?;
+    let ord = OrderKey::from_bytes(row.get(3).map_err(column)?)
+        .ok_or_else(|| bad("ord is empty or ends in a zero byte".into()))?;
+    let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
+    let deleted_at: Option<i64> = row.get(6).map_err(column)?;
+    Label::from_stored(
+        id,
+        title,
+        color,
+        ord,
+        time(4).map_err(column)?,
+        time(5).map_err(column)?,
+        deleted_at.map(Timestamp::from_millis),
+    )
+    .map_err(|e| bad(format!("{e:?}")))
+}
+
+fn column_from_row(row: &Row) -> Result<Column, OpenError> {
+    let raw_id: Vec<u8> = row
+        .get(0)
+        .map_err(|e| corrupt(format!("board_column: {e}")))?;
+    let id: ColumnId = id_from(&raw_id, || "board_column: id".into())?;
+    let bad = |what: String| corrupt(format!("board_column {id}: {what}"));
+    let column = |e: rusqlite::Error| bad(e.to_string());
+    let title: String = row.get(1).map_err(column)?;
+    let ord = OrderKey::from_bytes(row.get(2).map_err(column)?)
+        .ok_or_else(|| bad("ord is empty or ends in a zero byte".into()))?;
+    let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
+    let deleted_at: Option<i64> = row.get(6).map_err(column)?;
+    Column::from_stored(
+        id,
+        title,
+        ord,
+        row.get(3).map_err(column)?,
+        time(4).map_err(column)?,
+        time(5).map_err(column)?,
+        deleted_at.map(Timestamp::from_millis),
+    )
     .map_err(|e| bad(format!("{e:?}")))
 }
 

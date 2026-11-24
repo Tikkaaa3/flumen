@@ -1,8 +1,13 @@
 //! The Tasks page: Today, Upcoming, and All, the field that adds a task,
-//! and each task's row with its box, title, due date, and Space chips.
+//! and each task's row with its box, title, due date, and Space chips. The
+//! page shows the board instead when you switch to it.
 
+mod board;
+mod card_detail;
 pub mod dates;
 mod plan;
+
+pub use board::card_detail;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -68,6 +73,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameSelected, Some(CONTEXT)),
         KeyBinding::new("delete", ClearDue, Some(DUE_CHIP)),
     ]);
+    board::bind_keys(cx);
 }
 
 fn view_label(view: TasksView) -> &'static str {
@@ -483,6 +489,8 @@ pub struct TasksPage {
     /// What had the keys when this frame was built, so the list scrolls to
     /// a row only as the keys move into it.
     focused: Option<FocusHandle>,
+    /// The board's fields, menus, and drags.
+    board: board::BoardState,
 }
 
 impl TasksPage {
@@ -557,6 +565,7 @@ impl TasksPage {
             row_keys: HashMap::new(),
             keys_in: None,
             focused: None,
+            board: board::BoardState::default(),
         }
     }
 
@@ -614,6 +623,10 @@ impl TasksPage {
         let today = Clock::today(cx);
         let library = self.library.read(cx);
         let task = library.task(id).filter(|task| task.is_live());
+        if task.is_some_and(|task| task.card().is_some()) {
+            self.show_card(id, cx);
+            return;
+        }
         let view = library.ui().tasks_view();
         let listed = task.is_some_and(|task| {
             !task.is_done()
@@ -630,6 +643,9 @@ impl TasksPage {
         let found = task.is_some();
         self.library.update(cx, |library, cx| {
             library.set_tasks_view(view);
+            if library.ui().tasks_board() {
+                library.set_tasks_board(false, Clock::now(cx));
+            }
             library.navigate(Page::Tasks);
             cx.notify();
         });
@@ -877,7 +893,15 @@ impl TasksPage {
         cx.notify();
     }
 
-    fn start_rename(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Renames a task in place. `bare` drops the field's frame, for a card
+    /// that draws its own.
+    fn start_rename(
+        &mut self,
+        id: TaskId,
+        bare: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let library = self.library.read(cx);
         let Some(task) = library.task(id) else {
             return;
@@ -891,6 +915,9 @@ impl TasksPage {
         let title = task.title().trim().to_owned();
         let field = cx.new(|cx| {
             let mut field = TextField::new("Task title", cx).compact();
+            if bare {
+                field = field.bare();
+            }
             field.set_text(&title, cx);
             field
         });
@@ -1115,7 +1142,13 @@ impl TasksPage {
         strip::by_day(calendars, &found, from, to)
     }
 
-    fn header(&self, view: TasksView, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        view: TasksView,
+        board: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tabs = TasksView::ALL.into_iter().enumerate().map(|(k, each)| {
             let selected = each == view;
             let hover = theme.hover;
@@ -1180,7 +1213,21 @@ impl TasksPage {
                     .child("Enter"),
             )
             .child(probe("tasks-add", 0));
-        let pad_x = if self.inspector.is_some() { 24. } else { 40. };
+        let pad_x = match (board, self.inspector.is_some()) {
+            (true, _) => 24.,
+            (false, true) => 24.,
+            (false, false) => 40.,
+        };
+        let tabs = (!board).then(|| {
+            div()
+                .flex()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .children(tabs)
+        });
         div()
             .flex()
             .flex_col()
@@ -1194,20 +1241,12 @@ impl TasksPage {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(2.))
-                            .p(px(3.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .children(tabs),
-                    )
+                    .child(self.mode_switch(board, theme, cx))
+                    .children(tabs)
                     .child(div().flex_1())
                     .child(search),
             )
-            .child(add)
+            .when(!board, |header| header.child(add))
     }
 
     fn row(
@@ -1278,7 +1317,7 @@ impl TasksPage {
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if event.click_count() >= 2 {
-                    page.start_rename(id, window, cx);
+                    page.start_rename(id, false, window, cx);
                 } else {
                     page.inspect_task(id, None, window, cx);
                 }
@@ -1657,9 +1696,13 @@ impl TasksPage {
             .into_any_element()
     }
 
-    fn status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The status line: a small note floating at the bottom-right of the
+    /// page, above the board's scrollbar, so it never moves what is under it.
+    fn status(&self, board: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let column = self.board_status();
         let text: SharedString =
             match (&self.deleted, &self.completed, &self.checked, &self.problem) {
+                _ if column.is_some() => column.unwrap_or_default().into(),
                 (Some(deleted), _, _, _) => {
                     format!("Deleted \u{201c}{}\u{201d}", deleted.title).into()
                 }
@@ -1678,8 +1721,10 @@ impl TasksPage {
                 (None, None, None, Some(problem)) => problem.clone(),
                 (None, None, None, None) => return None,
             };
-        let undoable =
-            self.deleted.is_some() || self.completed.is_some() || self.checked.is_some();
+        let undoable = self.deleted.is_some()
+            || self.completed.is_some()
+            || self.checked.is_some()
+            || self.board.deleted.is_some();
         Some(
             div()
                 .id("tasks-status")
@@ -1688,22 +1733,31 @@ impl TasksPage {
                 .flex_none()
                 .items_center()
                 .justify_between()
+                .gap(px(16.))
+                // As wide as its words, not the page.
+                .absolute()
+                .right(px(24.))
+                .bottom(px(if board { 30. } else { 16. }))
+                .max_w(px(480.))
                 .h(px(40.))
-                .mx(px(16.))
-                .mb(px(8.))
-                .px(px(12.))
+                .pl(px(14.))
+                .pr(px(6.))
                 .rounded(px(8.))
-                .bg(theme.chrome)
+                .bg(theme.raised)
                 .border_1()
                 .border_color(theme.border)
+                .shadow_md()
                 .text_size(px(13.))
-                .child(div().truncate().child(text))
+                .child(div().min_w_0().truncate().child(text))
                 .when(undoable, |line| {
                     line.child(
                         text_button("tasks-undo".to_owned(), "Undo", theme)
                             .child(probe("tasks-undo", 0))
                             .on_click(cx.listener(|page, _, _, cx| {
-                                if let Some(completion) = page.checked.as_ref().map(|c| c.completion)
+                                if page.board.deleted.is_some() {
+                                    page.undo_delete_column(cx);
+                                } else if let Some(completion) =
+                                    page.checked.as_ref().map(|c| c.completion)
                                 {
                                     page.undo_check(completion, cx);
                                 } else if page.completed.is_some() {
@@ -1893,6 +1947,10 @@ impl Render for TasksPage {
         let theme = *cx.global::<Theme>();
         let today = Clock::today(cx);
         let view = self.library.read(cx).ui().tasks_view();
+        let board = self.library.read(cx).ui().tasks_board();
+        if board {
+            return self.render_board(today, &theme, window, cx);
+        }
         let Listing {
             rows,
             done,
@@ -2144,10 +2202,60 @@ impl Render for TasksPage {
             self.scroll.scroll_to_item(child);
             self.reveal = None;
         }
-        let status = self.status(&theme, cx);
+        let status = self.status(false, &theme, cx);
         let inspector = self.inspector_panel(today, &theme, cx);
         let pad_x = if inspector.is_some() { 24. } else { 40. };
 
+        self.page_root(cx)
+            .child(
+                div()
+                    .id("tasks-main")
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        if page.inspector.is_some() {
+                            page.close_inspector(window, cx);
+                        }
+                    }))
+                    .child(self.header(view, false, &theme, cx))
+                    .child(
+                        crate::autoscroll::list(
+                            div()
+                                .id("tasks-list")
+                                .key_context(keys::ITEMS)
+                                .track_scroll(&self.scroll),
+                            |page: &mut Self| &mut page.auto,
+                            |page| page.scroll.clone(),
+                            cx,
+                        )
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(pad_x))
+                        // Room for the status line to float over.
+                        .pb(px(72.))
+                        .children(empty)
+                        .children(list)
+                        .children(done_group)
+                        .children(done_rows)
+                        .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
+                    )
+                    .children(status),
+            )
+            .children(inspector)
+            .into_any_element()
+    }
+}
+
+impl TasksPage {
+    /// The page's frame with its keys, shared by the list and the board.
+    fn page_root(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         div()
             .key_context(CONTEXT)
             .id("tasks-page")
@@ -2162,6 +2270,10 @@ impl Render for TasksPage {
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
                 if page.auto.take().is_some() {
                     cx.notify();
+                    return;
+                }
+                if page.board_dismiss(cx) {
+                    window.focus(&page.focus, cx);
                     return;
                 }
                 if let Some(insp) = &mut page.inspector
@@ -2193,9 +2305,26 @@ impl Render for TasksPage {
             .flex_1()
             .min_w_0()
             .h_full()
+    }
+
+    /// The page while it shows the board.
+    fn render_board(
+        &mut self,
+        today: Day,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = self.library.read(cx).ui().tasks_view();
+        self.sync_card_detail(window, cx);
+        let board = self.board_view(today, theme, window, cx);
+        let status = self.status(true, theme, cx);
+        let inspector = self.inspector_panel(today, theme, cx);
+        self.page_root(cx)
             .child(
                 div()
                     .id("tasks-main")
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -2205,34 +2334,16 @@ impl Render for TasksPage {
                         if page.inspector.is_some() {
                             page.close_inspector(window, cx);
                         }
+                        if page.board.field.is_some() {
+                            page.end_board_field(true, cx);
+                        }
                     }))
-                    .child(self.header(view, &theme, cx))
-                    .child(
-                        crate::autoscroll::list(
-                            div()
-                                .id("tasks-list")
-                                .key_context(keys::ITEMS)
-                                .track_scroll(&self.scroll),
-                            |page: &mut Self| &mut page.auto,
-                            |page| page.scroll.clone(),
-                            cx,
-                        )
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px(px(pad_x))
-                        .pb(px(24.))
-                        .children(empty)
-                        .children(list)
-                        .children(done_group)
-                        .children(done_rows)
-                        .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
-                    )
+                    .child(self.header(view, true, theme, cx))
+                    .child(board)
                     .children(status),
             )
             .children(inspector)
+            .into_any_element()
     }
 }
 

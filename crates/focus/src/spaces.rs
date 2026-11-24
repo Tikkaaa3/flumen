@@ -2873,7 +2873,7 @@ impl SpacesPage {
                         .chain(library.pick_tasks(query).into_iter().map(|task| PickRow {
                             key: PickKey::Task(task.id()),
                             title: task.display_title().trim().to_owned().into(),
-                            detail: None,
+                            detail: crate::tasks::card_detail(task, library),
                             checked: linked.contains(&task.id()),
                         }))
                         .collect::<Vec<_>>()

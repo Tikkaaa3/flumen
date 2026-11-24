@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::board::{Column, Label};
 use crate::calendar::{Calendar, CalendarEntry, GoogleAccount, TaskEvent};
 use crate::companion::{Companion, IconPlace, MonitorKey};
 use crate::connection::Connection;
@@ -13,7 +14,7 @@ use crate::history::{History, Step};
 use crate::id::{
     BlockId, BoxId, CompletionId, LinkId, SessionId, ShapeId, SpaceId, StrokeId, TagId,
 };
-use crate::id::{CalendarId, ConnectionId, TaskId};
+use crate::id::{CalendarId, ColumnId, ConnectionId, LabelId, TaskId};
 use crate::ink::Stroke;
 use crate::link::Link;
 use crate::marks::Marks;
@@ -75,6 +76,12 @@ pub enum Change {
         view: Viewport,
     },
     Task(Task),
+    /// One column of the board, keyed by its id. A deleted one stays as a
+    /// row, so a trashed card can name it.
+    Column(Column),
+    /// One of the board's labels, keyed by its id. A deleted one stays as a
+    /// row, so a card that still names it loads.
+    Label(Label),
     Session(FocusSession),
     /// Keyed like `Session`. A removed session's links are removed in the
     /// same batch.
@@ -221,6 +228,10 @@ pub struct Snapshot {
     /// and when its rows don't parse.
     pub inbox_document: Option<Document>,
     pub tasks: Vec<Task>,
+    /// Every column of the board, deleted ones too.
+    pub columns: Vec<Column>,
+    /// Every label of the board, deleted ones too.
+    pub labels: Vec<Label>,
     pub sessions: Vec<FocusSession>,
     pub links: Vec<Link>,
     /// As stored. `Library::open` repairs it and catches it up.
@@ -266,6 +277,10 @@ pub struct Library<P: Persist> {
     /// rows are never pending in the store while it loads.
     documents: HashMap<SpaceId, Loaded>,
     tasks: Tasks,
+    /// The board's columns, deleted ones too.
+    columns: BTreeMap<ColumnId, Column>,
+    /// The board's labels, deleted ones too.
+    labels: BTreeMap<LabelId, Label>,
     completions: Completions,
     links: Links,
     sessions: BTreeMap<SessionId, FocusSession>,
@@ -329,6 +344,16 @@ impl<P: Persist> Library<P> {
             ui: snapshot.ui,
             documents: HashMap::new(),
             tasks: Tasks::new(snapshot.tasks),
+            columns: snapshot
+                .columns
+                .into_iter()
+                .map(|column| (column.id(), column))
+                .collect(),
+            labels: snapshot
+                .labels
+                .into_iter()
+                .map(|label| (label.id(), label))
+                .collect(),
             completions: Completions::new(snapshot.completions),
             links: Links::new(snapshot.links),
             sessions: snapshot
@@ -956,6 +981,7 @@ fn touch(
 }
 
 mod ai;
+mod board;
 mod calendars;
 mod capture;
 mod companion;
@@ -992,6 +1018,8 @@ use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;
 
+#[cfg(test)]
+mod board_tests;
 #[cfg(test)]
 mod canvas_tests;
 #[cfg(test)]

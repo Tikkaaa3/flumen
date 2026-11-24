@@ -35,6 +35,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0027_canvas_style.sql"),
     include_str!("../migrations/0028_locked.sql"),
     include_str!("../migrations/0029_move_reminder.sql"),
+    include_str!("../migrations/0030_board.sql"),
+    include_str!("../migrations/0031_card_details.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -275,7 +277,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=29 => {
+            11..=31 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -363,7 +365,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=29 => {
+            11..=31 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -385,7 +387,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=29 => vec![
+            6..=31 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -740,6 +742,11 @@ mod tests {
             // Migration 29 adds the movement reminder, off in every
             // seeded database.
             29 => expected(28),
+            // Migration 30 adds the board, which no seeded database has.
+            30 => expected(29),
+            // Migration 31 adds what a card holds, and no seeded task is a
+            // card.
+            31 => expected(30),
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {

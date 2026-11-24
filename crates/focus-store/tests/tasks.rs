@@ -560,3 +560,95 @@ fn ten_thousand_tasks_and_sessions_load_and_the_time_is_reported() {
     );
     assert!(load < Duration::from_millis(500), "loading took {load:?}");
 }
+
+#[test]
+fn the_board_its_cards_and_the_shown_board_survive_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let today = Day::from_civil(2026, 11, 24).unwrap();
+    let (writer, mut library) = open(&path, 0);
+    library.set_tasks_board(true, t(1000));
+    let [todo, doing, done] = [0, 1, 2].map(|k| library.board_columns()[k].id());
+    let a = library.add_card(todo, "Draft", t(2000)).unwrap();
+    let b = library.add_card(todo, "Outline", t(3000)).unwrap();
+    library.move_card(b, todo, 0, today, t(4000));
+    library.move_card(a, done, 0, today, t(5000));
+    library.rename_column(doing, "In progress", t(6000));
+    let review = library.add_column("Review", t(7000)).unwrap();
+    library.move_column(review, 1, t(8000));
+    let listed = library.add_task("Listed", None, t(9000)).unwrap();
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop(library);
+    drop(writer);
+
+    let (_writer, library) = open(&path, 10_000);
+    assert!(library.ui().tasks_board());
+    let names: Vec<&str> = library.board_columns().iter().map(|c| c.title()).collect();
+    assert_eq!(names, ["To do", "Review", "In progress", "Done"]);
+    assert_eq!(library.done_column().map(|c| c.id()), Some(done));
+    let titles = |column| {
+        library
+            .column_cards(column)
+            .into_iter()
+            .map(Task::title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(todo), ["Outline"]);
+    assert_eq!(titles(done), ["Draft"]);
+    assert!(library.task(a).unwrap().is_done());
+    let open: Vec<_> = library.tasks_open().into_iter().map(Task::id).collect();
+    assert_eq!(open, [listed], "the list holds no card");
+}
+
+#[test]
+fn a_cards_details_and_the_boards_labels_survive_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let today = Day::from_civil(2026, 11, 24).unwrap();
+    let (writer, mut library) = open(&path, 0);
+    library.set_tasks_board(true, t(1000));
+    let [todo, doing, _] = [0, 1, 2].map(|k| library.board_columns()[k].id());
+    let card = library.add_card(todo, "Paint", t(2000)).unwrap();
+    library.move_card(card, doing, 0, today, t(3000));
+    library.set_card_description(card, "Two coats.\nWhite, matte.", t(4000));
+    library.add_card_step(card, "Buy paint", t(4000));
+    library.add_card_step(card, "Sand", t(4000));
+    library.set_card_step_done(card, 0, true, t(4000));
+    let home = library
+        .add_label("Home", Some(focus_model::TagColor::Green), t(5000))
+        .unwrap();
+    let gone = library.add_label("Old", None, t(5000)).unwrap();
+    library.toggle_card_label(card, home, t(6000));
+    library.delete_label(gone, t(6000));
+    library.set_card_cover(card, Some(focus_model::TagColor::Blue), t(7000));
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop(library);
+    drop(writer);
+
+    let (_writer, library) = open(&path, 10_000);
+    let task = library.task(card).unwrap();
+    assert_eq!(task.card().unwrap().since(), Some(t(3000)));
+    assert_eq!(task.description(), "Two coats.\nWhite, matte.");
+    let steps: Vec<(&str, bool)> = task
+        .steps()
+        .iter()
+        .map(|s| (s.text(), s.is_done()))
+        .collect();
+    assert_eq!(steps, [("Buy paint", true), ("Sand", false)]);
+    assert_eq!(task.cover(), Some(focus_model::TagColor::Blue));
+    let labels: Vec<&str> = library
+        .card_labels(card)
+        .iter()
+        .map(|l| l.title())
+        .collect();
+    assert_eq!(labels, ["Home"]);
+    assert_eq!(
+        library.board_labels().len(),
+        1,
+        "the deleted label stays gone"
+    );
+    assert_eq!(
+        library.label(home).unwrap().color(),
+        focus_model::TagColor::Green
+    );
+}

@@ -1476,6 +1476,7 @@ fn kind_name(kind: BlockKind) -> String {
 #[derive(Default)]
 pub struct FocusReport {
     pub tasks: Vec<(u128, TasksSnapshot)>,
+    pub boards: Vec<(u128, BoardSnapshot)>,
     pub lines: Vec<(u128, LinesSnapshot)>,
     pub spaces: Vec<(u128, SpacesSnapshot)>,
     pub inbox: Vec<(u128, InboxSnapshot)>,
@@ -1776,6 +1777,23 @@ pub struct TasksSnapshot {
     pub refused: Option<String>,
 }
 
+/// A board column as drawn: its name, whether it counts as done, and its
+/// cards top to bottom with whether each is checked.
+/// A column's name, whether it is done, and each card shown: its title,
+/// whether it is checked, and what its face shows besides.
+pub type BoardColumnLine = (String, bool, Vec<(String, bool, String)>);
+
+/// The Tasks page's board as it was drawn.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct BoardSnapshot {
+    /// Each column left to right.
+    pub columns: Vec<BoardColumnLine>,
+    /// What the status line offers to take back.
+    pub undo: Option<String>,
+    /// The column whose delete question is open.
+    pub deleting: Option<String>,
+}
+
 /// A later time of a repeating task, which is no row of its own.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FadedLine {
@@ -1857,6 +1875,12 @@ impl FocusReport {
     pub fn observe_tasks(cx: &mut App, snapshot: TasksSnapshot) {
         if cx.has_global::<FocusReport>() {
             keep_changed(&mut cx.global_mut::<FocusReport>().tasks, snapshot);
+        }
+    }
+
+    pub fn observe_board(cx: &mut App, snapshot: BoardSnapshot) {
+        if cx.has_global::<FocusReport>() {
+            keep_changed(&mut cx.global_mut::<FocusReport>().boards, snapshot);
         }
     }
 
@@ -2070,6 +2094,26 @@ impl FocusReport {
             }
             if let Some(reason) = &s.refused {
                 lines.push(format!("task-menu refused={reason:?}"));
+            }
+        }
+        for (n, (at, s)) in self.boards.iter().enumerate() {
+            lines.push(format!(
+                "board snapshot={} columns={} undo={} deleting={} unix-ms={at}",
+                n + 1,
+                s.columns.len(),
+                or_dash(&s.undo),
+                or_dash(&s.deleting),
+            ));
+            for (ix, (title, done, cards)) in s.columns.iter().enumerate() {
+                lines.push(format!(
+                    "board-column ix={ix} title={title:?} done={done} cards={}",
+                    cards.len()
+                ));
+                for (k, (card, checked, face)) in cards.iter().enumerate() {
+                    lines.push(format!(
+                        "board-card column={ix} ix={k} title={card:?} done={checked} face={face:?}"
+                    ));
+                }
             }
         }
         for (n, (at, s)) in self.lines.iter().enumerate() {

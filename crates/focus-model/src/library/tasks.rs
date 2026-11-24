@@ -228,6 +228,9 @@ impl<P: Persist> Library<P> {
                 let mut batch = vec![];
                 self.tasks
                     .update(id, &mut batch, |task| task.set_done(done, now));
+                if !batch.is_empty() {
+                    self.place_checked_card(id, done, now, &mut batch);
+                }
                 self.commit(batch);
                 Ok(())
             }
@@ -319,10 +322,13 @@ impl<P: Persist> Library<P> {
                     true
                 });
             }
-            _ => self.tasks.update(id, &mut batch, |task| {
-                task.undelete(now);
-                true
-            }),
+            _ => {
+                self.tasks.update(id, &mut batch, |task| {
+                    task.undelete(now);
+                    true
+                });
+                self.place_restored_card(id, now, &mut batch);
+            }
         }
         self.commit(batch);
         Ok(())
@@ -394,16 +400,22 @@ impl<P: Persist> Library<P> {
         self.tasks.owner(block)
     }
 
+    /// Every live open task, the board's cards too, for reminders.
     fn open_tasks(&self) -> impl Iterator<Item = &Task> + '_ {
         self.tasks
             .all()
             .filter(|task| task.is_live() && !task.is_done())
     }
 
+    /// The live open tasks of the list, which never shows the board's cards.
+    fn open_list_tasks(&self) -> impl Iterator<Item = &Task> + '_ {
+        self.open_tasks().filter(|task| task.card().is_none())
+    }
+
     /// Open tasks due `today` or earlier, oldest first.
     pub fn tasks_today(&self, today: Day) -> Vec<&Task> {
         by_creation(
-            self.open_tasks()
+            self.open_list_tasks()
                 .filter(|task| task.due().is_some_and(|due| due <= today)),
         )
     }
@@ -411,7 +423,7 @@ impl<P: Persist> Library<P> {
     /// Open tasks due after `today`, by day, and oldest first in a day.
     pub fn tasks_upcoming(&self, today: Day) -> Vec<&Task> {
         let mut tasks = by_creation(
-            self.open_tasks()
+            self.open_list_tasks()
                 .filter(|task| task.due().is_some_and(|due| due > today)),
         );
         tasks.sort_by_key(|task| task.due());
@@ -420,7 +432,7 @@ impl<P: Persist> Library<P> {
 
     /// Every open task, oldest first, so a typed task lands at the end.
     pub fn tasks_open(&self) -> Vec<&Task> {
-        by_creation(self.open_tasks())
+        by_creation(self.open_list_tasks())
     }
 
     /// Live done tasks, the most recently done first.
@@ -428,7 +440,7 @@ impl<P: Persist> Library<P> {
         let mut tasks: Vec<&Task> = self
             .tasks
             .all()
-            .filter(|task| task.is_live() && task.is_done())
+            .filter(|task| task.is_live() && task.is_done() && task.card().is_none())
             .collect();
         tasks.sort_by_key(|task| Reverse((task.done_at(), task.created_at(), task.id())));
         tasks
@@ -481,7 +493,7 @@ impl<P: Persist> Library<P> {
     }
 
     /// Open tasks whose title contains `query`, ignoring case, oldest
-    /// first. An empty query matches every open task.
+    /// first, the board's cards too. An empty query matches every open task.
     pub fn pick_tasks(&self, query: &str) -> Vec<&Task> {
         let query = query.trim().to_lowercase();
         by_creation(

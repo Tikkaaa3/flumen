@@ -815,6 +815,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vb(&pages),
             vt(if v >= 5 { "today" } else { "all" }),
             vt(if v >= 6 { CAPTURE } else { "" }),
+            vi(0),
         ]],
     );
 
@@ -1222,8 +1223,11 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     }
     // Migration 14: no task has an estimate or a repeat yet.
     // Migration 20: no task has a reminder yet.
+    // Migration 30: no task is a card yet.
+    // Migration 31: so none has a card's details.
     for task in &mut tasks {
-        task.extend([vn(), vn(), vn(), vn(), vn(), vn(), vn()]);
+        task.extend([vn(), vn(), vn(), vn(), vn(), vn(), vn(), vn(), vn()]);
+        task.extend([vn(), vt(""), vt(""), vb(&[]), vn()]);
     }
     tables.insert("task", tasks);
     tables.insert("completion", Vec::new());
@@ -1410,6 +1414,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("textbox_fill", Vec::new());
     // Migration 28's locks, which no seeded object has.
     tables.insert("locked", Vec::new());
+    // Migration 30's board, which no seeded database has.
+    tables.insert("board_column", Vec::new());
+    // Migration 31's labels, which no seeded database has.
+    tables.insert("board_label", Vec::new());
 
     tables
 }

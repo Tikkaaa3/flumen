@@ -660,15 +660,15 @@ impl FocusPage {
                 move |query, cx| {
                     let library = library.read(cx);
                     let picked = library.timer().picks().tasks();
-                    let query = query.trim().to_lowercase();
+                    // The list's tasks and the board's cards, each card
+                    // named with its column.
                     library
-                        .tasks_open()
+                        .pick_tasks(query)
                         .into_iter()
-                        .filter(|task| task.display_title().to_lowercase().contains(&query))
                         .map(|task| PickRow {
                             key: PickKey::Task(task.id()),
                             title: task.display_title().trim().to_owned().into(),
-                            detail: None,
+                            detail: crate::tasks::card_detail(task, library),
                             checked: picked.contains(&task.id()),
                         })
                         .collect::<Vec<_>>()

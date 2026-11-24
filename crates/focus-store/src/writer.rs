@@ -8,7 +8,7 @@ use focus_model::{
     BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, ShapeId,
     SpaceId, StrokeId, TagId, TaskId,
 };
-use focus_model::{CalendarId, CompletionId};
+use focus_model::{CalendarId, ColumnId, CompletionId, LabelId};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
@@ -100,6 +100,8 @@ enum Key {
     Shape(ShapeId),
     View(SpaceId),
     Task(TaskId),
+    Column(ColumnId),
+    Label(LabelId),
     Session(SessionId),
     Link(LinkId),
     Timer,
@@ -136,6 +138,8 @@ fn key(change: &Change) -> Key {
         Change::ShapeRemoved { id, .. } => Key::Shape(*id),
         Change::View { space, .. } => Key::View(*space),
         Change::Task(task) => Key::Task(task.id()),
+        Change::Column(column) => Key::Column(column.id()),
+        Change::Label(label) => Key::Label(label.id()),
         Change::Session(session) => Key::Session(session.id()),
         Change::SessionRemoved { id } => Key::Session(*id),
         Change::Link(link) => Key::Link(link.id()),
@@ -225,6 +229,8 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         Change::Space(_)
         | Change::Ui(_)
         | Change::Task(_)
+        | Change::Column(_)
+        | Change::Label(_)
         | Change::Session(_)
         | Change::SessionRemoved { .. }
         | Change::Link(_)
@@ -514,6 +520,8 @@ impl Storage {
                                 | Key::Shape(_)
                                 | Key::View(_)
                                 | Key::Task(_)
+                                | Key::Column(_)
+                                | Key::Label(_)
                                 | Key::Session(_)
                                 | Key::Link(_)
                                 | Key::Timer

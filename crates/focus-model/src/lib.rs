@@ -1,5 +1,6 @@
 //! The pure domain of Focus. No GPUI and no SQLite.
 
+mod board;
 mod calendar;
 mod card_image;
 mod cards_tsv;
@@ -37,6 +38,11 @@ mod timer;
 mod ui;
 mod viewport;
 
+pub use board::{
+    COLUMN_TITLE_MAX, Card, Column, ColumnError, DESCRIPTION_MAX, DeletedColumn, LABEL_TITLE_MAX,
+    Label, STARTING_COLUMNS, STEP_TEXT_MAX, STEPS_MAX, Step, clean_description, decode_steps,
+    encode_steps,
+};
 pub use calendar::{
     Calendar, CalendarEntry, CalendarRead, CalendarSource, EventState, GoogleAccount, IcsRefused,
     ListedCalendar, Synced, TaskEvent, TaskFields, TaskSync, clean_ics_link,
@@ -76,7 +82,8 @@ pub use export::{
 };
 pub use fsrs::{CardSchedule, format_interval, format_minutes};
 pub use id::{
-    BlockId, BoxId, CalendarId, CompletionId, ConnectionId, GroupId, Id, LinkId, MarkupId,
+    BlockId, BoxId, CalendarId, ColumnId, CompletionId, ConnectionId, GroupId, Id, LabelId, LinkId,
+    MarkupId,
     SessionId, ShapeId, SpaceId, StrokeId, TagId, TaskId,
 };
 pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};

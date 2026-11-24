@@ -159,7 +159,11 @@ impl<P: Persist> Library<P> {
             .completions
             .by_task
             .iter()
-            .filter(|(task, _)| self.tasks.get(**task).is_some_and(Task::is_live))
+            .filter(|(task, _)| {
+                self.tasks
+                    .get(**task)
+                    .is_some_and(|task| task.is_live() && task.card().is_none())
+            })
             .flat_map(|(_, list)| list.iter().copied())
             .collect();
         all.sort_by_key(|c| Reverse((c.done_at(), c.id())));
@@ -186,7 +190,7 @@ impl<P: Persist> Library<P> {
         let mut times: Vec<(&Task, Day)> = self
             .tasks
             .all()
-            .filter(|task| task.is_live() && !task.is_done())
+            .filter(|task| task.is_live() && !task.is_done() && task.card().is_none())
             .filter_map(|task| Some((task, task.repeat()?, task.due()?)))
             .flat_map(|(task, repeat, due)| {
                 repeat

@@ -73,6 +73,8 @@ pub struct UiState {
     page: Page,
     open_space: Option<SpaceId>,
     tasks_view: TasksView,
+    /// Whether the Tasks page shows the board instead of the list.
+    tasks_board: bool,
 }
 
 impl UiState {
@@ -82,7 +84,19 @@ impl UiState {
             page,
             open_space,
             tasks_view: TasksView::All,
+            tasks_board: false,
         }
+    }
+
+    pub fn with_tasks_board(self, tasks_board: bool) -> Self {
+        UiState {
+            tasks_board,
+            ..self
+        }
+    }
+
+    pub fn tasks_board(&self) -> bool {
+        self.tasks_board
     }
 
     pub fn with_tasks_view(self, tasks_view: TasksView) -> Self {

@@ -1,8 +1,10 @@
+use crate::board::{Card, Step, clean_description};
 use crate::day::Day;
 use crate::estimate::Estimate;
-use crate::id::{BlockId, SpaceId, TaskId};
+use crate::id::{BlockId, LabelId, SpaceId, TaskId};
 use crate::repeat::Repeat;
 use crate::space::Title;
+use crate::tag::TagColor;
 use crate::time::Timestamp;
 
 /// What an empty task title shows as. It is never stored.
@@ -117,6 +119,17 @@ pub struct Task {
     reminder: Option<Reminder>,
     /// Fired marker: once `reminded_at >= resolved_time`, catch-up never double-fires.
     reminded_at: Option<Timestamp>,
+    /// Where the task sits on the board. A card never has a line, and the
+    /// list never shows a card.
+    card: Option<Card>,
+    /// What a card says it is about, in plain text.
+    description: String,
+    /// A card's checklist, in order.
+    steps: Vec<Step>,
+    /// A card's labels, in the order they were put on.
+    labels: Vec<LabelId>,
+    /// The colour down a card's left edge.
+    cover: Option<TagColor>,
 }
 
 /// Why a task can't take a repeat.
@@ -181,7 +194,35 @@ impl Task {
             repeat: None,
             reminder: None,
             reminded_at: None,
+            card: None,
+            description: String::new(),
+            steps: vec![],
+            labels: vec![],
+            cover: None,
         })
+    }
+
+    /// The stored place on the board. A task with a line can't be a card,
+    /// so one stored with both loads as a list task.
+    pub fn with_card(mut self, card: Option<Card>) -> Task {
+        self.card = card.filter(|_| self.line.is_none());
+        self
+    }
+
+    /// A card's stored description, checklist, labels, and colour.
+    pub fn with_card_details(
+        mut self,
+        description: &str,
+        steps: Vec<Step>,
+        labels: Vec<LabelId>,
+        cover: Option<TagColor>,
+    ) -> Task {
+        self.description = clean_description(description);
+        self.steps = steps;
+        let mut seen = std::collections::HashSet::new();
+        self.labels = labels.into_iter().filter(|l| seen.insert(*l)).collect();
+        self.cover = cover;
+        self
     }
 
     /// The stored estimate.
@@ -279,6 +320,36 @@ impl Task {
         self.reminder
     }
 
+    /// Where the task sits on the board, or `None` for a list task.
+    pub fn card(&self) -> Option<&Card> {
+        self.card.as_ref()
+    }
+
+    /// What a card says it is about. Empty when it says nothing.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    /// How many of the checklist's steps are checked, and how many there are.
+    pub fn steps_done(&self) -> (usize, usize) {
+        (
+            self.steps.iter().filter(|s| s.is_done()).count(),
+            self.steps.len(),
+        )
+    }
+
+    pub fn labels(&self) -> &[LabelId] {
+        &self.labels
+    }
+
+    pub fn cover(&self) -> Option<TagColor> {
+        self.cover
+    }
+
     pub fn reminded_at(&self) -> Option<Timestamp> {
         self.reminded_at
     }
@@ -342,6 +413,11 @@ impl Task {
             repeat: None,
             reminder: None,
             reminded_at: None,
+            card: None,
+            description: String::new(),
+            steps: vec![],
+            labels: vec![],
+            cover: None,
         }
     }
 
@@ -359,6 +435,11 @@ impl Task {
             repeat: None,
             reminder: None,
             reminded_at: None,
+            card: None,
+            description: String::new(),
+            steps: vec![],
+            labels: vec![],
+            cover: None,
         }
     }
 
@@ -490,6 +571,66 @@ impl Task {
             UNTITLED_TASK.clone_into(&mut self.title);
         }
         self.touch(now);
+    }
+
+    /// Puts the task on the board at `card`, or takes it off. A task with a
+    /// line stays off the board. A card that stays in its column keeps the
+    /// time it came in, and one that changes column came in `now`, unless
+    /// `card` says when.
+    pub(crate) fn set_card(&mut self, card: Option<Card>, now: Timestamp) -> bool {
+        let card = card.filter(|_| self.line.is_none()).map(|mut card| {
+            if card.since().is_none() {
+                let since = match &self.card {
+                    Some(old) if old.column() == card.column() => old.since(),
+                    _ => Some(now),
+                };
+                card.set_since(since);
+            }
+            card
+        });
+        if self.card == card {
+            return false;
+        }
+        self.card = card;
+        self.touch(now);
+        true
+    }
+
+    pub(crate) fn set_description(&mut self, text: &str, now: Timestamp) -> bool {
+        let text = clean_description(text);
+        if self.description == text {
+            return false;
+        }
+        self.description = text;
+        self.touch(now);
+        true
+    }
+
+    pub(crate) fn set_steps(&mut self, steps: Vec<Step>, now: Timestamp) -> bool {
+        if self.steps == steps {
+            return false;
+        }
+        self.steps = steps;
+        self.touch(now);
+        true
+    }
+
+    pub(crate) fn set_labels(&mut self, labels: Vec<LabelId>, now: Timestamp) -> bool {
+        if self.labels == labels {
+            return false;
+        }
+        self.labels = labels;
+        self.touch(now);
+        true
+    }
+
+    pub(crate) fn set_cover(&mut self, cover: Option<TagColor>, now: Timestamp) -> bool {
+        if self.cover == cover {
+            return false;
+        }
+        self.cover = cover;
+        self.touch(now);
+        true
     }
 
     // As `Space::touch`, a clock moved back can't make a save fail.

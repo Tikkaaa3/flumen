@@ -1271,6 +1271,8 @@ impl TasksPage {
                 )
             });
 
+        let card_sections = self.card_sections(&task, theme, cx);
+
         // Footer: focused time + quiet Delete action.
         let delete_btn = keys::tab_stop(
             div().id("inspector-delete"),
@@ -1338,6 +1340,7 @@ impl TasksPage {
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(title_block)
+                        .children(card_sections)
                         .child(due_section)
                         .child(reminder_section)
                         .child(repeat_section)

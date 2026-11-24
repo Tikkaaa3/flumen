@@ -516,6 +516,8 @@ impl Rows {
                 | Change::Ui(_)
                 | Change::View { .. }
                 | Change::Task(_)
+                | Change::Column(_)
+                | Change::Label(_)
                 | Change::Session(_)
                 | Change::SessionRemoved { .. }
                 | Change::Link(_)
