@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use focus_model::{
     BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, ShapeId,
-    SpaceId, StrokeId, TagId, TaskId,
+    SpaceId, StrokeId, TagId, TaskId, Timestamp,
 };
 use focus_model::{CalendarId, ColumnId, CompletionId, FolderId, LabelId};
 use rusqlite::{Connection, TransactionBehavior};
@@ -15,6 +15,7 @@ use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
 use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
 use crate::search::{Hit, More, Query, SearchError, is_corrupt, rebuild, search};
+use crate::versions::{self, VersionId, VersionInfo};
 use crate::{AUTOSAVE_WINDOW, Batches, LoadError, StoreEvent};
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -22,6 +23,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How long after its last commit the writer counts as idle and
 /// checkpoints the WAL.
 const IDLE: Duration = Duration::from_secs(1);
+/// How long a note goes without a change before the writer keeps a version
+/// of it.
+const VERSION_IDLE: Duration = Duration::from_secs(3 * 60);
 
 pub(crate) enum Msg {
     /// One verb's records. They enter `pending` together, so no commit holds
@@ -56,6 +60,24 @@ pub(crate) enum Msg {
     /// Commit what is pending, then read the set of image hashes named by
     /// stored blocks.
     UsedImages(SyncSender<Result<BTreeSet<String>, String>>),
+    /// Commit what is pending, then keep a version of the note when it
+    /// changed since its newest one.
+    KeepVersion(SpaceId),
+    /// `KeepVersion` for every note changed since its newest version, as
+    /// Focus quits.
+    KeepVersions,
+    /// The note's versions, newest first.
+    Versions {
+        space: SpaceId,
+        reply: async_channel::Sender<Result<Vec<VersionInfo>, String>>,
+    },
+    /// One version of a note, read back as a document built for `layout`.
+    ReadVersion {
+        space: SpaceId,
+        version: VersionId,
+        layout: Layout,
+        reply: async_channel::Sender<Result<Document, String>>,
+    },
     #[cfg(test)]
     Test(Hook),
 }
@@ -69,6 +91,8 @@ pub(crate) enum Hook {
     Window(Duration),
     /// Replaces `IDLE`.
     Idle(Duration),
+    /// Replaces `VERSION_IDLE`.
+    VersionIdle(Duration),
     /// Stops reading messages until the sender drops, so a test can queue
     /// several before any is served.
     Hold(Receiver<()>),
@@ -209,6 +233,24 @@ fn tier(change: &Change) -> u8 {
     }
 }
 
+/// The note whose document `change` changes. A canvas's view is not
+/// content, so moving around a note keeps no version.
+fn document_of(change: &Change) -> Option<SpaceId> {
+    match change {
+        Change::Block(block) => Some(block.space()),
+        Change::Stroke(stroke) => Some(stroke.space()),
+        Change::TextBox(textbox) => Some(textbox.space()),
+        Change::Connection(connection) => Some(connection.space()),
+        Change::Shape(shape) => Some(shape.space()),
+        Change::BlockRemoved { space, .. }
+        | Change::StrokeRemoved { space, .. }
+        | Change::TextBoxRemoved { space, .. }
+        | Change::ConnectionRemoved { space, .. }
+        | Change::ShapeRemoved { space, .. } => Some(*space),
+        _ => None,
+    }
+}
+
 fn names_space(change: &Change, space: SpaceId) -> bool {
     match change {
         Change::Block(block) => block.space() == space,
@@ -284,6 +326,17 @@ struct Storage {
     /// naming one is dropped. Only empty scratch notes are removed, so it
     /// stays small.
     removed_spaces: HashSet<SpaceId>,
+    /// Notes changed since their newest version, with when each last
+    /// changed. A note idle for `version_idle` gets a version.
+    changed: HashMap<SpaceId, Instant>,
+    /// Notes checked once this session, so their next first change keeps no
+    /// version of what came before it.
+    settled: HashSet<SpaceId>,
+    version_idle: Duration,
+    /// The in-memory tables that read a version back.
+    scratch: Option<Connection>,
+    /// Whether this session thinned every note's history yet.
+    thinned: bool,
     #[cfg(test)]
     fail_commits: u32,
     #[cfg(test)]
@@ -310,6 +363,11 @@ pub(crate) fn run(
         health: Health::Saving,
         events,
         removed_spaces: HashSet::new(),
+        changed: HashMap::new(),
+        settled: HashSet::new(),
+        version_idle: VERSION_IDLE,
+        scratch: None,
+        thinned: false,
         #[cfg(test)]
         fail_commits: 0,
         #[cfg(test)]
@@ -320,10 +378,30 @@ pub(crate) fn run(
         // app has no wakeups. Past the deadline, commit before reading
         // more, so a busy inbox can't starve the save. A checkpoint waits
         // for a moment with nothing to read.
+        // A note idle long enough gets its version, once nothing is
+        // pending that its commit would have to wait for.
+        let version_at = storage.next_version_at();
+        if storage.deadline.is_none() && version_at.is_some_and(|at| at <= Instant::now()) {
+            storage.keep_idle_versions();
+            continue;
+        }
         let msg = match (storage.deadline, storage.checkpoint_at) {
-            (None, None) => match inbox.recv() {
-                Ok(msg) => Some(msg),
-                Err(_) => break,
+            (None, None) if !storage.thinned => {
+                storage.thin_histories();
+                continue;
+            }
+            (None, None) => match version_at {
+                None => match inbox.recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) => break,
+                },
+                Some(at) => {
+                    match inbox.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                        Ok(msg) => Some(msg),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
             },
             (Some(deadline), _) => match deadline.checked_duration_since(Instant::now()) {
                 None => None,
@@ -334,8 +412,11 @@ pub(crate) fn run(
                 },
             },
             (None, Some(idle_at)) => {
-                match inbox.recv_timeout(idle_at.saturating_duration_since(Instant::now())) {
+                let wake = version_at.map_or(idle_at, |at| at.min(idle_at));
+                match inbox.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                     Ok(msg) => Some(msg),
+                    // A version came due first.
+                    Err(RecvTimeoutError::Timeout) if Instant::now() < idle_at => continue,
                     Err(RecvTimeoutError::Timeout) => {
                         storage.checkpoint();
                         continue;
@@ -359,7 +440,9 @@ pub(crate) fn run(
             let _ = reply.send(result.clone());
         }
     }
-    // Closing the connection checkpoints the WAL and removes its file.
+    // Every note changed since its newest version gets one, then closing
+    // the connection checkpoints the WAL and removes its file.
+    storage.keep_all_versions();
     let _ = storage.commit();
 }
 
@@ -367,6 +450,7 @@ impl Storage {
     fn receive(&mut self, msg: Msg, replies: &mut Vec<SyncSender<Result<(), String>>>) {
         match msg {
             Msg::Changes(changes) => {
+                self.note_changes(&changes);
                 if self.pending.is_empty() {
                     self.deadline = Some(Instant::now() + self.window);
                 }
@@ -379,6 +463,7 @@ impl Storage {
                     if let Change::SpaceRemoved { id } = change {
                         self.pending.retain(|_, pending| !names_space(pending, id));
                         self.removed_spaces.insert(id);
+                        self.changed.remove(&id);
                     } else if self
                         .removed_spaces
                         .iter()
@@ -469,6 +554,27 @@ impl Storage {
                 };
                 let _ = reply.send(result);
             }
+            Msg::KeepVersion(space) => {
+                if self.changed.contains_key(&space) || !self.settled.contains(&space) {
+                    self.keep_version(space);
+                }
+            }
+            Msg::KeepVersions => self.keep_all_versions(),
+            Msg::Versions { space, reply } => {
+                let listed = versions::list(&self.conn, space).map_err(|e| e.to_string());
+                let _ = reply.try_send(listed);
+            }
+            Msg::ReadVersion {
+                space,
+                version,
+                layout,
+                reply,
+            } => {
+                let read = versions::read(&self.conn, &mut self.scratch, space, version, layout);
+                let _ = reply.try_send(read);
+            }
+            #[cfg(test)]
+            Msg::Test(Hook::VersionIdle(idle)) => self.version_idle = idle,
             #[cfg(test)]
             Msg::Test(Hook::FailCommits(count)) => self.fail_commits = count,
             #[cfg(test)]
@@ -481,6 +587,115 @@ impl Storage {
             Msg::Test(Hook::Hold(release)) => {
                 let _ = release.recv();
             }
+        }
+    }
+
+    /// Marks the notes a batch changes. A note's first change this session
+    /// keeps a version of what the file holds first, when that is more than
+    /// its newest version, so a note last changed before a kill, or before
+    /// Focus kept history, can still go back to how it was.
+    fn note_changes(&mut self, changes: &[Change]) {
+        let now = Instant::now();
+        let spaces: BTreeSet<SpaceId> = changes
+            .iter()
+            .filter_map(document_of)
+            .filter(|space| !self.removed_spaces.contains(space))
+            .collect();
+        for space in spaces {
+            if !self.changed.contains_key(&space) && self.settled.insert(space) {
+                // Nothing of this note is pending, or it would be marked
+                // changed, so the file holds all of it.
+                let _ = self.keep_dump(space);
+            }
+            self.changed.insert(space, now);
+        }
+    }
+
+    /// When the note that went longest without a change is due a version.
+    fn next_version_at(&self) -> Option<Instant> {
+        self.changed
+            .values()
+            .min()
+            .map(|at| *at + self.version_idle)
+    }
+
+    fn keep_idle_versions(&mut self) {
+        let now = Instant::now();
+        let due: Vec<SpaceId> = self
+            .changed
+            .iter()
+            .filter(|(_, at)| **at + self.version_idle <= now)
+            .map(|(space, _)| *space)
+            .collect();
+        for space in due {
+            self.keep_version(space);
+        }
+    }
+
+    fn keep_all_versions(&mut self) {
+        let spaces: Vec<SpaceId> = self.changed.keys().copied().collect();
+        for space in spaces {
+            self.keep_version(space);
+        }
+    }
+
+    /// Commits what is pending, then keeps a version of `space` when it
+    /// changed since its newest one. While saves fail it waits, so a version
+    /// never misses a change the note shows.
+    fn keep_version(&mut self, space: SpaceId) {
+        if self.removed_spaces.contains(&space) {
+            self.changed.remove(&space);
+            return;
+        }
+        if !matches!(self.health, Health::Saving) || self.commit().is_err() {
+            // Tried again once the note has been idle once more.
+            if let Some(at) = self.changed.get_mut(&space) {
+                *at = Instant::now();
+            }
+            return;
+        }
+        self.changed.remove(&space);
+        if self.keep_dump(space) {
+            self.settled.insert(space);
+        } else {
+            // Tried again once the note has been idle once more, and by the
+            // next ask, so a restore or an AI app's change still finds it.
+            self.changed.insert(space, Instant::now());
+        }
+    }
+
+    /// Keeps what the file holds of `space` as a version, unless it is the
+    /// newest one already. A failure loses only this version, and leaves the
+    /// note unsettled, so the next ask for a version tries again.
+    fn keep_dump(&mut self, space: SpaceId) -> bool {
+        let kept = versions::dump(&self.conn, space)
+            .and_then(|dump| versions::keep(&mut self.conn, space, dump, Timestamp::now()));
+        match kept {
+            Ok(true) => {
+                self.checkpoint_at
+                    .get_or_insert_with(|| Instant::now() + self.idle);
+                true
+            }
+            Ok(false) => true,
+            Err(error) => {
+                eprintln!("focus-store: a version of note {space} was not kept: {error}");
+                self.settled.remove(&space);
+                false
+            }
+        }
+    }
+
+    /// Thins every note's history once a session, the first time the
+    /// writer has nothing to do.
+    fn thin_histories(&mut self) {
+        self.thinned = true;
+        match versions::thin_all(&mut self.conn, Timestamp::now()) {
+            Ok(0) => {}
+            Ok(_) => {
+                self.checkpoint_at
+                    .get_or_insert_with(|| Instant::now() + self.idle);
+            }
+            Err(error) => eprintln!("focus-store: note history was not thinned: {error}"),
         }
     }
 

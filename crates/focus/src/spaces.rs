@@ -3426,6 +3426,7 @@ impl SpacesPage {
                     (NoteItem::Rename, "note-menu-rename"),
                     (NoteItem::Tags, "note-menu-tags"),
                     (NoteItem::Link, "note-menu-link"),
+                    (NoteItem::History, "note-menu-history"),
                 ],
                 &[
                     (NoteItem::Study, "note-menu-study"),

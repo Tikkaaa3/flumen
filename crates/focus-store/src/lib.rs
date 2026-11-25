@@ -25,6 +25,9 @@ mod style_tests;
 mod tags_tests;
 #[cfg(test)]
 mod test_lock;
+mod versions;
+#[cfg(test)]
+mod versions_tests;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -54,6 +57,7 @@ pub use search::{
     Hit, HitAt, More, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
 };
 use search::{Parsed, Query};
+pub use versions::{HISTORY_CAP, VersionId, VersionInfo};
 use writer::Msg;
 
 /// The longest a change waits in memory before its commit starts. A killed
@@ -369,6 +373,67 @@ impl Writer {
         images::clean_unused_images(&data_dir.join("images"), &used)
     }
 
+    /// Keeps a version of `space` once what was sent before is committed,
+    /// when the note changed since its newest version. Nobody waits for it.
+    /// Called as a note closes, and before a restore, an import, or an AI
+    /// app changes it.
+    pub fn keep_version(&self, space: SpaceId) {
+        let _ = self.send(Msg::KeepVersion(space));
+    }
+
+    /// `keep_version` for every note changed since its newest version. The
+    /// quit path sends it before its flush.
+    pub fn keep_versions(&self) {
+        let _ = self.send(Msg::KeepVersions);
+    }
+
+    /// `space`'s versions, newest first, read on the storage thread. Never
+    /// blocks the caller.
+    pub fn versions(
+        &self,
+        space: SpaceId,
+    ) -> impl Future<Output = Result<Vec<VersionInfo>, String>> + 'static {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self.send(Msg::Versions { space, reply }).is_ok();
+        async move {
+            if !sent {
+                return Err("the storage thread stopped".into());
+            }
+            result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the storage thread stopped".into()))
+        }
+    }
+
+    /// Version `version` of `space`, read back as a document built for
+    /// `layout`, on the storage thread. Never blocks the caller.
+    pub fn read_version(
+        &self,
+        space: SpaceId,
+        version: VersionId,
+        layout: Layout,
+    ) -> impl Future<Output = Result<Document, String>> + 'static {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self
+            .send(Msg::ReadVersion {
+                space,
+                version,
+                layout,
+                reply,
+            })
+            .is_ok();
+        async move {
+            if !sent {
+                return Err("the storage thread stopped".into());
+            }
+            result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the storage thread stopped".into()))
+        }
+    }
+
     fn send(&self, msg: Msg) -> Result<(), mpsc::SendError<Msg>> {
         self.inner
             .inbox
@@ -388,6 +453,10 @@ impl Persist for Writer {
 
     fn commit_now(&mut self) {
         let _ = self.send(Msg::CommitNow);
+    }
+
+    fn keep_version(&mut self, space: SpaceId) {
+        Writer::keep_version(self, space);
     }
 }
 
@@ -420,6 +489,10 @@ impl Writer {
 
     pub(crate) fn set_idle(&self, idle: Duration) {
         let _ = self.send(Msg::Test(writer::Hook::Idle(idle)));
+    }
+
+    pub(crate) fn set_version_idle(&self, idle: Duration) {
+        let _ = self.send(Msg::Test(writer::Hook::VersionIdle(idle)));
     }
 
     /// The writer serves nothing until the returned sender drops.

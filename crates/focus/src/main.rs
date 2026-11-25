@@ -532,6 +532,9 @@ fn main() {
             if let Some(bridge) = mcp::get(cx) {
                 bridge.update(cx, |bridge, _| bridge.before_quit());
             }
+            // Each note changed since its newest version keeps one, inside
+            // the same wait as the flush.
+            quit_writer.keep_versions();
             let _ = quit_writer.flush(Duration::from_secs(2));
             if let Some(report) = cx.try_global::<Report>() {
                 for line in report.lines() {

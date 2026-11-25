@@ -2195,7 +2195,7 @@ mod tests {
         library
             .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
             .unwrap();
-        let doc = library.document(space).unwrap();
+        let doc = library.shown(space).unwrap();
         let frame = canvas_frame(doc);
         let block = doc.get(0).unwrap().id();
         assert_eq!(
@@ -2267,7 +2267,7 @@ mod tests {
             stroke(canvas(600., 0.), vec![[0., 0.], [10., 10.]]),
         );
         edit(&mut library, stroke(canvas(5000., 5000.), vec![[0., 0.]]));
-        let doc = library.document(space).unwrap().clone();
+        let doc = library.shown(space).unwrap().clone();
         let frame = canvas_frame(&doc);
         let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
         let view = CanvasView::open(Viewport::new([400., -50.], 1.)).map(viewport);
@@ -2285,7 +2285,7 @@ mod tests {
             at: 1,
         };
         edit(&mut library, stroke(text, vec![[0., 5.], [480., 5.]]));
-        let doc = library.document(space).unwrap().clone();
+        let doc = library.shown(space).unwrap().clone();
         assert_eq!(
             seqs(&mut OnScreen::new(&doc, &frame, &view, &mut inks)),
             [2, 4],
@@ -2324,7 +2324,7 @@ mod tests {
         library
             .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
             .unwrap();
-        let doc = library.document(space).unwrap().clone();
+        let doc = library.shown(space).unwrap().clone();
         let frame = canvas_frame(&doc);
         let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
         let view = |x| CanvasView::open(Viewport::new([x, 0.], 1.)).map(viewport);
@@ -2383,7 +2383,7 @@ mod tests {
                 .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
                 .unwrap();
         }
-        let doc = library.document(space).unwrap().clone();
+        let doc = library.shown(space).unwrap().clone();
         let frame = canvas_frame(&doc);
         let viewport = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
         let view = CanvasView::open(Viewport::new([-100., -100.], 0.25)).map(viewport);

@@ -275,7 +275,9 @@ impl DocumentEditor {
             .document(cx)
             .block(block)
             .is_some_and(|block| matches!(block.kind(), BlockKind::Check { .. }));
-        if !checklist {
+        // A version History shows is read-only, and its lines aren't the
+        // note's.
+        if !checklist || self.library.read(cx).previewing(self.space) {
             return;
         }
         let (space, now) = (self.space, Clock::now(cx));

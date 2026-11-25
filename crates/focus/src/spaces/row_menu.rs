@@ -31,6 +31,8 @@ pub enum NoteItem {
     Export,
     /// A note page's outline at its right edge, opened or closed.
     Outline,
+    /// The note's earlier versions, beside it.
+    History,
     Trash,
     /// Opens the note beside the one you work in.
     Beside,
@@ -83,6 +85,7 @@ impl NoteItem {
             NoteItem::Tags => "Tags\u{2026}",
             NoteItem::Export => "Export\u{2026}",
             NoteItem::Outline => "Outline",
+            NoteItem::History => "History\u{2026}",
             NoteItem::Trash => "Move to Trash",
             NoteItem::Beside => "Open beside",
             NoteItem::ClosePane => "Close this pane",
@@ -106,6 +109,7 @@ impl NoteItem {
             NoteItem::Tags => "tags",
             NoteItem::Export => "export",
             NoteItem::Outline => "outline",
+            NoteItem::History => "history",
             NoteItem::Trash => "trash",
             NoteItem::Beside => "beside",
             NoteItem::ClosePane => "close-pane",
@@ -127,6 +131,7 @@ impl NoteItem {
             NoteItem::Tags => "row-menu-tags",
             NoteItem::Export => "row-menu-export",
             NoteItem::Outline => "row-menu-outline",
+            NoteItem::History => "row-menu-history",
             NoteItem::Trash => "row-menu-trash",
             NoteItem::Beside => "row-menu-beside",
             NoteItem::ClosePane => "row-menu-close-pane",
@@ -326,6 +331,7 @@ impl SpacesPage {
         if pdf.is_none() {
             rows.push(item(NoteItem::Export));
         }
+        rows.push(item(NoteItem::History));
         if pdf == Some(false) {
             rows.push(item(NoteItem::KeepCopy));
         }
@@ -419,6 +425,7 @@ impl SpacesPage {
                 self.close_popover(by_key, window, cx);
             }
             NoteItem::Link
+            | NoteItem::History
             | NoteItem::Save
             | NoteItem::SaveCopy
             | NoteItem::Locate
@@ -491,6 +498,12 @@ impl SpacesPage {
                 self.pick_row_item(id, item, false, window, cx);
             }
             NoteItem::Link => self.open_link_picker(id, false, window, cx),
+            // The note shows, with its versions beside it.
+            NoteItem::History => {
+                self.edit(cx, |library, now| library.open_space(id, now));
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.open_history(id, cx));
+            }
             NoteItem::Save | NoteItem::SaveCopy | NoteItem::Locate | NoteItem::OpenWith => {
                 let Some(view) = self.workspace.read(cx).pdf_view(id) else {
                     return;

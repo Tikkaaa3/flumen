@@ -237,7 +237,7 @@ mod tests {
         );
         let space = library.create_space(Layout::Pages, Timestamp::from_millis(1));
         for (n, text) in texts.iter().enumerate() {
-            let doc = library.document(space).unwrap();
+            let doc = library.shown(space).unwrap();
             let end = doc.end().unwrap();
             let range = doc.range(end, end).unwrap();
             let edit = if n == 0 {
@@ -262,7 +262,7 @@ mod tests {
                 Timestamp::from_millis(2),
             );
         }
-        library.document(space).unwrap().clone()
+        library.shown(space).unwrap().clone()
     }
 
     /// A canvas with one box per text, each pasted so a line break makes a
@@ -291,7 +291,7 @@ mod tests {
                 .edit(space, Selected::Nothing, edit, Timestamp::from_millis(2))
                 .unwrap();
         }
-        library.document(space).unwrap().clone()
+        library.shown(space).unwrap().clone()
     }
 
     fn at(doc: &Document, block: usize, offset: u32) -> Point {

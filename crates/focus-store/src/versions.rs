@@ -1,0 +1,593 @@
+//! Note history: earlier versions of a note's document, kept by the storage
+//! thread in `note_version` (migration 38).
+//!
+//! A version is the note's document rows as the file holds them, every
+//! column of every table `load_document` reads, written as one deflated
+//! blob. Reading one back fills an in-memory copy of those tables and runs
+//! the same `load_document` over it, so a version comes back exactly as the
+//! note would load, and a column a later migration adds takes its default.
+
+use std::collections::{BTreeSet, HashSet};
+use std::io::{Read, Write};
+
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use focus_model::{Document, Layout, SpaceId, Timestamp};
+use rusqlite::types::{Value, ValueRef};
+use rusqlite::{Connection, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+
+use crate::rows::load_document;
+
+/// One earlier version of a note, as History lists it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VersionInfo {
+    pub id: VersionId,
+    pub at: Timestamp,
+    /// The version's stored size, compressed.
+    pub size: u64,
+}
+
+/// A version's row in the file.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct VersionId(i64);
+
+/// Each note's history keeps at most this many compressed bytes. The oldest
+/// versions go first; the newest always stays.
+pub const HISTORY_CAP: u64 = 10 * 1024 * 1024;
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+const WEEK: i64 = 7 * DAY;
+const MONTH: i64 = 30 * DAY;
+
+/// Starts every body, so a blob that isn't one is never read as one.
+const MAGIC: &[u8; 4] = b"FNV1";
+
+/// The tables a version holds, each with the query that reads a note's
+/// rows in a fixed order, so the same note always gives the same bytes.
+const TABLES: &[(&str, &str)] = &[
+    ("block", "SELECT * FROM block WHERE space = ?1 ORDER BY id"),
+    (
+        "block_alt",
+        "SELECT t.* FROM block_alt AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_color",
+        "SELECT t.* FROM block_color AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_depth",
+        "SELECT t.* FROM block_depth AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_quote",
+        "SELECT t.* FROM block_quote AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "stroke",
+        "SELECT * FROM stroke WHERE space = ?1 ORDER BY id",
+    ),
+    (
+        "textbox",
+        "SELECT * FROM textbox WHERE space = ?1 ORDER BY id",
+    ),
+    (
+        "textbox_fill",
+        "SELECT t.* FROM textbox_fill AS t JOIN textbox ON textbox.id = t.textbox
+         WHERE textbox.space = ?1 ORDER BY t.textbox",
+    ),
+    ("shape", "SELECT * FROM shape WHERE space = ?1 ORDER BY id"),
+    (
+        "connection",
+        "SELECT * FROM connection WHERE space = ?1 ORDER BY id",
+    ),
+    (
+        "locked",
+        "SELECT * FROM locked WHERE space = ?1 ORDER BY id",
+    ),
+];
+
+/// `load_document` reads a canvas's view too. A version holds none, so its
+/// copy of the table stays empty.
+const EMPTY_TABLES: &[&str] = &["canvas_view"];
+
+/// A note's rows, read and encoded, before compression.
+pub(crate) struct Dump {
+    bytes: Vec<u8>,
+    hash: [u8; 32],
+    rows: usize,
+    images: BTreeSet<String>,
+}
+
+impl Dump {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows == 0
+    }
+}
+
+/// Reads `space`'s document rows from the file.
+pub(crate) fn dump(conn: &Connection, space: SpaceId) -> rusqlite::Result<Dump> {
+    let mut bytes = MAGIC.to_vec();
+    let mut rows = 0;
+    let mut images = BTreeSet::new();
+    put_u32(&mut bytes, TABLES.len() as u32);
+    for (table, sql) in TABLES {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let names: Vec<String> = stmt.column_names().iter().map(|n| n.to_string()).collect();
+        put_str(&mut bytes, table);
+        put_u32(&mut bytes, names.len() as u32);
+        for name in &names {
+            put_str(&mut bytes, name);
+        }
+        let image = (*table == "block").then(|| names.iter().position(|n| n == "image"));
+        let kind = names.iter().position(|n| n == "kind");
+        let text = names.iter().position(|n| n == "text");
+        let mut body = vec![];
+        let mut count = 0u32;
+        let mut query = stmt.query(params![space.to_bytes()])?;
+        while let Some(row) = query.next()? {
+            count += 1;
+            for ix in 0..names.len() {
+                put_value(&mut body, row.get_ref(ix)?);
+            }
+            if let Some(Some(ix)) = image
+                && let ValueRef::Text(hash) = row.get_ref(ix)?
+            {
+                images.insert(String::from_utf8_lossy(hash).into_owned());
+            }
+            if *table == "block"
+                && let (Some(kind), Some(text)) = (kind, text)
+                && let ValueRef::Text(b"card") = row.get_ref(kind)?
+                && let ValueRef::Text(text) = row.get_ref(text)?
+            {
+                crate::backup::card_text_images(&String::from_utf8_lossy(text), &mut images);
+            }
+        }
+        put_u32(&mut bytes, count);
+        bytes.extend(body);
+        rows += count as usize;
+    }
+    let hash = Sha256::digest(&bytes).into();
+    Ok(Dump {
+        bytes,
+        hash,
+        rows,
+        images,
+    })
+}
+
+/// The hash of `space`'s newest version, if it has one.
+pub(crate) fn latest_hash(conn: &Connection, space: SpaceId) -> rusqlite::Result<Option<[u8; 32]>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT hash FROM note_version WHERE space = ?1 ORDER BY at DESC, version DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![space.to_bytes()])?;
+    Ok(match rows.next()? {
+        Some(row) => row.get::<_, Vec<u8>>(0)?.try_into().ok(),
+        None => None,
+    })
+}
+
+/// Stores `dump` as `space`'s version at `at`, unless it is the newest
+/// version already or holds nothing, then thins `space`'s history. Returns
+/// whether a version was stored. One transaction, so a kill keeps both or
+/// neither.
+pub(crate) fn keep(
+    conn: &mut Connection,
+    space: SpaceId,
+    dump: Dump,
+    at: Timestamp,
+) -> rusqlite::Result<bool> {
+    if dump.is_empty() || latest_hash(conn, space)? == Some(dump.hash) {
+        return Ok(false);
+    }
+    let schema: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(&dump.bytes)
+        .and_then(|()| encoder.flush())
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let body = encoder
+        .finish()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM space WHERE id = ?1)",
+        params![space.to_bytes()],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO note_version (space, at, schema, hash, size, body)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            space.to_bytes(),
+            at.as_millis(),
+            schema,
+            dump.hash.to_vec(),
+            body.len() as i64,
+            body
+        ],
+    )?;
+    let version = tx.last_insert_rowid();
+    for image in &dump.images {
+        tx.execute(
+            "INSERT OR IGNORE INTO note_version_image (version, image) VALUES (?1, ?2)",
+            params![version, image],
+        )?;
+    }
+    thin_space(&tx, space, at)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// `space`'s versions, newest first.
+pub(crate) fn list(conn: &Connection, space: SpaceId) -> rusqlite::Result<Vec<VersionInfo>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT version, at, size FROM note_version WHERE space = ?1
+         ORDER BY at DESC, version DESC",
+    )?;
+    let rows = stmt.query_map(params![space.to_bytes()], |row| {
+        Ok(VersionInfo {
+            id: VersionId(row.get(0)?),
+            at: Timestamp::from_millis(row.get(1)?),
+            size: row.get::<_, i64>(2)?.max(0) as u64,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Reads version `id` of `space` back as a document built for `layout`.
+/// `scratch` holds the in-memory copy of the document tables between reads.
+pub(crate) fn read(
+    conn: &Connection,
+    scratch: &mut Option<Connection>,
+    space: SpaceId,
+    id: VersionId,
+    layout: Layout,
+) -> Result<Document, String> {
+    let sql = |e: rusqlite::Error| format!("note_version: {e}");
+    let (of, schema, body): (Vec<u8>, u32, Vec<u8>) = conn
+        .query_row(
+            "SELECT space, schema, body FROM note_version WHERE version = ?1",
+            params![id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(sql)?;
+    if of != space.to_bytes() {
+        return Err(format!("version {} is not of note {space}", id.0));
+    }
+    let current: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(sql)?;
+    if schema > current {
+        return Err(format!("version {} was kept by a newer Focus", id.0));
+    }
+    let mut bytes = vec![];
+    DeflateDecoder::new(&body[..])
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("version {}: {e}", id.0))?;
+    let tables = decode(&bytes).ok_or_else(|| format!("version {} does not parse", id.0))?;
+    if scratch.is_none() {
+        *scratch = Some(scratch_tables(conn).map_err(sql)?);
+    }
+    let mem = scratch.as_mut().expect("made above");
+    fill(mem, &tables).map_err(|e| format!("version {}: {e}", id.0))?;
+    load_document(mem, space, layout)
+}
+
+/// An in-memory database with the document tables, as the file defines them
+/// now, and none of their triggers, which only keep the file's other tables
+/// in step.
+fn scratch_tables(conn: &Connection) -> rusqlite::Result<Connection> {
+    let mem = Connection::open_in_memory()?;
+    // The tables name the note and its other tables, which aren't here.
+    mem.pragma_update(None, "foreign_keys", false)?;
+    let names = TABLES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(EMPTY_TABLES.iter().copied());
+    for name in names {
+        let create: String = conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        mem.execute_batch(&create)?;
+    }
+    Ok(mem)
+}
+
+type Table = (String, Vec<String>, Vec<Vec<Value>>);
+
+fn fill(mem: &mut Connection, tables: &[Table]) -> rusqlite::Result<()> {
+    let tx = mem.transaction()?;
+    for (name, _) in TABLES {
+        tx.execute(&format!("DELETE FROM {name}"), [])?;
+    }
+    for (name, columns, rows) in tables {
+        if !TABLES.iter().any(|(known, _)| known == name) || rows.is_empty() {
+            continue;
+        }
+        let quoted: Vec<String> = columns
+            .iter()
+            .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+            .collect();
+        let marks: Vec<String> = (1..=columns.len()).map(|n| format!("?{n}")).collect();
+        let sql = format!(
+            "INSERT INTO {name} ({}) VALUES ({})",
+            quoted.join(", "),
+            marks.join(", ")
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        for row in rows {
+            stmt.execute(rusqlite::params_from_iter(row.iter()))?;
+        }
+    }
+    tx.commit()
+}
+
+/// Thins `space`'s history as of `now`. Runs inside the caller's
+/// transaction.
+fn thin_space(conn: &Connection, space: SpaceId, now: Timestamp) -> rusqlite::Result<usize> {
+    let mut stmt =
+        conn.prepare_cached("SELECT version, at, size FROM note_version WHERE space = ?1")?;
+    let kept: Vec<Kept> = stmt
+        .query_map(params![space.to_bytes()], |row| {
+            Ok(Kept {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                size: row.get::<_, i64>(2)?.max(0) as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let doomed = doomed(kept, now.as_millis(), HISTORY_CAP);
+    for id in &doomed {
+        conn.execute("DELETE FROM note_version WHERE version = ?1", params![id])?;
+    }
+    Ok(doomed.len())
+}
+
+/// Thins every note's history as of `now`, in one transaction.
+pub(crate) fn thin_all(conn: &mut Connection, now: Timestamp) -> rusqlite::Result<usize> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let spaces: Vec<Vec<u8>> = {
+        let mut stmt = tx.prepare("SELECT DISTINCT space FROM note_version")?;
+        stmt.query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let mut removed = 0;
+    for raw in spaces {
+        let Some(space) = SpaceId::from_bytes(&raw) else {
+            continue;
+        };
+        removed += thin_space(&tx, space, now)?;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// A version as thinning sees it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Kept {
+    pub(crate) id: i64,
+    pub(crate) at: i64,
+    pub(crate) size: u64,
+}
+
+/// The versions thinning removes as of `now`: it keeps every version from
+/// the last day, then the newest of each hour for a week, then the newest of
+/// each day for 30 days, and none older. Then, while what is kept is over
+/// `cap` bytes, the oldest go. The newest version always stays.
+pub(crate) fn doomed(mut versions: Vec<Kept>, now: i64, cap: u64) -> Vec<i64> {
+    versions.sort_by(|a, b| b.at.cmp(&a.at).then(b.id.cmp(&a.id)));
+    let mut hours = HashSet::new();
+    let mut days = HashSet::new();
+    let mut kept = vec![];
+    let mut doomed = vec![];
+    for (ix, version) in versions.into_iter().enumerate() {
+        let age = now - version.at;
+        let hour = hours.insert(version.at.div_euclid(HOUR));
+        let day = days.insert(version.at.div_euclid(DAY));
+        let keep = ix == 0
+            || match age {
+                age if age < DAY => true,
+                age if age < WEEK => hour,
+                age if age < MONTH => day,
+                _ => false,
+            };
+        match keep {
+            true => kept.push(version),
+            false => doomed.push(version.id),
+        }
+    }
+    let mut total: u64 = kept.iter().map(|v| v.size).sum();
+    while total > cap && kept.len() > 1 {
+        let oldest = kept.pop().expect("more than one is kept");
+        total -= oldest.size;
+        doomed.push(oldest.id);
+    }
+    doomed
+}
+
+fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend(value.to_le_bytes());
+}
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    put_u32(out, text.len() as u32);
+    out.extend(text.as_bytes());
+}
+
+fn put_value(out: &mut Vec<u8>, value: ValueRef) {
+    match value {
+        ValueRef::Null => out.push(0),
+        ValueRef::Integer(n) => {
+            out.push(1);
+            out.extend(n.to_le_bytes());
+        }
+        ValueRef::Real(x) => {
+            out.push(2);
+            out.extend(x.to_bits().to_le_bytes());
+        }
+        ValueRef::Text(text) => {
+            out.push(3);
+            put_u32(out, text.len() as u32);
+            out.extend(text);
+        }
+        ValueRef::Blob(blob) => {
+            out.push(4);
+            put_u32(out, blob.len() as u32);
+            out.extend(blob);
+        }
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Some(head)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    fn str(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).ok()
+    }
+
+    fn value(&mut self) -> Option<Value> {
+        Some(match self.take(1)?[0] {
+            0 => Value::Null,
+            1 => Value::Integer(self.u64()? as i64),
+            2 => Value::Real(f64::from_bits(self.u64()?)),
+            3 => Value::Text(self.str()?),
+            4 => {
+                let n = self.u32()? as usize;
+                Value::Blob(self.take(n)?.to_vec())
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn decode(bytes: &[u8]) -> Option<Vec<Table>> {
+    let mut reader = Reader(bytes);
+    if reader.take(4)? != MAGIC {
+        return None;
+    }
+    let count = reader.u32()?;
+    let mut tables = vec![];
+    for _ in 0..count {
+        let name = reader.str()?;
+        let width = reader.u32()? as usize;
+        let columns = (0..width)
+            .map(|_| reader.str())
+            .collect::<Option<Vec<_>>>()?;
+        let rows = reader.u32()?;
+        let mut all = vec![];
+        for _ in 0..rows {
+            all.push(
+                (0..width)
+                    .map(|_| reader.value())
+                    .collect::<Option<Vec<_>>>()?,
+            );
+        }
+        tables.push((name, columns, all));
+    }
+    reader.0.is_empty().then_some(tables)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(id: i64, at: i64, size: u64) -> Kept {
+        Kept { id, at, size }
+    }
+
+    fn sorted(mut ids: Vec<i64>) -> Vec<i64> {
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn the_last_day_stays_whole() {
+        let now = 100 * DAY;
+        let versions = (0..50).map(|n| v(n, now - n * 60_000, 10)).collect();
+        assert!(doomed(versions, now, HISTORY_CAP).is_empty());
+    }
+
+    #[test]
+    fn a_week_keeps_one_an_hour_and_a_month_one_a_day() {
+        let now = 100 * DAY;
+        let versions = vec![
+            // Two days ago, in one hour: the newer one stays.
+            v(1, now - 2 * DAY + 30 * 60_000, 10),
+            v(2, now - 2 * DAY + 10 * 60_000, 10),
+            // Ten days ago, in one day: the newer one stays.
+            v(3, now - 10 * DAY + 2 * HOUR, 10),
+            v(4, now - 10 * DAY + HOUR, 10),
+            // Past 30 days, gone.
+            v(5, now - 40 * DAY, 10),
+        ];
+        assert_eq!(sorted(doomed(versions, now, HISTORY_CAP)), vec![2, 4, 5]);
+    }
+
+    #[test]
+    fn the_newest_version_always_stays() {
+        let now = 100 * DAY;
+        // Older than a month, and over the cap alone.
+        let versions = vec![v(7, now - 90 * DAY, 50), v(6, now - 91 * DAY, 50)];
+        assert_eq!(doomed(versions, now, 10), vec![6]);
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_first() {
+        let now = 100 * DAY;
+        let versions = (0..5).map(|n| v(n, now - n * 60_000, 4)).collect();
+        // 5 x 4 bytes against a cap of 12: the two oldest go.
+        assert_eq!(sorted(doomed(versions, now, 12)), vec![3, 4]);
+    }
+
+    #[test]
+    fn a_body_round_trips_and_rejects_trailing_bytes() {
+        let mut bytes = MAGIC.to_vec();
+        put_u32(&mut bytes, 1);
+        put_str(&mut bytes, "block");
+        put_u32(&mut bytes, 2);
+        put_str(&mut bytes, "id");
+        put_str(&mut bytes, "text");
+        put_u32(&mut bytes, 1);
+        put_value(&mut bytes, ValueRef::Blob(&[1, 2, 3]));
+        put_value(&mut bytes, ValueRef::Text(b"hi"));
+        let tables = decode(&bytes).unwrap();
+        assert_eq!(tables[0].0, "block");
+        assert_eq!(
+            tables[0].2,
+            vec![vec![Value::Blob(vec![1, 2, 3]), Value::Text("hi".into())]]
+        );
+        bytes.push(0);
+        assert!(decode(&bytes).is_none());
+    }
+}

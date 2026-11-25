@@ -340,7 +340,10 @@ impl<P: Persist> Library<P> {
     /// Leaves `block`, a card of `space`, out of study until it is turned
     /// back on, or turns it back on. Returns whether that changed anything.
     pub fn set_card_suspended(&mut self, space: SpaceId, block: BlockId, on: bool) -> bool {
-        if !self.is_live_card(space, block) || self.card_suspended(block) == on {
+        if self.previewing(space)
+            || !self.is_live_card(space, block)
+            || self.card_suspended(block) == on
+        {
             return false;
         }
         if on {
@@ -390,7 +393,7 @@ impl<P: Persist> Library<P> {
         block: BlockId,
         now: Timestamp,
     ) -> Option<Selected> {
-        if !self.is_active(space) {
+        if !self.is_editable(space) {
             return None;
         }
         let Library {
@@ -458,7 +461,7 @@ impl<P: Persist> Library<P> {
         copied: &CopiedBlocks,
         now: Timestamp,
     ) -> Option<Point> {
-        if !self.is_active(space) || copied.is_empty() {
+        if !self.is_editable(space) || copied.is_empty() {
             return None;
         }
         let Library {
@@ -527,7 +530,7 @@ impl<P: Persist> Library<P> {
         copied: &CopiedBlocks,
         now: Timestamp,
     ) -> Option<BoxId> {
-        if !self.is_active(space) || copied.is_empty() || !origin.iter().all(|v| v.is_finite()) {
+        if !self.is_editable(space) || copied.is_empty() || !origin.iter().all(|v| v.is_finite()) {
             return None;
         }
         let Library {

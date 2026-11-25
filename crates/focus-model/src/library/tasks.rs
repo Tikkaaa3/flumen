@@ -344,7 +344,7 @@ impl<P: Persist> Library<P> {
         block: BlockId,
         now: Timestamp,
     ) -> Option<TaskId> {
-        if !self.is_active(space) {
+        if !self.is_editable(space) {
             return None;
         }
         let block = self.documents.get(&space)?.document.block(block)?;
@@ -538,7 +538,7 @@ impl<P: Persist> Library<P> {
             .block(line.block())
             .and_then(|block| make(document, block))
         {
-            self.edit(line.space(), at, edit, now);
+            self.edit_shown_or_not(line.space(), at, edit, now);
         }
         Ok(())
     }

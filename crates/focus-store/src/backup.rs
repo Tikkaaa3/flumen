@@ -211,24 +211,40 @@ fn used_images_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut card_stmt = conn.prepare("SELECT text FROM block WHERE kind = 'card' AND text LIKE '%](%'")?;
     let card_rows = card_stmt.query_map([], |row| row.get::<_, String>(0))?;
     for row in card_rows {
-        let text = row?;
-        for (_, hash) in focus_model::image_tokens(&text) {
-            used.insert(hash.to_hex());
-        }
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("![")
-                && let Some((_, after)) = rest.split_once("](")
-                && let Some(target) = after.strip_suffix(')')
-            {
-                let hex = target.trim().strip_prefix("image:").unwrap_or(target.trim());
-                if let Some(hash) = focus_model::ImageHash::parse(hex) {
-                    used.insert(hash.to_hex());
-                }
-            }
+        card_text_images(&row?, &mut used);
+    }
+    // Versions in note history keep the images they show (migration 38).
+    if version >= 38 {
+        let mut stmt = conn.prepare("SELECT DISTINCT image FROM note_version_image")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            used.insert(row?);
         }
     }
     Ok(used.into_iter().collect())
+}
+
+/// Adds the images a card's text shows inline (`![caption](image:<hash>)`),
+/// anywhere in a line, as a paste or a drop into a card puts them.
+pub(crate) fn card_text_images(text: &str, used: &mut BTreeSet<String>) {
+    for (_, hash) in focus_model::image_tokens(text) {
+        used.insert(hash.to_hex());
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("![")
+            && let Some((_, after)) = rest.split_once("](")
+            && let Some(target) = after.strip_suffix(')')
+        {
+            let hex = target
+                .trim()
+                .strip_prefix("image:")
+                .unwrap_or(target.trim());
+            if let Some(hash) = focus_model::ImageHash::parse(hex) {
+                used.insert(hash.to_hex());
+            }
+        }
+    }
 }
 
 pub(crate) struct TempFileGuard(pub(crate) PathBuf);
@@ -2259,6 +2275,9 @@ mod tests {
             "Focus backup 2026-11-14.zip"
         );
         fs::write(&zip_path, b"an older backup in the chosen name").unwrap();
+        // Versions of the changed notes first, so closing the writer below
+        // keeps none the backup lacks.
+        writer.keep_versions();
         let summary = writer.backup(&src_dir, &zip_path, t(7_000)).unwrap();
         assert_eq!(
             summary.spaces, 3,

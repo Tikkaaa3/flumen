@@ -138,7 +138,7 @@ impl MoveCapture {
     /// Why a capture that is still in the Inbox can't go to its Space.
     /// `None` when the capture has gone, which whatever took it has said.
     fn why_refused(&self, library: &AppLibrary) -> Option<SharedString> {
-        library.document(SpaceId::INBOX)?.index_of(self.block)?;
+        library.shown(SpaceId::INBOX)?.index_of(self.block)?;
         match library.space(self.to) {
             None => Some("it is gone".into()),
             Some(space) if !space.is_active() => Some("it is in the Trash".into()),

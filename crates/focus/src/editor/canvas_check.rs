@@ -619,7 +619,7 @@ mod tests {
         let created = lib
             .create_ai_canvas(Some("Check"), spec, "ai", &[], &measure, now)
             .unwrap();
-        let doc = lib.document(created.space_id).unwrap();
+        let doc = lib.shown(created.space_id).unwrap();
         let b = created.node_ids[1].1;
         let line = created.edge_ids[0].1;
         let check = check_canvas(doc, &text);
@@ -717,7 +717,7 @@ mod tests {
         let created = lib
             .create_ai_canvas(Some("Check"), spec, "ai", &[], &measure, now)
             .unwrap();
-        let crossings = check_canvas(lib.document(created.space_id).unwrap(), &text).crossings;
+        let crossings = check_canvas(lib.shown(created.space_id).unwrap(), &text).crossings;
         (lib, created, crossings)
     }
 
@@ -844,7 +844,7 @@ mod tests {
             )],
         };
         let (lib, created, _) = checked(spec(500.));
-        let doc = lib.document(created.space_id).unwrap();
+        let doc = lib.shown(created.space_id).unwrap();
         let frame = place_document(doc, &text_system());
         let row = connect::line_routes(&frame, doc)[0].samples[0][1];
         let (_, created, crossings) = checked(spec(row + 4.));
@@ -1089,7 +1089,7 @@ mod tests {
         };
         // Where the line runs: the middle of `a`'s border.
         let (lib, created, _) = checked(spec(500.));
-        let doc = lib.document(created.space_id).unwrap();
+        let doc = lib.shown(created.space_id).unwrap();
         let frame = place_document(doc, &text_system());
         let row = connect::line_routes(&frame, doc)[0].samples[0][1];
         // `b`'s border sits 4 units outside its text.
@@ -1125,7 +1125,7 @@ mod tests {
             ],
             ..CanvasSpec::default()
         });
-        let doc = lib.document(created.space_id).unwrap();
+        let doc = lib.shown(created.space_id).unwrap();
         let frame = place_document(doc, &text_system());
         let outline = |key: usize| {
             let id = created.node_ids[key].1;

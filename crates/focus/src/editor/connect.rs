@@ -1204,7 +1204,7 @@ impl DocumentEditor {
     }
 
     fn document_connection<'a>(&self, id: ConnectionId, cx: &'a App) -> Option<&'a Connection> {
-        self.library.read(cx).document(self.space)?.connection(id)
+        self.library.read(cx).shown(self.space)?.connection(id)
     }
 
     /// The box picked now, when it is the whole pick.

@@ -603,7 +603,7 @@ impl DocumentEditor {
     ) -> Self {
         let document = library
             .read(cx)
-            .document(space)
+            .shown(space)
             .expect("the editor opens a loaded document");
         let (selection, canvas) = match document.layout() {
             Layout::Pages => {
@@ -947,7 +947,7 @@ impl DocumentEditor {
     fn document<'a>(&self, cx: &'a App) -> &'a Document {
         self.library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded")
     }
 
@@ -1040,7 +1040,7 @@ impl DocumentEditor {
         let library = self.library.clone();
         let document = library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         self.cards.sync(document, self.selection);
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
@@ -1401,7 +1401,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let gesture = self.draw.as_ref().map(|draw| &draw.gesture);
         let picked = gesture.and_then(Gesture::picked);
@@ -1782,7 +1782,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         self.cards.sync(doc, Some(selection));
         self.selection = Some(self.cards.snap(doc, selection));
@@ -1805,7 +1805,7 @@ impl DocumentEditor {
         let now = Clock::now(cx);
         let fitting = self.fitting_box(cx);
         let selected = self.library.update(cx, |library, _| {
-            let edit = edit(library.document(space)?, at)?;
+            let edit = edit(library.shown(space)?, at)?;
             library.edit(space, at.into(), edit, now)
         });
         let landed = self.land(selected, window, cx);
@@ -1884,7 +1884,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         self.cards.landed(doc, self.selection);
         self.affinity = Affinity::Downstream;
@@ -1913,7 +1913,7 @@ impl DocumentEditor {
             let Selected::Text(selection) = selected else {
                 return Some(selected);
             };
-            let doc = library.document(space)?;
+            let doc = library.shown(space)?;
             let (anchor, head) = (doc.clamp(selection.anchor), doc.clamp(selection.head));
             if canvas {
                 return Some(match anchor.zip(head) {
@@ -2785,7 +2785,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         if let Some(draw) = &mut self.draw {
             draw.fresh = None;
@@ -2834,6 +2834,43 @@ impl DocumentEditor {
         }
         drag.position = event.position;
         self.extend_drag(cx);
+    }
+
+    /// Starts over on what the note shows now, as History shows an earlier
+    /// version in its place or the note again: the caret goes to the start
+    /// of a page, a canvas picks nothing, and whatever was half done, a
+    /// drag, a composition, a field, or the find bar, ends, so nothing names
+    /// what the other document holds.
+    pub fn reset_for_history(&mut self, cx: &mut Context<Self>) {
+        self.end_drag();
+        self.marked = None;
+        self.ime_placed = None;
+        self.typing_marks = None;
+        self.pending_label = None;
+        self.alt_edit = None;
+        self.link_edit = None;
+        self.hover_link = None;
+        self.restore_offer = None;
+        self.note_pick = None;
+        self.find = None;
+        self.fitted = None;
+        self.goal_x = None;
+        self.input_at = None;
+        match self.canvas.as_mut() {
+            Some(canvas) => {
+                canvas.pointer = Pointer::Idle;
+                self.selection = None;
+            }
+            None => {
+                self.selection = self
+                    .library
+                    .read(cx)
+                    .shown(self.space)
+                    .and_then(|doc| doc.start())
+                    .map(Selection::caret);
+            }
+        }
+        cx.notify();
     }
 
     /// Ends a drag whose mouse-up this editor won't see, because it left
@@ -3002,7 +3039,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
         draw.gesture.drag(at, &mut screen);
@@ -3045,7 +3082,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let Some(draw) = &mut self.draw else {
             return;

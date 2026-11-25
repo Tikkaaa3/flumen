@@ -1444,6 +1444,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     // Migration 37's index of links between notes, and no seeded block
     // links a note.
     tables.insert("note_link", Vec::new());
+    // Migration 38's note history, and no seeded note has a version.
+    tables.insert("note_version", Vec::new());
+    tables.insert("note_version_image", Vec::new());
 
     tables
 }

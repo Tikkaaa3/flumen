@@ -237,7 +237,7 @@ Each verb changes memory and hands every changed record to the sink as one `Vec<
 |---|---|
 | Spaces and navigation | `create_space`, `rename_space`, `trash_space`, `restore_space`, `open_space`, `navigate`, `set_tasks_view` |
 | Tags and the star | `tag_space`, `untag_space`, `rename_tag`, `delete_tag`, `set_favorite` |
-| Documents | `attach_document`, `edit`, `undo`, `redo`, `set_view` |
+| Documents | `attach_document`, `edit`, `undo`, `redo`, `set_view`, `preview_version`, `end_preview`, `restore_version` |
 | Tasks | `add_task`, `rename_task`, `set_task_done`, `set_due`, `delete_task`, `restore_task`, `promote_line`, `link_task`, `unlink_task` |
 | Timer | `start_timer`, `pause_timer`, `resume_timer`, `stop_timer`, `reset_timer`, `start_next`, `tick`, `set_timer_mode`, `set_picks`, `focus_on_task`, `set_prefs` |
 | Captures | `capture`, `move_capture`, `capture_to_task`, `delete_capture`, `set_capture_draft` |
@@ -284,7 +284,7 @@ Undo restores records. It does not invert operations. A step holds the before-st
 - Each step stores the `Selected` before and after it. Undo of a group move leaves those objects picked.
 - An empty box's removal joins the step that emptied the box when that step is still the latest.
 - A capture that arrives in a Space empties that Space's undo and redo history. `Ctrl+Z` in the Inbox brings a moved capture back and leaves the copy where it is.
-- History is per Space, holds 500 steps, lives in memory, and is empty after a restart. Any new edit clears redo.
+- History is per Space, holds 500 steps, lives in memory, and is empty after a restart. Any new edit clears redo. A note's history of versions, which outlives a restart, is in "Note history".
 
 ### NeedsDocument and the load-and-retry queue
 
@@ -314,6 +314,7 @@ The database is `focus.db` in `%APPDATA%\Focus`. `--data-dir` replaces the folde
 | `block` | One row per block, indexed by `(space, ord)`. `lang` holds a code block's language key, and no other kind has one. An image row holds its file's hash in `image`, its pixel size in `image_w` and `image_h`, and on Pages its shown width in `width`. Triggers fix `space` and `textbox` |
 | `block_depth`, `block_quote` | A list line's depth past the top level, and a row for each quote, which `block` stores as a paragraph (migration 36). The kind CHECK on `block` can't take a new kind without rebuilding `block` and every table that names it. A depth on a line that isn't a list line, or a quote row on any kind but a paragraph, makes the load `Corrupt` |
 | `note_link` | One row per block and note it links to (migration 37), written with the block and cascading with it. A target has no foreign key, since a link outlives a note deleted for good. The snapshot reads every row with its line's text, for Linked from |
+| `note_version`, `note_version_image` | A note's earlier versions (migration 38), each a deflated copy of its document rows with their SHA-256, and the images each one shows. A version's key is a rowid, since versions never reach the model. They cascade with the note when it is deleted for good. See "Note history" |
 | `stroke` | One row per stroke. Points are little-endian `f32` pairs in a BLOB |
 | `textbox`, `canvas_view` | A canvas's boxes and its saved viewport |
 | `task`, `session`, `link` | Tasks, focus sessions, and links, with partial unique indexes |
@@ -347,7 +348,7 @@ An image's bytes live outside SQLite, in `<data folder>\images\<64 hex digits>`,
 - A `put` hashes and syncs, about 9 ms for a 5 MB JPEG, so it runs on the background executor, never on the main thread.
 - The first `put` of a run removes every `.part` it finds, before it writes one of its own, so each one it removes is a killed put's that no block names.
 - `png_from_bmp` turns a clipboard CF_DIB into a PNG, so the store keeps a format every viewer opens. Every other file is stored byte for byte.
-- `remove_unused_images` runs once at launch, after the store opens. It asks the storage thread for the used hashes, which are every image any stored block names, including blocks in trashed Spaces. That thread commits pending changes first while saves are healthy; when saves are failing or that commit fails, it returns an error instead of scanning, so the launch deletes nothing. The caller then removes each `<64 hex>` file in `images` that no block names, and leaves a `.part` or any other name that is not a hash alone.
+- `remove_unused_images` runs once at launch, after the store opens. It asks the storage thread for the used hashes, which are every image any stored block names, including blocks in trashed Spaces, and every image a kept version shows. That thread commits pending changes first while saves are healthy; when saves are failing or that commit fails, it returns an error instead of scanning, so the launch deletes nothing. The caller then removes each `<64 hex>` file in `images` that no block names, and leaves a `.part` or any other name that is not a hash alone.
 
 ### The single writer thread
 
@@ -410,6 +411,19 @@ The checkpoint at open stays in `open_and_load`. At the start of the writer's lo
 - A normal quit loses nothing. The quit hook saves the canvas view and then calls `flush` with a 2 s timeout.
 - An image's file is written, synced, and renamed into place before the edit that names it is sent, so a committed image block always has its file. A kill between the two leaves a file no block names, and a kill inside a `put` leaves a `.part` that the next run's first `put` removes.
 - Power loss was never tested. SQLite documents that WAL with `synchronous=NORMAL` stays consistent after power loss and can drop the last commits.
+
+### Note history
+
+The storage thread keeps earlier versions of each note, with nothing for the user to press. See `versions.rs` in `focus-store` and `library/versions.rs` in `focus-model`.
+
+- A version is every column of the note's rows in the tables `load_document` reads (`block` and its four side tables, `stroke`, `textbox` with `textbox_fill`, `shape`, `connection`, and `locked`), read in key order, encoded, deflated, and stored with the SHA-256 of the bytes before compression. A version equal to the note's newest one, or one of a note with no rows, is not stored. A canvas's view is not content, so it is not in a version, and moving around a note keeps none.
+- The writer marks a note changed when a batch holds one of its document records. A note unchanged for `VERSION_IDLE`, 3 minutes, gets a version once nothing is pending; the wait is one more timeout in the writer's loop, so an idle app still has no wakeups. `Writer::keep_version` asks for one at once, after committing what is pending: a closed tab sends it, and so does `Persist::keep_version`, which the model calls before a restore, an import of cards, and an AI app's change. The quit path sends `keep_versions` before its flush, and the writer keeps versions of every changed note as it closes.
+- A note's first change in a session keeps what the file holds first, unless that is its newest version already, so a note last changed before a kill, or before migration 38, can go back to how it was.
+- Keeping a version thins the note's history in the same transaction: every version of the last day stays, then the newest of each hour for a week, then the newest of each day for 30 days, and none older. Then the oldest go while the note's versions take more than `HISTORY_CAP`, 10 MB compressed. The newest always stays. The first time the writer has nothing to do in a session it thins every note's history once.
+- Reading a version back fills an in-memory copy of the document tables, made from the file's own `CREATE TABLE` text with no triggers and no foreign keys, and runs `load_document` over it. So a version loads exactly as the note would, a column a later migration adds takes its default, and a version kept by a newer schema is refused. A 3,000-line page keeps a version in about 10 ms and reads one back in about 20 ms, both on the storage thread; it stores about 37 KB.
+- `Library::preview_version` holds a version beside the note's document. `Library::shown` returns it while it shows, and the editor reads every document through `shown`, so the version draws in the note's place. Its revisions are renumbered past any the note reaches, so the editor's caches, which compare revisions, never mix the two. While a note shows a version, `edit`, `undo`, `redo`, and the other verbs a view calls on the document refuse, so nothing typed on the version reaches the note; a joined task's line still follows its task.
+- `Library::restore_version` asks for a version of the note as it is, then applies the version's records through one `Tx`: every object the version lacks goes, and every object it holds comes back with its id. It is one undo step. A card's schedule is stored by its block, so it stays with the card.
+- In the app, **History...** in a note's menus opens the list of its versions beside the note, newest first, in `tabs/history.rs`. A picked version shows read-only with **Restore this version** and **Back to now** above it, and the editor's toolbar hides. The editor starts over on the shown document with `reset_for_history`, so no caret or field names a block the other document lacks. History closes when its note leaves the panes or the Trash takes it.
 
 ### Corrupt and damaged data
 

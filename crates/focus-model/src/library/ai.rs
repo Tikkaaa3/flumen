@@ -698,6 +698,9 @@ impl<P: Persist> Library<P> {
         if !self.documents.contains_key(&space) {
             return Err(AiNoteError::NeedsDocument(space));
         }
+        // An AI app's change is never final: its history keeps the note as
+        // it was.
+        self.sink.keep_version(space);
 
         // Validate every targeted block ID up front so no partial mutation happens.
         {
@@ -1243,6 +1246,7 @@ impl<P: Persist> Library<P> {
         if !self.documents.contains_key(&space) {
             return Err(AiNoteError::NeedsDocument(space));
         }
+        self.sink.keep_version(space);
 
         validate_canvas_additions(&ops.add_nodes, &ops.add_shapes)?;
         for upd in &ops.update_nodes {
@@ -1631,6 +1635,7 @@ impl<P: Persist> Library<P> {
         if !self.documents.contains_key(&space) {
             return Err(AiNoteError::NeedsDocument(space));
         }
+        self.sink.keep_version(space);
         let copies: Vec<Copied> = cards
             .into_iter()
             .filter(|(text, _)| !text.trim().is_empty())
@@ -2341,7 +2346,7 @@ impl<P: Persist> Library<P> {
         measure: MeasureBox<'_>,
         now: Timestamp,
     ) -> bool {
-        if !self.is_active(space) {
+        if !self.is_editable(space) {
             return false;
         }
         let Library {
@@ -2377,7 +2382,7 @@ impl<P: Persist> Library<P> {
     /// joins the latest undo step, the typing that changed the text. False
     /// when the box is not there or nothing changed.
     pub fn fit_box(&mut self, space: SpaceId, id: BoxId, width: f32, now: Timestamp) -> bool {
-        if !self.is_active(space) || !width.is_finite() {
+        if !self.is_editable(space) || !width.is_finite() {
             return false;
         }
         let Library {
@@ -2419,7 +2424,7 @@ impl<P: Persist> Library<P> {
         border: Option<Tint>,
         now: Timestamp,
     ) -> bool {
-        if !self.is_active(space) {
+        if !self.is_editable(space) {
             return false;
         }
         let Library {

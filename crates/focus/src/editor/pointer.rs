@@ -896,7 +896,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let rects: Vec<PageRect> = picked
             .shapes()
@@ -1817,7 +1817,7 @@ impl DocumentEditor {
                         let doc = self
                             .library
                             .read(cx)
-                            .document(self.space)
+                            .shown(self.space)
                             .expect("the editor's document stays loaded");
                         let strokes = OnScreen::new(doc, &frame, &self.view, &mut self.inks)
                             .held_by(rect)
@@ -2032,7 +2032,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         if let Some(draw) = &mut self.draw {
             let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
@@ -2056,7 +2056,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let strokes: BTreeSet<StrokeId> = OnScreen::new(doc, frame, &self.view, &mut self.inks)
             .in_loop(ring)

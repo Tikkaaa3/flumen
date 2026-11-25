@@ -17,6 +17,7 @@
 //! to open here or beside, and while split onto either pane to show there,
 //! swapping when the tab came from the other pane.
 
+mod history;
 mod state;
 
 use std::collections::{HashMap, HashSet};
@@ -295,6 +296,8 @@ pub struct Workspace {
     divider_keys: FocusHandle,
     /// Each pane's keys, which hold its note's while it has them.
     pane_keys: [FocusHandle; 2],
+    /// The History open beside a note, while it is.
+    history: Option<history::History>,
     /// When a tab switch asked for the frame that draws the other note,
     /// for `--report-latency`.
     switched_at: Option<Instant>,
@@ -411,6 +414,7 @@ impl Workspace {
             recent_keys: cx.focus_handle(),
             divider_keys: cx.focus_handle().tab_stop(true),
             pane_keys: [cx.focus_handle(), cx.focus_handle()],
+            history: None,
             switched_at: None,
             switches: 0,
         };
@@ -692,6 +696,7 @@ impl Workspace {
     /// screen, which takes the keys, or opens in the keyed pane, and a note
     /// gone to the Trash leaves.
     fn follow(&mut self, library: Entity<AppLibrary>, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_history(cx);
         let lib = library.read(cx);
         let ui = *lib.ui();
         let live = |id: SpaceId| lib.space(id).is_some_and(|space| space.is_active());
@@ -1098,6 +1103,8 @@ impl Workspace {
                 editor.keep_label(cx);
                 editor.save_view(cx);
             });
+            // A note closed is a moment worth going back to.
+            self.store.keep_version(*id);
             false
         });
     }
@@ -1110,6 +1117,7 @@ impl Workspace {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.follow_history(cx);
         self.save(cx);
         cx.notify();
     }
@@ -1839,6 +1847,7 @@ impl Workspace {
             let items: &[(NoteItem, &'static str)] = &[
                 (NoteItem::Rename, "tab-menu-rename"),
                 (NoteItem::Star, "tab-menu-star"),
+                (NoteItem::History, "tab-menu-history"),
                 (NoteItem::Export, "tab-menu-export"),
                 (NoteItem::Study, "tab-menu-study"),
                 (NoteItem::Trash, "tab-menu-trash"),
@@ -1913,7 +1922,12 @@ impl Workspace {
             }
         }
         let mut children: Vec<AnyElement> = Vec::new();
+        let history = self.history_note();
         for (pane, element) in panes {
+            let element = match self.tabs.shows(pane).note() {
+                Some(note) if Some(note) == history => self.history_frame(element, &theme, cx),
+                _ => element,
+            };
             let name = match self.tabs.shows(pane) {
                 shows if split => format!(
                     "{} pane, {}",
@@ -1936,7 +1950,13 @@ impl Workspace {
                     .bg(theme.accent)
                     .child(probe("pane-keyed", pane_ix(pane)))
             });
-            let toolbar = if pane == keyed { bar.take() } else { None };
+            // A version shown by History takes no edits, so no toolbar.
+            let in_history = history.is_some() && self.tabs.shows(pane).note() == history;
+            let toolbar = if pane == keyed && !in_history {
+                bar.take()
+            } else {
+                None
+            };
             // A pane with no note, so no zoom, still shows its icon.
             let corner = (split && self.tabs.shows(pane).note().is_none()).then(|| {
                 let color = if pane == keyed {

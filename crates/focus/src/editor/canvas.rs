@@ -340,7 +340,7 @@ impl DocumentEditor {
         let library = self.library.clone();
         let document = library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let mut placing = self.placing(document, &reshape);
         placing.shape(&mut self.layouts, unshaped, None, window);
@@ -374,7 +374,7 @@ impl DocumentEditor {
         let library = self.library.clone();
         let document = library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         self.cards.sync(document, self.selection);
         let faces = self.cards.generation();

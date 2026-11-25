@@ -1140,7 +1140,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let mut best: Option<(u64, Hit)> = None;
         let mut offer = |seq: u64, hit: Hit| {
@@ -1349,7 +1349,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let (a, b) = (from.coords(), to.coords());
         let touched: Vec<ShapeId> = doc
@@ -1407,7 +1407,7 @@ impl DocumentEditor {
         let doc = self
             .library
             .read(cx)
-            .document(self.space)
+            .shown(self.space)
             .expect("the editor's document stays loaded");
         let erased: (&[ShapeId], &[ConnectionId]) = self
             .draw

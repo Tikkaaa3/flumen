@@ -890,6 +890,27 @@ impl Document {
 
     /// This document with each box and stroke whose id `locked` holds
     /// locked, as the stored rows say.
+    /// This document with every revision renumbered from `base` up, so a
+    /// view that keeps what it derived by revision never mixes it with
+    /// another document's of the same note.
+    pub(crate) fn with_revs_from(mut self, base: u64) -> Document {
+        let mut next = base;
+        let mut fresh = || {
+            next += 1;
+            Rev(next - 1)
+        };
+        for slot in &mut self.slots {
+            slot.rev = fresh();
+        }
+        for anchored in self.anchored.values_mut() {
+            anchored.rev = fresh();
+        }
+        self.ink_rev = fresh();
+        self.rev = fresh();
+        self.next_rev = next;
+        self
+    }
+
     pub fn with_locked(mut self, locked: &dyn Fn([u8; 16]) -> bool) -> Document {
         for textbox in self.boxes.values_mut() {
             textbox.set_locked(locked(textbox.id().to_bytes()));

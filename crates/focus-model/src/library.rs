@@ -184,6 +184,12 @@ pub trait Persist {
     /// out an autosave window. The caller doesn't wait for the commit. A
     /// sink with no window has nothing to do.
     fn commit_now(&mut self) {}
+
+    /// Asks for a version of `space` as it is now to be kept in its
+    /// history, before a change that undo may not reach, such as a restore,
+    /// an import, or an AI app's edit. A sink with no history has nothing to
+    /// do.
+    fn keep_version(&mut self, _space: SpaceId) {}
 }
 
 impl Persist for Vec<Vec<Change>> {
@@ -284,6 +290,11 @@ pub struct Library<P: Persist> {
     /// Loaded at most once per session and never evicted, so a document's
     /// rows are never pending in the store while it loads.
     documents: HashMap<SpaceId, Loaded>,
+    /// The earlier version each note shows in its place, read-only, while
+    /// its history is open on one.
+    previews: HashMap<SpaceId, Document>,
+    /// How many previews were made, so each one's revisions are its own.
+    preview_revs: u64,
     tasks: Tasks,
     /// The board's columns, deleted ones too.
     columns: BTreeMap<ColumnId, Column>,
@@ -355,6 +366,8 @@ impl<P: Persist> Library<P> {
             tags: Tags::new(snapshot.tags),
             ui: snapshot.ui,
             documents: HashMap::new(),
+            previews: HashMap::new(),
+            preview_revs: 0,
             tasks: Tasks::new(snapshot.tasks),
             columns: snapshot
                 .columns
@@ -646,6 +659,22 @@ impl<P: Persist> Library<P> {
         edit: Edit,
         now: Timestamp,
     ) -> Option<Selected> {
+        // A view showing an earlier version edits nothing.
+        if self.previewing(space) {
+            return None;
+        }
+        self.edit_shown_or_not(space, at, edit, now)
+    }
+
+    /// `edit`, also while the note shows an earlier version: a joined
+    /// task's line follows the task even then.
+    fn edit_shown_or_not(
+        &mut self,
+        space: SpaceId,
+        at: Selected,
+        edit: Edit,
+        now: Timestamp,
+    ) -> Option<Selected> {
         let selected = self.edit_document(space, at, edit, now);
         self.follow_titles(vec![space], now);
         selected
@@ -752,7 +781,7 @@ impl<P: Persist> Library<P> {
         take: fn(&mut History) -> Option<Step>,
         push_reverse: fn(&mut History, Step),
     ) -> Option<Selected> {
-        if !self.is_active(space) {
+        if !self.is_editable(space) {
             return None;
         }
         let Library {
@@ -824,6 +853,8 @@ impl<P: Persist> Library<P> {
         let Some(loaded) = documents.get_mut(&space) else {
             return Err(QuickRefused::NeedsDocument(space));
         };
+        // An import is never final: the note's history keeps it as it was.
+        sink.keep_version(space);
         let origin = match loaded.document.layout() {
             Layout::Pages => None,
             Layout::Pdf => return Err(QuickRefused::NoNote),
@@ -1055,6 +1086,7 @@ mod study;
 mod tags;
 mod tasks;
 mod vault;
+mod versions;
 
 pub(crate) use ai::label_room;
 pub use ai::{
@@ -1130,6 +1162,8 @@ mod tags_tests;
 mod tasks_tests;
 #[cfg(test)]
 mod vault_tests;
+#[cfg(test)]
+mod versions_tests;
 
 #[cfg(test)]
 mod tests {
