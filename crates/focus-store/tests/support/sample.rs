@@ -197,7 +197,8 @@ pub fn write_document<P: Persist>(library: &mut Library<P>, space: SpaceId, page
             .char_indices()
             .map(|(i, _)| i as u32)
             .collect();
-        for mark in Mark::ALL {
+        // The marks the sample was made with, so seeded text stays as it was.
+        for mark in [Mark::Bold, Mark::Italic, Mark::Code] {
             let a = boundaries[rng.usize(0..boundaries.len() / 2)];
             let b = boundaries[rng.usize(boundaries.len() / 2..boundaries.len())];
             let (from, to) = (Point { offset: a, ..end }, Point { offset: b, ..end });

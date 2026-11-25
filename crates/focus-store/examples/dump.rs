@@ -100,6 +100,8 @@ fn line(block: &Block) -> String {
                 Mark::Bold => 'b',
                 Mark::Italic => 'i',
                 Mark::Code => 'c',
+                Mark::Highlight => 'h',
+                Mark::Strike => 's',
             };
             format!("{mark}{}-{}", span.start, span.end)
         })

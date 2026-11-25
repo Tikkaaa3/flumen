@@ -481,14 +481,19 @@ impl<P: Persist> Library<P> {
         Ok((id, block_ids))
     }
 
-    /// Makes a note page of `blocks`, untagged, as **Open** does with a
-    /// Markdown or text file, commits it, and opens it in the tabs.
+    /// Makes a note page of `blocks` tagged with `tags`, as **Open** does
+    /// with a Markdown or text file, commits it, and opens it in the tabs.
+    /// A tag in `withheld`, the Local AI allowlist tag, is left off, since a
+    /// file can't share a note with AI apps; the name of the first one left
+    /// off comes back with the new note.
     pub fn import_page(
         &mut self,
         title: Option<&str>,
         blocks: Vec<ParsedBlock>,
+        tags: &[String],
+        withheld: &[&str],
         now: Timestamp,
-    ) -> SpaceId {
+    ) -> (SpaceId, Option<String>) {
         let mut blocks = blocks;
         let names = NoteNames::of(
             self.spaces
@@ -496,11 +501,17 @@ impl<P: Persist> Library<P> {
                 .filter(|s| s.is_active() && !s.is_inbox()),
         );
         link_note_titles(&mut blocks, &|title| names.find(title));
-        let (id, _, batch) = self.build_page(title, blocks, now);
+        let (id, _, mut batch) = self.build_page(title, blocks, now);
+        let mut left_off = None;
+        if let Some(mut space) = self.spaces.get(&id).cloned().filter(|_| !tags.is_empty()) {
+            left_off = self.tag_named(&mut space, tags, withheld, now, &mut batch);
+            self.spaces.insert(id, space.clone());
+            batch.push(Change::Space(space));
+        }
         self.commit(batch);
         self.sink.commit_now();
         self.open_space(id, now);
-        id
+        (id, left_off)
     }
 
     /// Makes a note space from `spec`, untagged, as **Open** does with an
@@ -535,7 +546,20 @@ impl<P: Persist> Library<P> {
         let id = space.id();
         self.spaces.insert(id, space.clone());
         let mut batch = vec![Change::Space(space)];
+        let block_ids = self.fill_page(id, blocks, now, &mut batch);
+        (id, block_ids, batch)
+    }
 
+    /// Fills held note page `id`, which has no document in memory yet, with
+    /// `blocks` as one undo step, and adds the changes that store them to
+    /// `batch`. Gives the ids of the blocks it holds.
+    pub(super) fn fill_page(
+        &mut self,
+        id: SpaceId,
+        blocks: Vec<ParsedBlock>,
+        now: Timestamp,
+        batch: &mut Vec<Change>,
+    ) -> Vec<BlockId> {
         let copies = copies_of(blocks, now);
 
         let Library {
@@ -547,7 +571,7 @@ impl<P: Persist> Library<P> {
         let loaded = documents
             .entry(id)
             .or_insert_with(|| Loaded::new(Document::new(id, Layout::Pages)));
-        let block_ids = if copies.is_empty() {
+        if copies.is_empty() {
             loaded
                 .document
                 .iter()
@@ -559,7 +583,7 @@ impl<P: Persist> Library<P> {
             let ids: Vec<BlockId> = range.map(|ix| tx.block(ix).id()).collect();
             let records = tx.finish();
             batch.extend(changes(&loaded.document, &records, tasks, now));
-            notes::retitle(spaces, &loaded.document, &mut batch);
+            notes::retitle(spaces, &loaded.document, batch);
             loaded.history.record(
                 &loaded.document,
                 records,
@@ -569,8 +593,7 @@ impl<P: Persist> Library<P> {
                 now,
             );
             ids
-        };
-        (id, block_ids, batch)
+        }
     }
 
     /// Creates a new Note Space (Canvas) silently from a `CanvasSpec` (nodes,
@@ -616,44 +639,32 @@ impl<P: Persist> Library<P> {
         // Build and validate the entire Canvas document BEFORE inserting into
         // `self.spaces`/`self.documents`, so a failing edge never leaves an
         // untagged ghost space behind.
-        let mut loaded = Loaded::new(Document::new(id, Layout::Canvas));
-        let mut tx = Tx::new(&mut loaded.document, now);
-        let additions = (spec.nodes, spec.shapes, spec.edges);
-        let added = match apply_canvas_additions(&mut tx, additions, measure, now) {
-            Ok(added) => added,
-            Err(err) => {
-                tx.rollback();
-                return Err(err);
-            }
-        };
-        apply_layers(&mut tx, &added.layers);
-        let (node_ids, shape_ids, edge_ids) = (added.nodes, added.shapes, added.edges);
-        let shape_labels = added.labels;
-        let records = tx.finish();
-
+        let built = canvas_document(id, spec, &[], measure, &|_| None, now)?;
         self.spaces.insert(id, space.clone());
         let mut batch = vec![Change::Space(space)];
-        if !records.is_empty() {
-            batch.extend(changes(&loaded.document, &records, &mut self.tasks, now));
-            notes::retitle(&mut self.spaces, &loaded.document, &mut batch);
-            loaded.history.record(
-                &loaded.document,
-                records,
-                Selected::Nothing,
-                Selected::Nothing,
-                Class::Standalone,
-                now,
-            );
-        }
-        self.documents.insert(id, loaded);
-        let created = CreatedCanvas {
+        let created = self.hold_canvas(built, now, &mut batch);
+        Ok((created, batch))
+    }
+
+    /// Holds a note space's document that `canvas_document` built, as one
+    /// undo step, and adds the changes that store it to `batch`.
+    pub(super) fn hold_canvas(
+        &mut self,
+        (loaded, records, added): BuiltCanvas,
+        now: Timestamp,
+        batch: &mut Vec<Change>,
+    ) -> CreatedCanvas {
+        let id = loaded.document.space();
+        let (node_ids, shape_ids, edge_ids) = (added.nodes, added.shapes, added.edges);
+        let shape_labels = added.labels;
+        self.hold_document(loaded, records, now, batch);
+        CreatedCanvas {
             space_id: id,
             node_ids,
             shape_ids,
             edge_ids,
             shape_labels,
-        };
-        Ok((created, batch))
+        }
     }
 
     /// Marks an allowlist-tagged note changed at `now`, as a Local AI tag
@@ -1869,7 +1880,18 @@ fn markdown_to_copies(
 }
 
 fn canvas_markdown_to_copies(markdown: &str, now: Timestamp) -> Vec<Copied> {
-    parse_canvas_markdown(markdown)
+    linked_canvas_copies(markdown, &|_| None, now)
+}
+
+/// The note a `[[Title]]` in an import names, if any.
+pub(super) type Resolve<'a> = &'a dyn Fn(&str) -> Option<SpaceId>;
+
+/// A box's Markdown as copies, each `[[Title]]` that `resolve` names a link
+/// to that note.
+fn linked_canvas_copies(markdown: &str, resolve: Resolve<'_>, now: Timestamp) -> Vec<Copied> {
+    let mut blocks = parse_canvas_markdown(markdown);
+    link_note_titles(&mut blocks, resolve);
+    blocks
         .into_iter()
         .map(|b| Copied::with_marks(b.kind, b.text, b.marks, now).with_depth(b.depth))
         .collect()
@@ -1930,7 +1952,7 @@ fn validate_canvas_additions(
 
 /// What one call added, by the keys the caller gave, and where the caller
 /// asked for any of it to go in the paint order.
-struct CanvasAdded {
+pub(super) struct CanvasAdded {
     nodes: Vec<(Option<String>, BoxId)>,
     shapes: Vec<(Option<String>, ShapeId)>,
     edges: Vec<(Option<String>, ConnectionId)>,
@@ -1953,8 +1975,101 @@ type Additions = (
 /// over the lines that reach it.
 fn apply_canvas_additions(
     tx: &mut Tx<'_>,
+    additions: Additions,
+    measure: MeasureBox<'_>,
+    now: Timestamp,
+) -> Result<CanvasAdded, AiNoteError> {
+    apply_linked_additions(tx, additions, measure, &|_| None, now)
+}
+
+/// A note space's document built from a spec, not yet held: the document,
+/// what built it, and what each key of the spec became.
+pub(super) type BuiltCanvas = (Loaded, crate::document::Records, CanvasAdded);
+
+impl<P: Persist> Library<P> {
+    /// Holds a document built away from the library, `page_document`'s or
+    /// `canvas_document`'s, as one undo step made by `records`, and adds
+    /// the changes that store it to `batch`.
+    pub(super) fn hold_document(
+        &mut self,
+        mut loaded: Loaded,
+        records: crate::document::Records,
+        now: Timestamp,
+        batch: &mut Vec<Change>,
+    ) {
+        if !records.is_empty() {
+            batch.extend(changes(&loaded.document, &records, &mut self.tasks, now));
+            notes::retitle(&mut self.spaces, &loaded.document, batch);
+            loaded.history.record(
+                &loaded.document,
+                records,
+                Selected::Nothing,
+                Selected::Nothing,
+                Class::Standalone,
+                now,
+            );
+        }
+        self.documents.insert(loaded.document.space(), loaded);
+    }
+}
+
+/// Builds note page `id`'s document of `blocks`, as `fill_page` fills one,
+/// without the library, so it can be built on any thread. Nothing is held.
+pub(super) fn page_document(
+    id: SpaceId,
+    blocks: Vec<ParsedBlock>,
+    now: Timestamp,
+) -> (Loaded, crate::document::Records) {
+    let copies = copies_of(blocks, now);
+    let mut loaded = Loaded::new(Document::new(id, Layout::Pages));
+    if copies.is_empty() {
+        return (loaded, vec![]);
+    }
+    let mut tx = Tx::new(&mut loaded.document, now);
+    tx.append_filling(copies);
+    let records = tx.finish();
+    (loaded, records)
+}
+
+/// Builds note space `id`'s document from `spec`, each `[[Title]]` in its
+/// text that `resolve` names a link, and each frame keyed in `frames` given
+/// its title. Nothing is held; a refused spec builds nothing.
+pub(super) fn canvas_document(
+    id: SpaceId,
+    spec: CanvasSpec,
+    frames: &[(String, String)],
+    measure: MeasureBox<'_>,
+    resolve: Resolve<'_>,
+    now: Timestamp,
+) -> Result<BuiltCanvas, AiNoteError> {
+    validate_canvas_additions(&spec.nodes, &spec.shapes)?;
+    let mut loaded = Loaded::new(Document::new(id, Layout::Canvas));
+    let mut tx = Tx::new(&mut loaded.document, now);
+    let additions = (spec.nodes, spec.shapes, spec.edges);
+    let added = match apply_linked_additions(&mut tx, additions, measure, resolve, now) {
+        Ok(added) => added,
+        Err(err) => {
+            tx.rollback();
+            return Err(err);
+        }
+    };
+    for (key, title) in frames {
+        if let Some(&shape) = added.shape_map.get(key) {
+            tx.set_shape_title(shape, title);
+        }
+    }
+    apply_layers(&mut tx, &added.layers);
+    let records = tx.finish();
+    Ok((loaded, records, added))
+}
+
+/// `apply_canvas_additions`, with each `[[Title]]` in a node's text that
+/// `resolve` names a link to that note.
+fn apply_linked_additions(
+    tx: &mut Tx<'_>,
     (nodes, shapes, edges): Additions,
     measure: MeasureBox<'_>,
+    resolve: Resolve<'_>,
     now: Timestamp,
 ) -> Result<CanvasAdded, AiNoteError> {
     let mut node_map: HashMap<String, BoxId> = HashMap::new();
@@ -1977,7 +2092,7 @@ fn apply_canvas_additions(
                 id
             }
             None => {
-                let copies = canvas_markdown_to_copies(&node.markdown, now);
+                let copies = linked_canvas_copies(&node.markdown, resolve, now);
                 tx.add_box_with_width([node.x, node.y], node.width, node.border, copies)
             }
         };

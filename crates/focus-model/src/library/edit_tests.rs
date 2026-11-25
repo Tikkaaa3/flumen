@@ -901,3 +901,24 @@ fn documents_attach_once_and_only_to_a_space_of_their_layout() {
         "attaching persists nothing"
     );
 }
+
+#[test]
+fn a_typed_closing_pair_highlights_or_strikes_the_text_between() {
+    for (typed, mark) in [("=", Mark::Highlight), ("~", Mark::Strike)] {
+        let pair = typed.repeat(2);
+        let line = format!("Say {pair}hi there{typed}");
+        let mut lib = lib_with(&[(P, &line)]);
+        let selection = type_text(&mut lib, at(1, line.len() as u32), typed, InsertBy::Typing);
+        let block = doc(&lib).get(0).unwrap();
+        assert_eq!(block.text(), "Say hi there");
+        assert!(block.marks().covers(4..12, mark), "{typed}");
+        assert!(!block.marks().covers(0..4, mark));
+        assert_eq!(selection, Some(caret(at(1, 12))), "the caret ends the text");
+    }
+    // No pair, white space inside its edge, or a third `=` turns nothing.
+    for line in ["a hi=", "== hi =", "a ===hi="] {
+        let mut lib = lib_with(&[(P, line)]);
+        type_text(&mut lib, at(1, line.len() as u32), "=", InsertBy::Typing);
+        assert_eq!(doc(&lib).get(0).unwrap().text(), format!("{line}="));
+    }
+}

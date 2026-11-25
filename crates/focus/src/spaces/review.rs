@@ -1234,28 +1234,6 @@ impl SpacesPage {
                 .into_any_element(),
         )
     }
-
-    /// Exports all flashcards in the currently active Study scope as an
-    /// Anki-compatible `.tsv` file.
-    pub(super) fn export_active_review_tsv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.reviewing.as_ref().map(|r| r.scope.clone()) else {
-            return;
-        };
-        match scope {
-            ReviewScope::Space(space) => {
-                self.start_export(
-                    space,
-                    super::export::ExportFormat::CardsTsv,
-                    false,
-                    window,
-                    cx,
-                );
-            }
-            ReviewScope::Multi { title, spaces } => {
-                self.start_export_multi_cards_tsv(title, spaces, window, cx);
-            }
-        }
-    }
 }
 
 enum OverlayBody {
@@ -1821,21 +1799,38 @@ fn end_face(
                             page.restart_review(ReviewMode::All, window, cx);
                         })),
                 )
-                .child(
-                    button("review-export-tsv", "Export TSV\u{2026}", theme)
-                        .relative()
-                        .child(probe("review-export-tsv", 0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.export_active_review_tsv(window, cx);
-                        })),
-                )
+                .when_some(multi_export(scope, theme, cx), |row, export| {
+                    row.child(export)
+                })
                 .child(close_button(theme, cx)),
         )
         .when(can_undo, |face| {
             face.child(study_tools(true, false, 1., theme, cx))
         })
         .into_any_element()
+}
+
+/// **Export TSV...** on the end of a Study over several notes, a tag's or
+/// a session's: all its cards in one file. A Study over one note has none,
+/// since the note's own **Export...** writes its cards.
+fn multi_export(
+    scope: &ReviewScope,
+    theme: &Theme,
+    cx: &mut Context<SpacesPage>,
+) -> Option<impl IntoElement + use<>> {
+    let ReviewScope::Multi { title, spaces } = scope else {
+        return None;
+    };
+    let (title, spaces) = (title.clone(), spaces.clone());
+    Some(
+        button("review-export-tsv", "Export TSV\u{2026}", theme)
+            .relative()
+            .child(probe("review-export-tsv", 0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.start_export_multi_cards_tsv(title.clone(), spaces.clone(), window, cx);
+            })),
+    )
 }
 
 fn close_button(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement {

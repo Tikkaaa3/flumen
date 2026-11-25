@@ -827,7 +827,7 @@ impl PagePoint {
 
 /// A rectangle in page units. Only `ViewMap` turns one into window pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct PageRect(Bounds<Pixels>);
+pub struct PageRect(pub(super) Bounds<Pixels>);
 
 impl PageRect {
     /// The smallest rectangle holding every point, or `None` for none.
@@ -1209,6 +1209,37 @@ pub struct ImagePiece {
     pub hash: ImageHash,
 }
 
+/// A block's text with the highlight or the strikethrough mark, as byte
+/// ranges, which paint at paint time and never reshape.
+#[derive(Clone, Default, Debug)]
+pub struct Styled {
+    pub highlight: Vec<Range<u32>>,
+    pub strike: Vec<Range<u32>>,
+}
+
+impl Styled {
+    /// The ranges `marks` gives either mark, or `None` when it gives
+    /// neither.
+    pub fn of(marks: &focus_model::Marks) -> Option<Styled> {
+        let mut styled = Styled::default();
+        for (range, set) in marks.runs() {
+            for (mark, out) in [
+                (focus_model::Mark::Highlight, &mut styled.highlight),
+                (focus_model::Mark::Strike, &mut styled.strike),
+            ] {
+                if !set.contains(mark) {
+                    continue;
+                }
+                match out.last_mut() {
+                    Some(last) if last.end == range.start => last.end = range.end,
+                    _ => out.push(range.clone()),
+                }
+            }
+        }
+        (!styled.highlight.is_empty() || !styled.strike.is_empty()).then_some(styled)
+    }
+}
+
 /// What the frame paints on top of the text.
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
@@ -1240,6 +1271,8 @@ pub struct Overlay {
     pub links: HashMap<usize, Vec<(Range<u32>, super::link::LinkLook)>>,
     /// The quote lines, by block index, which paint a bar down their left.
     pub quotes: std::collections::HashSet<usize>,
+    /// Each block's highlighted and struck-through text, by block index.
+    pub styled: HashMap<usize, Styled>,
     /// The cards suspended from Study, by block index, which their faces
     /// say.
     pub suspended: std::collections::HashSet<usize>,
@@ -3153,6 +3186,7 @@ impl Frame {
                 continue;
             }
             let links = overlay.links.get(&piece.block);
+            let styled = overlay.styled.get(&piece.block);
             let colors: Vec<(Range<u32>, Hsla)> = match links {
                 Some(links) => links
                     .iter()
@@ -3193,12 +3227,28 @@ impl Frame {
                     .filter(|(_, look)| *look == super::link::LinkLook::Gone)
                     .filter_map(|(link, _)| on_row(link))
                     .collect();
+                let highlights: Vec<Range<Pixels>> = styled
+                    .into_iter()
+                    .flat_map(|styled| &styled.highlight)
+                    .filter_map(on_row)
+                    .collect();
+                let strikes: Vec<Range<Pixels>> = styled
+                    .into_iter()
+                    .flat_map(|styled| &styled.strike)
+                    .filter_map(on_row)
+                    .collect();
+                if !highlights.is_empty() {
+                    let fill = crate::theme::highlight().opacity(shows);
+                    let font_size = layout.style.font_size;
+                    painter::highlight(layout.ink(row), font_size, at, &highlights, fill, window);
+                }
                 let ink = Ink {
                     text: color,
                     strike: theme.muted,
                     underline,
                     links: &link_lines,
                     struck: &struck,
+                    strikes: &strikes,
                     colors: &colors,
                 };
                 painter::text(layout.ink(row), layout.style.font_size, at, &ink, window);
@@ -3440,6 +3490,7 @@ pub(super) fn paint_label(
         underline: None,
         links: &[],
         struck: &[],
+        strikes: &[],
         colors: &[],
     };
     painter::text(
@@ -3510,6 +3561,7 @@ fn paint_card(
         underline: None,
         links: &[],
         struck: &[],
+        strikes: &[],
         colors: &[],
     };
     let letter_size = card_letter_size(style);

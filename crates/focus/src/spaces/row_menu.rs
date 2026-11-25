@@ -4,13 +4,12 @@
 //! `...` shows while the pointer is over the row and while it has the keys.
 //! A tab's right-click menu acts on its note through `NoteMenu`.
 
-use focus_model::{Layout, Review, Space, SpaceId};
+use focus_model::{Review, Space, SpaceId};
 use gpui::{
     Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 
-use super::export::{ExportAnchor, ExportFormat, VisualFormat};
 use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
 use super::{SpacesPage, listed};
 use crate::picker::popup_frame_keyed;
@@ -28,17 +27,10 @@ pub enum NoteItem {
     Rename,
     Star,
     Tags,
+    /// **Export...**: the save dialog, with the note's formats in its list.
     Export,
-    /// Exports a note space as a JSON Canvas file.
-    ExportCanvas,
-    /// Exports a note space as a self-contained vector SVG.
-    ExportSvg,
-    /// Exports a note space as a full-canvas PNG image.
-    ExportPng,
-    /// Exports a note's flashcards as an Anki-compatible TSV file.
-    ExportCards,
-    /// Imports flashcards from an Anki-compatible TSV/TXT file into the note.
-    ImportCards,
+    /// A note page's outline at its right edge, opened or closed.
+    Outline,
     Trash,
     /// Opens the note beside the one you work in.
     Beside,
@@ -73,34 +65,15 @@ pub struct NoteMenu {
 
 impl NoteItem {
     /// The row menu's items, in its order.
-    pub(super) const ROW: [NoteItem; 6] = [
+    pub(super) const ROW: [NoteItem; 7] = [
         NoteItem::Rename,
         NoteItem::Star,
         NoteItem::Tags,
+        NoteItem::Export,
         NoteItem::KeepCopy,
         NoteItem::Beside,
         NoteItem::Trash,
     ];
-
-    /// The row menu's export formats, which its Export shows in place.
-    pub(super) const ROW_EXPORTS: [NoteItem; 4] = [
-        NoteItem::Export,
-        NoteItem::ExportCanvas,
-        NoteItem::ExportSvg,
-        NoteItem::ExportPng,
-    ];
-
-    /// An export's name in the list of formats Export shows.
-    pub(super) fn format_label(self) -> &'static str {
-        match self {
-            NoteItem::Export => "Markdown",
-            NoteItem::ExportCanvas => "JSON Canvas",
-            NoteItem::ExportSvg => "SVG image",
-            NoteItem::ExportPng => "PNG image",
-            NoteItem::ExportCards => "Flashcards (TSV)",
-            other => other.label(false),
-        }
-    }
 
     pub fn label(self, starred: bool) -> &'static str {
         match self {
@@ -108,12 +81,8 @@ impl NoteItem {
             NoteItem::Star if starred => "Unstar",
             NoteItem::Star => "Star",
             NoteItem::Tags => "Tags\u{2026}",
-            NoteItem::Export => "Export as Markdown\u{2026}",
-            NoteItem::ExportCanvas => "Export as JSON Canvas\u{2026}",
-            NoteItem::ExportSvg => "Export as SVG\u{2026}",
-            NoteItem::ExportPng => "Export as PNG\u{2026}",
-            NoteItem::ExportCards => "Export cards (TSV)\u{2026}",
-            NoteItem::ImportCards => "Import cards (TSV)\u{2026}",
+            NoteItem::Export => "Export\u{2026}",
+            NoteItem::Outline => "Outline",
             NoteItem::Trash => "Move to Trash",
             NoteItem::Beside => "Open beside",
             NoteItem::ClosePane => "Close this pane",
@@ -136,11 +105,7 @@ impl NoteItem {
             NoteItem::Star => "star",
             NoteItem::Tags => "tags",
             NoteItem::Export => "export",
-            NoteItem::ExportCanvas => "export-canvas",
-            NoteItem::ExportSvg => "export-svg",
-            NoteItem::ExportPng => "export-png",
-            NoteItem::ExportCards => "export-cards",
-            NoteItem::ImportCards => "import-cards",
+            NoteItem::Outline => "outline",
             NoteItem::Trash => "trash",
             NoteItem::Beside => "beside",
             NoteItem::ClosePane => "close-pane",
@@ -161,11 +126,7 @@ impl NoteItem {
             NoteItem::Star => "row-menu-star",
             NoteItem::Tags => "row-menu-tags",
             NoteItem::Export => "row-menu-export",
-            NoteItem::ExportCanvas => "row-menu-export-canvas",
-            NoteItem::ExportSvg => "row-menu-export-svg",
-            NoteItem::ExportPng => "row-menu-export-png",
-            NoteItem::ExportCards => "row-menu-export-cards",
-            NoteItem::ImportCards => "row-menu-import-cards",
+            NoteItem::Outline => "row-menu-outline",
             NoteItem::Trash => "row-menu-trash",
             NoteItem::Beside => "row-menu-beside",
             NoteItem::ClosePane => "row-menu-close-pane",
@@ -181,34 +142,26 @@ impl NoteItem {
     }
 }
 
-/// A line of a note's menu: an item, the Export that shows the formats in
-/// place, the Back that leaves them, or a rule between two groups.
+/// A line of a note's menu: an item, a line of text it shows, or a rule
+/// between two groups.
 pub(super) enum MenuLine {
     Item(NoteItem, &'static str),
-    More,
-    Back,
+    Text(String, &'static str),
     Rule,
 }
 
-/// Whether a note's menu offers export `item`: the canvas formats on a
-/// note space, Markdown on all but a PDF, and the cards when it has some.
-pub(super) fn exports(item: NoteItem, canvas: bool, pdf: bool, cards: bool) -> bool {
-    match item {
-        NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng => canvas,
-        NoteItem::Export => !pdf,
-        NoteItem::ExportCards => cards,
-        _ => false,
-    }
-}
-
-/// The first export format row `id`'s menu offers.
-fn exports_first(page: &SpacesPage, id: SpaceId, cx: &App) -> Option<NoteItem> {
-    let library = page.library.read(cx);
-    let canvas = library.space(id).map(Space::layout) == Some(Layout::Canvas);
-    let pdf = library.pdf(id).is_some();
-    NoteItem::ROW_EXPORTS
-        .into_iter()
-        .find(|item| exports(*item, canvas, pdf, false))
+/// A line of muted text in a menu, such as a note's word count, which does
+/// nothing when pressed.
+pub(super) fn menu_text(text: String, probe_name: &'static str, theme: &Theme) -> AnyElement {
+    div()
+        .relative()
+        .px(px(8.))
+        .py(px(4.))
+        .text_size(px(12.))
+        .text_color(theme.muted)
+        .child(probe(probe_name, 0))
+        .child(text)
+        .into_any_element()
 }
 
 /// The thin rule between two groups of a menu.
@@ -222,37 +175,6 @@ pub(super) fn menu_rule(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A menu's Export, which shows the formats in place of the items.
-pub(super) fn export_more(handle: &gpui::FocusHandle, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    menu_item("menu-export-more", "Export", handle, theme)
-        .aria_label("Export, shows the formats")
-        .justify_between()
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(9.))
-                .text_color(theme.muted)
-                .child(crate::platform::GLYPH_RIGHT),
-        )
-        .child(probe("menu-export-more", 0))
-}
-
-/// The line above the export formats, which goes back to the items.
-pub(super) fn export_back(handle: &gpui::FocusHandle, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    // The label comes after the chevron, so the item's own is empty.
-    menu_item("menu-export-back", "", handle, theme)
-        .aria_label("Back to the note menu")
-        .gap(px(8.))
-        .text_color(theme.muted)
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(9.))
-                .child(crate::platform::GLYPH_LEFT),
-        )
-        .child("Export")
-        .child(probe("menu-export-back", 0))
-}
 
 impl SpacesPage {
     /// The field standing in for row `id`'s title while it is renamed.
@@ -310,17 +232,6 @@ impl SpacesPage {
             (_, Some(picker)) => Some((0usize, picker.into_any_element())),
             (Some(Popover::RowMenu(at)), None) if *at == id => {
                 Some((1usize, self.row_menu(id, starred, theme, cx)))
-            }
-            (
-                Some(Popover::ExportVisual {
-                    space: at,
-                    format,
-                    anchor: ExportAnchor::RowMenu,
-                }),
-                None,
-            ) if *at == id => {
-                let format = *format;
-                Some((2usize, self.export_bg_menu(id, format, theme, cx)))
             }
             _ => None,
         };
@@ -391,7 +302,6 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         self.popover = Some(Popover::RowMenu(id));
-        self.note_export = false;
         self.notice = None;
         self.controls
             .focus(Control::RowItem(NoteItem::Rename), window, cx);
@@ -406,67 +316,32 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let library = self.library.read(cx);
-        let canvas = library.space(id).map(Space::layout) == Some(Layout::Canvas);
-        // A PDF has no Markdown, and only a linked one can keep a copy.
+        // A PDF has no Export, and only a linked one can keep a copy.
         let pdf = library.pdf(id).map(|pdf| pdf.is_kept());
-        let exports: Vec<NoteItem> = NoteItem::ROW_EXPORTS
-            .into_iter()
-            .filter(|item| exports(*item, canvas, pdf.is_some(), false))
-            .collect();
-        let mut rows: Vec<MenuLine> = vec![];
-        if self.note_export {
-            rows.push(MenuLine::Back);
-            rows.extend(exports.iter().map(|item| MenuLine::Item(*item, item.probe())));
-        } else {
-            // The note's own items, Export, where it shows, and apart
-            // from them the Trash.
-            let item = |item: NoteItem| MenuLine::Item(item, item.probe());
-            rows.extend([NoteItem::Rename, NoteItem::Star, NoteItem::Tags].map(item));
-            if !exports.is_empty() {
-                rows.push(MenuLine::More);
-            }
-            if pdf == Some(false) {
-                rows.push(item(NoteItem::KeepCopy));
-            }
-            rows.extend([
-                item(NoteItem::Beside),
-                MenuLine::Rule,
-                item(NoteItem::Trash),
-            ]);
+        // The note's own items, Export unless it is a PDF, and apart from
+        // them the Trash.
+        let item = |item: NoteItem| MenuLine::Item(item, item.probe());
+        let mut rows: Vec<MenuLine> =
+            [NoteItem::Rename, NoteItem::Star, NoteItem::Tags].map(item).into();
+        if pdf.is_none() {
+            rows.push(item(NoteItem::Export));
         }
-        let exporting = self.note_export;
+        if pdf == Some(false) {
+            rows.push(item(NoteItem::KeepCopy));
+        }
+        rows.extend([
+            item(NoteItem::Beside),
+            MenuLine::Rule,
+            item(NoteItem::Trash),
+        ]);
         let items: Vec<AnyElement> = rows
             .into_iter()
             .map(|row| match row {
                 MenuLine::Rule => menu_rule(theme),
-                MenuLine::More => {
-                    let handle = self.controls.handle(Control::ExportMore, cx);
-                    export_more(&handle, theme)
-                        .on_click(cx.listener(move |page, _, window, cx| {
-                            page.note_export = true;
-                            if let Some(first) = exports_first(page, id, cx) {
-                                page.controls.focus(Control::RowItem(first), window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                }
-                MenuLine::Back => {
-                    let handle = self.controls.handle(Control::ExportBack, cx);
-                    export_back(&handle, theme)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.note_export = false;
-                            page.controls.focus(Control::ExportMore, window, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                }
+                MenuLine::Text(text, probe_name) => menu_text(text, probe_name, theme),
                 MenuLine::Item(item, probe_name) => {
                     let handle = self.controls.handle(Control::RowItem(item), cx);
-                    let label = match exporting {
-                        true => item.format_label(),
-                        false => item.label(starred),
-                    };
+                    let label = item.label(starred);
                     menu_item(probe_name, label, &handle, theme)
                         .child(probe(probe_name, 0))
                         .cursor_pointer()
@@ -515,22 +390,13 @@ impl SpacesPage {
                 self.popover = None;
                 self.open_tag_picker(id, PickerFrom::Row, window, cx);
             }
-            NoteItem::Export => self.start_export(id, ExportFormat::Markdown, by_key, window, cx),
-            NoteItem::ExportCanvas => {
-                self.start_export(id, ExportFormat::JsonCanvas, by_key, window, cx)
-            }
-            NoteItem::ExportSvg => {
-                self.open_visual_export(id, VisualFormat::Svg, ExportAnchor::RowMenu, by_key, window, cx)
-            }
-            NoteItem::ExportPng => {
-                self.open_visual_export(id, VisualFormat::Png, ExportAnchor::RowMenu, by_key, window, cx)
-            }
-            NoteItem::ExportCards => {
-                self.start_export(id, ExportFormat::CardsTsv, by_key, window, cx)
-            }
-            NoteItem::ImportCards => {
+            NoteItem::Export => {
                 self.close_popover(by_key, window, cx);
-                self.start_import_cards_tsv(Some(id), window, cx);
+                self.start_note_export(id, window, cx);
+            }
+            NoteItem::Outline => {
+                self.close_popover(by_key, window, cx);
+                self.pick_note_item(id, item, window, cx);
             }
             NoteItem::Trash => {
                 self.edit(cx, |library, now| library.trash_space(id, now));
@@ -583,43 +449,17 @@ impl SpacesPage {
                     let _ = library.set_favorite(id, !starred);
                 });
             }
-            NoteItem::Export | NoteItem::ExportCanvas | NoteItem::ExportCards => {
+            NoteItem::Export => {
                 self.workspace
                     .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
-                let format = match item {
-                    NoteItem::ExportCanvas => ExportFormat::JsonCanvas,
-                    NoteItem::ExportCards => ExportFormat::CardsTsv,
-                    _ => ExportFormat::Markdown,
-                };
-                self.start_export(id, format, false, window, cx);
+                self.start_note_export(id, window, cx);
             }
-            NoteItem::ImportCards => {
-                self.start_import_cards_tsv(Some(id), window, cx);
-            }
-            NoteItem::ExportSvg | NoteItem::ExportPng => {
-                let format = match item {
-                    NoteItem::ExportSvg => VisualFormat::Svg,
-                    _ => VisualFormat::Png,
-                };
-                let ui = self.library.read(cx).ui();
-                if ui.page() == focus_model::Page::Spaces && ui.open_space() == Some(id) {
-                    self.open_visual_export(id, format, ExportAnchor::NoteMenu, false, window, cx);
-                } else {
+            // The outline shows on the note, so the note shows first.
+            NoteItem::Outline => {
+                if self.library.read(cx).ui().open_space() != Some(id) {
                     self.edit(cx, |library, now| library.open_space(id, now));
-                    cx.defer_in(window, move |page, window, cx| {
-                        let ui = page.library.read(cx).ui();
-                        if ui.page() == focus_model::Page::Spaces && ui.open_space() == Some(id) {
-                            page.open_visual_export(
-                                id,
-                                format,
-                                ExportAnchor::NoteMenu,
-                                false,
-                                window,
-                                cx,
-                            );
-                        }
-                    });
                 }
+                crate::editor::toggle_outline(id, cx);
             }
             NoteItem::Trash => self.edit(cx, |library, now| library.trash_space(id, now)),
             NoteItem::Beside => self

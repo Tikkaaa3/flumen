@@ -264,18 +264,15 @@ pub struct SpacesPage {
     /// its popover was open. That press closed it, so its click must not
     /// open it again.
     pressed_open: bool,
-    /// Whether the open note menu, in the bar or under the `...`, shows
-    /// its export formats in place of its items.
-    note_export: bool,
     /// What the line under the bar's top row says.
     notice: Option<Notice>,
-    /// What a replayed export step answers the save picker with.
+    /// What a replayed export step answers the save dialog with: the path,
+    /// whose extension picks the format, and the background picked.
     answered_export: Option<PathAnswer>,
+    answered_backdrop: Option<crate::editor::CanvasBackground>,
     /// Whether an export is loading or writing. Two at once would remove
     /// each other's temporary files.
     exporting: bool,
-    /// Whether a TSV card import dialog/read is currently running.
-    importing: bool,
     controls: Controls,
     /// Set while the pane without the keys draws its note: its controls
     /// take no keys and open nothing until a click gives the pane the keys,
@@ -449,11 +446,10 @@ impl SpacesPage {
             list_scroll: UniformListScrollHandle::new(),
             auto: None,
             pressed_open: false,
-            note_export: false,
             notice: None,
             answered_export: None,
+            answered_backdrop: None,
             exporting: false,
-            importing: false,
             controls: Controls::default(),
             passive: false,
         };
@@ -572,14 +568,7 @@ impl SpacesPage {
             self.renaming = false;
             if matches!(
                 self.popover,
-                Some(
-                    Popover::Link { .. }
-                        | Popover::NoteMenu(_)
-                        | Popover::ExportVisual {
-                            anchor: export::ExportAnchor::NoteMenu,
-                            ..
-                        }
-                )
+                Some(Popover::Link { .. } | Popover::NoteMenu(_))
             ) {
                 self.popover = None;
             }
@@ -1316,15 +1305,15 @@ impl SpacesPage {
                 }))
                 .into_any_element()
         };
-        let import_cards = {
+        let open_folder = {
             let handle = self.controls.handle(Control::MenuItem(3), cx);
-            tags::menu_item("new-import-cards", "Import cards (TSV)\u{2026}", &handle, theme)
-                .child(probe("new-import-cards", 0))
+            tags::menu_item("new-open-folder", "Open a folder\u{2026}", &handle, theme)
+                .child(probe("new-open-folder", 0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popover = None;
                     page.filter.trash = false;
-                    page.start_import_cards_tsv(None, window, cx);
+                    crate::open_file::pick_folder_and_open(page.library.clone(), window, cx);
                     cx.notify();
                 }))
                 .into_any_element()
@@ -1351,7 +1340,7 @@ impl SpacesPage {
             .child(page)
             .child(folder)
             .child(pdf)
-            .child(import_cards)
+            .child(open_folder)
             .into_any_element()
     }
 
@@ -3381,27 +3370,15 @@ impl SpacesPage {
 
     /// The `...` in the pane's top-right corner, with its menu under it
     /// while it is open: Star, Rename, Link to a task, Study cards, Tags,
-    /// Export, Open beside, Close this pane while split, and Move to Trash. A PDF's adds Save to
-    /// file, Save a copy, Keep a copy in Focus, Open with, and Locate. Tags
-    /// opens the picker at the note's row in the bar.
+    /// Export..., Open beside, Close this pane while split, and Move to Trash. A PDF's adds Save to
+    /// file, Save a copy, Keep a copy in Focus, Open with, and Locate, and
+    /// has no Export. Tags opens the picker at the note's row in the bar.
     fn note_more(&mut self, space: &Space, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let id = space.id();
         let handle = self.controls.handle(Control::NoteMore, cx);
         let passive = self.passive;
         let open_menu = !passive && matches!(self.popover, Some(Popover::NoteMenu(at)) if at == id);
-        let open_export = if !passive {
-            match self.popover {
-                Some(Popover::ExportVisual {
-                    space: at,
-                    format,
-                    anchor: export::ExportAnchor::NoteMenu,
-                }) if at == id => Some(format),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let open = open_menu || open_export.is_some();
+        let open = open_menu;
         let (hover, accent) = (theme.hover, theme.accent);
         let pdf = space.layout() == Layout::Pdf;
         // Link to a task from the menu opens its picker here, unless a note
@@ -3414,7 +3391,6 @@ impl SpacesPage {
         };
         let menu = open_menu.then(|| {
             let starred = space.is_favorite();
-            let canvas = space.layout() == focus_model::Layout::Canvas;
             let (total_cards, due_cards) = self.note_card_counts(id, cx);
             let cards = total_cards > 0;
             let show_study_all = due_cards > 0 && due_cards < total_cards;
@@ -3432,7 +3408,8 @@ impl SpacesPage {
             let keep = |item: NoteItem| match item {
                 NoteItem::Study => cards,
                 NoteItem::StudyAll => show_study_all,
-                NoteItem::ImportCards => !pdf,
+                NoteItem::Export => !pdf,
+                NoteItem::Outline => space.layout() == Layout::Pages,
                 NoteItem::ClosePane => split,
                 // Keep a copy, Open with, and Locate act on the linked file,
                 // which a kept PDF no longer has.
@@ -3440,19 +3417,8 @@ impl SpacesPage {
                 NoteItem::Save => behind,
                 _ => true,
             };
-            let exports: Vec<(NoteItem, &'static str)> = [
-                (NoteItem::Export, "note-menu-export"),
-                (NoteItem::ExportCanvas, "note-menu-export-canvas"),
-                (NoteItem::ExportSvg, "note-menu-export-svg"),
-                (NoteItem::ExportPng, "note-menu-export-png"),
-                (NoteItem::ExportCards, "note-menu-export-cards"),
-            ]
-            .into_iter()
-            .filter(|(item, _)| row_menu::exports(*item, canvas, pdf, cards))
-            .collect();
             // The items in groups, a rule between two: the note, its cards,
-            // where it shows, and the Trash. Export opens its formats in
-            // place, so the menu stays short.
+            // Export and where it shows, and the Trash.
             let groups: [&[(NoteItem, &'static str)]; 5] = [
                 if pdf { file_items } else { &[] },
                 &[
@@ -3464,74 +3430,60 @@ impl SpacesPage {
                 &[
                     (NoteItem::Study, "note-menu-study"),
                     (NoteItem::StudyAll, "note-menu-study-all"),
-                    (NoteItem::ImportCards, "note-menu-import-cards"),
                 ],
                 &[
+                    (NoteItem::Outline, "note-menu-outline"),
+                    (NoteItem::Export, "note-menu-export"),
                     (NoteItem::Beside, "note-menu-beside"),
                     (NoteItem::ClosePane, "note-menu-close-pane"),
                 ],
                 &[(NoteItem::Trash, "note-menu-trash")],
             ];
             let mut rows: Vec<row_menu::MenuLine> = vec![];
-            if self.note_export {
-                rows.push(row_menu::MenuLine::Back);
-                rows.extend(
-                    exports
-                        .iter()
-                        .map(|&(item, probe)| row_menu::MenuLine::Item(item, probe)),
-                );
-            } else {
-                for (g, group) in groups.into_iter().enumerate() {
-                    let mut part: Vec<row_menu::MenuLine> = group
-                        .iter()
-                        .filter(|(item, _)| keep(*item))
-                        .map(|&(item, probe)| row_menu::MenuLine::Item(item, probe))
-                        .collect();
-                    if g == 3 && !exports.is_empty() {
-                        part.insert(0, row_menu::MenuLine::More);
+            for group in groups {
+                let part: Vec<row_menu::MenuLine> = group
+                    .iter()
+                    .filter(|(item, _)| keep(*item))
+                    .map(|&(item, probe)| row_menu::MenuLine::Item(item, probe))
+                    .collect();
+                if part.is_empty() {
+                    continue;
+                }
+                if !rows.is_empty() {
+                    rows.push(row_menu::MenuLine::Rule);
+                }
+                rows.extend(part);
+            }
+            // A note page's menu ends with its counts, and the selection's
+            // while there is one.
+            if space.layout() == Layout::Pages {
+                let editor = self.workspace.read(cx).editor(id);
+                let selected = editor.and_then(|editor| editor.read(cx).selected_text(cx));
+                let all = self.library.read(cx).document(id).map(|doc| {
+                    doc.iter()
+                        .map(|(block, _)| block.text())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                if let Some(all) = all {
+                    rows.push(row_menu::MenuLine::Rule);
+                    rows.push(row_menu::MenuLine::Text(count_line(&all), "note-menu-count"));
+                    if let Some(selected) = selected {
+                        let line = format!("Selected: {}", count_line(&selected));
+                        rows.push(row_menu::MenuLine::Text(line, "note-menu-count-selected"));
                     }
-                    if part.is_empty() {
-                        continue;
-                    }
-                    if !rows.is_empty() {
-                        rows.push(row_menu::MenuLine::Rule);
-                    }
-                    rows.extend(part);
                 }
             }
-            let exporting = self.note_export;
             let mut k = 0;
             let items: Vec<AnyElement> = rows
                 .into_iter()
                 .map(|row| match row {
                     row_menu::MenuLine::Rule => row_menu::menu_rule(theme),
-                    row_menu::MenuLine::More => {
-                        let handle = self.controls.handle(Control::ExportMore, cx);
-                        row_menu::export_more(&handle, theme)
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.note_export = true;
-                                page.controls.focus(Control::NoteMenuItem(0), window, cx);
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    }
-                    row_menu::MenuLine::Back => {
-                        let handle = self.controls.handle(Control::ExportBack, cx);
-                        row_menu::export_back(&handle, theme)
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.note_export = false;
-                                page.controls.focus(Control::ExportMore, window, cx);
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    }
+                    row_menu::MenuLine::Text(text, probe_name) => row_menu::menu_text(text, probe_name, theme),
                     row_menu::MenuLine::Item(item, probe_name) => {
                         let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
                         k += 1;
-                        let label = match exporting {
-                            true => item.format_label(),
-                            false => item.label(starred),
-                        };
+                        let label = item.label(starred);
                         tags::menu_item(probe_name, label, &handle, theme)
                             .child(probe(probe_name, 0))
                             .cursor_pointer()
@@ -3556,16 +3508,6 @@ impl SpacesPage {
                     .gap(px(2.))
                     .children(items)
                     .into_any_element(),
-                Anchor::TopRight,
-                theme,
-                cx,
-                |page, window, cx| page.close_popover(false, window, cx),
-            ))
-        });
-        let export_menu = open_export.map(|format| {
-            let body = self.export_bg_menu(id, format, theme, cx);
-            div().absolute().top_full().right_0().child(popup_frame(
-                body,
                 Anchor::TopRight,
                 theme,
                 cx,
@@ -3598,28 +3540,11 @@ impl SpacesPage {
             .child(platform::GLYPH_MORE)
             .child(probe("note-more", self.nth()))
             .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
-                page.pressed_open = matches!(
-                    page.popover,
-                    Some(Popover::NoteMenu(at))
-                        | Some(Popover::ExportVisual {
-                            space: at,
-                            anchor: export::ExportAnchor::NoteMenu,
-                            ..
-                        }) if at == id
-                );
+                page.pressed_open = matches!(page.popover, Some(Popover::NoteMenu(at)) if at == id);
             }))
             .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                if matches!(
-                    page.popover,
-                    Some(
-                        Popover::NoteMenu(_)
-                            | Popover::ExportVisual {
-                                anchor: export::ExportAnchor::NoteMenu,
-                                ..
-                            }
-                    )
-                ) {
+                if matches!(page.popover, Some(Popover::NoteMenu(_))) {
                     page.close_popover(true, window, cx);
                     return;
                 }
@@ -3627,7 +3552,6 @@ impl SpacesPage {
                     return;
                 }
                 page.popover = Some(Popover::NoteMenu(id));
-                page.note_export = false;
                 page.controls.focus(Control::NoteMenuItem(0), window, cx);
                 cx.notify();
             }));
@@ -3645,7 +3569,6 @@ impl SpacesPage {
             .flex_none()
             .child(button)
             .children(menu)
-            .children(export_menu)
             .children(popup)
             .into_any_element()
     }
@@ -4056,6 +3979,36 @@ fn text_button(id: &'static str, label: String, theme: &Theme) -> Stateful<gpui:
 /// Human-readable deletion time for a Trash row, such as "Deleted today",
 /// "Deleted yesterday", "Deleted 4d ago", or "Deleted Nov 10".
 /// The whole days a trashed note has before it goes for good.
+/// `n` with a comma between each three digits, as `12,345`.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A text's words and characters, as a note page's menu says them: words
+/// as Unicode splits them, and every character but a line break.
+fn count_line(text: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let words = text.unicode_words().count();
+    let chars = text.chars().filter(|c| *c != '\n').count();
+    let noun = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{} {many}", thousands(n)),
+    };
+    format!(
+        "{} \u{b7} {}",
+        noun(words, "word", "words"),
+        noun(chars, "character", "characters")
+    )
+}
+
 fn days_left(at: Timestamp, today: focus_model::Day) -> i64 {
     let gone = i64::from(platform::local_day(at).days()) + TRASH_RETENTION_DAYS;
     gone - i64::from(today.days())
@@ -4609,5 +4562,19 @@ impl gpui::Element for SheetHead {
         if *placed {
             self.row.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    #[test]
+    fn a_note_counts_its_words_and_characters() {
+        assert_eq!(thousands(7), "7");
+        assert_eq!(thousands(1234), "1,234");
+        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(count_line("One line\ntwo, three."), "4 words \u{b7} 19 characters");
+        assert_eq!(count_line("Hi"), "1 word \u{b7} 2 characters");
     }
 }

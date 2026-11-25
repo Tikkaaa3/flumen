@@ -1,7 +1,8 @@
 //! The Settings page, which the rail's gear and `Ctrl+,` open in the content
 //! area: General (the appearance, the floating companion's switch and its
 //! hotkey), Focus timer (what the Focus page's gear changes), Calendars,
-//! Backup, and Storage, down its left side. It writes the `Companion`
+//! Your data (back up, restore, and export all notes), and Storage, down its
+//! left side. It writes the `Companion`
 //! record, the timer's `Prefs`, and the appearance; `Float` makes Windows
 //! match the companion. The shell makes one each time the page opens, while
 //! the backup and restore jobs live on the shell so a reopened page sees
@@ -24,6 +25,7 @@ use gpui::{
 use crate::calendars::settings::CalendarSettings;
 use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
+use crate::images::Images;
 use crate::focus_page::{primary, secondary};
 use crate::keys;
 use crate::mcp::LocalAiSettings;
@@ -73,12 +75,13 @@ enum Recorder {
     Refused,
 }
 
-/// Which backup or restore job is running.
+/// Which backup, restore, or export job is running.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Busy {
     Backup,
     Read,
     Restore,
+    Export,
 }
 
 impl Busy {
@@ -87,6 +90,7 @@ impl Busy {
             Busy::Backup => "Backing up\u{2026}",
             Busy::Read => "Reading the backup\u{2026}",
             Busy::Restore => "Restoring\u{2026}",
+            Busy::Export => "Exporting notes\u{2026}",
         }
     }
 }
@@ -374,6 +378,123 @@ impl SettingsJobs {
         self.notice = None;
         cx.notify();
     }
+
+    /// **Export all notes...**: the folder dialog, then every note goes out
+    /// as files into a new folder inside the one picked.
+    fn export_all_now(
+        &mut self,
+        owner: Option<platform::Hwnd>,
+        library: Entity<AppLibrary>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.mode, Mode::Idle) {
+            return;
+        }
+        if let Some(picked) = self.answered.take() {
+            self.export_all_picked(picked, library, cx);
+            return;
+        }
+        if probing(cx) {
+            eprintln!("replay: the export folder dialog opens only for an answer step");
+            return;
+        }
+        let answer = platform::pick_folder(owner);
+        cx.spawn(async move |jobs, cx| {
+            let picked = answer.recv().await;
+            let _ = jobs.update(cx, |jobs, cx| match picked {
+                Ok(Ok(Some(folder))) => jobs.export_all_picked(Ok(folder), library, cx),
+                Ok(Err(error)) => jobs.dialog_failed("folder", error, cx),
+                Ok(Ok(None)) | Err(_) => {}
+            });
+        })
+        .detach();
+    }
+
+    fn export_all_picked(
+        &mut self,
+        picked: PathAnswer,
+        library: Entity<AppLibrary>,
+        cx: &mut Context<Self>,
+    ) {
+        let into = match picked {
+            Ok(into) => into,
+            Err(error) => return self.dialog_failed("folder", error, cx),
+        };
+        let Some(images) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
+            return;
+        };
+        self.mode = Mode::Busy(Busy::Export);
+        self.notice = None;
+        let plan = crate::export_all::plan(library.read(cx), &self.data_dir);
+        let writer = self.writer.clone();
+        let today = Clock::today(cx);
+        let task = cx
+            .background_executor()
+            .spawn(crate::export_all::run(plan, writer, images, into, today));
+        cx.spawn(async move |jobs, cx| {
+            let result = task.await;
+            let _ = jobs.update(cx, |jobs, cx| {
+                jobs.mode = Mode::Idle;
+                jobs.notice = Some(match result {
+                    Ok(done) => {
+                        if probing(cx) {
+                            println!(
+                                "export-all notes={} images={} pdfs={} failed={:?} folder={}",
+                                done.notes,
+                                done.images,
+                                done.pdfs,
+                                done.failed,
+                                done.folder.display()
+                            );
+                        }
+                        Notice {
+                            text: exported_text(&done).into(),
+                            problem: !done.failed.is_empty(),
+                            probe: "settings-export-done",
+                        }
+                    }
+                    Err(reason) => Notice {
+                        text: format!("Export failed: {reason}").into(),
+                        problem: true,
+                        probe: "settings-export-error",
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// What **Export all notes...** wrote, in one line.
+fn exported_text(done: &crate::export_all::Exported) -> String {
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let mut parts = vec![count(done.notes, "note", "notes")];
+    if done.images > 0 {
+        parts.push(count(done.images, "image", "images"));
+    }
+    if done.pdfs > 0 {
+        parts.push(count(done.pdfs, "PDF", "PDFs"));
+    }
+    let listed = match parts.len() {
+        1 => parts.remove(0),
+        _ => {
+            let last = parts.pop().unwrap_or_default();
+            format!("{} and {last}", parts.join(", "))
+        }
+    };
+    let mut text = format!("Exported {listed} to {}.", done.folder.display());
+    if done.linked_pdfs > 0 {
+        text.push_str(" Linked PDFs stay where they are on your PC.");
+    }
+    if !done.failed.is_empty() {
+        let shown: Vec<&str> = done.failed.iter().take(4).map(String::as_str).collect();
+        text.push_str(&format!(" Couldn't write {}.", shown.join("; ")));
+    }
+    text
 }
 
 /// The Settings page's sections, down its left side.
@@ -404,7 +525,7 @@ impl Section {
             Section::Timer => "Focus timer",
             Section::Calendars => "Calendars",
             Section::LocalAi => "Local AI (MCP)",
-            Section::Backup => "Backup",
+            Section::Backup => "Your data",
             Section::Storage => "Storage",
         }
     }
@@ -1211,12 +1332,21 @@ impl SettingsPage {
                     page.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
                 }))
             });
+        let export_all =
+            job_button("settings-export-all", "Export all notes\u{2026}").when(!busy, |button| {
+                button.on_click(cx.listener(|page, _, window, cx| {
+                    let owner = platform::Hwnd::try_of(window);
+                    let library = page.library.clone();
+                    page.jobs
+                        .update(cx, |jobs, cx| jobs.export_all_now(owner, library, cx))
+                }))
+            });
         let mut rows = vec![
             setting_row(
                 "Back up now",
                 Some(
                     detail_text(
-                        "Saves every note, task and image into one .zip file.",
+                        "Everything in one file, ink, card schedules, and tasks included, for bringing back into Focus.",
                         theme,
                     )
                     .into_any_element(),
@@ -1234,6 +1364,18 @@ impl SettingsPage {
                     .into_any_element(),
                 ),
                 restore,
+                theme,
+            ),
+            setting_row(
+                "Export all notes",
+                Some(
+                    detail_text(
+                        "Readable files in a folder you pick, for other apps and for keeping. The Inbox, ink, card schedules, and tasks stay in the backup only.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                export_all,
                 theme,
             ),
         ];

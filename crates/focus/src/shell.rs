@@ -210,6 +210,7 @@ pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &ShowNotes, _, _| {})
         .on_action(|_: &ToggleSettings, _, _| {})
         .on_action(|_: &ToggleSearch, _, _| {})
+        .on_action(|_: &crate::palette::TogglePalette, _, _| {})
 }
 
 pub fn open_main_window(
@@ -308,6 +309,8 @@ pub struct Shell {
     settings_switches: u64,
     /// The `Ctrl+K` search, while it is open.
     search: Option<Entity<SearchOverlay>>,
+    /// The command palette, while `Ctrl+P` has it open.
+    palette: Option<Entity<crate::palette::Palette>>,
     store: Writer,
     save: SaveHealth,
     /// The page shown when the library last changed.
@@ -514,6 +517,33 @@ impl Shell {
         );
         on_shell::<NewScratch>(shell.clone(), main, Shell::scratch_from_anywhere, cx);
         on_shell::<ToggleSettings>(shell.clone(), main, Shell::settings_from_anywhere, cx);
+        // `Ctrl+P`, app-level as `Ctrl+K` is, and the actions only the
+        // palette offers.
+        on_shell::<crate::palette::TogglePalette>(shell.clone(), main, Shell::toggle_palette, cx);
+        on_shell::<crate::palette::NewNotePage>(
+            shell.clone(),
+            main,
+            |s, _, cx| s.new_note(focus_model::Layout::Pages, cx),
+            cx,
+        );
+        on_shell::<crate::palette::NewNoteSpace>(
+            shell.clone(),
+            main,
+            |s, _, cx| s.new_note(focus_model::Layout::Canvas, cx),
+            cx,
+        );
+        on_shell::<crate::palette::OpenAFile>(
+            shell.clone(),
+            main,
+            |s, w, cx| crate::open_file::pick_and_open(s.library.clone(), w, cx),
+            cx,
+        );
+        on_shell::<crate::palette::OpenAFolder>(
+            shell.clone(),
+            main,
+            |s, w, cx| crate::open_file::pick_folder_and_open(s.library.clone(), w, cx),
+            cx,
+        );
         let store = writer.clone();
         let settings_jobs = cx.new(|_| SettingsJobs::new(writer.clone(), data_dir.clone()));
         let closing = workspace.clone();
@@ -563,6 +593,7 @@ impl Shell {
             settings_keys_from: None,
             settings_switches: 0,
             search: None,
+            palette: None,
             store,
             save: SaveHealth::Saving,
             rail_ring: None,
@@ -593,6 +624,64 @@ impl Shell {
             View::NewTab => Some(self.workspace.read(cx).blank_keys()),
             View::Page(Page::Spaces) | View::Note(_) => None,
         }
+    }
+
+    /// Opens the command palette over what applies where the keys are, or
+    /// closes it and gives the keys back to what had them.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.palette.take() {
+            Some(palette) => restore_focus(palette.read(cx).restore(), window, cx),
+            None => {
+                if let Some(search) = self.search.take() {
+                    restore_focus(search.read(cx).restore(), window, cx);
+                }
+                let note = match self.settings.is_some() {
+                    true => None,
+                    false => crate::palette::Note::shown(self.library.read(cx)),
+                };
+                let restore = window.focused(cx);
+                let entries = crate::palette::entries(note, restore.as_ref(), window, cx);
+                let palette =
+                    cx.new(|cx| crate::palette::Palette::new(entries, restore, window, cx));
+                cx.subscribe_in(&palette, window, Self::palette_event)
+                    .detach();
+                self.palette = Some(palette);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The palette closed: the keys go back, and a picked action runs there.
+    fn palette_event(
+        &mut self,
+        palette: &Entity<crate::palette::Palette>,
+        event: &crate::palette::PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette.as_ref() != Some(palette) {
+            return;
+        }
+        let restore = palette.read(cx).restore();
+        self.palette = None;
+        restore_focus(restore, window, cx);
+        if let crate::palette::PaletteEvent::Run(action) = event {
+            if crate::replay::probing(cx) {
+                println!("palette-run action={}", action.name());
+            }
+            window.dispatch_action(action.boxed_clone(), cx);
+        }
+        cx.notify();
+    }
+
+    /// A new note page or note space, as the notes bar's `+` makes one.
+    fn new_note(&mut self, layout: focus_model::Layout, cx: &mut Context<Self>) {
+        self.close_settings_for_view(cx);
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            library.new_note(layout, now);
+            cx.notify();
+        });
     }
 
     /// Opens the search with the keys in its field, or closes it and gives
@@ -633,6 +722,9 @@ impl Shell {
             SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
             SearchEvent::Open(Target::Browse, _) => {
                 crate::open_file::pick_and_open(self.library.clone(), window, cx);
+            }
+            SearchEvent::Open(Target::BrowseFolder, _) => {
+                crate::open_file::pick_folder_and_open(self.library.clone(), window, cx);
             }
             SearchEvent::Open(Target::Task(task), _) => {
                 self.tasks.update(cx, |page, cx| page.show_task(*task, cx));
@@ -690,8 +782,14 @@ impl Shell {
 
     /// Hands the notes bar what a replayed `export` step answers, as the
     /// save picker would.
-    pub fn answer_export(&self, picked: PathAnswer, cx: &mut App) {
-        self.spaces.update(cx, |page, _| page.answer_export(picked));
+    pub fn answer_export(
+        &self,
+        picked: PathAnswer,
+        backdrop: Option<crate::editor::CanvasBackground>,
+        cx: &mut App,
+    ) {
+        self.spaces
+            .update(cx, |page, _| page.answer_export(picked, backdrop));
     }
 
     /// The gear and `Ctrl+,`: Settings opens in the content area with the
@@ -1128,12 +1226,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, menu: &NoteMenu, window, cx| {
                 let (space, item) = (menu.space, menu.item);
-                if matches!(
-                    item,
-                    crate::spaces::NoteItem::ExportSvg
-                        | crate::spaces::NoteItem::ExportPng
-                        | crate::spaces::NoteItem::Rename
-                ) {
+                if item == crate::spaces::NoteItem::Rename {
                     shell.close_settings_for_view(cx);
                 }
                 shell
@@ -1223,6 +1316,7 @@ impl Render for Shell {
             .child(title_bar)
             .children(self.banner(&theme))
             .children(crate::pdf::notice_bar(&theme, cx))
+            .children(crate::open_file::folder_ask_bar(&theme, cx))
             .child(
                 div()
                     .flex()
@@ -1257,6 +1351,7 @@ impl Render for Shell {
                     ),
             )
             .children(self.search.clone())
+            .children(self.palette.clone())
             .child(frame_end())
     }
 }

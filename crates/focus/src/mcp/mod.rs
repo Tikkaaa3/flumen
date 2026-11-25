@@ -20,6 +20,7 @@ use focus_store::Writer;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use serde_json::{Value, json};
 
+pub(crate) use canvas_json::parse_canvas_spec;
 pub use settings::{McpCommand, McpSettings, NotesAccess, mcp_command};
 pub use settings_ui::LocalAiSettings;
 

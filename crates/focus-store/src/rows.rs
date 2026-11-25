@@ -137,6 +137,8 @@ fn mark_key(mark: Mark) -> char {
         Mark::Bold => 'b',
         Mark::Italic => 'i',
         Mark::Code => 'c',
+        Mark::Highlight => 'h',
+        Mark::Strike => 's',
     }
 }
 
@@ -2990,4 +2992,30 @@ fn stroke_from_row(row: &Row, space: SpaceId) -> Result<Stroke, String> {
 
 fn corrupt(reason: String) -> OpenError {
     OpenError::Corrupt { reason }
+}
+
+#[cfg(test)]
+mod mark_tokens {
+    use super::*;
+
+    #[test]
+    fn highlight_and_strike_are_their_own_letters() {
+        let text = "keep this, drop that";
+        let spans = [
+            MarkSpan {
+                start: 5,
+                end: 9,
+                mark: Mark::Highlight,
+            },
+            MarkSpan {
+                start: 11,
+                end: 20,
+                mark: Mark::Strike,
+            },
+        ];
+        let marks = Marks::from_spans(text, &spans).unwrap();
+        let stored = marks_text(&marks);
+        assert_eq!(stored, "h5-9 s11-20");
+        assert_eq!(spans_from_text(&stored), Some((spans.to_vec(), vec![])));
+    }
 }

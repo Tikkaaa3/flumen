@@ -51,6 +51,8 @@ const GLYPH_TASK: &str = "\u{E739}";
 const GLYPH_TASK_DONE: &str = "\u{E73A}";
 /// An open folder, for **Browse files...**.
 const GLYPH_BROWSE: &str = "\u{E838}";
+/// A folder, for **Open a folder...**.
+const GLYPH_FOLDER: &str = "\u{E8B7}";
 
 /// `Ctrl+K` toggles the search wherever the keys are in the main window.
 /// The companion's windows stop it at their roots, as they stop `Navigate`.
@@ -69,8 +71,10 @@ pub fn bind_keys(cx: &mut App) {
 pub enum Target {
     Space { space: SpaceId, at: HitAt },
     Task(TaskId),
-    /// **Browse files...**, the list's last row: the open dialog.
+    /// **Browse files...**, near the list's end: the open dialog.
     Browse,
+    /// **Open a folder...**, the list's last row: the folder dialog.
+    BrowseFolder,
 }
 
 pub enum SearchEvent {
@@ -400,7 +404,17 @@ impl SearchOverlay {
             target: Target::Browse,
             id: "browse".into(),
             title: Marked::plain("Browse files\u{2026}".into()),
-            detail: Marked::plain("A PDF, an image, or a Markdown or text file".into()),
+            detail: Marked::plain(
+                "A PDF, an image, a Markdown, text, or JSON Canvas file, or flashcards".into(),
+            ),
+            snippet: None,
+        });
+        rows.push(Row {
+            kind: Kind::Folder,
+            target: Target::BrowseFolder,
+            id: "browse-folder".into(),
+            title: Marked::plain("Open a folder\u{2026}".into()),
+            detail: Marked::plain("A folder of notes, such as an Obsidian vault".into()),
             snippet: None,
         });
         rows
@@ -609,6 +623,7 @@ enum Kind {
     Pdf,
     Task { done: bool },
     Browse,
+    Folder,
 }
 
 impl Kind {
@@ -627,6 +642,7 @@ impl Kind {
             Kind::Pdf => "pdf",
             Kind::Task { .. } => "task",
             Kind::Browse => "browse",
+            Kind::Folder => "folder",
         }
     }
 
@@ -639,6 +655,7 @@ impl Kind {
 
             Kind::Task { done: true } => GLYPH_TASK_DONE,
             Kind::Browse => GLYPH_BROWSE,
+            Kind::Folder => GLYPH_FOLDER,
         }
     }
 }
@@ -774,7 +791,9 @@ impl Render for SearchOverlay {
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         // Browse files... always ends the list, so it says why it holds
         // nothing else.
-        let found = rows.iter().any(|row| row.target != Target::Browse);
+        let found = rows
+            .iter()
+            .any(|row| !matches!(row.target, Target::Browse | Target::BrowseFolder));
         let empty = (!found && tags.names.is_empty()).then(|| self.empty_text());
         self.observe(&rows, empty.as_deref(), &tags, cx);
         self.time_answer(window, cx);

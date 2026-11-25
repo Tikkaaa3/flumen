@@ -108,6 +108,12 @@ pub fn set_appearance(choice: Appearance, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The highlight mark's colour, one amber for both themes: pale under dark
+/// text on a light sheet, and warm under light text on a dark one.
+pub fn highlight() -> Hsla {
+    gpui::hsla(45. / 360., 0.95, 0.55, 0.38)
+}
+
 /// The palette for the current Windows light or dark setting.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {

@@ -336,6 +336,18 @@ const TEXT: &[&[Item]] = &[
             Does::Mark(Mark::Italic),
         ),
         item(
+            "bar-highlight",
+            Icon::Glyph("\u{E7E6}"),
+            "Highlight (Ctrl+Shift+H, or type ==text==)",
+            Does::Mark(Mark::Highlight),
+        ),
+        item(
+            "bar-strike",
+            Icon::Glyph("\u{EDE0}"),
+            "Strikethrough (Ctrl+Shift+X, or type ~~text~~)",
+            Does::Mark(Mark::Strike),
+        ),
+        item(
             "bar-link",
             Icon::Glyph("\u{E71B}"),
             "Link (Ctrl+Shift+K)",

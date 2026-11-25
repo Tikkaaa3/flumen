@@ -323,9 +323,11 @@ fn import_links_a_title_exactly_first_then_ignoring_case_and_the_older_of_two() 
     );
     assert_eq!(names.find("Missing"), None);
 
-    let id = lib.import_page(
+    let (id, _) = lib.import_page(
         Some("Imported"),
         parse_markdown("See [[plan]] and [[Missing]]"),
+        &[],
+        &[],
         t(40),
     );
     let text = &texts(&lib, id)[0];

@@ -1,5 +1,6 @@
 //! A popup list filtered by what is typed in its field: the Space picker of
-//! the Tasks and Focus pages, and the Focus page's task picker. The arrows
+//! the Tasks and Focus pages, the Focus page's task picker, and the command
+//! palette. The arrows
 //! move the pick, `Enter` or a click picks a row, and `Escape` dismisses
 //! it. The page that opens it frames it and decides what a pick does.
 
@@ -47,6 +48,8 @@ pub enum PickKey {
     Lang(CodeLang),
     /// Make a task named after the note the picker links.
     NewTask,
+    /// The command palette's action at this place in its list.
+    Command(usize),
 }
 
 pub struct PickRow {
@@ -87,6 +90,7 @@ pub struct Picker {
     empty: &'static str,
     /// The probes of the field and of each row.
     probes: (&'static str, &'static str),
+    width: f32,
 }
 
 impl EventEmitter<Picked> for Picker {}
@@ -126,7 +130,14 @@ impl Picker {
             rows: Box::new(move |query, cx| rows(query, cx).into()),
             empty,
             probes,
+            width: 280.,
         }
+    }
+
+    /// The same picker `width` pixels wide.
+    pub fn wide(mut self, width: f32) -> Picker {
+        self.width = width;
+        self
     }
 
     /// What is typed in the field.
@@ -219,7 +230,7 @@ impl Render for Picker {
             .key_context(CONTEXT)
             .on_action(cx.listener(|picker, _: &PickUp, _, cx| picker.move_pick(-1, cx)))
             .on_action(cx.listener(|picker, _: &PickDown, _, cx| picker.move_pick(1, cx)))
-            .w(px(280.))
+            .w(px(self.width))
             .flex()
             .flex_col()
             .gap(px(2.))

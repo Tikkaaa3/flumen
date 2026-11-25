@@ -37,6 +37,7 @@ mod textbox;
 mod time;
 mod timer;
 mod ui;
+mod vault;
 mod viewport;
 
 pub use board::{
@@ -80,7 +81,8 @@ pub use folder::{FOLDER_NAME_MAX, Folder, FolderError, folder_name};
 pub use export::{
     Asset, AssetSource, Cards, Drawing, box_markdown, canvas_file_name, canvas_files_dir_name,
     file_name, file_stem, files_dir_name, is_asset_name, json_canvas, markdown, markdown_with,
-    png_file_name, sanitize_file_stem, sniff_ext, svg_file_name,
+    png_file_name, sanitize_file_stem, sniff_ext, svg_file_name, NoteTitles, vault_canvas,
+    vault_markdown,
 };
 pub use fsrs::{CardSchedule, format_interval, format_minutes};
 pub use id::{
@@ -102,7 +104,7 @@ pub use library::{
     LinkedFrom, MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteLinkState, NoteSort, PageEdits, PageOp, Persist, Purged,
     Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
     ShapeLabel, Snapshot, SpaceFilter, StoredNoteLink, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
-    TagMatch, ToTask, UpdatedCanvas, code_text, file_title, first_line, label_shape, link_title,
+    KnownTitles, TagMatch, ToTask, UpdatedCanvas, VaultBody, VaultBuild, VaultFile, VaultImported, code_text, file_title, first_line, label_shape, link_title,
     parse_allowlist_tag, shape_label,
 };
 pub use link::{Link, LinkFrom};
@@ -136,4 +138,5 @@ pub use textbox::{
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};
 pub use ui::{Page, TasksView, UiState};
+pub use vault::{front_matter, hash_tags, is_front_matter, split_front_matter, wiki_target};
 pub use viewport::Viewport;

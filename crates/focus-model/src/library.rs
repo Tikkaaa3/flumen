@@ -1054,6 +1054,7 @@ mod repeats;
 mod study;
 mod tags;
 mod tasks;
+mod vault;
 
 pub(crate) use ai::label_room;
 pub use ai::{
@@ -1079,6 +1080,7 @@ pub use study::{CardStatus, CopiedBlocks, GradeStep};
 use tags::Tags;
 pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;
+pub use vault::{KnownTitles, VaultBody, VaultBuild, VaultFile, VaultImported};
 
 #[cfg(test)]
 mod board_tests;
@@ -1126,6 +1128,8 @@ mod folders_tests;
 mod tags_tests;
 #[cfg(test)]
 mod tasks_tests;
+#[cfg(test)]
+mod vault_tests;
 
 #[cfg(test)]
 mod tests {

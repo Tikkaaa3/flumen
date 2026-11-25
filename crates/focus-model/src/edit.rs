@@ -2414,6 +2414,10 @@ pub(crate) enum Shortcut {
         bytes: std::ops::Range<u32>,
         url: WebUrl,
     },
+    /// `==text==` or `~~text~~` just closed, its opening pair at `open` and
+    /// its closing pair at `close`: both pairs go and the text between takes
+    /// `mark`.
+    Wrap { mark: Mark, open: u32, close: u32 },
 }
 
 /// What a character just typed into a paragraph asks for: a Markdown
@@ -2445,10 +2449,47 @@ pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Shor
             return Some(Shortcut::CardLine(question.len() as u32));
         }
     }
+    if let Some(wrap) = typed_wrap(block, caret.offset, text) {
+        return Some(wrap);
+    }
     let typed_space = clean(text).chars().count() == 1 && text.chars().all(char::is_whitespace);
     (typed_space && !block.kind().is_code())
         .then(|| typed_link(block, caret.offset - text.len() as u32))
         .flatten()
+}
+
+/// The mark a typed `=` or `~` asks for when it closes `==text==` or
+/// `~~text~~` before the caret at `end`: an opening pair earlier in the
+/// line, text between that neither starts nor ends with white space or the
+/// pair's own character, and no code.
+fn typed_wrap(block: &Block, end: u32, typed: &str) -> Option<Shortcut> {
+    let (ch, mark) = match typed {
+        "=" => ('=', Mark::Highlight),
+        "~" => ('~', Mark::Strike),
+        _ => return None,
+    };
+    if block.kind().is_code() || block.kind().is_image() {
+        return None;
+    }
+    let pair: String = [ch, ch].iter().collect();
+    let before = &block.text()[..end as usize];
+    let close = before.strip_suffix(pair.as_str())?.len();
+    let open = before[..close].rfind(pair.as_str())?;
+    let inner = &before[open + 2..close];
+    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || c == ch);
+    if inner.contains('\n')
+        || edge(inner.chars().next())
+        || edge(inner.chars().next_back())
+        || before[..open].ends_with(ch)
+        || (open as u32..close as u32).any(|at| block.marks().covers(at..at + 1, Mark::Code))
+    {
+        return None;
+    }
+    Some(Shortcut::Wrap {
+        mark,
+        open: open as u32,
+        close: close as u32,
+    })
 }
 
 /// The link a web address typed right before `end` in `block` asks for,
@@ -2522,6 +2563,18 @@ pub(crate) fn apply_shortcut(tx: &mut Tx, caret: Point, shortcut: Shortcut) -> A
             tx.set_link(ix, bytes, Some(LinkTarget::Web(url)));
             return Applied {
                 selected: Selected::Text(Selection::caret(caret)),
+                class: Class::Standalone,
+            };
+        }
+        Shortcut::Wrap { mark, open, close } => {
+            tx.remove_text(ix, close..close + 2);
+            tx.remove_text(ix, open..open + 2);
+            tx.set_mark(ix, open..close - 2, mark, true);
+            return Applied {
+                selected: Selected::Text(Selection::caret(Point {
+                    block: caret.block,
+                    offset: close - 2,
+                })),
                 class: Class::Standalone,
             };
         }

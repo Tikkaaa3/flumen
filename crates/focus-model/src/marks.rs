@@ -7,10 +7,20 @@ pub enum Mark {
     Bold,
     Italic,
     Code,
+    /// A highlight behind the text, `==text==` in Markdown.
+    Highlight,
+    /// A line through the text, `~~text~~` in Markdown.
+    Strike,
 }
 
 impl Mark {
-    pub const ALL: [Mark; 3] = [Mark::Bold, Mark::Italic, Mark::Code];
+    pub const ALL: [Mark; 5] = [
+        Mark::Bold,
+        Mark::Italic,
+        Mark::Code,
+        Mark::Highlight,
+        Mark::Strike,
+    ];
 
     fn bit(self) -> u8 {
         1 << self as u8

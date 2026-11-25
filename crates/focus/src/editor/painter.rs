@@ -37,6 +37,9 @@ pub struct Ink<'a> {
     /// The x ranges of links to notes deleted for good, struck through in
     /// `strike`.
     pub struck: &'a [Range<Pixels>],
+    /// The x ranges of text with the strikethrough mark, struck through in
+    /// `text`.
+    pub strikes: &'a [Range<Pixels>],
     /// Colours by byte of the block's text, sorted and disjoint. A glyph
     /// outside them, or from a byte past a range left over from older
     /// text, takes `text`.
@@ -50,6 +53,29 @@ impl Ink<'_> {
             Some((bytes, color)) if bytes.start <= byte => *color,
             _ => self.text,
         }
+    }
+}
+
+/// The highlight mark behind `xs` of a row, in `color`: from a little
+/// above the capitals down past the descenders, with rounded corners, so
+/// lines in a row of highlights don't touch.
+pub fn highlight(
+    row: &RowInk,
+    font_size: Pixels,
+    at: Place,
+    xs: &[Range<Pixels>],
+    color: Hsla,
+    window: &mut Window,
+) {
+    let zoom = at.zoom;
+    let top = at.origin.y + (row.baseline - font_size * 0.95) * zoom;
+    let height = font_size * 1.25 * zoom;
+    for x in xs {
+        let bounds = Bounds::new(
+            point(at.origin.x + (x.start - px(1.)) * zoom, top),
+            size((x.end - x.start + px(2.)) * zoom, height),
+        );
+        window.paint_quad(fill(bounds, color).corner_radii(px(2.) * zoom));
     }
 }
 
@@ -209,6 +235,16 @@ fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Wi
             },
         );
     }
+    for x in ink.strikes {
+        window.paint_strikethrough(
+            point(at.origin.x + x.start * zoom, struck_y),
+            (x.end - x.start) * zoom,
+            &StrikethroughStyle {
+                thickness: px(zoom),
+                color: Some(ink.text),
+            },
+        );
+    }
     for x in ink.struck {
         window.paint_strikethrough(
             point(at.origin.x + x.start * zoom, struck_y),
@@ -319,6 +355,7 @@ mod tests {
             underline: None,
             links: &[],
             struck: &[],
+            strikes: &[],
             colors: &colors,
         };
         let at: Vec<Hsla> = [0, 1, 2, 3, 4, 5, 7, 8, 19, 20, 99]

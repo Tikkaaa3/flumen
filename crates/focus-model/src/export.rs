@@ -4,7 +4,7 @@ use std::ops::Range;
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel, MAX_DEPTH};
-use crate::id::{BlockId, BoxId, ShapeId};
+use crate::id::{BlockId, BoxId, ShapeId, SpaceId};
 use crate::image::ImageHash;
 use crate::ink::{InkAnchor, InkColor};
 use crate::marks::{Mark, MarkSet, Marks};
@@ -116,16 +116,44 @@ pub fn is_asset_name(name: &str) -> bool {
 
 /// Strips characters Windows forbids in file and folder names, trims outer
 /// whitespace and trailing dots, and falls back to `"Untitled"` when empty.
+/// A name Windows keeps for a device, as `NUL` or `com1.notes`, gets a `_`
+/// after the part before its first `.`, so it names a file.
 pub fn sanitize_file_stem(raw: &str) -> String {
     let cleaned: String = raw.chars().filter(|c| !is_windows_forbidden(*c)).collect();
     let trimmed = cleaned
         .trim_start()
         .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
     if trimmed.is_empty() {
-        "Untitled".to_owned()
-    } else {
-        trimmed.to_owned()
+        return "Untitled".to_owned();
     }
+    let base_len = trimmed.find('.').unwrap_or(trimmed.len());
+    let base = &trimmed[..base_len];
+    if is_device_name(base.trim_end()) {
+        let base = base.trim_end();
+        return format!("{base}_{}", &trimmed[base_len..]);
+    }
+    trimmed.to_owned()
+}
+
+/// A name Windows keeps for a device, in any case: `CON`, `PRN`, `AUX`,
+/// `NUL`, and `COM` or `LPT` with a digit or a superscript one, two, or
+/// three.
+fn is_device_name(base: &str) -> bool {
+    let upper = base.to_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let Some(rest) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
 }
 
 fn is_windows_forbidden(c: char) -> bool {
@@ -182,12 +210,62 @@ pub fn markdown_with<'a, E>(
     doc: &Document,
     stem: &str,
     drawings: Vec<Drawing>,
-    mut ext_of: impl FnMut(ImageHash) -> E,
+    ext_of: impl FnMut(ImageHash) -> E,
     cards: Cards,
 ) -> (String, Vec<Asset>)
 where
     E: Into<Option<&'a str>>,
 {
+    let style = Style {
+        cards,
+        titles: None,
+    };
+    markdown_in(doc, &files_dir_name(stem), drawings, ext_of, style)
+}
+
+/// The title each note a link goes to has now, or `None` for a note Focus
+/// no longer holds.
+pub type NoteTitles<'a> = &'a dyn Fn(SpaceId) -> Option<String>;
+
+/// A note as **Export all notes...** writes it: `markdown` with no
+/// drawings, its images named from `files_dir` (such as `files` or
+/// `../files`), and each note link whose text isn't its note's title now
+/// as `[[Title|text]]`, so Obsidian finds the note and shows the text.
+pub fn vault_markdown<'a, E>(
+    doc: &Document,
+    files_dir: &str,
+    titles: NoteTitles<'_>,
+    ext_of: impl FnMut(ImageHash) -> E,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let style = Style {
+        cards: Cards::Labelled,
+        titles: Some(titles),
+    };
+    markdown_in(doc, files_dir, vec![], ext_of, style)
+}
+
+/// How a note's text goes out: its cards' form, and the titles of the
+/// notes its links go to, when known.
+#[derive(Clone, Copy)]
+struct Style<'t> {
+    cards: Cards,
+    titles: Option<NoteTitles<'t>>,
+}
+
+fn markdown_in<'a, E>(
+    doc: &Document,
+    files_dir: &str,
+    drawings: Vec<Drawing>,
+    mut ext_of: impl FnMut(ImageHash) -> E,
+    style: Style<'_>,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let cards = style.cards;
     let blocks = ordered_blocks(doc);
     let mut drawings_after: HashMap<Option<BlockId>, Vec<Vec<u8>>> = HashMap::new();
     for drawing in drawings {
@@ -197,7 +275,6 @@ where
             .push(drawing.png);
     }
 
-    let files_dir = files_dir_name(stem);
     let mut assets: Vec<Asset> = Vec::new();
     let mut image_names: HashMap<ImageHash, String> = HashMap::new();
     let mut next_drawing: usize = 1;
@@ -212,11 +289,11 @@ where
         if let Some((rendered, list_kind)) = format_block(
             block,
             number,
-            &files_dir,
+            files_dir,
             &mut image_names,
             &mut assets,
             &mut ext_of,
-            cards,
+            style,
         ) {
             match prev_item {
                 None => {}
@@ -246,7 +323,7 @@ where
                 emit_drawing(
                     png,
                     block.textbox(),
-                    &files_dir,
+                    files_dir,
                     &mut next_drawing,
                     &mut assets,
                     &mut out,
@@ -261,7 +338,7 @@ where
             emit_drawing(
                 png,
                 None,
-                &files_dir,
+                files_dir,
                 &mut next_drawing,
                 &mut assets,
                 &mut out,
@@ -298,12 +375,46 @@ const NODE_MIN_HEIGHT: f32 = 60.;
 pub fn json_canvas<'a, E>(
     doc: &Document,
     stem: &str,
-    mut ext_of: impl FnMut(ImageHash) -> E,
+    ext_of: impl FnMut(ImageHash) -> E,
 ) -> (String, Vec<Asset>)
 where
     E: Into<Option<&'a str>>,
 {
-    let files_dir = canvas_files_dir_name(stem);
+    let style = Style {
+        cards: Cards::Labelled,
+        titles: None,
+    };
+    canvas_in(doc, &canvas_files_dir_name(stem), ext_of, style)
+}
+
+/// A note space as **Export all notes...** writes it: `json_canvas` with its
+/// images named from `files_dir`, and its note links as `vault_markdown`
+/// writes them.
+pub fn vault_canvas<'a, E>(
+    doc: &Document,
+    files_dir: &str,
+    titles: NoteTitles<'_>,
+    ext_of: impl FnMut(ImageHash) -> E,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let style = Style {
+        cards: Cards::Labelled,
+        titles: Some(titles),
+    };
+    canvas_in(doc, files_dir, ext_of, style)
+}
+
+fn canvas_in<'a, E>(
+    doc: &Document,
+    files_dir: &str,
+    mut ext_of: impl FnMut(ImageHash) -> E,
+    style: Style<'_>,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
     let mut assets = Vec::new();
     let mut image_names = HashMap::new();
     let mut boxes: Vec<&TextBox> = doc.boxes().collect();
@@ -338,11 +449,11 @@ where
                 None => {
                     let text = box_text(
                         &blocks,
-                        &files_dir,
+                        files_dir,
                         &mut image_names,
                         &mut assets,
                         &mut ext_of,
-                        Cards::Labelled,
+                        style,
                     );
                     let height = text_node_height(&blocks, width);
                     (
@@ -562,7 +673,10 @@ pub fn box_markdown(doc: &Document, id: BoxId) -> String {
         &mut image_names,
         &mut assets,
         &mut ext_of,
-        Cards::Shorthand,
+        Style {
+            cards: Cards::Shorthand,
+            titles: None,
+        },
     )
 }
 
@@ -573,7 +687,7 @@ fn box_text<'a, E>(
     image_names: &mut HashMap<ImageHash, String>,
     assets: &mut Vec<Asset>,
     ext_of: &mut impl FnMut(ImageHash) -> E,
-    cards: Cards,
+    style: Style<'_>,
 ) -> String
 where
     E: Into<Option<&'a str>>,
@@ -584,7 +698,7 @@ where
     for block in blocks {
         let (number, indent) = lists.next(block);
         let Some((rendered, list)) =
-            format_block(block, number, files_dir, image_names, assets, ext_of, cards)
+            format_block(block, number, files_dir, image_names, assets, ext_of, style)
         else {
             continue;
         };
@@ -757,11 +871,12 @@ fn format_block<'a, E>(
     image_names: &mut HashMap<ImageHash, String>,
     assets: &mut Vec<Asset>,
     ext_of: &mut impl FnMut(ImageHash) -> E,
-    cards: Cards,
+    style: Style<'_>,
 ) -> Option<(String, Option<ListKind>)>
 where
     E: Into<Option<&'a str>>,
 {
+    let titles = style.titles;
     let text = block.text();
     let marks = block.marks();
     let full = 0..text.len() as u32;
@@ -770,7 +885,7 @@ where
             if text.is_empty() {
                 return None;
             }
-            Some((format_inline(text, marks, full), None))
+            Some((format_inline(text, marks, full, titles), None))
         }
         BlockKind::Heading(level) => {
             let hashes = match level {
@@ -779,21 +894,21 @@ where
                 HeadingLevel::Three => "###",
             };
             // A heading's text isn't at a line start: `# 1. Intro` stays.
-            let body = format_inline_at(text, marks, full, false);
+            let body = format_inline_at(text, marks, full, false, titles);
             Some((prefixed(hashes, &body), None))
         }
         BlockKind::Bulleted => {
-            let body = format_inline(text, marks, full);
+            let body = format_inline(text, marks, full, titles);
             Some((format!("- {body}"), Some(ListKind::Bullet)))
         }
         BlockKind::Numbered => {
-            let body = format_inline(text, marks, full);
+            let body = format_inline(text, marks, full, titles);
             Some((format!("{number}. {body}"), Some(ListKind::Numbered)))
         }
         BlockKind::Check { done } => {
             let box_mark = if done { "- [x]" } else { "- [ ]" };
             // Nor is a checklist item's, after its `[ ]`: `- [ ] 1. Ship` stays.
-            let body = format_inline_at(text, marks, full, false);
+            let body = format_inline_at(text, marks, full, false, titles);
             Some((format!("{box_mark} {body}"), Some(ListKind::Check)))
         }
         BlockKind::Code(lang) => {
@@ -809,8 +924,8 @@ where
             };
             Some((rendered, None))
         }
-        BlockKind::Card => Some((format_card(text, marks, cards), None)),
-        BlockKind::Quote => Some((prefixed(">", &format_inline(text, marks, full)), None)),
+        BlockKind::Card => Some((format_card(text, marks, style), None)),
+        BlockKind::Quote => Some((prefixed(">", &format_inline(text, marks, full, titles)), None)),
         BlockKind::Image { image, .. } => {
             let file_name = image_file_name(image.hash, image_names, assets, ext_of);
             let alt = escape_alt(block.alt());
@@ -867,26 +982,27 @@ fn prefixed(prefix: &str, body: &str) -> String {
     }
 }
 
-fn format_card(text: &str, marks: &Marks, cards: Cards) -> String {
+fn format_card(text: &str, marks: &Marks, style: Style<'_>) -> String {
+    let (cards, titles) = (style.cards, style.titles);
     // A cloze card has no answer side: its text is the card, so it goes out
     // in the `?? ` form the importer reads back as one card.
     if crate::cloze::has_clozes(text) {
         let mut lines = line_ranges(text, 0..text.len() as u32);
         let first = lines.next().map_or_else(String::new, |range| {
-            format_inline_at(text, marks, range, false)
+            format_inline_at(text, marks, range, false, titles)
         });
         let mut out = prefixed("??", &first);
         for range in lines {
             out.push('\n');
-            out.push_str(&format_inline(text, marks, range));
+            out.push_str(&format_inline(text, marks, range, titles));
         }
         return out;
     }
     let parts = CardParts::of(text);
-    let question = format_inline(text, marks, parts.question);
+    let question = format_inline(text, marks, parts.question, titles);
     let answer_range = parts.answer.unwrap_or(0..0);
     let answer: Vec<String> = line_ranges(text, answer_range.clone())
-        .map(|range| format_inline(text, marks, range))
+        .map(|range| format_inline(text, marks, range, titles))
         .collect();
     if cards == Cards::Shorthand && shorthand_reads_back(&answer) {
         let mut out = prefixed("??", &question);
@@ -900,12 +1016,12 @@ fn format_card(text: &str, marks: &Marks, cards: Cards) -> String {
     let mut lines = line_ranges(text, answer_range);
     let first_answer = lines
         .next()
-        .map_or_else(String::new, |range| format_inline(text, marks, range));
+        .map_or_else(String::new, |range| format_inline(text, marks, range, titles));
     out.push('\n');
     out.push_str(&prefixed("**A:**", &first_answer));
     for range in lines {
         out.push('\n');
-        out.push_str(&format_inline(text, marks, range));
+        out.push_str(&format_inline(text, marks, range, titles));
     }
     out
 }
@@ -938,15 +1054,27 @@ fn line_ranges(text: &str, range: Range<u32>) -> impl Iterator<Item = Range<u32>
     })
 }
 
-fn format_inline(text: &str, marks: &Marks, slice: Range<u32>) -> String {
-    format_inline_at(text, marks, slice, true)
+fn format_inline(
+    text: &str,
+    marks: &Marks,
+    slice: Range<u32>,
+    titles: Option<NoteTitles<'_>>,
+) -> String {
+    format_inline_at(text, marks, slice, true, titles)
 }
 
 /// Inline Markdown for `slice`, each web link in it as `[text](url)` and
-/// each note link as `[[text]]`;
+/// each note link as `[[text]]`, or `[[Title|text]]` when `titles` gives
+/// its note a title other than its text;
 /// `line_start` says whether it begins a line, where `#`, `-`, or `1.`
 /// would start a block and so are escaped.
-fn format_inline_at(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) -> String {
+fn format_inline_at(
+    text: &str,
+    marks: &Marks,
+    slice: Range<u32>,
+    line_start: bool,
+    titles: Option<NoteTitles<'_>>,
+) -> String {
     let mut out = String::new();
     let mut at = slice.start;
     let links = marks
@@ -987,6 +1115,17 @@ fn format_inline_at(text: &str, marks: &Marks, slice: Range<u32>, line_start: bo
             }
             None => {
                 out.push_str("[[");
+                let title = link
+                    .target
+                    .note()
+                    .zip(titles)
+                    .and_then(|(note, titles)| titles(note));
+                if let Some(title) = title
+                    .filter(|title| title != words && !title.contains(['[', ']', '|', '\n']))
+                {
+                    out.push_str(&title);
+                    out.push('|');
+                }
                 out.push_str(words);
                 out.push_str("]]");
             }
@@ -1042,17 +1181,14 @@ fn format_marks(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) 
             }
         }
 
-        let mut to_open: Vec<Mark> = [Mark::Bold, Mark::Italic]
+        // The mark that runs longest opens first, so it closes last and
+        // the others nest inside it; of two that end together, the order
+        // here.
+        let mut to_open: Vec<Mark> = [Mark::Bold, Mark::Italic, Mark::Strike, Mark::Highlight]
             .into_iter()
             .filter(|m| set.contains(*m) && !stack.contains(m))
             .collect();
-        if to_open.len() == 2 {
-            let bold_end = active_until(&runs, ix, Mark::Bold);
-            let italic_end = active_until(&runs, ix, Mark::Italic);
-            if italic_end > bold_end {
-                to_open.swap(0, 1);
-            }
-        }
+        to_open.sort_by_key(|m| std::cmp::Reverse(active_until(&runs, ix, *m)));
         for mark in to_open {
             out.push_str(mark_delim(mark));
             stack.push(mark);
@@ -1078,6 +1214,8 @@ fn mark_delim(mark: Mark) -> &'static str {
     match mark {
         Mark::Bold => "**",
         Mark::Italic => "*",
+        Mark::Highlight => "==",
+        Mark::Strike => "~~",
         Mark::Code => unreachable!("code is formatted per run"),
     }
 }
@@ -1124,7 +1262,13 @@ fn escape_plain(text: &str, at_line_start: bool, out: &mut String) {
         None
     };
     for (byte_ix, ch) in text.char_indices() {
+        // `==` would read back as a highlight, so an `=` beside another, or
+        // at either end of the run where a mark's `==` may sit, is escaped.
+        let paired = ch == '='
+            && (text[..byte_ix].chars().next_back().is_none_or(|c| c == '=')
+                || text[byte_ix + 1..].chars().next().is_none_or(|c| c == '='));
         if Some(byte_ix) == trigger_byte
+            || paired
             || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~')
         {
             out.push('\\');
@@ -1296,6 +1440,29 @@ plain text code
     }
 
     #[test]
+    fn highlight_and_strike_go_out_and_come_back() {
+        let text = "Keep this and drop that, a == b";
+        let b1 = block_with_marks(
+            1,
+            None,
+            BlockKind::Paragraph,
+            text,
+            &[
+                span(Mark::Highlight, 5, 9),
+                span(Mark::Strike, 14, 23),
+                span(Mark::Bold, 19, 23),
+            ],
+        );
+        let doc = Document::pages(space(), vec![b1], vec![]).unwrap();
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+        assert_eq!(md, "Keep ==this== and ~~drop **that**~~, a \\=\\= b\n");
+        let parsed = crate::markdown_import::parse_markdown(&md);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].text, text);
+        assert_eq!(parsed[0].marks, doc.get(0).unwrap().marks().clone());
+    }
+
+    #[test]
     fn inline_marks_support_nested_overlapping_and_adjacent_runs() {
         let b1 = block_with_marks(
             1,
@@ -1391,7 +1558,7 @@ a \\*b\\* \\_c\\_ \\`d\\` \\[e\\](f) \\<g\\> \\~h\\~ \\\\i
 
 \\+ not a bullet
 
-\\=== not a setext underline
+\\=\\=\\= not a setext underline
 
 1\\. not a numbered list
 
@@ -1834,6 +2001,30 @@ Bottom box
                 source: AssetSource::Bytes(vec![42]),
             }]
         );
+    }
+
+    #[test]
+    fn a_device_name_gets_a_mark_so_it_names_a_file() {
+        for (raw, stem) in [
+            ("Nul", "Nul_"),
+            ("con", "con_"),
+            ("AUX.notes", "AUX_.notes"),
+            ("prn .md", "prn_.md"),
+            ("COM1", "COM1_"),
+            ("lpt9", "lpt9_"),
+            ("COM0", "COM0_"),
+            ("Com\u{b9}", "Com\u{b9}_"),
+            ("LPT\u{b3}.x", "LPT\u{b3}_.x"),
+            ("nul. . ", "nul_"),
+            // Names that only start like one stay as they are.
+            ("Console", "Console"),
+            ("COM10", "COM10"),
+            ("nul x", "nul x"),
+            ("LPT", "LPT"),
+            ("my.nul", "my.nul"),
+        ] {
+            assert_eq!(sanitize_file_stem(raw), stem, "{raw:?}");
+        }
     }
 
     #[test]

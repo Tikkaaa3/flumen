@@ -25,6 +25,7 @@
 //!   {"at": 395, "stray": "exit"},
 //!   {"at": 400, "backup": "C:\\Focus backup 2026-11-14.zip"},
 //!   {"at": 410, "restore": "C:\\Focus backup 2026-11-14.zip"},
+//!   {"at": 415, "dropped": "C:\\Notes\\Vault"},
 //!   {"at": 420, "quit": true}
 //! ]
 //! ```
@@ -149,7 +150,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::clock::{self, Clock};
-use crate::editor::{self, DocumentEditor, EditorReplay, EditorStep};
+use crate::editor::{self, CanvasBackground, DocumentEditor, EditorReplay, EditorStep};
 use crate::platform::{self, PathAnswer};
 use crate::report::unix_ms;
 use crate::shell::Shell;
@@ -243,12 +244,16 @@ enum Event {
     /// Read this backup and show its confirm dialog, with the open picker
     /// answered.
     Restore(PathAnswer),
-    /// Answers the Spaces page's export picker, then clicks the open row
-    /// menu's Export item.
-    Export(PathAnswer),
+    /// Opens this file or folder as a drop on the window does.
+    Drop(PathBuf),
+    /// Answers the export dialog, its path's extension picking the format
+    /// and an optional `background` the picture's background, then clicks
+    /// the open row menu's Export item.
+    Export(PathAnswer, Option<CanvasBackground>),
     /// Answers the next backup, restore, or export picker and presses
-    /// nothing, so a key can press the button.
-    Answer(PathAnswer),
+    /// nothing, so a key or a click can press the button; an export's
+    /// background as `Export` takes it.
+    Answer(PathAnswer, Option<CanvasBackground>),
     Blur,
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
@@ -309,8 +314,9 @@ impl Event {
             Event::Action(_) => "action",
             Event::Backup(..) => "backup",
             Event::Restore(_) => "restore",
-            Event::Export(_) => "export",
-            Event::Answer(_) => "answer",
+            Event::Drop(_) => "dropped",
+            Event::Export(..) => "export",
+            Event::Answer(..) => "answer",
             Event::Blur => "blur",
             Event::Click(..) => "click",
             Event::Hover(_) => "hover",
@@ -345,8 +351,9 @@ impl Event {
             | Event::Action(_)
             | Event::Restore(_)
             | Event::Blur => &["window"],
+            Event::Drop(_) => &[],
             Event::Backup(..) => &["window", "nowait"],
-            Event::Export(_) | Event::Answer(_) => &[],
+            Event::Export(..) | Event::Answer(..) => &["background"],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
             Event::Press(..) => &["nth", "by", "ms", "away", "window"],
@@ -436,10 +443,17 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Backup(parse_answer(path, "backup")?, wait)
     } else if let Some(path) = step.get("restore") {
         Event::Restore(parse_answer(path, "restore")?)
+    } else if let Some(path) = step.get("dropped") {
+        Event::Drop(
+            path.as_str()
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+                .ok_or("dropped must be a path")?,
+        )
     } else if let Some(path) = step.get("export") {
-        Event::Export(parse_answer(path, "export")?)
+        Event::Export(parse_answer(path, "export")?, parse_backdrop(step)?)
     } else if let Some(path) = step.get("answer") {
-        Event::Answer(parse_answer(path, "answer")?)
+        Event::Answer(parse_answer(path, "answer")?, parse_backdrop(step)?)
     } else if step.get("blur").is_some() {
         Event::Blur
     } else if step.get("click").is_some() {
@@ -554,6 +568,19 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         window,
         event,
     })
+}
+
+/// An export step's `background`: light, dark, or transparent.
+fn parse_backdrop(step: &Value) -> Result<Option<CanvasBackground>, String> {
+    match step.get("background").map(Value::as_str) {
+        None => Ok(None),
+        Some(Some(key)) => CanvasBackground::ALL
+            .into_iter()
+            .find(|bg| bg.key() == key)
+            .map(Some)
+            .ok_or_else(|| "background must be light, dark, or transparent".into()),
+        Some(None) => Err("background must be a name".into()),
+    }
 }
 
 fn parse_answer(picked: &Value, kind: &str) -> Result<PathAnswer, String> {
@@ -1043,29 +1070,27 @@ async fn one_step(
         }),
         Event::Backup(path, wait) => backup_step(path, wait, shell, cx).await,
         Event::Restore(path) => restore_step(path, shell, cx).await,
-        Event::Answer(path) => shell
+        Event::Drop(path) => {
+            let library = shell
+                .read_with(cx, |shell, _| shell.library())
+                .map_err(|_| "the main window is not open".to_owned())?;
+            cx.update(|cx| crate::open_file::open_paths(vec![path], library, cx));
+            Ok(())
+        }
+        Event::Answer(path, backdrop) => shell
             .update(cx, |shell, cx| {
                 shell.answer_picker(path.clone(), cx);
-                shell.answer_export(path, cx);
+                shell.answer_export(path, backdrop, cx);
             })
             .map_err(|_| "the main window is not open".to_owned()),
-        Event::Export(path) => {
-            // A `.canvas` path answers the menu's JSON Canvas item.
-            let canvas = path
-                .as_ref()
-                .is_ok_and(|path| path.extension().is_some_and(|ext| ext == "canvas"));
+        Event::Export(path, backdrop) => {
             shell
-                .update(cx, |shell, cx| shell.answer_export(path, cx))
+                .update(cx, |shell, cx| shell.answer_export(path, backdrop, cx))
                 .map_err(|_| "the main window is not open".to_owned())?;
             on(Target::Main, cx, |window, cx| {
                 click(
                     &ProbeAt {
-                        name: if canvas {
-                            "row-menu-export-canvas"
-                        } else {
-                            "row-menu-export"
-                        }
-                        .into(),
+                        name: "row-menu-export".into(),
                         nth: 0,
                     },
                     1,
@@ -1863,7 +1888,7 @@ mod tests {
                 (11, Some(Event::Action("editor::SelectLasso".into()))),
                 (
                     12,
-                    Some(Event::Export(Ok(PathBuf::from(r"C:\out\Space.md"))))
+                    Some(Event::Export(Ok(PathBuf::from(r"C:\out\Space.md")), None))
                 ),
                 (18, Some(Event::Hold(key("space")))),
                 (18, Some(Event::Repeat(key("space")))),
@@ -1912,7 +1937,7 @@ mod tests {
             Event::Backup(Ok(PathBuf::from(r"C:\other.zip")), false)
         );
         assert_eq!(read[3].1, Event::Restore(Err("no shell".into())));
-        assert_eq!(read[4].1, Event::Export(Err("no shell".into())));
+        assert_eq!(read[4].1, Event::Export(Err("no shell".into()), None));
         assert_eq!(
             parse(r#"[{"at": 0, "backup": {"fails": 3}}]"#).unwrap_err(),
             "step 0: backup's fails must be the error text"

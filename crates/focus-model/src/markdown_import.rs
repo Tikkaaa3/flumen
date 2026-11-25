@@ -330,9 +330,6 @@ fn inline(raw: &str, line: usize, notes: &mut Notes) -> (String, Marks, Vec<Rang
     if found.html {
         notes.add(line, "html", "text");
     }
-    if found.strike {
-        notes.add(line, "strikethrough", "text, with the ~~ kept");
-    }
     parse_inline_raw(&rewritten, urls)
 }
 
@@ -393,13 +390,14 @@ fn parse_markdown_inner(
             continue;
         }
 
-        // 2. Front matter at the very top (`---` ... `---`): a YAML code block.
+        // 2. Front matter at the very top (`---` ... `---`): a YAML code
+        // block, when what is between holds YAML's shape, as **Open**
+        // reads front matter.
         if blocks.is_empty()
             && i == first_content_line(&lines)
             && trimmed == "---"
             && let Some(close) = (i + 1..lines.len()).find(|&j| lines[j].trim() == "---")
-            && (i + 1..close).all(|j| !lines[j].trim().is_empty())
-            && close > i + 1
+            && crate::vault::is_front_matter(&lines[i + 1..close])
         {
             let code: Vec<String> = lines[i + 1..close]
                 .iter()
@@ -908,7 +906,6 @@ struct Found {
     images: bool,
     footnotes: bool,
     html: bool,
-    strike: bool,
 }
 
 /// Inline Markdown with each web link's text between `LINK_OPEN` and
@@ -1023,9 +1020,6 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<Option<WebUrl>>) {
                 continue;
             }
             found.html |= is_html_tag(&raw[i..]);
-        }
-        if b == b'~' && raw[i..].starts_with("~~") && raw[i + 2..].contains("~~") {
-            found.strike = true;
         }
         let ch = raw[i..].chars().next().unwrap();
         out.push(ch);
@@ -1191,8 +1185,30 @@ fn escape_literal(text: &str) -> String {
 }
 
 /// [`parse_inline_markdown`] after the link rewrite: each link's text
-/// between `LINK_OPEN` and `LINK_CLOSE` takes the next of `urls`.
+/// between `LINK_OPEN` and `LINK_CLOSE` takes the next of `urls`. A `==` or
+/// `~~` that opened but found no close before the block's end, as when a
+/// code span hid it, is read again as the text it is.
 fn parse_inline_raw(input: &str, urls: Vec<Option<WebUrl>>) -> (String, Marks, Vec<Range<u32>>) {
+    let mut literal = vec![];
+    loop {
+        match parse_inline_with(input, urls.clone(), &literal) {
+            Ok(parsed) => return parsed,
+            Err(unclosed) => literal.extend(unclosed),
+        }
+    }
+}
+
+/// A block's text read from inline Markdown, its marks, and the ranges of
+/// its `[[Title]]`s.
+type Inline = (String, Marks, Vec<Range<u32>>);
+
+/// `parse_inline_raw`, with each `==` or `~~` at a byte of `literal` plain
+/// text. Fails with where each `==` and `~~` left open began.
+fn parse_inline_with(
+    input: &str,
+    urls: Vec<Option<WebUrl>>,
+    literal: &[usize],
+) -> Result<Inline, Vec<usize>> {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
@@ -1203,6 +1219,8 @@ fn parse_inline_raw(input: &str, urls: Vec<Option<WebUrl>>) -> (String, Marks, V
     let mut link_start: Option<u32> = None;
     let mut active_bold: Option<(char, u32)> = None;
     let mut active_italic: Option<(char, u32)> = None;
+    let mut active_highlight: Option<(u32, usize)> = None;
+    let mut active_strike: Option<(u32, usize)> = None;
     let mut i = 0;
 
     while i < len {
@@ -1271,6 +1289,39 @@ fn parse_inline_raw(input: &str, urls: Vec<Option<WebUrl>>) -> (String, Marks, V
                 out.push('`');
             }
             i += ticks;
+            continue;
+        }
+
+        // Highlight (`==text==`) and strikethrough (`~~text~~`): a pair opens
+        // before text that isn't white space when a pair closes it later,
+        // and the next pair closes it.
+        if (b == b'=' || b == b'~') && bytes.get(i + 1) == Some(&b) {
+            let (mark, active) = match b {
+                b'=' => (Mark::Highlight, &mut active_highlight),
+                _ => (Mark::Strike, &mut active_strike),
+            };
+            if let Some((start, _)) = active.take() {
+                let end = out.len() as u32;
+                if end > start {
+                    spans.push(MarkSpan { start, end, mark });
+                }
+                i += 2;
+                continue;
+            }
+            let opens = !literal.contains(&i)
+                && input[i + 2..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace() && c as u32 != b as u32)
+                && has_closing_delim(&input[i + 2..], b as char, 2);
+            if opens {
+                *active = Some((out.len() as u32, i));
+                i += 2;
+                continue;
+            }
+            out.push(b as char);
+            out.push(b as char);
+            i += 2;
             continue;
         }
 
@@ -1358,9 +1409,17 @@ fn parse_inline_raw(input: &str, urls: Vec<Option<WebUrl>>) -> (String, Marks, V
         i += ch.len_utf8();
     }
 
+    let unclosed: Vec<usize> = [active_highlight, active_strike]
+        .into_iter()
+        .flatten()
+        .map(|(_, at)| at)
+        .collect();
+    if !unclosed.is_empty() {
+        return Err(unclosed);
+    }
     let marks = Marks::from_spans(&out, &spans).unwrap_or_else(|_| Marks::plain(out.len() as u32));
     let marks = marks.clone().with_links(&out, links).unwrap_or(marks);
-    (out, marks, titles)
+    Ok((out, marks, titles))
 }
 
 fn push_sanitized(out: &mut String, text: &str) {
@@ -1903,7 +1962,8 @@ Second answer line.
         let (blocks, notes) = parse_markdown_report(md);
         assert_eq!(blocks[0].kind, BlockKind::Code(CodeLang::Plain));
         assert_eq!(blocks[0].text, "title: x");
-        assert_eq!(blocks[1].text, "A<br>b ~~gone~~ [^1]");
+        assert_eq!(blocks[1].text, "A<br>b gone [^1]");
+        assert!(blocks[1].marks.covers(7..11, Mark::Strike));
         assert_eq!(blocks[2].text, "***");
         assert_eq!(blocks[3].kind, BlockKind::Heading(HeadingLevel::Three));
         assert_eq!(blocks[5].text, "web (https://x.test/a.png)");
@@ -1913,13 +1973,48 @@ Second answer line.
                 (1, "front matter"),
                 (5, "footnote"),
                 (5, "html"),
-                (5, "strikethrough"),
                 (7, "horizontal rule"),
                 (9, "heading level 4-6"),
                 (11, "footnote"),
                 (13, "web image"),
             ]
         );
+    }
+
+    #[test]
+    fn an_unclosed_highlight_or_strike_keeps_its_delimiter() {
+        // A code span that a link's edge splits hides the `==` the opener
+        // counted on, so the opener stays text.
+        for (md, text) in [
+            ("==a [`l](https://x.test) `b==` c", "==a `l b== c"),
+            ("~~a [`l](https://x.test) `b~~` c", "~~a `l b~~ c"),
+            ("x ==y", "x ==y"),
+            ("x ~~y", "x ~~y"),
+        ] {
+            let blocks = parse_markdown(md);
+            assert_eq!(blocks[0].text, text, "{md:?}");
+            let len = text.len() as u32;
+            assert!(!blocks[0].marks.covers(0..len, Mark::Highlight), "{md:?}");
+            assert!(!blocks[0].marks.covers(0..len, Mark::Strike), "{md:?}");
+        }
+        // A pair still marks its text, even with one left open after it.
+        let blocks = parse_markdown("==a== and ==b [`l](https://x.test) `c==`");
+        assert!(
+            blocks[0].text.starts_with("a and ==b"),
+            "{:?}",
+            blocks[0].text
+        );
+        assert!(blocks[0].marks.covers(0..1, Mark::Highlight));
+    }
+
+    #[test]
+    fn front_matter_with_prose_between_its_rules_is_text() {
+        let blocks = parse_markdown("---\n\nIntro\n\n---\n\nBody");
+        assert!(blocks.iter().any(|b| b.text == "Intro"), "{blocks:?}");
+        let blocks = parse_markdown("---\nIntro line\n---\nBody");
+        assert!(blocks.iter().all(|b| !b.kind.is_code()), "{blocks:?}");
+        let blocks = parse_markdown("---\ntitle: x\n---\nBody");
+        assert_eq!(blocks[0].kind, BlockKind::Code(CodeLang::Plain));
     }
 
     #[test]

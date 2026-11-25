@@ -1,70 +1,28 @@
-//! Exporting a Space from its menu: as Markdown, or for a note space (Canvas),
-//! as JSON Canvas, lossless SVG, or full-canvas PNG with a Light paper, Dark,
-//! or Transparent background. The save picker picks the path, the document
-//! loads if it isn't in memory, and rendering + atomic file writes happen on
-//! the background executor.
+//! **Export...**: one way out for a note. The save dialog lists the note's
+//! formats, Markdown on a note page; PNG, SVG, JSON Canvas, and Markdown on a
+//! note space; and Flashcards (TSV) while the note has cards, and for PNG and
+//! SVG it adds a Background dropdown, Light, Dark, or Transparent. The
+//! document loads if it isn't in memory, and rendering and atomic file writes
+//! happen on the background executor.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use focus_model::{
-    Block, BlockKind, Document, Space, SpaceId, cards_tsv_file_name, export_cards_tsv,
-    group_cards_tsv_file_name, parse_cards_tsv,
+    Block, BlockKind, Document, Layout, Space, SpaceId, export_cards_tsv, group_cards_tsv_file_name,
 };
 use focus_store::ImageStore;
-use gpui::{
-    AnyElement, App, ClickEvent, Context, PathPromptOptions, Role, SharedString, Task, TextSystem,
-    Window, WindowTextSystem, div, prelude::*, px, rgb,
-};
+use gpui::{App, Context, Task, TextSystem, Window, WindowTextSystem};
 
-use super::tags::{Control, Popover};
 use super::{Notice, SpacesPage, display_title};
 use crate::editor::{CanvasBackground, canvas_png, canvas_svg, drawings};
 use crate::images::Images;
 use crate::loads;
-use crate::platform::{self, PathAnswer};
-use crate::replay::{self, probe};
+use crate::platform::{self, PathAnswer, SaveAsk, SaveKind};
+use crate::replay;
 use crate::report;
-use crate::theme::Theme;
-
-/// Which visual canvas export format the background picker is choosing for.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum VisualFormat {
-    Svg,
-    Png,
-}
-
-impl VisualFormat {
-    pub(super) fn title(self) -> &'static str {
-        match self {
-            VisualFormat::Svg => "Export as SVG",
-            VisualFormat::Png => "Export as PNG",
-        }
-    }
-
-    pub(super) fn extension(self) -> &'static str {
-        match self {
-            VisualFormat::Svg => "svg",
-            VisualFormat::Png => "png",
-        }
-    }
-
-    pub(super) fn with_background(self, bg: CanvasBackground) -> ExportFormat {
-        match self {
-            VisualFormat::Svg => ExportFormat::Svg(bg),
-            VisualFormat::Png => ExportFormat::Png(bg),
-        }
-    }
-}
-
-/// Which menu opened the visual canvas export background picker.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum ExportAnchor {
-    NoteMenu,
-    RowMenu,
-}
 
 /// The file format being exported.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,205 +45,173 @@ impl ExportFormat {
         }
     }
 
-    fn suggested_name(self, space: &Space) -> String {
+    /// Its line in the save dialog's "Save as type" list.
+    fn kind(self) -> SaveKind {
+        let (name, pattern) = match self {
+            ExportFormat::Markdown => ("Markdown", "*.md"),
+            ExportFormat::JsonCanvas => ("JSON Canvas", "*.canvas"),
+            ExportFormat::Svg(_) => ("SVG image", "*.svg"),
+            ExportFormat::Png(_) => ("PNG image", "*.png"),
+            ExportFormat::CardsTsv => ("Flashcards (TSV)", "*.tsv"),
+        };
+        SaveKind {
+            name,
+            pattern,
+            extension: self.extension(),
+            backdrop: matches!(self, ExportFormat::Svg(_) | ExportFormat::Png(_)),
+        }
+    }
+
+    /// The same format drawn on `background`, for a picture.
+    fn on(self, background: CanvasBackground) -> ExportFormat {
         match self {
-            ExportFormat::Markdown => focus_model::file_name(space),
-            ExportFormat::JsonCanvas => focus_model::canvas_file_name(space),
-            ExportFormat::Svg(_) => focus_model::svg_file_name(space),
-            ExportFormat::Png(_) => focus_model::png_file_name(space),
-            ExportFormat::CardsTsv => cards_tsv_file_name(space),
+            ExportFormat::Svg(_) => ExportFormat::Svg(background),
+            ExportFormat::Png(_) => ExportFormat::Png(background),
+            other => other,
         }
     }
 }
 
+/// A note's formats in the order its save dialog lists them: a note space
+/// starts on PNG and a note page on Markdown, and the cards come last while
+/// it has some.
+pub(super) fn note_formats(layout: Layout, cards: bool) -> Vec<ExportFormat> {
+    let light = CanvasBackground::Light;
+    let mut formats = match layout {
+        Layout::Canvas => vec![
+            ExportFormat::Png(light),
+            ExportFormat::Svg(light),
+            ExportFormat::JsonCanvas,
+            ExportFormat::Markdown,
+        ],
+        Layout::Pages => vec![ExportFormat::Markdown],
+        Layout::Pdf => vec![],
+    };
+    if cards && layout != Layout::Pdf {
+        formats.push(ExportFormat::CardsTsv);
+    }
+    formats
+}
+
+/// The format of `formats` a path's extension names. A replay's answer
+/// picks one this way, and in the save dialog a name typed with one of the
+/// note's extensions wins over "Save as type", so `x.md` is never PNG.
+fn format_of(path: &Path, formats: &[ExportFormat]) -> Option<ExportFormat> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    formats.iter().copied().find(|f| f.extension() == ext)
+}
+
+/// The format the save dialog's answer asks for: the one the typed name's
+/// extension names, else the "Save as type" item at `kind`.
+fn chosen_format(path: &Path, kind: usize, formats: &[ExportFormat]) -> ExportFormat {
+    format_of(path, formats)
+        .or_else(|| formats.get(kind).copied())
+        .unwrap_or(formats[0])
+}
+
+/// The Background dropdown's items, in `CanvasBackground::ALL`'s order.
+const BACKDROPS: [&str; 3] = ["Light", "Dark", "Transparent"];
+
 impl SpacesPage {
-    /// Takes what a replayed `export` step answers, as the save picker
-    /// would have.
-    pub fn answer_export(&mut self, answer: PathAnswer) {
+    /// Takes what a replayed `export` step answers, as the save dialog
+    /// would have: the path, and the background a `background` key picked.
+    pub fn answer_export(&mut self, answer: PathAnswer, backdrop: Option<CanvasBackground>) {
         self.answered_export = Some(answer);
+        self.answered_backdrop = backdrop;
     }
 
-    /// Opens the background picker popover for SVG/PNG canvas export, or
-    /// proceeds immediately when a replay already answered the save picker.
-    pub(super) fn open_visual_export(
+    /// **Export...**: opens the save dialog with `space`'s formats once its
+    /// document is in memory, or exports to the path a replay answered with.
+    pub(super) fn start_note_export(
         &mut self,
         space: SpaceId,
-        format: VisualFormat,
-        anchor: ExportAnchor,
-        by_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.answered_export.is_some() {
-            return self.start_export(
-                space,
-                format.with_background(CanvasBackground::Light),
-                by_key,
-                window,
-                cx,
-            );
-        }
-        if self.refuse_while_exporting(cx) {
-            self.close_popover(by_key, window, cx);
-            return;
-        }
-        self.popover = Some(Popover::ExportVisual {
-            space,
-            format,
-            anchor,
-        });
-        self.controls.focus(Control::ExportBg(0), window, cx);
-        cx.notify();
-    }
-
-    /// The background choice popover for **Export as SVG** / **Export as PNG**.
-    pub(super) fn export_bg_menu(
-        &mut self,
-        space: SpaceId,
-        format: VisualFormat,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (hover, selected, border, muted, text) = (
-            theme.hover,
-            theme.selected,
-            theme.border,
-            theme.muted,
-            theme.text,
-        );
-        let items: Vec<AnyElement> = CanvasBackground::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(k, bg)| {
-                let handle = self.controls.handle(Control::ExportBg(k), cx);
-                let swatch = bg_swatch(bg, border);
-                let id = SharedString::from(format!(
-                    "export-{}-bg-{}",
-                    format.extension(),
-                    bg.key()
-                ));
-                div()
-                    .id(id.clone())
-                    .role(Role::MenuItem)
-                    .aria_label(bg.label())
-                    .track_focus(&handle)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .hover(move |s| s.bg(hover))
-                    .focus(move |s| s.bg(selected))
-                    .child(swatch)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(text)
-                                    .child(bg.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(muted)
-                                    .child(bg.detail()),
-                            ),
-                    )
-                    .child(probe(
-                        match bg {
-                            CanvasBackground::Light => "export-bg-light",
-                            CanvasBackground::Dark => "export-bg-dark",
-                            CanvasBackground::Transparent => "export-bg-transparent",
-                        },
-                        0,
-                    ))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                        let by_key = matches!(event, ClickEvent::Keyboard(_));
-                        page.start_export(space, format.with_background(bg), by_key, window, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-
-        div()
-            .id("export-bg-menu")
-            .role(Role::Menu)
-            .aria_label(format.title())
-            .flex()
-            .flex_col()
-            .w(px(224.))
-            .gap(px(2.))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(border)
-                    .mb(px(2.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(text)
-                            .child(format.title()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child("Choose background"),
-                    ),
-            )
-            .children(items)
-            .into_any_element()
-    }
-
-    /// Opens the save picker for `space`, or exports to the path a replay
-    /// answered with.
-    pub(super) fn start_export(
-        &mut self,
-        space: SpaceId,
-        format: ExportFormat,
-        by_key: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_popover(by_key, window, cx);
-        let answered = self.answered_export.take();
         if self.refuse_while_exporting(cx) {
             return;
         }
-        let Some(space) = self.library.read(cx).space(space).cloned() else {
+        let library = self.library.read(cx);
+        let Some(note) = library.space(space).cloned() else {
             return;
         };
-        if let Some(answer) = answered {
-            return self.export_at(space, format, answer, cx);
+        if note.layout() == Layout::Pdf {
+            return;
+        }
+        if library.document(space).is_none() {
+            let loading = loads::load(&self.store, &self.library, space, cx);
+            let title = display_title(&note).to_string();
+            // Busy while it loads, so a second Export... waits for it.
+            self.exporting = true;
+            cx.spawn_in(window, async move |page, cx| {
+                let loaded = loading.await;
+                let _ = page.update_in(cx, |page, window, cx| {
+                    page.exporting = false;
+                    match loaded {
+                        Ok(()) if page.library.read(cx).document(space).is_some() => {
+                            page.start_note_export(space, window, cx)
+                        }
+                        Ok(()) => {}
+                        Err(reason) => page.say(
+                            format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
+                            cx,
+                        ),
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let cards = library.document(space).is_some_and(|doc| {
+            doc.iter()
+                .any(|(b, _)| b.kind() == BlockKind::Card && b.has_text())
+        });
+        let formats = note_formats(note.layout(), cards);
+        if let Some(answer) = self.answered_export.take() {
+            let backdrop = self.answered_backdrop.take().unwrap_or_default();
+            let format = answer
+                .as_ref()
+                .ok()
+                .and_then(|path| format_of(path, &formats))
+                .unwrap_or(formats[0])
+                .on(backdrop);
+            return self.export_at(note, format, answer, cx);
         }
         if replay::probing(cx) {
             // A dialog would wait for a person the replay doesn't have.
-            eprintln!("replay: the export picker opens only for an export step");
+            eprintln!("replay: the export dialog opens only for an export step");
             return;
         }
-        let directory = platform::documents_dir();
-        let suggested = format.suggested_name(&space);
-        let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
-        cx.spawn_in(window, async move |page, cx| {
-            if let Some(answer) = platform::dialog_answer(picked.await) {
-                let _ = page.update_in(cx, |page, _window, cx| {
-                    page.export_at(space, format, answer, cx)
-                });
-            }
+        let ask = SaveAsk {
+            title: "Export",
+            folder: platform::documents_dir(),
+            name: focus_model::file_stem(&note),
+            kinds: formats.iter().map(|f| f.kind()).collect(),
+            backdrops: BACKDROPS.to_vec(),
+        };
+        // Busy while the dialog is open, so a second one never opens over
+        // it; a cancel or a failure clears it.
+        self.exporting = true;
+        let answer = platform::save_file(platform::Hwnd::try_of(window), ask);
+        cx.spawn(async move |page, cx| {
+            let saved = answer.recv().await;
+            let _ = page.update(cx, |page, cx| {
+                page.exporting = false;
+                match saved {
+                    Ok(Ok(Some(saved))) => {
+                        let backdrop = CanvasBackground::ALL
+                            .get(saved.backdrop)
+                            .copied()
+                            .unwrap_or_default();
+                        let format = chosen_format(&saved.path, saved.kind, &formats);
+                        page.export_at(note, format.on(backdrop), Ok(saved.path), cx);
+                    }
+                    Ok(Ok(None)) | Err(_) => cx.notify(),
+                    Ok(Err(error)) => {
+                        page.say(format!("Couldn't open the save dialog: {error}"), cx)
+                    }
+                }
+            });
         })
         .detach();
     }
@@ -404,6 +330,176 @@ impl SpacesPage {
         .detach();
     }
 
+    /// A Study over a tag or a session's **Export TSV...**: every card of
+    /// its notes in one Flashcards (TSV) file, through the save dialog, or
+    /// to the path a replay's `answer` step gave. A Study over one note has
+    /// its note's **Export...** instead.
+    pub(super) fn start_export_multi_cards_tsv(
+        &mut self,
+        title: String,
+        spaces: Vec<SpaceId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_while_exporting(cx) {
+            return;
+        }
+        if let Some(answer) = self.answered_export.take() {
+            self.answered_backdrop = None;
+            match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
+                Ok(path) => match export_path(path, "tsv") {
+                    Ok(path) => self.export_multi_cards_at(title, spaces, path, cx),
+                    Err(refusal) => self.say(refusal, cx),
+                },
+                Err(failed) => self.say(failed, cx),
+            }
+            return;
+        }
+        if replay::probing(cx) {
+            eprintln!("replay: the export dialog opens only after an answer step");
+            return;
+        }
+        let file = group_cards_tsv_file_name(&title);
+        let kind = ExportFormat::CardsTsv.kind();
+        let ask = SaveAsk {
+            title: "Export TSV",
+            folder: platform::documents_dir(),
+            name: file.strip_suffix(".tsv").unwrap_or(&file).to_owned(),
+            kinds: vec![kind],
+            backdrops: vec![],
+        };
+        self.exporting = true;
+        let answer = platform::save_file(platform::Hwnd::try_of(window), ask);
+        cx.spawn(async move |page, cx| {
+            let saved = answer.recv().await;
+            let _ = page.update(cx, |page, cx| {
+                page.exporting = false;
+                match saved {
+                    Ok(Ok(Some(saved))) => match export_path(saved.path, "tsv") {
+                        Ok(path) => page.export_multi_cards_at(title, spaces, path, cx),
+                        Err(refusal) => page.say(refusal, cx),
+                    },
+                    Ok(Ok(None)) | Err(_) => cx.notify(),
+                    Ok(Err(error)) => {
+                        page.say(format!("Couldn't open the save dialog: {error}"), cx)
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Loads each of `spaces` not in memory, then writes their cards.
+    fn export_multi_cards_at(
+        &mut self,
+        title: String,
+        spaces: Vec<SpaceId>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_while_exporting(cx) {
+            return;
+        }
+        self.exporting = true;
+        let (open, missing) = {
+            let library = self.library.read(cx);
+            let open: Vec<SpaceId> = spaces
+                .into_iter()
+                .filter(|id| {
+                    library.space(*id).is_some_and(|s| {
+                        s.is_active() && s.layout() != Layout::Pdf && library.may_open(*id)
+                    })
+                })
+                .collect();
+            let missing: Vec<SpaceId> = open
+                .iter()
+                .copied()
+                .filter(|id| library.needs_document(*id))
+                .collect();
+            (open, missing)
+        };
+        if missing.is_empty() {
+            return self.write_multi_cards_tsv(title, open, path, cx);
+        }
+        let store = self.store.clone();
+        let library = self.library.clone();
+        cx.spawn(async move |page, cx| {
+            for id in missing {
+                let loading = cx.update(|cx| loads::load(&store, &library, id, cx));
+                let _ = loading.await;
+            }
+            let _ = page.update(cx, |page, cx| {
+                page.write_multi_cards_tsv(title, open, path, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the cards of `spaces`, each with its note's tags, on the
+    /// background executor.
+    fn write_multi_cards_tsv(
+        &mut self,
+        title: String,
+        spaces: Vec<SpaceId>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let cards: Vec<(Block, Vec<String>)> = {
+            let library = self.library.read(cx);
+            let mut out = Vec::new();
+            for id in spaces {
+                let Some(space) = library
+                    .space(id)
+                    .filter(|s| s.is_active() && library.may_open(id))
+                else {
+                    continue;
+                };
+                let Some(doc) = library.document(id) else {
+                    continue;
+                };
+                let tags: Vec<String> = space
+                    .tags()
+                    .iter()
+                    .filter_map(|t| library.tag(*t))
+                    .map(|t| t.name().as_str().to_owned())
+                    .collect();
+                for (block, _) in doc.iter() {
+                    if block.kind() == BlockKind::Card && block.has_text() {
+                        out.push((block.clone(), tags.clone()));
+                    }
+                }
+            }
+            out
+        };
+        if cards.is_empty() {
+            return self.finish(format!("No flashcards in {title} to export."), cx);
+        }
+        let at = path.clone();
+        let writing = cx.background_executor().spawn(async move {
+            let refs: Vec<(&Block, Vec<String>)> =
+                cards.iter().map(|(b, tags)| (b, tags.clone())).collect();
+            focus_store::write_atomic(&at, export_cards_tsv(&refs).as_bytes())
+        });
+        cx.spawn(async move |page, cx| {
+            let result = writing.await;
+            let _ = page.update(cx, |page, cx| {
+                if replay::probing(cx) {
+                    println!(
+                        "export-cards title={title:?} path={:?} ok={}",
+                        path.display().to_string(),
+                        result.is_ok()
+                    );
+                }
+                let line = match result {
+                    Ok(()) => format!("Exported cards to {}", path.display()),
+                    Err(error) => format!("Couldn't export cards: {error}"),
+                };
+                page.finish(line, cx);
+            });
+        })
+        .detach();
+    }
+
     fn refuse_while_exporting(&mut self, cx: &mut Context<Self>) -> bool {
         if self.exporting {
             self.say(
@@ -424,328 +520,6 @@ impl SpacesPage {
             .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
         self.notice = Some(Notice::Export(line));
         cx.notify();
-    }
-
-    /// Exports flashcards across multiple notes (e.g. a `#tag` or Focus
-    /// session review) as one Anki-compatible `.tsv` file.
-    pub(super) fn start_export_multi_cards_tsv(
-        &mut self,
-        title: String,
-        spaces: Vec<SpaceId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let answered = self.answered_export.take();
-        if self.refuse_while_exporting(cx) {
-            return;
-        }
-        if let Some(answer) = answered {
-            match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
-                Ok(path) => match export_path(path, "tsv") {
-                    Ok(path) => self.export_multi_cards_at(title, spaces, path, cx),
-                    Err(refusal) => self.say(refusal, cx),
-                },
-                Err(failed) => self.say(failed, cx),
-            }
-            return;
-        }
-        if replay::probing(cx) {
-            eprintln!("replay: multi-note TSV export picker opens only interactively");
-            return;
-        }
-        let directory = platform::documents_dir();
-        let suggested = group_cards_tsv_file_name(&title);
-        let picked = cx.prompt_for_new_path(&directory, Some(&suggested));
-        cx.spawn_in(window, async move |page, cx| {
-            if let Some(answer) = platform::dialog_answer(picked.await) {
-                let _ = page.update_in(cx, |page, _window, cx| {
-                    match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
-                        Ok(path) => match export_path(path, "tsv") {
-                            Ok(path) => page.export_multi_cards_at(title, spaces, path, cx),
-                            Err(refusal) => page.say(refusal, cx),
-                        },
-                        Err(failed) => page.say(failed, cx),
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn export_multi_cards_at(
-        &mut self,
-        title: String,
-        spaces: Vec<SpaceId>,
-        path: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        if self.refuse_while_exporting(cx) {
-            return;
-        }
-        self.exporting = true;
-        let active_spaces: Vec<SpaceId> = {
-            let library = self.library.read(cx);
-            spaces
-                .into_iter()
-                .filter(|id| {
-                    library.space(*id).is_some_and(|s| {
-                        s.is_active() && s.layout() != focus_model::Layout::Pdf && library.may_open(*id)
-                    })
-                })
-                .collect()
-        };
-        let missing: Vec<SpaceId> = {
-            let library = self.library.read(cx);
-            active_spaces
-                .iter()
-                .copied()
-                .filter(|id| library.needs_document(*id))
-                .collect()
-        };
-        if missing.is_empty() {
-            return self.write_multi_cards_tsv(title, active_spaces, path, cx);
-        }
-        let store = self.store.clone();
-        let library = self.library.clone();
-        cx.spawn(async move |page, cx| {
-            for id in missing {
-                let load_task = cx.update(|cx| loads::load(&store, &library, id, cx));
-                let _ = load_task.await;
-            }
-            let _ = page.update(cx, |page, cx| {
-                page.write_multi_cards_tsv(title, active_spaces, path, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn write_multi_cards_tsv(
-        &mut self,
-        title: String,
-        spaces: Vec<SpaceId>,
-        path: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let owned: Vec<(Block, Vec<String>)> = {
-            let library = self.library.read(cx);
-            let mut out = Vec::new();
-            for space_id in spaces {
-                let Some(space) = library
-                    .space(space_id)
-                    .filter(|s| s.is_active() && library.may_open(space_id))
-                else {
-                    continue;
-                };
-                let Some(doc) = library.document(space_id) else {
-                    continue;
-                };
-                let tags: Vec<String> = space
-                    .tags()
-                    .iter()
-                    .filter_map(|t| library.tag(*t))
-                    .map(|t| t.name().as_str().to_owned())
-                    .collect();
-                for (block, _) in doc.iter() {
-                    if block.kind() == BlockKind::Card && block.has_text() {
-                        out.push((block.clone(), tags.clone()));
-                    }
-                }
-            }
-            out
-        };
-        if owned.is_empty() {
-            return self.finish(format!("No flashcards in {title} to export."), cx);
-        }
-        let write_path = path.clone();
-        let writing = cx.background_executor().spawn(async move {
-            let refs: Vec<(&Block, Vec<String>)> =
-                owned.iter().map(|(b, tags)| (b, tags.clone())).collect();
-            let tsv = export_cards_tsv(&refs);
-            focus_store::write_atomic(&write_path, tsv.as_bytes())
-        });
-        cx.spawn(async move |page, cx| {
-            let result = writing.await;
-            let _ = page.update(cx, |page, cx| {
-                let line = match result {
-                    Ok(()) => format!("Exported cards to {}", path.display()),
-                    Err(error) => format!("Couldn't export cards: {error}"),
-                };
-                page.finish(line, cx);
-            });
-        })
-        .detach();
-    }
-
-    /// Prompts for an Anki-compatible `.tsv` / `.txt` file and imports its
-    /// flashcards into `target` (or into a new Note Page when `target` is
-    /// `None`).
-    pub(super) fn start_import_cards_tsv(
-        &mut self,
-        target: Option<SpaceId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.importing {
-            self.say("Another card import is already running.".into(), cx);
-            return;
-        }
-        if replay::probing(cx) {
-            eprintln!("replay: card TSV import picker opens only interactively");
-            return;
-        }
-        self.importing = true;
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import cards (TSV)".into()),
-        });
-        cx.spawn_in(window, async move |page, cx| {
-            let Some(path) = (match picked.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                _ => None,
-            }) else {
-                let _ = page.update(cx, |page, _| page.importing = false);
-                return;
-            };
-            let stem = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned());
-            let read_path = path.clone();
-            const MAX_TSV_BYTES: u64 = 16 * 1024 * 1024;
-            let parsed = cx
-                .background_executor()
-                .spawn(async move {
-                    let meta = std::fs::metadata(&read_path)?;
-                    if meta.len() > MAX_TSV_BYTES {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "file is larger than 16 MB",
-                        ));
-                    }
-                    let text = std::fs::read_to_string(&read_path)?;
-                    Ok(parse_cards_tsv(&text))
-                })
-                .await;
-            let _ = page.update_in(cx, |page, window, cx| {
-                page.importing = false;
-                match parsed {
-                    Ok(cards) if cards.is_empty() => {
-                        page.say("No flashcards found in that file.".into(), cx);
-                    }
-                    Ok(cards) => page.land_imported_cards(target, stem, cards, window, cx),
-                    Err(error) => page.say(format!("Couldn't read {}: {error}", path.display()), cx),
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn land_imported_cards(
-        &mut self,
-        target: Option<SpaceId>,
-        file_stem: Option<String>,
-        cards: Vec<(String, focus_model::Marks)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let now = crate::clock::Clock::now(cx);
-        match target {
-            None => {
-                let imported = self.library.update(cx, |library, cx| {
-                    let result = library.import_cards_as_new_note(file_stem.as_deref(), cards, now);
-                    cx.notify();
-                    result
-                });
-                match imported {
-                    Some((_, count)) => {
-                        let noun = if count == 1 { "card" } else { "cards" };
-                        self.say(format!("Imported {count} {noun}."), cx);
-                    }
-                    None => self.say("No flashcards found in that file.".into(), cx),
-                }
-            }
-            Some(space) => {
-                if self.library.read(cx).needs_document(space) {
-                    let loading = loads::load(&self.store, &self.library, space, cx);
-                    cx.spawn_in(window, async move |page, cx| {
-                        let loaded = loading.await;
-                        let _ = page.update_in(cx, |page, window, cx| match loaded {
-                            Ok(()) => page.land_imported_cards(Some(space), file_stem, cards, window, cx),
-                            Err(reason) => page.say(format!("Couldn't import cards: {reason}"), cx),
-                        });
-                    })
-                    .detach();
-                    return;
-                }
-                let result = self.library.update(cx, |library, cx| {
-                    let result = library.import_cards(space, cards, now);
-                    cx.notify();
-                    result
-                });
-                match result {
-                    Ok(count) => {
-                        let noun = if count == 1 { "card" } else { "cards" };
-                        self.say(format!("Imported {count} {noun}."), cx);
-                    }
-                    Err(_) => self.say("Couldn't import cards into that note.".into(), cx),
-                }
-            }
-        }
-    }
-}
-
-/// Small visual swatch showing what each canvas export background looks like.
-fn bg_swatch(bg: CanvasBackground, border: gpui::Hsla) -> AnyElement {
-    match bg {
-        CanvasBackground::Light => div()
-            .flex_none()
-            .size(px(18.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .bg(rgb(0xffffff))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x1b1b1f)))
-            .into_any_element(),
-        CanvasBackground::Dark => div()
-            .flex_none()
-            .size(px(18.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .bg(rgb(0x232327))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(rgb(0xececf0)))
-            .into_any_element(),
-        CanvasBackground::Transparent => div()
-            .flex_none()
-            .size(px(18.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .child(div().flex_1().bg(rgb(0xd8d8df)))
-                    .child(div().flex_1().bg(rgb(0xffffff))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .child(div().flex_1().bg(rgb(0xffffff)))
-                    .child(div().flex_1().bg(rgb(0xd8d8df))),
-            )
-            .into_any_element(),
     }
 }
 
@@ -835,6 +609,39 @@ fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_extension_wins_over_the_type_picked() {
+        let formats = note_formats(Layout::Canvas, true);
+        let light = CanvasBackground::Light;
+        // PNG picked, `x.md` typed: Markdown.
+        assert_eq!(
+            chosen_format(Path::new("x.md"), 0, &formats),
+            ExportFormat::Markdown
+        );
+        assert_eq!(
+            chosen_format(Path::new("x.CANVAS"), 0, &formats),
+            ExportFormat::JsonCanvas
+        );
+        assert_eq!(
+            chosen_format(Path::new("x.tsv"), 1, &formats),
+            ExportFormat::CardsTsv
+        );
+        // No extension, or one the note has no format for: the type picked.
+        assert_eq!(
+            chosen_format(Path::new("x"), 1, &formats),
+            ExportFormat::Svg(light)
+        );
+        assert_eq!(
+            chosen_format(Path::new("x.txt"), 0, &formats),
+            ExportFormat::Png(light)
+        );
+        let page = note_formats(Layout::Pages, false);
+        assert_eq!(
+            chosen_format(Path::new("x.png"), 0, &page),
+            ExportFormat::Markdown
+        );
+    }
 
     #[test]
     fn a_picked_path_gets_extension_only_when_nothing_would_be_replaced() {

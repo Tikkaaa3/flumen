@@ -69,22 +69,6 @@ impl CanvasBackground {
         CanvasBackground::Transparent,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            CanvasBackground::Light => "Light paper",
-            CanvasBackground::Dark => "Dark",
-            CanvasBackground::Transparent => "Transparent",
-        }
-    }
-
-    pub fn detail(self) -> &'static str {
-        match self {
-            CanvasBackground::Light => "White paper, dark ink",
-            CanvasBackground::Dark => "Dark canvas, light ink",
-            CanvasBackground::Transparent => "No background, dark ink",
-        }
-    }
-
     pub fn key(self) -> &'static str {
         match self {
             CanvasBackground::Light => "light",

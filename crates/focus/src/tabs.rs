@@ -1821,10 +1821,6 @@ impl Workspace {
             .and_then(|note| library.document(note))
             .is_some_and(|doc| Review::cards(doc).next().is_some());
         let pdf = tab.note().is_some_and(|note| library.pdf(note).is_some());
-        let canvas = tab
-            .note()
-            .and_then(|note| library.space(note))
-            .is_some_and(|space| space.layout() == Layout::Canvas);
         use crate::context_menu::{MenuRow, menu as context_menu};
         let at = menu.at;
         let mut rows = vec![MenuRow::new(
@@ -1844,25 +1840,13 @@ impl Workspace {
                 (NoteItem::Rename, "tab-menu-rename"),
                 (NoteItem::Star, "tab-menu-star"),
                 (NoteItem::Export, "tab-menu-export"),
-                (NoteItem::ExportCanvas, "tab-menu-export-canvas"),
-                (NoteItem::ExportSvg, "tab-menu-export-svg"),
-                (NoteItem::ExportPng, "tab-menu-export-png"),
-                (NoteItem::ExportCards, "tab-menu-export-cards"),
                 (NoteItem::Study, "tab-menu-study"),
                 (NoteItem::Trash, "tab-menu-trash"),
             ];
             let shown = items
                 .iter()
-                .filter(|(each, _)| {
-                    !matches!(each, NoteItem::Study | NoteItem::ExportCards) || cards
-                })
-                .filter(|(each, _)| *each != NoteItem::Export || !pdf)
-                .filter(|(each, _)| {
-                    !matches!(
-                        each,
-                        NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
-                    ) || canvas
-                });
+                .filter(|(each, _)| *each != NoteItem::Study || cards)
+                .filter(|(each, _)| *each != NoteItem::Export || !pdf);
             for (k, &(each, id)) in shown.enumerate() {
                 let row = MenuRow::new(id, each.label(starred), move |_: &mut Self, window, cx| {
                     window.dispatch_action(

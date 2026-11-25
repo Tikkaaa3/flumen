@@ -17,7 +17,6 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::export::{ExportAnchor, VisualFormat};
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
@@ -83,9 +82,6 @@ pub(super) enum Control {
     /// The open note's `...`, and an item of its menu by its place.
     NoteMore,
     NoteMenuItem(usize),
-    /// A note menu's Export, and the Back above its formats.
-    ExportMore,
-    ExportBack,
     Chip(TagId),
     /// Study flashcards across all notes matching the picked `#tag` filter.
     StudyFiltered,
@@ -110,8 +106,6 @@ pub(super) enum Control {
     RowMore(SpaceId),
     /// An item of the open row menu.
     RowItem(NoteItem),
-    /// A background choice in the visual canvas export popover.
-    ExportBg(usize),
     /// The close button of an export's notice.
     NoticeDismiss,
     /// The Trash toggle footer at the bottom of the notes bar.
@@ -152,8 +146,6 @@ impl Control {
                 | Control::MenuDelete
                 | Control::MenuItem(_)
                 | Control::NoteMenuItem(_)
-                | Control::ExportMore
-                | Control::ExportBack
                 | Control::Swatch(_)
                 | Control::ManageRename(_)
                 | Control::ManageDelete(_)
@@ -161,7 +153,6 @@ impl Control {
                 | Control::KeepTag
                 | Control::ConfirmDelete
                 | Control::RowItem(_)
-                | Control::ExportBg(_)
                 | Control::FolderItem(_)
         )
     }
@@ -188,8 +179,6 @@ impl Control {
             Control::Study => "study".into(),
             Control::NoteMore => "note-more".into(),
             Control::NoteMenuItem(k) => format!("note-item:{k}"),
-            Control::ExportMore => "export-more".into(),
-            Control::ExportBack => "export-back".into(),
             Control::Chip(id) => format!("tag:{}", tag(id)),
             Control::StudyFiltered => "study-filtered".into(),
             Control::Manage => "manage".into(),
@@ -209,7 +198,6 @@ impl Control {
             Control::ConfirmDelete => "confirm-delete".into(),
             Control::RowMore(id) => format!("row-more:{}", space_name(library, id)),
             Control::RowItem(item) => format!("row-item:{}", item.key(false)),
-            Control::ExportBg(k) => format!("export-bg:{k}"),
             Control::NoticeDismiss => "notice-dismiss".into(),
             Control::TrashToggle => "trash-toggle".into(),
             Control::StudyDue => "study-due".into(),
@@ -335,12 +323,6 @@ pub(super) enum Popover {
         field: Entity<TextField>,
         _blur: Subscription,
     },
-    /// Background picker for visual canvas export (SVG or PNG).
-    ExportVisual {
-        space: SpaceId,
-        format: VisualFormat,
-        anchor: ExportAnchor,
-    },
 }
 
 impl Popover {
@@ -360,11 +342,6 @@ impl Popover {
             | Popover::Picker {
                 space,
                 from: PickerFrom::Row,
-                ..
-            }
-            | Popover::ExportVisual {
-                space,
-                anchor: ExportAnchor::RowMenu,
                 ..
             } => Some(*space),
             _ => None,
@@ -419,9 +396,6 @@ impl Popover {
             Popover::Plus => "new".into(),
             Popover::Link { space, .. } => format!("link:{}", space_name(library, *space)),
             Popover::NoteMenu(space) => format!("note-menu:{}", space_name(library, *space)),
-            Popover::ExportVisual { space, format, .. } => {
-                format!("export-{}:{}", format.extension(), space_name(library, *space))
-            }
             Popover::Menu(tag) => format!("menu:{}", name(*tag)),
             Popover::FolderMenu(folder) => format!("folder-menu:{:?}", library.folder_path(*folder)),
             Popover::FolderRename { folder, .. } => {
@@ -684,7 +658,11 @@ impl SpacesPage {
                 }
                 PickKey::Tag(tag) => page.library.read(cx).tag(tag).map(|tag| tag.name().clone()),
                 PickKey::NewTag => TagName::parse(picker.read(cx).query(cx)).ok(),
-                PickKey::Space(_) | PickKey::Task(_) | PickKey::Lang(_) | PickKey::NewTask => None,
+                PickKey::Space(_)
+                | PickKey::Task(_)
+                | PickKey::Lang(_)
+                | PickKey::NewTask
+                | PickKey::Command(_) => None,
             };
             if let Some(name) = name {
                 page.edit(cx, |library, now| {
@@ -726,23 +704,14 @@ impl SpacesPage {
             Popover::Plus => Some(Control::Plus),
             Popover::Link { by_key: true, .. } => Some(Control::Link),
             Popover::Link { by_key: false, .. } => None,
-            Popover::NoteMenu(_)
-            | Popover::ExportVisual {
-                anchor: ExportAnchor::NoteMenu,
-                ..
-            } => Some(Control::NoteMore),
+            Popover::NoteMenu(_) => Some(Control::NoteMore),
             Popover::Picker {
                 space,
                 from: PickerFrom::Row,
                 ..
             }
             | Popover::RowMenu(space)
-            | Popover::RowRename { space, .. }
-            | Popover::ExportVisual {
-                space,
-                anchor: ExportAnchor::RowMenu,
-                ..
-            } => Some(Control::RowMore(*space)),
+            | Popover::RowRename { space, .. } => Some(Control::RowMore(*space)),
             Popover::Picker {
                 from: PickerFrom::Heading,
                 ..

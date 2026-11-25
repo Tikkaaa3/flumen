@@ -17,6 +17,7 @@ mod backdrop;
 mod clipboard;
 mod desk;
 mod pick;
+mod save;
 mod pipe;
 mod shortcuts;
 mod speech;
@@ -24,7 +25,8 @@ mod tray;
 
 pub use backdrop::acrylic;
 pub use clipboard::copy_png;
-pub use pick::{FileKind, pick_files};
+pub use pick::{FileKind, pick_files, pick_folder};
+pub use save::{SaveAsk, SaveKind, save_file};
 pub use pipe::PipeServer;
 
 pub use art::Badge;

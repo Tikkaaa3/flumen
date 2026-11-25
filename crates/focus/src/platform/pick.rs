@@ -12,8 +12,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
-    SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
+    IFileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows::core::{HRESULT, HSTRING};
 
@@ -44,6 +44,65 @@ pub fn pick_files(
         return failed;
     }
     answer
+}
+
+/// Shows the folder dialog over `owner`. It answers with the folder picked,
+/// none when it was closed, or why it couldn't open.
+pub fn pick_folder(owner: Option<Hwnd>) -> async_channel::Receiver<Result<Option<PathBuf>, String>> {
+    let (send, answer) = async_channel::bounded(1);
+    let owner = owner.map(|hwnd| hwnd.raw().0 as isize);
+    let spawned = std::thread::Builder::new()
+        .name("focus-folder-dialog".into())
+        .spawn(move || {
+            let owner = owner.map(|raw| HWND(raw as *mut _));
+            // SAFETY: as in `show`, COM is set up on this thread of our own
+            // and torn down once the dialog has answered.
+            let picked = unsafe {
+                match CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok() {
+                    Ok(()) => {
+                        let picked = open_folder(owner);
+                        CoUninitialize();
+                        picked
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            let _ = send.send_blocking(picked);
+        });
+    if let Err(error) = spawned {
+        let (send, failed) = async_channel::bounded(1);
+        let _ = send.try_send(Err(error.to_string()));
+        return failed;
+    }
+    answer
+}
+
+/// # Safety
+/// COM must be set up on this thread.
+unsafe fn open_folder(owner: Option<HWND>) -> Result<Option<PathBuf>, String> {
+    let error = |e: windows::core::Error| e.to_string();
+    // SAFETY: COM is set up on this thread, as the caller promises.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).map_err(error)?;
+        dialog
+            .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .map_err(error)?;
+        dialog
+            .SetTitle(&HSTRING::from("Open a folder"))
+            .map_err(error)?;
+        if let Err(e) = dialog.Show(owner) {
+            if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(None);
+            }
+            return Err(e.to_string());
+        }
+        let item = dialog.GetResult().map_err(error)?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(error)?;
+        let path = name.to_string().map_err(|e| e.to_string());
+        windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+        Ok(Some(PathBuf::from(path?)))
+    }
 }
 
 fn show(owner: Option<HWND>, kinds: &[FileKind]) -> Result<Vec<PathBuf>, String> {

@@ -269,7 +269,7 @@ Test-Attached $end 'after a restart'
 
 # 7. The note space exports as a JSON Canvas file Obsidian can open.
 $file = Join-Path $Data 'Board.canvas'
-Invoke-Focus 'export' @(@{ wait = 'space-row' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export-canvas' }, @{ export = $file }) | Out-Null
+Invoke-Focus 'export' @(@{ wait = 'space-row' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export' }, @{ export = $file }) | Out-Null
 for ($i = 0; $i -lt 50 -and -not (Test-Path $file); $i++) { Start-Sleep -Milliseconds 100 }
 Check (Test-Path $file) 'the export wrote a .canvas file'
 if (Test-Path $file) {

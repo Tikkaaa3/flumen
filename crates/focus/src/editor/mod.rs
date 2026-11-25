@@ -16,6 +16,8 @@ mod drawings;
 mod drawn;
 mod element;
 mod find;
+pub use find::FindInNote;
+pub use outline::toggle as toggle_outline;
 mod fit;
 mod image;
 mod ink;
@@ -27,6 +29,7 @@ mod line_control;
 mod link;
 mod motion;
 mod note_pick;
+mod outline;
 mod painter;
 mod panel;
 mod pick;
@@ -206,6 +209,8 @@ actions!(
         Bold,
         Italic,
         InlineCode,
+        HighlightText,
+        StrikeText,
         Copy,
         Cut,
         Paste,
@@ -313,6 +318,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", Outdent, Some("Editor && !NoCaret && !DrawRow")),
         KeyBinding::new("ctrl-i", Italic, context),
         KeyBinding::new("ctrl-`", InlineCode, context),
+        KeyBinding::new("ctrl-shift-h", HighlightText, context),
+        KeyBinding::new("ctrl-shift-x", StrikeText, context),
         KeyBinding::new("ctrl-c", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
@@ -1664,6 +1671,14 @@ impl DocumentEditor {
                 .filter(|(block, _)| block.kind() == BlockKind::Quote)
                 .filter_map(|(block, _)| frame.index_of(block.id()))
                 .collect(),
+            styled: self
+                .document(cx)
+                .iter()
+                .filter_map(|(block, _)| {
+                    let styled = surface::Styled::of(block.marks())?;
+                    Some((frame.index_of(block.id())?, styled))
+                })
+                .collect(),
             suspended: self
                 .document(cx)
                 .iter()
@@ -1919,6 +1934,38 @@ impl DocumentEditor {
     /// text box before any text has been typed.
     fn can_preset_canvas_text(&self) -> bool {
         self.canvas.is_some() && self.selection.is_none()
+    }
+
+    /// After a typed `=` or `~` closed `==text==` or `~~text~~`, which the
+    /// model turned into the mark, text typed next is plain: the mark the
+    /// caret would carry on from the text before it is left out.
+    pub(super) fn after_closing_pair(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let mark = match typed {
+            "=" => focus_model::Mark::Highlight,
+            "~" => focus_model::Mark::Strike,
+            _ => return,
+        };
+        let Some(head) = self.selection.map(|s| s.head) else {
+            return;
+        };
+        let doc = self.document(cx);
+        let closed = doc.block(head.block).is_some_and(|block| {
+            let before = &block.text()[..head.offset as usize];
+            !before.ends_with(typed) && block.marks().covers(head.offset.saturating_sub(1)..head.offset, mark)
+        });
+        if closed {
+            let marks = doc.inherited_marks(head).with(mark, false);
+            self.typing_marks = Some(marks);
+        }
+    }
+
+    /// The text the selection holds, as a copy would take it, while it
+    /// holds some.
+    pub fn selected_text(&self, cx: &App) -> Option<String> {
+        let selection = self.selection.filter(|s| !s.is_caret())?;
+        let doc = self.document(cx);
+        let range = doc.range(selection.anchor, selection.head)?;
+        Some(doc.text_in(range)).filter(|text| !text.is_empty())
     }
 
     /// With a selection, toggles `mark` over it. With a caret (or on a canvas
@@ -3437,6 +3484,7 @@ impl Render for DocumentEditor {
         let note_pick = self.note_pick_list(&theme, cx);
         self.refresh_find(cx);
         let find_bar = self.find_bar(&theme, cx);
+        let outline = self.outline(&theme, cx);
         // The popups sit outside the div that holds the key context, so a
         // key their field doesn't bind never reaches an editor action.
         // GPUI dispatches deferred content from where it was declared.
@@ -3600,6 +3648,10 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &Bold, w, cx| e.toggle_mark(Mark::Bold, w, cx)))
             .on_action(cx.listener(|e, _: &Italic, w, cx| e.toggle_mark(Mark::Italic, w, cx)))
             .on_action(cx.listener(|e, _: &InlineCode, w, cx| e.toggle_mark(Mark::Code, w, cx)))
+            .on_action(cx.listener(|e, _: &HighlightText, w, cx| {
+                e.toggle_mark(Mark::Highlight, w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &StrikeText, w, cx| e.toggle_mark(Mark::Strike, w, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -3719,14 +3771,23 @@ impl Render for DocumentEditor {
                     })
                     // A bare element can't read what a drop carries.
                     .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
-                        // A PDF or a Markdown or text file dropped on a note
-                        // opens as a note of its own. Images go into the note.
+                        // A PDF, a Markdown, text, or `.canvas` file, or a
+                        // folder dropped on a note opens as notes of its
+                        // own. Images go into the note, and a `.tsv` file's
+                        // flashcards are added to it.
                         use crate::open_file::{Kind, kind_of};
-                        let (notes, files): (Vec<_>, Vec<_>) = paths
+                        let (cards, paths): (Vec<_>, Vec<_>) = paths
                             .paths()
                             .iter()
                             .cloned()
-                            .partition(|p| matches!(kind_of(p), Some(Kind::Pdf | Kind::Text)));
+                            .partition(|p| kind_of(p) == Some(Kind::Cards));
+                        for path in cards {
+                            let library = editor.library.clone();
+                            crate::open_file::open_cards(path, Some(editor.space), library, cx);
+                        }
+                        let (notes, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
+                            p.is_dir() || matches!(kind_of(p), Some(Kind::Pdf | Kind::Text | Kind::Canvas))
+                        });
                         if !notes.is_empty() {
                             crate::open_file::open_paths(notes, editor.library.clone(), cx);
                         }
@@ -3750,6 +3811,7 @@ impl Render for DocumentEditor {
                 .left_0()
                 .right_0()
                 .bottom_0()
+                .children(outline)
                 .children(settings_panel)
                 .children(floating_bar)
                 .children(find_bar)
