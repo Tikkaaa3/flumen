@@ -49,6 +49,7 @@ pub enum Shape {
     Check,
     Code,
     Card,
+    Quote,
 }
 
 impl Shape {
@@ -62,6 +63,7 @@ impl Shape {
             BlockKind::Check { .. } => Shape::Check,
             BlockKind::Code(_) => Shape::Code,
             BlockKind::Card => Shape::Card,
+            BlockKind::Quote => Shape::Quote,
             BlockKind::Image { .. } => return None,
         })
     }
@@ -91,6 +93,7 @@ impl Shape {
             Shape::Numbered => BlockKind::Numbered,
             Shape::Check => BlockKind::Check { done: false },
             Shape::Card => BlockKind::Card,
+            Shape::Quote => BlockKind::Quote,
             Shape::Code => {
                 let first = doc.index_of(range.start().block);
                 let last = doc.index_of(range.end().block);
@@ -121,6 +124,7 @@ impl Shape {
             Shape::Numbered => BlockKind::Numbered,
             Shape::Check => BlockKind::Check { done: false },
             Shape::Card => BlockKind::Card,
+            Shape::Quote => BlockKind::Quote,
             Shape::Code => match current {
                 BlockKind::Code(lang) => BlockKind::Code(lang),
                 _ => BlockKind::Code(CodeLang::Plain),
@@ -202,6 +206,9 @@ pub enum Does {
     Shape(Shape),
     Cycle(Cycle),
     Mark(Mark),
+    /// Opens the field for a link over the selection, or the link at the
+    /// caret.
+    Link,
     Tool(Tool),
     /// Keeps the tool after a shape or line is drawn, instead of going back
     /// to Select.
@@ -305,8 +312,14 @@ const TEXT: &[&[Item]] = &[
         item(
             "bar-checklist",
             Icon::Glyph("\u{E9D5}"),
-            "Checklist (type [ ] )",
+            "Checklist (type [ ] ; Tab moves a line in)",
             Does::Shape(Shape::Check),
+        ),
+        item(
+            "bar-quote",
+            Icon::Label("\u{201C}"),
+            "Quote (type > )",
+            Does::Shape(Shape::Quote),
         ),
     ],
     &[
@@ -321,6 +334,12 @@ const TEXT: &[&[Item]] = &[
             Icon::Glyph("\u{E8DB}"),
             "Italic (Ctrl+I)",
             Does::Mark(Mark::Italic),
+        ),
+        item(
+            "bar-link",
+            Icon::Glyph("\u{E71B}"),
+            "Link (Ctrl+Shift+K)",
+            Does::Link,
         ),
         item(
             "bar-code",
@@ -437,6 +456,8 @@ pub enum State {
 pub struct Target {
     shape: Option<Shape>,
     marks: Option<MarkSet>,
+    /// The caret or the selection is on a link.
+    link: bool,
 }
 
 impl Target {
@@ -455,7 +476,14 @@ impl Target {
                 set.with(mark, doc.marked(range, mark))
             }))
         };
-        Some(Target { shape, marks })
+        let link = doc.block(range.start().block).is_some_and(|block| {
+            let marks = block.marks();
+            match range.is_empty() {
+                true => marks.link_at(range.start().offset).is_some(),
+                false => marks.links_in(range.start().offset..range.start().offset + 1),
+            }
+        });
+        Some(Target { shape, marks, link })
     }
 
     /// On a canvas before any box exists yet: reflects the pre-selected block
@@ -467,7 +495,11 @@ impl Target {
         } else {
             Some(typing.unwrap_or(MarkSet::EMPTY))
         };
-        Target { shape, marks }
+        Target {
+            shape,
+            marks,
+            link: false,
+        }
     }
 }
 
@@ -511,6 +543,7 @@ impl State {
             (State::Text { at: Some(at) }, Does::Mark(mark)) => {
                 at.marks.is_some_and(|marks| marks.contains(mark))
             }
+            (State::Text { at: Some(at) }, Does::Link) => at.link,
             (State::Draw { tool, .. }, Does::Tool(t)) => t == tool,
             _ => false,
         }
@@ -521,13 +554,13 @@ impl State {
         match (self, does) {
             (
                 State::Text { at: None },
-                Does::Shape(_) | Does::Cycle(_) | Does::Mark(_),
+                Does::Shape(_) | Does::Cycle(_) | Does::Mark(_) | Does::Link,
             ) => Some(NO_CARET),
             (
                 State::Text {
                     at: Some(Target { marks: None, .. }),
                 },
-                Does::Mark(_),
+                Does::Mark(_) | Does::Link,
             ) => Some(IN_CODE),
             _ => None,
         }

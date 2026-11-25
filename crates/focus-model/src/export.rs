@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
-use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel};
+use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel, MAX_DEPTH};
 use crate::id::{BlockId, BoxId, ShapeId};
 use crate::image::ImageHash;
 use crate::ink::{InkAnchor, InkColor};
@@ -203,19 +203,11 @@ where
     let mut next_drawing: usize = 1;
     let mut out = String::new();
     let mut prev_item: Option<(Option<BoxId>, Option<ListKind>)> = None;
-    let mut number: u32 = 0;
-    let mut number_box: Option<BoxId> = None;
+    let mut prev_depth = 0;
+    let mut lists = Lists::default();
 
     for block in blocks {
-        if block.textbox() != number_box {
-            number_box = block.textbox();
-            number = 0;
-        }
-        if block.kind() == BlockKind::Numbered {
-            number += 1;
-        } else {
-            number = 0;
-        }
+        let (number, indent) = lists.next(block);
 
         if let Some((rendered, list_kind)) = format_block(
             block,
@@ -232,6 +224,7 @@ where
                     if prev_box == block.textbox()
                         && list_kind.is_some()
                         && (prev_list == list_kind
+                            || (prev_list.is_some() && (block.depth() > 0 || prev_depth > 0))
                             || (cards == Cards::Shorthand
                                 && dash_list(prev_list)
                                 && dash_list(list_kind))) =>
@@ -242,8 +235,10 @@ where
                     out.push_str("\n\n");
                 }
             }
+            out.push_str(&" ".repeat(indent));
             out.push_str(&rendered);
             prev_item = Some((block.textbox(), list_kind));
+            prev_depth = block.depth();
         }
 
         if let Some(pngs) = drawings_after.remove(&Some(block.id())) {
@@ -584,14 +579,10 @@ where
     E: Into<Option<&'a str>>,
 {
     let mut out = String::new();
-    let mut number = 0;
-    let mut prev: Option<Option<ListKind>> = None;
+    let mut lists = Lists::default();
+    let mut prev: Option<(Option<ListKind>, u8)> = None;
     for block in blocks {
-        number = if block.kind() == BlockKind::Numbered {
-            number + 1
-        } else {
-            0
-        };
+        let (number, indent) = lists.next(block);
         let Some((rendered, list)) =
             format_block(block, number, files_dir, image_names, assets, ext_of, cards)
         else {
@@ -599,13 +590,84 @@ where
         };
         match prev {
             None => {}
-            Some(before) if list.is_some() && before == list => out.push('\n'),
+            Some((before, depth))
+                if list.is_some()
+                    && (before == list
+                        || (before.is_some() && (block.depth() > 0 || depth > 0))) =>
+            {
+                out.push('\n')
+            }
             Some(_) => out.push_str("\n\n"),
         }
+        out.push_str(&" ".repeat(indent));
         out.push_str(&rendered);
-        prev = Some(list);
+        prev = Some((list, block.depth()));
     }
     out
+}
+
+/// The numbers and indents of list lines as Markdown writes them. Each
+/// depth counts on its own, as `Document::markers` counts, and a line a
+/// level in starts under the text of the line it sits in, so any
+/// CommonMark reader nests it there.
+#[derive(Default)]
+struct Lists {
+    numbers: [u32; MAX_DEPTH as usize + 1],
+    /// Where a line at each depth starts, from its parent's text.
+    columns: [usize; MAX_DEPTH as usize + 2],
+    /// The depth of the list line just written, if the last line was one.
+    above: Option<usize>,
+    textbox: Option<Option<BoxId>>,
+}
+
+impl Lists {
+    /// `block`'s number, 0 unless it is a numbered line, and how many
+    /// spaces it is indented.
+    fn next(&mut self, block: &Block) -> (u32, usize) {
+        if self.textbox != Some(block.textbox()) {
+            *self = Lists {
+                textbox: Some(block.textbox()),
+                ..Lists::default()
+            };
+        }
+        if !block.kind().is_list() {
+            self.numbers = Default::default();
+            self.columns = Default::default();
+            self.above = None;
+            return (0, 0);
+        }
+        // Markdown nests a line only under a line it can sit in, so a line
+        // more than one level past the one above it is written one level
+        // past it, and a first line at the top.
+        let depth = (block.depth().min(MAX_DEPTH) as usize).min(self.above.map_or(0, |up| up + 1));
+        self.above = Some(depth);
+        for deeper in &mut self.numbers[depth + 1..] {
+            *deeper = 0;
+        }
+        let number = match block.kind() {
+            BlockKind::Numbered => {
+                self.numbers[depth] += 1;
+                self.numbers[depth]
+            }
+            _ => {
+                self.numbers[depth] = 0;
+                0
+            }
+        };
+        let indent = match self.columns[depth] {
+            0 if depth > 0 => 2 * depth,
+            column => column,
+        };
+        let marker = match number {
+            0 => 2,
+            n => n.to_string().len() + 2,
+        };
+        self.columns[depth + 1] = indent + marker;
+        for deeper in &mut self.columns[depth + 2..] {
+            *deeper = 0;
+        }
+        (number, indent)
+    }
 }
 
 fn text_node_height(blocks: &[&Block], width: f32) -> f32 {
@@ -748,6 +810,7 @@ where
             Some((rendered, None))
         }
         BlockKind::Card => Some((format_card(text, marks, cards), None)),
+        BlockKind::Quote => Some((prefixed(">", &format_inline(text, marks, full)), None)),
         BlockKind::Image { image, .. } => {
             let file_name = image_file_name(image.hash, image_names, assets, ext_of);
             let alt = escape_alt(block.alt());
@@ -879,9 +942,56 @@ fn format_inline(text: &str, marks: &Marks, slice: Range<u32>) -> String {
     format_inline_at(text, marks, slice, true)
 }
 
-/// Inline Markdown for `slice`; `line_start` says whether it begins a line,
-/// where `#`, `-`, or `1.` would start a block and so are escaped.
+/// Inline Markdown for `slice`, each link in it as `[text](url)`;
+/// `line_start` says whether it begins a line, where `#`, `-`, or `1.`
+/// would start a block and so are escaped.
 fn format_inline_at(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) -> String {
+    let mut out = String::new();
+    let mut at = slice.start;
+    let links = marks
+        .links()
+        .iter()
+        .filter(|link| link.start < slice.end && slice.start < link.end);
+    for link in links {
+        let (start, end) = (link.start.max(slice.start), link.end.min(slice.end));
+        // White space at a link's edges goes outside its brackets, where
+        // Markdown keeps it, and a link of only white space is plain text.
+        let words = &text[start as usize..end as usize];
+        let start = start + (words.len() - words.trim_start().len()) as u32;
+        let end = end - (words.len() - words.trim_end().len()) as u32;
+        if start >= end {
+            continue;
+        }
+        if at < start {
+            let line_start = line_start && at == slice.start;
+            out.push_str(&format_marks(text, marks, at..start, line_start));
+        }
+        out.push('[');
+        out.push_str(&format_marks(text, marks, start..end, false));
+        out.push_str("](");
+        out.push_str(&link_destination(link.target.as_str()));
+        out.push(')');
+        at = end;
+    }
+    if at < slice.end {
+        let line_start = line_start && at == slice.start;
+        out.push_str(&format_marks(text, marks, at..slice.end, line_start));
+    }
+    out
+}
+
+/// A link's address as a Markdown destination: in `<` and `>` when a
+/// bracket in it could end the link early, its backslashes escaped.
+fn link_destination(url: &str) -> String {
+    let escaped = url.replace('\\', "\\\\");
+    match url.contains(['(', ')']) {
+        true => format!("<{escaped}>"),
+        false => escaped,
+    }
+}
+
+/// Inline Markdown for the marks of `slice`, with no link.
+fn format_marks(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) -> String {
     let runs: Vec<(Range<u32>, MarkSet)> = marks
         .runs()
         .filter_map(|(r, set)| {

@@ -31,7 +31,8 @@
 //! pans to show a character point. A view point is in
 //! window pixels from the editor view's top-left corner, wherever the view
 //! is. An `up` moves the pointer there before it releases. A `button` is
-//! `left`, the default, or `middle`. `compose` and `commit` call the
+//! `left`, the default, or `middle`, and `"ctrl": true` on a `down` holds
+//! `Ctrl` for the press, as `Ctrl+click` on a link does. `compose` and `commit` call the
 //! text input handler as an IME does: `compose` marks text, replacing
 //! `range` if given, else the composition or the selection, and selects
 //! `selected` within it; `commit` replaces the same way and ends the
@@ -76,7 +77,9 @@ use super::{DocumentEditor, LINES_PER_NOTCH};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum EditorStep {
-    Down(Target, usize, MouseButton),
+    /// A press, with its click count, its button, and whether `Ctrl` is
+    /// held.
+    Down(Target, usize, MouseButton, bool),
     Move(Target),
     Up(Target, MouseButton),
     Wheel(Wheel),
@@ -183,7 +186,7 @@ pub fn parse_step(step: &Value) -> Option<Result<EditorStep, String>> {
 /// The key that names each kind of editor step, in the order `parse_editor`
 /// looks for them, and the other keys a step of that kind reads.
 const KINDS: [(&str, &[&str]); 11] = [
-    ("down", &["clicks", "button"]),
+    ("down", &["clicks", "button", "ctrl"]),
     ("move", &[]),
     ("up", &["button"]),
     ("wheel", &["shift", "ctrl", "over"]),
@@ -223,7 +226,12 @@ fn parse_editor(step: &Value) -> Result<EditorStep, String> {
         let clicks = clicks
             .filter(|n| *n >= 1)
             .ok_or("clicks must be 1 or more")?;
-        EditorStep::Down(parse_target(target)?, clicks as usize, parse_button(step)?)
+        EditorStep::Down(
+            parse_target(target)?,
+            clicks as usize,
+            parse_button(step)?,
+            flag("ctrl"),
+        )
     } else if let Some(target) = step.get("move") {
         EditorStep::Move(parse_target(target)?)
     } else if let Some(target) = step.get("up") {
@@ -398,7 +406,7 @@ impl DocumentEditor {
             pointer => {
                 let was = state.pressed;
                 state.pressed = match pointer {
-                    EditorStep::Down(_, _, button) => Some(button),
+                    EditorStep::Down(_, _, button, _) => Some(button),
                     EditorStep::Up(..) => None,
                     _ => state.pressed,
                 };
@@ -560,9 +568,12 @@ impl DocumentEditor {
             eprintln!("replay: nothing at {target:?}");
             return;
         };
-        let modifiers = Modifiers::default();
+        let modifiers = Modifiers {
+            control: matches!(event, EditorStep::Down(.., true)),
+            ..Modifiers::default()
+        };
         match event {
-            EditorStep::Down(_, clicks, button) => {
+            EditorStep::Down(_, clicks, button, _) => {
                 let down = MouseDownEvent {
                     button: *button,
                     position,
@@ -651,7 +662,8 @@ mod tests {
                         y: 20.5
                     },
                     2,
-                    MouseButton::Left
+                    MouseButton::Left,
+                    false
                 ))),
                 Some(Ok(EditorStep::Move(char_at))),
                 Some(Ok(EditorStep::Up(char_at, MouseButton::Left))),
@@ -664,7 +676,8 @@ mod tests {
                 Some(Ok(EditorStep::Down(
                     Target::View { x: 400., y: 300. },
                     1,
-                    MouseButton::Middle
+                    MouseButton::Middle,
+                    false
                 ))),
                 Some(Ok(EditorStep::Up(
                     Target::View { x: 300., y: 250. },

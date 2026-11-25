@@ -286,6 +286,7 @@ impl Element for DocumentElement {
         if let Some(cursor) = editor
             .grip_cursor(frame, view.to_page(window.mouse_position()), cx)
             .or_else(|| editor.draw_cursor(frame, view, selection.or(overlay.marks.group), window))
+            .or_else(|| editor.link_cursor(window))
             .or_else(|| editor.card_cursor(frame, view, window))
             .or_else(|| editor.canvas_cursor())
             .or_else(|| editor.image_cursor(frame, view, window))

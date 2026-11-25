@@ -56,7 +56,7 @@ fn each_box_numbers_its_list_from_one() {
 
     assert_eq!(
         lib.document(space_id()).unwrap().markers(),
-        vec![Marker::Number(1), Marker::Number(2), Marker::Number(1)],
+        vec![Marker::Number(1, 0), Marker::Number(2, 0), Marker::Number(1, 0)],
         "a list in the next box starts again at 1"
     );
 }

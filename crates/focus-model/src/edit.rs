@@ -3,13 +3,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::code_lang::CodeLang;
 use crate::connection::{BoxSide, ConnectionChange, End, EndAt, Head, LineStyle, Tint};
 use crate::document::{
-    Block, BlockKind, CardParts, Cut, Document, HeadingLevel, Held, Layered, Point, Selected,
-    Selection, TextRange, Tx,
+    Block, BlockKind, CardParts, Cut, Document, HeadingLevel, Held, Layered, MAX_DEPTH, Point,
+    Selected, Selection, TextRange, Tx,
 };
 use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook, check_points};
-use crate::marks::{Mark, MarkSet};
+use crate::marks::{LinkTarget, Mark, MarkSet, Marks, WebUrl};
 use crate::shape::{
     Dash, Fill, Gradient, GradientDir, Look, Rough, ShapeKind, check_box, clean_frame_title,
     second_color, within_reach,
@@ -66,6 +66,31 @@ pub enum Edit {
     ToggleMark {
         range: TextRange,
         mark: Mark,
+    },
+    /// `Tab`, or `Shift+Tab` with `out`: every list line the range touches
+    /// moves one level in or out, within 0 to `MAX_DEPTH`. Other lines stay.
+    Indent {
+        range: TextRange,
+        out: bool,
+    },
+    /// Links the text of `range` to `link`, or takes the links off it with
+    /// `None`. Code takes no link.
+    SetLink {
+        range: TextRange,
+        link: Option<LinkTarget>,
+    },
+    /// Replaces `range` with `text` on one line, linked to `link`: an
+    /// address pasted with nothing selected, or typed in the link field.
+    InsertLink {
+        range: TextRange,
+        text: String,
+        link: LinkTarget,
+    },
+    /// Replaces `range` with text copied inside Focus, which keeps its
+    /// marks, links, kinds, and depths.
+    PasteFragment {
+        range: TextRange,
+        fragment: Fragment,
     },
     /// Makes the words in `range`, within one card or paragraph, the
     /// card's next cloze: `{{cN::words}}`, with N one past its highest. A
@@ -517,6 +542,77 @@ pub struct StrokePlacement {
     pub points: Vec<[f32; 2]>,
 }
 
+/// Text copied inside Focus as its lines, each with its kind, its depth,
+/// and its marks and links, so a paste inside Focus keeps them. It holds
+/// only one-line kinds: a copy that touches code, a card, or an image has
+/// none.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fragment {
+    lines: Vec<FragmentLine>,
+    /// The copy began at the start of its first line, so that line's kind
+    /// is part of it.
+    starts_line: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct FragmentLine {
+    kind: BlockKind,
+    depth: u8,
+    text: String,
+    marks: Marks,
+}
+
+impl Fragment {
+    /// The lines of `range`, or `None` when it is empty or touches a code
+    /// block, a card, or an image.
+    pub fn of(doc: &Document, range: TextRange) -> Option<Fragment> {
+        let (start, end) = (range.start(), range.end());
+        if start == end {
+            return None;
+        }
+        let (first, last) = (doc.index_of(start.block)?, doc.index_of(end.block)?);
+        let mut lines = vec![];
+        for ix in first..=last {
+            let block = doc.get(ix)?;
+            if block.kind().is_multiline() || block.kind().is_image() {
+                return None;
+            }
+            let from = if ix == first { start.offset } else { 0 };
+            let to = if ix == last { end.offset } else { block.len() };
+            let mut marks = block.marks().clone();
+            let mut tail = marks.split_off(from);
+            tail.split_off(to - from);
+            lines.push(FragmentLine {
+                kind: block.kind(),
+                depth: block.depth(),
+                text: block.text()[from as usize..to as usize].to_owned(),
+                marks: tail,
+            });
+        }
+        Some(Fragment {
+            lines,
+            starts_line: start.offset == 0,
+        })
+    }
+
+    /// Its text, lines joined by `'\n'`, as a plain copy holds it.
+    pub fn text(&self) -> String {
+        let lines: Vec<&str> = self.lines.iter().map(|line| line.text.as_str()).collect();
+        lines.join("\n")
+    }
+
+    /// Whether it holds anything a plain copy loses: a mark, a link, a
+    /// depth, or a line of a kind of its own.
+    pub fn is_rich(&self) -> bool {
+        self.lines.iter().enumerate().any(|(n, line)| {
+            line.depth > 0
+                || line.marks.runs().any(|(_, set)| !set.is_empty())
+                || !line.marks.links().is_empty()
+                || ((n > 0 || self.starts_line) && line.kind != BlockKind::Paragraph)
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InsertBy {
     Typing,
@@ -791,6 +887,31 @@ impl Edit {
             Edit::ToggleMark { range: r, mark } => Edit::ToggleMark {
                 range: range(r)?,
                 mark,
+            },
+            Edit::Indent { range: r, out } => Edit::Indent {
+                range: range(r)?,
+                out,
+            },
+            Edit::SetLink { range: r, link } => Edit::SetLink {
+                range: range(r)?,
+                link,
+            },
+            Edit::InsertLink {
+                range: r,
+                text,
+                link,
+            } => {
+                let text = clean(&text).replace(['\n', '\t'], " ");
+                (!text.is_empty()).then_some(())?;
+                Edit::InsertLink {
+                    range: range(r)?,
+                    text,
+                    link,
+                }
+            }
+            Edit::PasteFragment { range: r, fragment } => Edit::PasteFragment {
+                range: range(r)?,
+                fragment,
             },
             Edit::MakeCloze { range: r } => {
                 let r = range(r)?;
@@ -1434,8 +1555,18 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let ix = tx.ix(*block);
             let first_in_box = ix == 0 || tx.block(ix - 1).textbox() != tx.block(ix).textbox();
             let after_image = !first_in_box && tx.block(ix - 1).kind().is_image();
+            let depth = tx.block(ix).depth();
             standalone(match tx.block(ix).kind() {
                 BlockKind::Image { .. } => caret(remove_picked(tx, ix)),
+                // An indented item moves out a level before it becomes a
+                // paragraph.
+                _ if depth > 0 => {
+                    tx.set_depth(ix, depth - 1);
+                    caret(Point {
+                        block: *block,
+                        offset: 0,
+                    })
+                }
                 BlockKind::Paragraph if first_in_box => at.clone(),
                 BlockKind::Paragraph if after_image => {
                     let image = Point {
@@ -1484,6 +1615,43 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             at.text()?;
             toggle_mark(tx, *range, *mark);
             standalone(at.clone())
+        }
+        Edit::Indent { range, out } => {
+            at.text()?;
+            let (first, last) = (tx.ix(range.start().block), tx.ix(range.end().block));
+            for ix in first..=last {
+                let block = tx.block(ix);
+                if !block.kind().is_list() {
+                    continue;
+                }
+                let depth = match out {
+                    true => block.depth().saturating_sub(1),
+                    false => (block.depth() + 1).min(MAX_DEPTH),
+                };
+                tx.set_depth(ix, depth);
+            }
+            standalone(at.clone())
+        }
+        Edit::SetLink { range, link } => {
+            at.text()?;
+            for (ix, bytes) in tx.document().mark_spans(*range) {
+                tx.set_link(ix, bytes, link.clone());
+            }
+            standalone(at.clone())
+        }
+        Edit::InsertLink { range, text, link } => {
+            at.text()?;
+            let start = delete(tx, *range);
+            let end = place_text(tx, start, text, MarkSet::EMPTY);
+            let ix = tx.ix(end.block);
+            let len = text.len() as u32;
+            tx.set_link(ix, end.offset - len..end.offset, Some(link.clone()));
+            standalone(caret(end))
+        }
+        Edit::PasteFragment { range, fragment } => {
+            at.text()?;
+            let start = delete(tx, *range);
+            standalone(caret(paste_fragment(tx, start, fragment)))
         }
         Edit::MakeCloze { range } => {
             at.text()?;
@@ -1842,7 +2010,7 @@ fn clean(text: &str) -> String {
 /// The kind Enter gives the next block.
 fn continued(kind: BlockKind) -> BlockKind {
     match kind {
-        BlockKind::Bulleted | BlockKind::Numbered => kind,
+        BlockKind::Bulleted | BlockKind::Numbered | BlockKind::Quote => kind,
         BlockKind::Check { .. } => BlockKind::Check { done: false },
         BlockKind::Paragraph
         | BlockKind::Heading(_)
@@ -2038,7 +2206,7 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     let caret = delete(tx, range);
     let ix = tx.ix(caret.block);
     let block = tx.block(ix);
-    let (kind, len) = (block.kind(), block.len());
+    let (kind, len, depth) = (block.kind(), block.len(), block.depth());
     let on_empty_last_line = caret.offset == len && block.text().ends_with('\n');
     match kind {
         BlockKind::Image { .. } if ix == 0 => {
@@ -2069,6 +2237,12 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
                 block: caret.block,
                 offset: caret.offset + 1,
             }
+        }
+        // An empty indented item moves out a level, and an empty one at the
+        // top level, or an empty quote line, becomes a paragraph.
+        _ if len == 0 && depth > 0 => {
+            tx.set_depth(ix, depth - 1);
+            caret
         }
         _ if len == 0 && kind != BlockKind::Paragraph => {
             tx.set_kind(ix, BlockKind::Paragraph);
@@ -2186,6 +2360,33 @@ fn set_kind(tx: &mut Tx, ix: usize, kind: BlockKind, points: &mut [Point]) {
     }
 }
 
+/// Puts a fragment copied inside Focus at `at` and returns its end. Its
+/// text goes in as a paste of its lines would, then each line takes its
+/// marks and links, and each line after the first its kind and depth, as
+/// does the first when the copy began a line and lands on an empty
+/// paragraph. Into code, a card, or onto an image it goes as plain text.
+fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
+    let text = fragment.text();
+    let target = tx.block(tx.ix(at.block));
+    let (kind, empty) = (target.kind(), target.text().is_empty());
+    if kind.is_multiline() || kind.is_image() {
+        return place_text(tx, at, &clean(&text), MarkSet::EMPTY);
+    }
+    let end = place_text(tx, at, &text, MarkSet::EMPTY);
+    let first = tx.ix(at.block);
+    for (n, line) in fragment.lines.iter().enumerate() {
+        let ix = first + n;
+        let from = if n == 0 { at.offset } else { 0 };
+        tx.overlay_marks(ix, from, &line.marks);
+        let takes_kind = n > 0 || (fragment.starts_line && empty && kind == BlockKind::Paragraph);
+        if takes_kind {
+            tx.set_kind(ix, line.kind);
+            tx.set_depth(ix, line.depth);
+        }
+    }
+    end
+}
+
 fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {
     let on = !tx.document().marked(range, mark);
     for (ix, bytes) in tx.document().mark_spans(range) {
@@ -2194,7 +2395,7 @@ fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {
 }
 
 /// What a typed character asks of a paragraph besides its text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Shortcut {
     /// A Markdown prefix: the block becomes this kind.
     Kind(BlockKind),
@@ -2202,6 +2403,13 @@ pub(crate) enum Shortcut {
     /// this offset: the paragraph becomes a card, the text before it its
     /// question and the text after the caret its answer.
     CardLine(u32),
+    /// A web address typed and ended by a space or `Enter`: these bytes of
+    /// this block become a link to it.
+    Link {
+        block: BlockId,
+        bytes: std::ops::Range<u32>,
+        url: WebUrl,
+    },
 }
 
 /// What a character just typed into a paragraph asks for: a Markdown
@@ -2210,6 +2418,9 @@ pub(crate) enum Shortcut {
 pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Shortcut> {
     if let Some(kind) = prefix_shortcut(doc, edit, caret) {
         return Some(Shortcut::Kind(kind));
+    }
+    if matches!(edit, Edit::Break { .. }) {
+        return entered_link(doc, caret);
     }
     let Edit::Insert {
         text,
@@ -2220,12 +2431,49 @@ pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Shor
         return None;
     };
     let block = doc.block(caret.block)?;
-    if text != " " || block.kind() != BlockKind::Paragraph {
+    let before = &block.text()[..caret.offset as usize];
+    if text == " "
+        && block.kind() == BlockKind::Paragraph
+        && let Some(before) = before.strip_suffix("?? ")
+    {
+        let question = before.trim_end();
+        if !question.trim_start().is_empty() {
+            return Some(Shortcut::CardLine(question.len() as u32));
+        }
+    }
+    let typed_space = clean(text).chars().count() == 1 && text.chars().all(char::is_whitespace);
+    (typed_space && !block.kind().is_code())
+        .then(|| typed_link(block, caret.offset - text.len() as u32))
+        .flatten()
+}
+
+/// The link a web address typed right before `end` in `block` asks for,
+/// when its text isn't a link already.
+fn typed_link(block: &Block, end: u32) -> Option<Shortcut> {
+    let (word, url) = WebUrl::typed_at_end(&block.text()[..end as usize])?;
+    let bytes = word.start as u32..word.end as u32;
+    (!block.marks().links_in(bytes.clone())).then(|| Shortcut::Link {
+        block: block.id(),
+        bytes,
+        url,
+    })
+}
+
+/// The link `Enter` asks for after a web address typed at the end of the
+/// line it ended, when the caret starts the next line of the same box.
+fn entered_link(doc: &Document, caret: Point) -> Option<Shortcut> {
+    if caret.offset != 0 {
         return None;
     }
-    let before = block.text()[..caret.offset as usize].strip_suffix("?? ")?;
-    let question = before.trim_end();
-    (!question.trim_start().is_empty()).then_some(Shortcut::CardLine(question.len() as u32))
+    let ix = doc.index_of(caret.block)?;
+    let line = doc.get(ix.checked_sub(1)?)?;
+    let next = doc.get(ix)?;
+    let same_box = line.textbox() == next.textbox();
+    // `Enter` inside an address splits it, and links neither half.
+    let word_ended = next.text().chars().next().is_none_or(char::is_whitespace);
+    (same_box && word_ended && !line.kind().is_multiline() && !line.kind().is_image())
+        .then(|| typed_link(line, line.len()))
+        .flatten()
 }
 
 /// The kind a Markdown prefix typed into a paragraph asks for. It fires
@@ -2253,6 +2501,7 @@ fn prefix_shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKin
         "[] " | "[ ] " => BlockKind::Check { done: false },
         "```" => BlockKind::Code(CodeLang::Plain),
         "?? " => BlockKind::Card,
+        "> " => BlockKind::Quote,
         _ => return None,
     })
 }
@@ -2264,6 +2513,14 @@ pub(crate) fn apply_shortcut(tx: &mut Tx, caret: Point, shortcut: Shortcut) -> A
     let ix = tx.ix(caret.block);
     let kind = match shortcut {
         Shortcut::Kind(kind) => kind,
+        Shortcut::Link { block, bytes, url } => {
+            let ix = tx.ix(block);
+            tx.set_link(ix, bytes, Some(LinkTarget::Web(url)));
+            return Applied {
+                selected: Selected::Text(Selection::caret(caret)),
+                class: Class::Standalone,
+            };
+        }
         Shortcut::CardLine(question) => {
             tx.remove_text(ix, question..caret.offset);
             tx.set_kind(ix, BlockKind::Card);

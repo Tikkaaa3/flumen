@@ -41,7 +41,13 @@ pub struct BlockStyle {
     /// What its box's text size multiplied every length above by, which
     /// a list's marker, a checkbox, and a card's letters follow too.
     pub scale: f32,
+    /// How far a list line sits in for its depth, already part of `inset`.
+    /// Its marker or checkbox moves in with it.
+    pub indent: Pixels,
 }
+
+/// How far each level of a list sits in from the one before it.
+pub const DEPTH_STEP: Pixels = px(24.);
 
 impl BlockStyle {
     pub fn of(kind: BlockKind) -> BlockStyle {
@@ -56,6 +62,7 @@ impl BlockStyle {
             pad: px(0.),
             whole: false,
             scale: 1.,
+            indent: px(0.),
         };
         let heading = |size: f32, line: f32, before: f32, weight| BlockStyle {
             font_size: px(size),
@@ -89,6 +96,12 @@ impl BlockStyle {
                 before: px(4.),
                 ..text
             },
+            // Room for the bar down its left.
+            BlockKind::Quote => BlockStyle {
+                inset: px(20.),
+                before: px(6.),
+                ..text
+            },
             BlockKind::Code(_) => BlockStyle {
                 font_size: px(14.),
                 line_height: px(22.),
@@ -112,6 +125,17 @@ impl BlockStyle {
             before: self.before * scale,
             pad: self.pad * scale,
             scale: self.scale * scale,
+            indent: self.indent * scale,
+            ..self
+        }
+    }
+
+    /// The same style `depth` levels in, for a list line.
+    pub fn at_depth(self, depth: u8) -> BlockStyle {
+        let indent = DEPTH_STEP * self.scale * f32::from(depth);
+        BlockStyle {
+            inset: self.inset - self.indent + indent,
+            indent,
             ..self
         }
     }
@@ -232,6 +256,11 @@ impl Room {
             TextSize::Medium => style,
             size => style.scaled(size.scale()),
         }
+    }
+
+    /// How `block` looks at this room's text size, at its depth.
+    pub fn block_style(self, block: &Block) -> BlockStyle {
+        self.style(block.kind()).at_depth(block.depth())
     }
 
     /// The same room as wide as `width`, its rows on the left, as a box
@@ -590,7 +619,7 @@ fn cloze_face(
 
 /// A block's text shaped in `room`, without a cloze card's faces.
 fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> BlockLayout {
-    let style = room.style(block.kind());
+    let style = room.block_style(block);
     let text = SharedString::from(block.text().to_owned());
     let runs = text_runs(block, &style);
     let wrap = wrap_width(&style, room.width);
@@ -1041,7 +1070,7 @@ impl Cache {
 /// A guess at a block's rows before it is shaped: an average glyph of half
 /// the font size, wrapped at the room's width.
 pub fn estimate(block: &Block, room: Room) -> NonZeroUsize {
-    let style = room.style(block.kind());
+    let style = room.block_style(block);
     let per_row =
         (f32::from(wrap_width(&style, room.width)) / (f32::from(style.font_size) * 0.5)).max(1.);
     let rows: f32 = block

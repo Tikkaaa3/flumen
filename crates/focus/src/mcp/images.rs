@@ -628,13 +628,14 @@ mod tests {
     #[test]
     fn notes_after_an_image_count_lines_in_the_whole_input() {
         let hash = "ab".repeat(32);
-        let md = format!("![a](focus-image:{hash})\nText\n> quote");
+        let md = format!("![a](focus-image:{hash})\nText\n\n~~gone~~");
         let got = pieces(&md).unwrap();
         let Piece::Text { text, line } = &got[1] else {
             panic!("{got:?}");
         };
         let (_, notes) = focus_model::parse_markdown_report(text);
-        assert_eq!(notes[0].line + line - 1, 3);
+        let strike = notes.iter().find(|n| n.construct == "strikethrough").unwrap();
+        assert_eq!(strike.line + line - 1, 4);
     }
 
     #[test]

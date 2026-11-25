@@ -1294,3 +1294,138 @@ fn a_canvas_view_comes_back_and_never_moves_updated_at() {
     let loaded = block_on(writer.load_document(space, Layout::Canvas)).unwrap();
     assert_eq!(loaded.view(), view, "load_document reads the same view");
 }
+
+#[test]
+fn list_depth_quotes_and_links_come_back_and_a_bad_row_is_corrupt() {
+    use focus_model::{LinkTarget, WebUrl};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let pages = library.create_space(Layout::Pages, Timestamp::now());
+    let start_point = library.document(pages).unwrap().start().unwrap();
+    let edit = |library: &mut Library<focus_store::Writer>, at: Point, edit: Edit| {
+        library.edit(pages, Selection::caret(at).into(), edit, Timestamp::now())
+    };
+    let range = |library: &Library<focus_store::Writer>, a: Point, b: Point| {
+        library.document(pages).unwrap().range(a, b).unwrap()
+    };
+    let r = range(&library, start_point, start_point);
+    edit(
+        &mut library,
+        start_point,
+        Edit::Insert {
+            range: r,
+            text: "one\ntwo see docs\nwise words".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+    );
+    let ids: Vec<_> = library
+        .document(pages)
+        .unwrap()
+        .iter()
+        .map(|(b, _)| b.id())
+        .collect();
+    let at = |n: usize, offset: u32| Point {
+        block: ids[n],
+        offset,
+    };
+    let r = range(&library, at(0, 0), at(1, 0));
+    edit(
+        &mut library,
+        at(0, 0),
+        Edit::SetKind {
+            range: r,
+            kind: BlockKind::Bulleted,
+        },
+    );
+    let r = range(&library, at(1, 0), at(1, 0));
+    edit(&mut library, at(1, 0), Edit::Indent { range: r, out: false });
+    let r = range(&library, at(1, 8), at(1, 12));
+    let url = LinkTarget::Web(WebUrl::parse("https://x.test/a?b=c").unwrap());
+    edit(
+        &mut library,
+        at(1, 8),
+        Edit::SetLink {
+            range: r,
+            link: Some(url),
+        },
+    );
+    let r = range(&library, at(2, 0), at(2, 0));
+    edit(
+        &mut library,
+        at(2, 0),
+        Edit::SetKind {
+            range: r,
+            kind: BlockKind::Quote,
+        },
+    );
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let written = blocks_of(library.document(pages).unwrap());
+    assert_eq!(
+        written
+            .iter()
+            .map(|b| (b.kind(), b.depth(), b.marks().links().len()))
+            .collect::<Vec<_>>(),
+        vec![
+            (BlockKind::Bulleted, 0, 0),
+            (BlockKind::Bulleted, 1, 1),
+            (BlockKind::Quote, 0, 0)
+        ]
+    );
+    drop((library, writer));
+
+    let (writer, _) = start(path.clone()).wait().unwrap();
+    let loaded = block_on(writer.load_document(pages, Layout::Pages)).unwrap();
+    assert_eq!(blocks_of(&loaded), written, "depth, the link, and the quote");
+    drop(writer);
+    let conn = Connection::open(&path).unwrap();
+    let marks: String = conn
+        .query_row(
+            "SELECT marks FROM block WHERE id = ?1",
+            [ids[1].to_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marks, "l8-12:https://x.test/a?b=c", "readable in the shell");
+    drop(conn);
+
+    let (one, three) = (ids[0].to_bytes(), ids[2].to_bytes());
+    let cases = [
+        (
+            "INSERT INTO block_depth (block, depth) VALUES (?1, 1)",
+            three,
+            format!("block {}: depth 1 on a Quote", ids[2]),
+        ),
+        (
+            "INSERT INTO block_quote (block) VALUES (?1)",
+            one,
+            format!("block {}: a quote row on a Bulleted", ids[0]),
+        ),
+        (
+            "UPDATE block SET marks = 'l0-3:ftp://x.test' WHERE id = ?1",
+            one,
+            format!("block {}: marks \"l0-3:ftp://x.test\" don't parse", ids[0]),
+        ),
+    ];
+    for (damage, id, reason) in cases {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("SAVEPOINT damage", []).unwrap();
+        conn.execute(damage, [id]).unwrap();
+        conn.execute("RELEASE damage", []).unwrap();
+        drop(conn);
+        assert_eq!(
+            start(path.clone()).wait().map(|_| ()),
+            Err(OpenError::Corrupt { reason }),
+            "{damage}, read at startup as the open note"
+        );
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DELETE FROM block_depth WHERE depth = 1 AND block NOT IN (SELECT id FROM block WHERE kind = 'bullet');
+             DELETE FROM block_quote WHERE block IN (SELECT id FROM block WHERE kind = 'bullet');
+             UPDATE block SET marks = '' WHERE marks LIKE '%ftp%';",
+        )
+        .unwrap();
+    }
+}

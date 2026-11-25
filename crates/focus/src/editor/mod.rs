@@ -24,6 +24,7 @@ mod intake;
 mod layer_menu;
 mod layout;
 mod line_control;
+mod link;
 mod motion;
 mod painter;
 mod panel;
@@ -31,6 +32,7 @@ mod pick;
 mod picks;
 mod pointer;
 mod replay;
+mod rich_clip;
 mod shape_link;
 mod sketch;
 mod snap;
@@ -197,6 +199,9 @@ actions!(
         DeleteWordForward,
         Newline,
         ToggleDone,
+        Indent,
+        Outdent,
+        EditLink,
         Bold,
         Italic,
         InlineCode,
@@ -301,6 +306,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Newline, context),
         KeyBinding::new("ctrl-enter", ToggleDone, context),
         KeyBinding::new("ctrl-b", Bold, context),
+        // `Ctrl+K` stays the app's search.
+        KeyBinding::new("ctrl-shift-k", EditLink, context),
+        KeyBinding::new("tab", Indent, Some("Editor && !NoCaret && !DrawRow")),
+        KeyBinding::new("shift-tab", Outdent, Some("Editor && !NoCaret && !DrawRow")),
         KeyBinding::new("ctrl-i", Italic, context),
         KeyBinding::new("ctrl-`", InlineCode, context),
         KeyBinding::new("ctrl-c", Copy, context),
@@ -436,6 +445,10 @@ pub struct DocumentEditor {
     image_move: Option<pick::ImageMove>,
     /// A picked image's alt text, while it is typed.
     alt_edit: Option<alt_text::AltEdit>,
+    /// A link's address, while it is typed.
+    link_edit: Option<link::LinkEdit>,
+    /// The link under the pointer, which a tip names.
+    hover_link: Option<link::HoverLink>,
     /// The find bar, while it is open.
     find: Option<find::NoteFind>,
     /// Set while draw mode is on.
@@ -621,6 +634,8 @@ impl DocumentEditor {
             resizing: None,
             image_move: None,
             alt_edit: None,
+            link_edit: None,
+            hover_link: None,
             find: None,
             draw: None,
             text_row: false,
@@ -951,7 +966,7 @@ impl DocumentEditor {
     }
 
     fn metrics(&mut self, block: &Block, rev: Rev, room: Room) -> Metrics {
-        let style = room.style(block.kind());
+        let style = room.block_style(block);
         if let Some(resize) = self.resizing.filter(|resize| resize.block == block.id())
             && let Some(layout) = layout::image_at(block, room, resize.width)
         {
@@ -1621,6 +1636,21 @@ impl DocumentEditor {
                 .iter()
                 .filter_map(|(block, _)| Some((frame.index_of(block.id())?, block.color()?)))
                 .collect(),
+            links: self
+                .document(cx)
+                .iter()
+                .filter(|(block, _)| !block.marks().links().is_empty())
+                .filter_map(|(block, _)| {
+                    let links = block.marks().links().iter().map(|l| l.range()).collect();
+                    Some((frame.index_of(block.id())?, links))
+                })
+                .collect(),
+            quotes: self
+                .document(cx)
+                .iter()
+                .filter(|(block, _)| block.kind() == BlockKind::Quote)
+                .filter_map(|(block, _)| frame.index_of(block.id()))
+                .collect(),
             suspended: self
                 .document(cx)
                 .iter()
@@ -1993,6 +2023,8 @@ impl DocumentEditor {
                 );
             }
             toolbar::Does::Mark(mark) => self.toggle_mark(mark, window, cx),
+            toolbar::Does::Link if composing => {}
+            toolbar::Does::Link => self.open_link(window, cx),
             toolbar::Does::Draw => {
                 if self.draw.is_none() {
                     self.pending_kind = BlockKind::Paragraph;
@@ -2102,12 +2134,57 @@ impl DocumentEditor {
 
     /// A picked image goes to the clipboard as its file. Text copies as
     /// text, which leaves out any image in the span.
+    /// `Tab` and `Shift+Tab`: list lines in the selection move a level in
+    /// or out, as one step. Elsewhere `Tab` types a tab, as it always has.
+    fn indent(&mut self, out: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        if self.caret_on_face(cx) || self.marked.is_some() {
+            return;
+        }
+        let doc = self.document(cx);
+        let lists = doc.range(selection.anchor, selection.head).is_some_and(|range| {
+            let (Some(first), Some(last)) = (
+                doc.index_of(range.start().block),
+                doc.index_of(range.end().block),
+            ) else {
+                return false;
+            };
+            (first..=last).any(|ix| doc.get(ix).is_some_and(|b| b.kind().is_list()))
+        });
+        if lists {
+            self.begin_input();
+            self.apply(
+                |doc, at| {
+                    Some(Edit::Indent {
+                        range: doc.range(at.anchor, at.head)?,
+                        out,
+                    })
+                },
+                window,
+                cx,
+            );
+        } else if !out {
+            self.begin_input();
+            let target = (selection.anchor, selection.head);
+            self.insert(target, "\t", InsertBy::Typing, window, cx);
+        } else {
+            // Off a list, `Shift+Tab` moves the keys back, as it did before
+            // lists took it.
+            window.focus_prev(cx);
+        }
+    }
+
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
         if self.copy_pick(window, cx) || self.copy_cards(cx) {
             return;
         }
         if let Some(image) = self.picked_image(cx) {
             self.copy_image(image, cx);
+            return;
+        }
+        if self.copy_rich(cx) {
             return;
         }
         let Some(selection) = self.selection else {
@@ -2157,9 +2234,15 @@ impl DocumentEditor {
         if !offered.is_empty() {
             return self.take_images(offered, intake::Landing::Paste, window, cx);
         }
+        if self.paste_rich(item, window, cx) {
+            return;
+        }
         let Some(text) = item.text() else {
             return;
         };
+        if self.paste_link(&text, window, cx) {
+            return;
+        }
         if let Some(selection) = self.selection {
             let target = (selection.anchor, selection.head);
             self.insert(target, &text, InsertBy::Paste, window, cx);
@@ -2508,6 +2591,10 @@ impl DocumentEditor {
         InkReport::pressed(cx);
         self.cancel_camera_tween();
         window.focus(&self.focus, cx);
+        // A plain click only places the caret; `Ctrl` opens the link.
+        if self.press_link(self.view.to_page(event.position), event.modifiers.control, cx) {
+            return;
+        }
         if let Some(canvas) = &self.canvas {
             let panning = matches!(canvas.pointer, Pointer::Panning { .. });
             if self.hand && self.draw.is_none() && !panning {
@@ -2652,6 +2739,9 @@ impl DocumentEditor {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cards.pointer_moved(event.position);
+        if event.pressed_button.is_none() {
+            self.hover_links(event.position, cx);
+        }
         if let Some(auto) = self.auto.as_mut() {
             auto.pointer(event.position);
             return;
@@ -3319,6 +3409,8 @@ impl Render for DocumentEditor {
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
         let layer_menu = self.layer_menu(&theme, cx);
+        let link_field = self.link_field(&theme, cx);
+        let link_tip = self.link_tip(&theme);
         self.refresh_find(cx);
         let find_bar = self.find_bar(&theme, cx);
         // The popups sit outside the div that holds the key context, so a
@@ -3455,6 +3547,14 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &ToggleDone, w, cx| {
                 if let Some(selection) = e.selection {
                     e.toggle_done(selection.head.block, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|e, _: &Indent, w, cx| e.indent(false, w, cx)))
+            .on_action(cx.listener(|e, _: &Outdent, w, cx| e.indent(true, w, cx)))
+            .on_action(cx.listener(|e, _: &EditLink, w, cx| e.open_link(w, cx)))
+            .on_modifiers_changed(cx.listener(|e, _, _, cx| {
+                if e.hover_link.is_some() {
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|e, _: &Bold, w, cx| e.toggle_mark(Mark::Bold, w, cx)))
@@ -3617,6 +3717,8 @@ impl Render for DocumentEditor {
                 .children(capture_menu)
                 .children(lang_menu)
                 .children(layer_menu)
+                .children(link_field)
+                .children(link_tip)
                 .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
         )
     }

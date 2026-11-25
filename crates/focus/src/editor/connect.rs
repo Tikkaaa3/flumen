@@ -1354,6 +1354,7 @@ impl DocumentEditor {
     /// belong to its field.
     pub(super) fn labelling(&self) -> bool {
         self.writing_alt()
+            || self.writing_link()
             || self
                 .canvas
                 .as_ref()

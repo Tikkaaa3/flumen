@@ -1705,7 +1705,7 @@ fn copies_of(blocks: Vec<ParsedBlock>, now: Timestamp) -> Vec<Copied> {
         .into_iter()
         .map(|b| match b.kind.is_image() {
             true => Copied::image(b.kind, &b.alt, now),
-            false => Copied::with_marks(b.kind, b.text, b.marks, now),
+            false => Copied::with_marks(b.kind, b.text, b.marks, now).with_depth(b.depth),
         })
         .collect()
 }
@@ -1820,6 +1820,7 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Check { .. } => "check",
         BlockKind::Code(_) => "code",
         BlockKind::Card => "card",
+        BlockKind::Quote => "quote",
         BlockKind::Image { .. } => "image",
     }
 }
@@ -1834,20 +1835,21 @@ fn article(word: &str) -> &'static str {
 fn markdown_to_copies(markdown: &str, now: Timestamp) -> Vec<Copied> {
     parse_markdown(markdown)
         .into_iter()
-        .map(|b| Copied::with_marks(b.kind, b.text, b.marks, now))
+        .map(|b| Copied::with_marks(b.kind, b.text, b.marks, now).with_depth(b.depth))
         .collect()
 }
 
 fn canvas_markdown_to_copies(markdown: &str, now: Timestamp) -> Vec<Copied> {
     parse_canvas_markdown(markdown)
         .into_iter()
-        .map(|b| Copied::with_marks(b.kind, b.text, b.marks, now))
+        .map(|b| Copied::with_marks(b.kind, b.text, b.marks, now).with_depth(b.depth))
         .collect()
 }
 
 fn parse_card_inline(raw: &str) -> (String, Marks) {
     let mut full_text = String::new();
     let mut spans = Vec::new();
+    let mut links = Vec::new();
     for (idx, line) in raw.split('\n').enumerate() {
         if idx > 0 {
             full_text.push('\n');
@@ -1862,8 +1864,14 @@ fn parse_card_inline(raw: &str) -> (String, Marks) {
                 mark: span.mark,
             });
         }
+        links.extend(m.links().iter().map(|link| crate::marks::LinkSpan {
+            start: base + link.start,
+            end: base + link.end,
+            target: link.target.clone(),
+        }));
     }
     let marks = Marks::from_spans(&full_text, &spans)
+        .and_then(|marks| marks.with_links(&full_text, links))
         .unwrap_or_else(|_| Marks::plain(full_text.len() as u32));
     (full_text, marks)
 }

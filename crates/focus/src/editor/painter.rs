@@ -32,6 +32,8 @@ pub struct Ink<'a> {
     pub strike: Hsla,
     /// The IME composition's x range on this row.
     pub underline: Option<Range<Pixels>>,
+    /// Each link's x range on this row and its colour, underlined.
+    pub links: &'a [(Range<Pixels>, Hsla)],
     /// Colours by byte of the block's text, sorted and disjoint. A glyph
     /// outside them, or from a byte past a range left over from older
     /// text, takes `text`.
@@ -202,6 +204,20 @@ fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Wi
             },
         );
     }
+    for (x, color) in ink.links {
+        window.paint_underline(
+            point(
+                at.origin.x + x.start * zoom,
+                at.origin.y + row.underline_y * zoom,
+            ),
+            (x.end - x.start) * zoom,
+            &UnderlineStyle {
+                thickness: px(zoom),
+                color: Some(*color),
+                wavy: false,
+            },
+        );
+    }
     if let Some(x) = &ink.underline {
         window.paint_underline(
             point(
@@ -286,6 +302,7 @@ mod tests {
             text,
             strike: text,
             underline: None,
+            links: &[],
             colors: &colors,
         };
         let at: Vec<Hsla> = [0, 1, 2, 3, 4, 5, 7, 8, 19, 20, 99]

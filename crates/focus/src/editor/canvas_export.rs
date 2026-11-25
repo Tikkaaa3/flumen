@@ -771,6 +771,20 @@ fn emit_column(
             background,
             theme,
         );
+        if block.kind() == BlockKind::Quote {
+            let (bar, bar_a) = hsla_hex(tint.map_or(theme.border, |tint| tint.opacity(0.5)));
+            let rows = layout.rows().len().max(1) as f32;
+            let _ = writeln!(
+                svg,
+                r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{bar}"{}/>"#,
+                fmt_f(f32::from(origin.x) + 4.0 * layout.style.scale),
+                fmt_f(f32::from(origin.y)),
+                fmt_f(3.0 * layout.style.scale),
+                fmt_f(f32::from(layout.line_height()) * rows),
+                fmt_f(1.5 * layout.style.scale),
+                fill_opacity_attr(bar_a),
+            );
+        }
         emit_text_block(svg, block, origin, layout, tint, theme);
     }
 
@@ -923,20 +937,40 @@ fn emit_marker(
     let line_height = f32::from(style.line_height);
     match marker {
         Marker::None => {}
-        Marker::Bullet => {
+        Marker::Bullet(depth) => {
             let (fill, fill_a) = hsla_hex(tint.unwrap_or(theme.text));
-            let cx = f32::from(origin.x) + 13.0 * style.scale;
+            let cx = f32::from(origin.x + style.indent) + 13.0 * style.scale;
             let cy = f32::from(origin.y) + line_height / 2.0;
-            let _ = writeln!(
-                svg,
-                r#"    <circle cx="{}" cy="{}" r="{}" fill="{fill}"{}/>"#,
-                fmt_f(cx),
-                fmt_f(cy),
-                fmt_f(3.0 * style.scale),
-                fill_opacity_attr(fill_a),
-            );
+            let r = 3.0 * style.scale;
+            let shape = match super::surface::bullet(depth) {
+                super::surface::Bullet::Disc => format!(
+                    r#"<circle cx="{}" cy="{}" r="{}" fill="{fill}"{}/>"#,
+                    fmt_f(cx),
+                    fmt_f(cy),
+                    fmt_f(r),
+                    fill_opacity_attr(fill_a),
+                ),
+                super::surface::Bullet::Circle => format!(
+                    r#"<circle cx="{}" cy="{}" r="{}" fill="none" stroke="{fill}" stroke-width="{}"{}/>"#,
+                    fmt_f(cx),
+                    fmt_f(cy),
+                    fmt_f(r - 0.6 * style.scale),
+                    fmt_f(1.25 * style.scale),
+                    stroke_opacity_attr(fill_a),
+                ),
+                super::surface::Bullet::Square => format!(
+                    r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{fill}"{}/>"#,
+                    fmt_f(cx - r),
+                    fmt_f(cy - r),
+                    fmt_f(2.0 * r),
+                    fmt_f(2.0 * r),
+                    fill_opacity_attr(fill_a),
+                ),
+            };
+            let _ = writeln!(svg, "    {shape}");
         }
-        Marker::Number(n) => {
+        Marker::Number(n, depth) => {
+            let label = Marker::number_label(n, depth);
             let (muted, muted_a) = hsla_hex(theme.muted);
             let x = f32::from(origin.x + style.inset) - 6.0 * style.scale;
             let baseline = f32::from(layout.ink(0).baseline);
@@ -948,7 +982,7 @@ fn emit_marker(
             let y = f32::from(origin.y) + baseline;
             let _ = writeln!(
                 svg,
-                r#"    <text x="{}" y="{}" text-anchor="end" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{n}.</text>"#,
+                r#"    <text x="{}" y="{}" text-anchor="end" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{label}</text>"#,
                 fmt_f(x),
                 fmt_f(y),
                 fmt_f(f32::from(style.font_size)),
@@ -1040,6 +1074,10 @@ fn emit_text_block(
     };
     let mark_runs: Vec<(std::ops::Range<u32>, focus_model::MarkSet)> =
         block.marks().runs().collect();
+    let links: Vec<std::ops::Range<u32>> = match block.kind() {
+        BlockKind::Code(_) => Vec::new(),
+        _ => block.marks().links().iter().map(|link| link.range()).collect(),
+    };
     let text = block.text();
 
     for (row_ix, row) in layout.rows().iter().enumerate() {
@@ -1074,6 +1112,13 @@ fn emit_text_block(
                     cuts.push(span.bytes.end);
                 }
             }
+            for link in &links {
+                for edge in [link.start, link.end] {
+                    if edge > lo as u32 && edge < hi as u32 {
+                        cuts.push(edge);
+                    }
+                }
+            }
             cuts.sort_unstable();
             cuts.dedup();
 
@@ -1102,7 +1147,12 @@ fn emit_text_block(
                     continue;
                 }
                 let mark_set = mark_at(&mark_runs, a);
-                let token_color = token_at(&syntax_spans, a).map(|tok| theme.token(tok));
+                // A link is drawn in the link colour and underlined, as
+                // the note shows it.
+                let linked = links.iter().any(|link| link.start <= a && a < link.end);
+                let token_color = token_at(&syntax_spans, a)
+                    .map(|tok| theme.token(tok))
+                    .or(linked.then_some(theme.link));
 
                 let seg_weight = if mark_set.contains(Mark::Bold) {
                     700
@@ -1112,8 +1162,11 @@ fn emit_text_block(
                 let seg_italic = mark_set.contains(Mark::Italic);
                 let seg_mono = !style.mono && mark_set.contains(Mark::Code);
 
-                let needs_tspan =
-                    seg_weight != base_weight || seg_italic || seg_mono || token_color.is_some();
+                let needs_tspan = seg_weight != base_weight
+                    || seg_italic
+                    || seg_mono
+                    || linked
+                    || token_color.is_some();
                 if needs_tspan {
                     svg.push_str("<tspan");
                     if seg_mono {
@@ -1124,6 +1177,9 @@ fn emit_text_block(
                     }
                     if seg_italic {
                         svg.push_str(r#" font-style="italic""#);
+                    }
+                    if linked {
+                        svg.push_str(r#" text-decoration="underline""#);
                     }
                     if let Some(col) = token_color {
                         let (hex, alpha) = hsla_hex(col);

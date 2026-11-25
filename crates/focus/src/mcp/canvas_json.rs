@@ -776,6 +776,7 @@ pub fn kind_key(kind: BlockKind) -> &'static str {
         BlockKind::Check { .. } => "check",
         BlockKind::Code(_) => "code",
         BlockKind::Card => "card",
+        BlockKind::Quote => "quote",
         BlockKind::Image { .. } => "image",
     }
 }

@@ -42,6 +42,34 @@ pub use desk::{
 };
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 
+/// Opens a link's address in the default browser, or a `mailto:` one in
+/// the mail app, through the shell's open verb. Only a `WebUrl` gets here,
+/// so only `http`, `https`, and `mailto` addresses open, and the address is
+/// handed over as the file to open, never as a command line.
+pub fn open_link(url: &focus_model::WebUrl) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+    let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
+    // SAFETY: both strings are NUL-terminated and live across the call,
+    // which no window owns.
+    let done = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    match done.0 as isize > 32 {
+        true => Ok(()),
+        false => Err(format!("ShellExecuteW returned {}", done.0 as isize)),
+    }
+}
+
 /// `%APPDATA%\Focus` in the installer's build, and `%APPDATA%\Focus-dev` in
 /// every other build, so a build of work in progress never opens the
 /// person's real notes. `None` when `APPDATA` is not set.

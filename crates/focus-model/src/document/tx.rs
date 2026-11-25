@@ -135,6 +135,8 @@ pub(crate) struct Copied {
     alt: String,
     /// A card's colour.
     color: Option<TagColor>,
+    /// A list line's depth.
+    depth: u8,
 }
 
 impl Copied {
@@ -149,6 +151,7 @@ impl Copied {
             created_at: Some(created_at),
             alt: String::new(),
             color: None,
+            depth: 0,
         }
     }
 
@@ -183,6 +186,7 @@ impl Copied {
             created_at: Some(created_at),
             alt: String::new(),
             color: None,
+            depth: 0,
         }
     }
 
@@ -196,7 +200,17 @@ impl Copied {
             created_at: Some(created_at),
             alt: crate::clean_alt(alt),
             color: None,
+            depth: 0,
         }
+    }
+
+    /// The same copy `depth` levels in, which only a list line keeps.
+    pub(crate) fn with_depth(mut self, depth: u8) -> Copied {
+        self.depth = match self.kind.is_list() {
+            true => depth.min(crate::document::MAX_DEPTH),
+            false => 0,
+        };
+        self
     }
 
     pub(super) fn into_parts(
@@ -208,6 +222,7 @@ impl Copied {
         Option<Timestamp>,
         String,
         Option<TagColor>,
+        u8,
     ) {
         (
             self.kind,
@@ -216,6 +231,7 @@ impl Copied {
             self.created_at,
             self.alt,
             self.color,
+            self.depth,
         )
     }
 }
@@ -229,6 +245,7 @@ impl Block {
             created_at: self.created_at(),
             alt: self.alt().to_owned(),
             color: self.color(),
+            depth: self.depth(),
         }
     }
 }
@@ -348,37 +365,43 @@ impl<'d> Tx<'d> {
     }
 
     /// A new empty block right after `ix`, keyed between it and the next,
-    /// in the text box of `ix`.
+    /// in the text box of `ix`. A list line beside a list line sits at its
+    /// depth, so `Enter` and pasted lines stay at their level.
     pub(crate) fn insert_after(&mut self, ix: usize, kind: BlockKind) -> usize {
         let order = OrderKey::between(
             Some(self.block(ix).order()),
             self.doc.get(ix + 1).map(Block::order),
         );
         let textbox = self.block(ix).textbox();
-        self.insert(Block::new(
-            self.doc.space(),
-            textbox,
-            order,
-            kind,
-            Some(self.now),
-        ))
+        let depth = self.beside_depth(ix, kind);
+        self.insert(
+            Block::new(self.doc.space(), textbox, order, kind, Some(self.now)).with_depth(depth),
+        )
     }
 
     /// A new empty block right before `ix`, keyed between it and the
-    /// previous, in the text box of `ix`.
+    /// previous, in the text box of `ix`, at its depth as `insert_after`
+    /// gives it.
     pub(crate) fn insert_before(&mut self, ix: usize, kind: BlockKind) -> usize {
         let order = OrderKey::between(
             ix.checked_sub(1).map(|prev| self.block(prev).order()),
             Some(self.block(ix).order()),
         );
         let textbox = self.block(ix).textbox();
-        self.insert(Block::new(
-            self.doc.space(),
-            textbox,
-            order,
-            kind,
-            Some(self.now),
-        ))
+        let depth = self.beside_depth(ix, kind);
+        self.insert(
+            Block::new(self.doc.space(), textbox, order, kind, Some(self.now)).with_depth(depth),
+        )
+    }
+
+    /// The depth a new block of `kind` takes beside block `ix`: its depth
+    /// when both are list lines, else none.
+    fn beside_depth(&self, ix: usize, kind: BlockKind) -> u8 {
+        let beside = self.block(ix);
+        match kind.is_list() && beside.kind().is_list() {
+            true => beside.depth(),
+            false => 0,
+        }
     }
 
     /// A new box at `origin`, above every other box, holding one empty
@@ -1194,8 +1217,9 @@ impl<'d> Tx<'d> {
             if self.block(ix).kind().is_image() {
                 continue;
             }
-            let (kind, text, marks, _, _, _) = copy.into_parts();
+            let (kind, text, marks, _, _, _, depth) = copy.into_parts();
             self.replace_block_in_place(ix, kind, text, marks);
+            self.set_depth(ix, depth);
         }
         // Append extra blocks after the last reused block.
         let extra: Vec<Copied> = iter.collect();
@@ -1306,6 +1330,28 @@ impl<'d> Tx<'d> {
 
     pub(crate) fn set_kind(&mut self, ix: usize, kind: BlockKind) {
         self.block_mut(ix).set_kind(kind);
+    }
+
+    /// Sets a list line's depth, which a block of another kind never has.
+    pub(crate) fn set_depth(&mut self, ix: usize, depth: u8) {
+        if self.block(ix).depth() != depth {
+            self.block_mut(ix).set_depth(depth);
+        }
+    }
+
+    /// Links `range` of block `ix` to `target`, or unlinks it.
+    pub(crate) fn set_link(
+        &mut self,
+        ix: usize,
+        range: Range<u32>,
+        target: Option<crate::marks::LinkTarget>,
+    ) {
+        self.block_mut(ix).set_link(range, target);
+    }
+
+    /// Lays `marks` over the text of block `ix` from `at`.
+    pub(crate) fn overlay_marks(&mut self, ix: usize, at: u32, marks: &Marks) {
+        self.block_mut(ix).overlay_marks(at, marks);
     }
 
     /// Gives an image its alt text, cleaned; empty clears it.

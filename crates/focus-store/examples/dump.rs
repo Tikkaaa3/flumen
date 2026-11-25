@@ -71,6 +71,7 @@ fn kind(kind: BlockKind) -> String {
         BlockKind::Check { done: false } => "check",
         BlockKind::Check { done: true } => "done",
         BlockKind::Card => "card",
+        BlockKind::Quote => "quote",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
         BlockKind::Image { image, fit } => {
             let fit = match fit {
@@ -102,9 +103,20 @@ fn line(block: &Block) -> String {
             };
             format!("{mark}{}-{}", span.start, span.end)
         })
+        .chain(
+            block
+                .marks()
+                .links()
+                .iter()
+                .map(|link| format!("l{}-{}={}", link.start, link.end, link.target.as_str())),
+        )
         .collect();
+    let depth = match block.depth() {
+        0 => String::new(),
+        depth => format!(" d{depth}"),
+    };
     format!(
-        "{} [{}] {:?}",
+        "{}{depth} [{}] {:?}",
         kind(block.kind()),
         marks.join(" "),
         block.text()

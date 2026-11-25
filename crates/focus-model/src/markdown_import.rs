@@ -1,15 +1,18 @@
 //! Markdown → Focus block parser for Note Pages and Canvas text boxes.
 //!
 //! Preserves headings (`#`, `##`, `###`), bulleted lists, numbered lists,
-//! checklists (`- [ ]` / `- [x]`), fenced code blocks with language detection,
-//! inline marks (`**bold**`, `*italic*`, `` `code` ``), and flashcards
-//! (`**Q:**` / `**A:**` or `?? ` shorthand, with cloze syntax preserved).
+//! checklists (`- [ ]` / `- [x]`), each up to four levels deep, quotes
+//! (`> `), fenced code blocks with language detection, inline marks
+//! (`**bold**`, `*italic*`, `` `code` ``), web links (`[text](url)` and
+//! `<https://...>`), and flashcards (`**Q:**` / `**A:**` or `?? `
+//! shorthand, with cloze syntax preserved).
 
 use std::borrow::Cow;
 
 use crate::code_lang::CodeLang;
 use crate::document::{BlockKind, HeadingLevel};
-use crate::marks::{Mark, MarkSpan, Marks};
+use crate::document::MAX_DEPTH;
+use crate::marks::{LinkSpan, LinkTarget, Mark, MarkSpan, Marks, WebUrl};
 
 /// One parsed Focus block ready to insert into a `Document` via `Tx`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -19,6 +22,9 @@ pub struct ParsedBlock {
     pub marks: Marks,
     /// An image's alt text; empty for every other kind.
     pub alt: String,
+    /// How many levels in a list line sits, 0 to `MAX_DEPTH`; 0 for every
+    /// other kind.
+    pub depth: u8,
 }
 
 impl ParsedBlock {
@@ -29,7 +35,17 @@ impl ParsedBlock {
             text,
             marks,
             alt: String::new(),
+            depth: 0,
         }
+    }
+
+    /// The same block `depth` levels in, which only a list line keeps.
+    pub fn with_depth(mut self, depth: u8) -> ParsedBlock {
+        self.depth = match self.kind.is_list() {
+            true => depth.min(MAX_DEPTH),
+            false => 0,
+        };
+        self
     }
 
     /// A Pages image already stored, shown `width` wide, with `alt` text.
@@ -45,6 +61,7 @@ impl ParsedBlock {
             text: String::new(),
             marks: Marks::default(),
             alt: crate::clean_alt(alt),
+            depth: 0,
         }
     }
 
@@ -59,6 +76,7 @@ impl ParsedBlock {
             text,
             marks,
             alt: String::new(),
+            depth: 0,
         }
     }
 }
@@ -130,8 +148,9 @@ pub fn parse_markdown(input: &str) -> Vec<ParsedBlock> {
 }
 
 /// [`parse_markdown`], with a note for each thing Focus can't hold as
-/// written and so converted: a table becomes a code block, a quote its
-/// contents, a link `text (url)`, a nested list item a top-level one.
+/// written and so converted: a table becomes a code block, a link that
+/// isn't to a web page or a mail address `text (url)`, a list item deeper
+/// than four levels the fourth level, and a quote inside a quote one quote.
 pub fn parse_markdown_report(input: &str) -> (Vec<ParsedBlock>, Vec<ImportNote>) {
     let mut notes = Notes::default();
     let blocks = parse_markdown_inner(input, false, &mut notes);
@@ -161,38 +180,6 @@ impl Notes {
                 became: became.into(),
             });
         }
-    }
-
-    /// Counts one more nested list item into `run`, starting its note on
-    /// the run's first item, and says how many items and how deep.
-    fn nested(&mut self, run: Option<NestedRun>, line: usize, depth: usize) -> NestedRun {
-        let mut run = run.unwrap_or_else(|| {
-            self.0.push(ImportNote {
-                line,
-                construct: "nested list",
-                became: Cow::Borrowed(""),
-            });
-            NestedRun {
-                note: self.0.len() - 1,
-                items: 0,
-                depths: depth..=depth,
-            }
-        });
-        run.items += 1;
-        run.depths = *run.depths.start().min(&depth)..=*run.depths.end().max(&depth);
-        let (low, high) = (*run.depths.start(), *run.depths.end());
-        let items = match run.items {
-            1 => "1 item".to_owned(),
-            n => format!("{n} items"),
-        };
-        let levels = match low == high {
-            true => format!("level {low}"),
-            false => format!("levels {low}\u{2013}{high}"),
-        };
-        self.0[run.note].became = Cow::Owned(format!(
-            "top-level items ({items} from {levels}); to keep a hierarchy, use headings or \"Parent: child\" lines"
-        ));
-        run
     }
 }
 
@@ -236,15 +223,6 @@ impl Notes {
     }
 }
 
-/// A run of nested list items, which gets one note.
-struct NestedRun {
-    /// Its note in `Notes`.
-    note: usize,
-    items: usize,
-    /// The shallowest and deepest level, the top level being 1.
-    depths: std::ops::RangeInclusive<usize>,
-}
-
 /// A list's indents, outermost first, and where its last item ended, so
 /// an item knows how deep it is.
 #[derive(Default)]
@@ -274,7 +252,8 @@ impl ListIndents {
 /// Inline Markdown at input line `line` as text and marks, noting what it
 /// had that Focus doesn't keep.
 fn inline(raw: &str, line: usize, notes: &mut Notes) -> (String, Marks) {
-    let (rewritten, found) = rewrite_inline(raw);
+    let raw = without_link_marks(raw);
+    let (rewritten, found, urls) = rewrite_inline(&raw);
     if found.links {
         notes.add(line, "link", "text (url)");
     }
@@ -297,7 +276,7 @@ fn inline(raw: &str, line: usize, notes: &mut Notes) -> (String, Marks) {
     if found.strike {
         notes.add(line, "strikethrough", "text, with the ~~ kept");
     }
-    parse_inline_raw(&rewritten)
+    parse_inline_raw(&rewritten, urls)
 }
 
 fn parse_markdown_inner(
@@ -309,9 +288,7 @@ fn parse_markdown_inner(
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut blocks = Vec::new();
     let mut i = 0;
-    // The run of nested list items the last block ended, so a run gets one
-    // note, and the indents of the list it is in.
-    let mut nested_run: Option<NestedRun> = None;
+    // The indents of the list the last block is in.
     let mut list = ListIndents::default();
     // Every paragraph whose lines were joined, under one note.
     let mut joined_run: Option<JoinedRun> = None;
@@ -324,7 +301,6 @@ fn parse_markdown_inner(
             continue;
         }
         let line_no = i + 1;
-        let was_nested = nested_run.take();
 
         // 1. Fenced code block (``` or ~~~).
         if let Some((fence_ch, fence_len, info)) = parse_fence_open(trimmed) {
@@ -397,21 +373,38 @@ fn parse_markdown_inner(
             continue;
         }
 
-        // 4. Blockquote: its contents, parsed again without the `>`.
+        // 4. Blockquote: its contents, parsed again without the `>`. Its
+        // lines of text become quote lines. A quote holds no list, heading,
+        // or code, so those come out as they are, with a note.
         if trimmed.starts_with('>') {
             let start = i;
             let mut inner = Vec::new();
+            let mut nested = false;
             while i < lines.len() && lines[i].trim().starts_with('>') {
-                inner.push(strip_quote(lines[i].trim()));
+                let line = lines[i].trim();
+                nested |= line[1..].trim_start().starts_with('>');
+                inner.push(strip_quote(line));
                 i += 1;
             }
+            if nested {
+                notes.add(line_no, "nested quote", "one quote");
+            }
             let mut sub = Notes::default();
-            blocks.extend(parse_markdown_inner(
-                &inner.join("\n"),
-                preserve_line_breaks,
-                &mut sub,
-            ));
-            notes.add(line_no, "blockquote", "its contents, without the quote");
+            let parsed = parse_markdown_inner(&inner.join("\n"), preserve_line_breaks, &mut sub);
+            if parsed.iter().any(|b| b.kind != BlockKind::Paragraph) {
+                notes.add(
+                    line_no,
+                    "blockquote",
+                    "quote lines, with its lists, headings, and code out of the quote",
+                );
+            }
+            blocks.extend(parsed.into_iter().map(|block| match block.kind {
+                BlockKind::Paragraph => ParsedBlock {
+                    kind: BlockKind::Quote,
+                    ..block
+                },
+                _ => block,
+            }));
             for note in sub.0 {
                 notes.add(note.line + start, note.construct, note.became);
             }
@@ -428,7 +421,7 @@ fn parse_markdown_inner(
 
         // 6. Footnote or link reference definition: its own line of text.
         if let Some(construct) = definition_kind(trimmed) {
-            let (text, marks) = parse_inline_raw(trimmed);
+            let (text, marks) = parse_inline_raw(&without_link_marks(trimmed), vec![]);
             blocks.push(ParsedBlock::with_marks(BlockKind::Paragraph, text, marks));
             notes.add(line_no, construct, "text");
             i += 1;
@@ -483,8 +476,8 @@ fn parse_markdown_inner(
         }
 
         // 9. List items: checklist (`- [ ] `, `- [x] `), bulleted (`- `, `* `,
-        // `+ `), numbered (`1. `, `1) `). An indented item comes out at the
-        // top level; lines indented under an item continue it.
+        // `+ `), numbered (`1. `, `1) `). An indented item sits a level in,
+        // up to four levels; lines indented under an item continue it.
         let item = parse_checklist(trimmed)
             .map(|(done, body)| (BlockKind::Check { done }, body))
             .or_else(|| parse_bullet(trimmed).map(|body| (BlockKind::Bulleted, body)))
@@ -492,9 +485,14 @@ fn parse_markdown_inner(
         if let Some((kind, body)) = item {
             let indent = indent_width(line);
             let level = list.level(indent, blocks.len());
-            if indent >= 2 {
-                nested_run = Some(notes.nested(was_nested, line_no, level.max(2)));
+            if level > MAX_DEPTH as usize + 1 {
+                notes.add(
+                    line_no,
+                    "deep list",
+                    "the fourth level; Focus lists go four levels deep",
+                );
             }
+            let depth = (level - 1).min(MAX_DEPTH as usize) as u8;
             let mut raw = body.to_owned();
             i += 1;
             while !preserve_line_breaks && i < lines.len() {
@@ -512,7 +510,7 @@ fn parse_markdown_inner(
                 i += 1;
             }
             let (text, marks) = inline(&raw, line_no, notes);
-            blocks.push(ParsedBlock::with_marks(kind, text, marks));
+            blocks.push(ParsedBlock::with_marks(kind, text, marks).with_depth(depth));
             continue;
         }
 
@@ -783,6 +781,7 @@ fn parse_numbered(trimmed: &str) -> Option<&str> {
 fn build_card_block(lines: &[String], first_line: usize, notes: &mut Notes) -> ParsedBlock {
     let mut full_text = String::new();
     let mut full_spans: Vec<MarkSpan> = Vec::new();
+    let mut full_links: Vec<LinkSpan> = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
             full_text.push('\n');
@@ -797,6 +796,13 @@ fn build_card_block(lines: &[String], first_line: usize, notes: &mut Notes) -> P
                 mark: span.mark,
             });
         }
+        for link in marks.links() {
+            full_links.push(LinkSpan {
+                start: base + link.start,
+                end: base + link.end,
+                target: link.target.clone(),
+            });
+        }
     }
     // Trim trailing empty answer line if a card was written with only `**Q:** ...\n**A:**`
     // and empty answer (keep `\n` only if answer was present or non-empty).
@@ -804,17 +810,33 @@ fn build_card_block(lines: &[String], first_line: usize, notes: &mut Notes) -> P
         // Keep the question-only or empty-answer structure cleanly.
     }
     let marks = Marks::from_spans(&full_text, &full_spans)
+        .and_then(|marks| marks.with_links(&full_text, full_links))
         .unwrap_or_else(|_| Marks::plain(full_text.len() as u32));
     ParsedBlock::with_marks(BlockKind::Card, full_text, marks)
 }
 
 /// Parses inline Markdown (`**bold**`, `__bold__`, `*italic*`, `_italic_`,
-/// `` `code` ``, and backslash escapes) into plain text + Focus `Marks`.
-/// Links become `text (url)`, as Focus has no link mark.
+/// `` `code` ``, links, and backslash escapes) into plain text + Focus
+/// `Marks`. A link to a web page or a mail address keeps its text with a
+/// link mark; any other becomes `text (url)`.
 /// Newlines and control characters are stripped/replaced with spaces so the
 /// result is always safe for single-line Focus blocks.
 pub fn parse_inline_markdown(input: &str) -> (String, Marks) {
-    parse_inline_raw(&rewrite_inline(input).0)
+    let (rewritten, _, urls) = rewrite_inline(&without_link_marks(input));
+    parse_inline_raw(&rewritten, urls)
+}
+
+/// Where a link's text starts and ends in rewritten inline Markdown, for
+/// `parse_inline_raw`: private-use characters, which no input keeps.
+const LINK_OPEN: char = '\u{E000}';
+const LINK_CLOSE: char = '\u{E001}';
+
+/// `text` without the two characters that mark a link's text.
+fn without_link_marks(text: &str) -> Cow<'_, str> {
+    match text.contains([LINK_OPEN, LINK_CLOSE]) {
+        true => Cow::Owned(text.replace([LINK_OPEN, LINK_CLOSE], "")),
+        false => Cow::Borrowed(text),
+    }
 }
 
 /// What [`rewrite_inline`] found that Focus doesn't keep.
@@ -828,13 +850,16 @@ struct Found {
     strike: bool,
 }
 
-/// Inline Markdown with each link and inline image written out as
-/// `text (url)`, its url escaped so it stays literal, and a list of the
-/// other things Focus keeps only as text. Code spans are left alone.
-fn rewrite_inline(raw: &str) -> (String, Found) {
+/// Inline Markdown with each web link's text between `LINK_OPEN` and
+/// `LINK_CLOSE`, its address in the list returned, in order; every other
+/// link and inline image written out as `text (url)`, its url escaped so
+/// it stays literal; and a list of the other things Focus keeps only as
+/// text. Code spans are left alone.
+fn rewrite_inline(raw: &str) -> (String, Found, Vec<WebUrl>) {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut found = Found::default();
+    let mut urls = vec![];
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -857,10 +882,36 @@ fn rewrite_inline(raw: &str) -> (String, Found) {
         if b == b'[' || image {
             let open = if image { i + 1 } else { i };
             if let Some((text, dest, end)) = link_at(raw, open) {
-                let (text, inner) = rewrite_inline(text);
+                let (text, inner, _) = rewrite_inline(text);
+                // A link holds no link, so one inside keeps only its text.
+                let text = without_link_marks(&text).into_owned();
                 found.links |= inner.links;
                 found.web_images |= inner.web_images;
                 found.images |= inner.images;
+                if !image && let Some(url) = WebUrl::parse(&unescape(dest)) {
+                    // White space at the text's edges stays, outside the link.
+                    let words = text.trim();
+                    let before = &text[..text.len() - text.trim_start().len()];
+                    let after = &text[text.trim_end().len()..];
+                    match words.is_empty() {
+                        true => {
+                            out.push(LINK_OPEN);
+                            out.push_str(&escape_literal(url.as_str()));
+                        }
+                        false => {
+                            out.push_str(before);
+                            out.push(LINK_OPEN);
+                            out.push_str(words);
+                        }
+                    }
+                    out.push(LINK_CLOSE);
+                    if !words.is_empty() {
+                        out.push_str(after);
+                    }
+                    urls.push(url);
+                    i = end;
+                    continue;
+                }
                 match image {
                     true if is_web(dest) => found.web_images = true,
                     true => found.images = true,
@@ -884,8 +935,19 @@ fn rewrite_inline(raw: &str) -> (String, Found) {
         }
         if b == b'<' {
             if let Some(end) = autolink_end(raw, i) {
-                out.push_str(&escape_literal(&raw[i + 1..end - 1]));
-                found.links = true;
+                let dest = &raw[i + 1..end - 1];
+                match WebUrl::parse(dest) {
+                    Some(url) => {
+                        out.push(LINK_OPEN);
+                        out.push_str(&escape_literal(dest));
+                        out.push(LINK_CLOSE);
+                        urls.push(url);
+                    }
+                    None => {
+                        out.push_str(&escape_literal(dest));
+                        found.links = true;
+                    }
+                }
                 i = end;
                 continue;
             }
@@ -898,7 +960,24 @@ fn rewrite_inline(raw: &str) -> (String, Found) {
         out.push(ch);
         i += ch.len_utf8();
     }
-    (out, found)
+    (out, found, urls)
+}
+
+/// A link destination with its backslash escapes taken out, as CommonMark
+/// reads one.
+fn unescape(dest: &str) -> String {
+    let mut out = String::with_capacity(dest.len());
+    let mut chars = dest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\\', Some(next)) if next.is_ascii_punctuation() => {
+                out.push(*next);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// A `[text](dest)` starting at the `[` at `open`: its text, its
@@ -924,8 +1003,31 @@ fn link_at(raw: &str, open: usize) -> Option<(&str, &str, usize)> {
     if bytes.get(close + 1) != Some(&b'(') {
         return None;
     }
-    let mut depth = 0;
     let mut j = close + 2;
+    while matches!(bytes.get(j), Some(b' ' | b'\t')) {
+        j += 1;
+    }
+    // A destination in `<` and `>` ends at its `>`, so brackets in it don't
+    // count; then the link ends at the next `)`, past any title.
+    if bytes.get(j) == Some(&b'<') {
+        let mut k = j + 1;
+        let close_angle = loop {
+            match bytes.get(k)? {
+                b'\\' => k += 1,
+                b'>' => break k,
+                b'<' | b'\n' => return None,
+                _ => {}
+            }
+            k += 1;
+        };
+        let paren = close_angle + 1 + raw[close_angle + 1..].find(')')?;
+        let dest = &raw[j + 1..close_angle];
+        if dest.is_empty() {
+            return None;
+        }
+        return Some((&raw[open + 1..close], dest, paren + 1));
+    }
+    let mut depth = 0;
     let paren = loop {
         match bytes.get(j)? {
             b'\\' => j += 1,
@@ -1000,18 +1102,42 @@ fn escape_literal(text: &str) -> String {
     out
 }
 
-/// [`parse_inline_markdown`] without the link rewrite.
-fn parse_inline_raw(input: &str) -> (String, Marks) {
+/// [`parse_inline_markdown`] after the link rewrite: each link's text
+/// between `LINK_OPEN` and `LINK_CLOSE` takes the next of `urls`.
+fn parse_inline_raw(input: &str, urls: Vec<WebUrl>) -> (String, Marks) {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
     let mut spans: Vec<MarkSpan> = Vec::new();
+    let mut links: Vec<LinkSpan> = Vec::new();
+    let mut urls = urls.into_iter();
+    let mut link_start: Option<u32> = None;
     let mut active_bold: Option<(char, u32)> = None;
     let mut active_italic: Option<(char, u32)> = None;
     let mut i = 0;
 
     while i < len {
         let b = bytes[i];
+
+        if input[i..].starts_with(LINK_OPEN) {
+            link_start = Some(out.len() as u32);
+            i += LINK_OPEN.len_utf8();
+            continue;
+        }
+        if input[i..].starts_with(LINK_CLOSE) {
+            let end = out.len() as u32;
+            if let (Some(start), Some(url)) = (link_start.take(), urls.next())
+                && start < end
+            {
+                links.push(LinkSpan {
+                    start,
+                    end,
+                    target: LinkTarget::Web(url),
+                });
+            }
+            i += LINK_CLOSE.len_utf8();
+            continue;
+        }
 
         // Backslash escape for ASCII punctuation.
         if b == b'\\' && i + 1 < len && bytes[i + 1].is_ascii_punctuation() {
@@ -1023,7 +1149,12 @@ fn parse_inline_raw(input: &str) -> (String, Marks) {
         // Inline code span: N backticks matched by exact N backticks.
         if b == b'`' {
             let ticks = bytes[i..].iter().take_while(|&&c| c == b'`').count();
-            if let Some(close_rel) = find_closing_ticks(&bytes[i + ticks..], ticks) {
+            // A code span never crosses a link's edge, so each link keeps
+            // its own address.
+            let edge = input[i + ticks..]
+                .find([LINK_OPEN, LINK_CLOSE])
+                .map_or(len, |at| i + ticks + at);
+            if let Some(close_rel) = find_closing_ticks(&bytes[i + ticks..edge], ticks) {
                 let raw = &input[i + ticks..i + ticks + close_rel];
                 let content = if raw.len() >= 2
                     && raw.starts_with(' ')
@@ -1139,6 +1270,7 @@ fn parse_inline_raw(input: &str) -> (String, Marks) {
     }
 
     let marks = Marks::from_spans(&out, &spans).unwrap_or_else(|_| Marks::plain(out.len() as u32));
+    let marks = marks.clone().with_links(&out, links).unwrap_or(marks);
     (out, marks)
 }
 
@@ -1412,58 +1544,235 @@ Second answer line.
     }
 
     #[test]
-    fn a_quote_keeps_its_contents_and_says_so() {
+    fn a_quote_keeps_its_lines_and_puts_a_list_out_of_it() {
         let md = "> **Note:** first\n> second\n>\n> - item [x](https://x.test)\n\nAfter";
         let (blocks, notes) = parse_markdown_report(md);
         assert_eq!(blocks.len(), 3, "{blocks:?}");
-        assert_eq!(blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(blocks[0].kind, BlockKind::Quote);
         assert_eq!(blocks[0].text, "Note: first second");
         assert_eq!(blocks[1].kind, BlockKind::Bulleted);
-        assert_eq!(blocks[1].text, "item x (https://x.test)");
+        assert_eq!(blocks[1].text, "item x");
+        assert_eq!(blocks[1].marks.links().len(), 1);
+        assert_eq!(blocks[2].kind, BlockKind::Paragraph);
         assert_eq!(
             constructs(&notes),
-            vec![(1, "blockquote"), (1, "lines joined"), (4, "link")]
+            vec![(1, "blockquote"), (1, "lines joined")]
+        );
+        let (blocks, notes) = parse_markdown_report("> one\n\n> two\n>> three");
+        let kinds: Vec<BlockKind> = blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, vec![BlockKind::Quote, BlockKind::Quote]);
+        assert_eq!(blocks[1].text, "two three");
+        assert_eq!(
+            constructs(&notes),
+            vec![(3, "nested quote"), (3, "lines joined")]
         );
     }
 
+    fn link_texts(block: &ParsedBlock) -> Vec<(&str, &str)> {
+        block
+            .marks
+            .links()
+            .iter()
+            .map(|link| {
+                (
+                    &block.text[link.start as usize..link.end as usize],
+                    link.target.as_str(),
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn links_become_text_and_url() {
-        let md = "See [the docs](https://x.test/a_b_c \"Title\"), <https://y.test>, and [https://z.test](https://z.test).\n\n`[not](a link)`";
+    fn web_links_keep_their_text_and_others_become_text_and_url() {
+        let md = "See [the docs](https://x.test/a_b_c \"Title\"), <https://y.test>, and [https://z.test](https://z.test).\n\n`[not](a link)`\n\n[a file](file:///C:/x) and <ftp://f.test>";
         let (blocks, notes) = parse_markdown_report(md);
         assert_eq!(
             blocks[0].text,
-            "See the docs (https://x.test/a_b_c), https://y.test, and https://z.test."
+            "See the docs, https://y.test, and https://z.test."
+        );
+        assert_eq!(
+            link_texts(&blocks[0]),
+            vec![
+                ("the docs", "https://x.test/a_b_c"),
+                ("https://y.test", "https://y.test"),
+                ("https://z.test", "https://z.test"),
+            ]
         );
         assert!(blocks[0].marks.spans().is_empty());
         assert_eq!(blocks[1].text, "[not](a link)");
-        assert_eq!(constructs(&notes), vec![(1, "link")]);
-        let (text, _) = parse_inline_markdown("[**bold** link](u)");
-        assert_eq!(text, "bold link (u)");
+        assert!(blocks[1].marks.links().is_empty(), "code holds no link");
+        assert_eq!(blocks[2].text, "a file (file:///C:/x) and ftp://f.test");
+        assert!(blocks[2].marks.links().is_empty());
+        assert_eq!(constructs(&notes), vec![(5, "link")]);
+        let (text, marks) = parse_inline_markdown("[**bold** link](mailto:me@x.test)");
+        assert_eq!(text, "bold link");
+        assert_eq!(marks.links()[0].range(), 0..9);
+        assert_eq!(
+            marks.spans(),
+            vec![MarkSpan {
+                start: 0,
+                end: 4,
+                mark: Mark::Bold,
+            }]
+        );
+        let (text, _) = parse_inline_markdown("[x](u)");
+        assert_eq!(text, "x (u)");
+        let (text, marks) = parse_inline_markdown("a\u{E000}b\u{E001}c [d](https://d.test)");
+        assert_eq!(text, "abc d", "stray link marks in the input are dropped");
+        assert_eq!(marks.links()[0].range(), 4..5);
     }
 
     #[test]
-    fn nested_items_come_out_at_the_top_with_one_note_per_run() {
-        let md = "- a\n  - b\n\n    - c\n- d\n  continued\n1. e\n\t1. f";
+    fn nested_items_sit_a_level_in_up_to_four_levels() {
+        let md = "- a\n  - b\n\n    - c\n- d\n  continued\n1. e\n\t1. f\n- g\n  - h\n    - i\n      - j\n        - k";
         let (blocks, notes) = parse_markdown_report(md);
-        let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
-        assert_eq!(texts, vec!["a", "b", "c", "d continued", "e", "f"]);
-        assert_eq!(blocks[5].kind, BlockKind::Numbered);
+        let items: Vec<(&str, u8)> = blocks.iter().map(|b| (b.text.as_str(), b.depth)).collect();
         assert_eq!(
-            constructs(&notes),
-            vec![(2, "nested list"), (8, "nested list")]
+            items,
+            vec![
+                ("a", 0),
+                ("b", 1),
+                ("c", 2),
+                ("d continued", 0),
+                ("e", 0),
+                ("f", 1),
+                ("g", 0),
+                ("h", 1),
+                ("i", 2),
+                ("j", 3),
+                ("k", 3),
+            ]
         );
-        assert!(
-            notes[0].became.starts_with(
-                "top-level items (2 items from levels 2\u{2013}3); to keep a hierarchy"
-            ),
-            "{}",
-            notes[0].became
+        assert_eq!(blocks[5].kind, BlockKind::Numbered);
+        assert_eq!(constructs(&notes), vec![(13, "deep list")]);
+    }
+
+    #[test]
+    fn a_three_level_list_a_link_and_a_quote_come_back_from_an_export() {
+        let space = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let make = |n: u8, kind: BlockKind, text: &str, depth: u8| {
+            crate::Block::from_stored(
+                BlockId::from_bytes(&[n; 16]).unwrap(),
+                space,
+                None,
+                OrderKey::from_bytes(vec![n]).unwrap(),
+                kind,
+                text.to_owned(),
+                Marks::plain(text.len() as u32),
+                None,
+            )
+            .unwrap()
+            .with_depth(depth)
+        };
+        let url = |u: &str| LinkTarget::Web(WebUrl::parse(u).unwrap());
+        let mut linked = make(9, BlockKind::Paragraph, "Read the guide (v2) now", 0);
+        let mut marks = linked.marks().clone();
+        marks.set_link(5..19, Some(url("https://x.test/a_(b)")));
+        marks.set(9..14, Mark::Bold, true);
+        linked = crate::Block::from_stored(
+            linked.id(),
+            space,
+            None,
+            linked.order().clone(),
+            linked.kind(),
+            linked.text().to_owned(),
+            marks,
+            None,
+        )
+        .unwrap();
+        let blocks = vec![
+            make(1, BlockKind::Numbered, "Plan", 0),
+            make(2, BlockKind::Bulleted, "Draft", 1),
+            make(3, BlockKind::Check { done: true }, "Outline", 2),
+            make(4, BlockKind::Numbered, "Sources", 2),
+            make(5, BlockKind::Numbered, "Notes", 2),
+            make(6, BlockKind::Bulleted, "Review", 1),
+            make(7, BlockKind::Numbered, "Ship", 0),
+            make(8, BlockKind::Quote, "Less is more.", 0),
+            linked,
+            make(10, BlockKind::Quote, "# not a heading", 0),
+        ];
+        let doc = Document::pages(space, blocks, vec![]).unwrap();
+        let (exported, _) = markdown(&doc, "Test", vec![], |_| "png");
+        assert_eq!(
+            exported,
+            "1. Plan\n   - Draft\n     - [x] Outline\n     1. Sources\n     2. Notes\n   - Review\n2. Ship\n\n> Less is more.\n\nRead [the **guide** (v2)](<https://x.test/a_(b)>) now\n\n> \\# not a heading\n"
         );
-        assert!(
-            notes[1]
-                .became
-                .starts_with("top-level items (1 item from level 2);")
-        );
+        let (parsed, notes) = parse_markdown_report(&exported);
+        assert!(notes.is_empty(), "{notes:?}");
+        let back: Vec<(BlockKind, &str, u8, &Marks)> = parsed
+            .iter()
+            .map(|b| (b.kind, b.text.as_str(), b.depth, &b.marks))
+            .collect();
+        let wanted: Vec<(BlockKind, &str, u8, &Marks)> = doc
+            .iter()
+            .map(|(b, _)| (b.kind(), b.text(), b.depth(), b.marks()))
+            .collect();
+        assert_eq!(back, wanted);
+    }
+
+    #[test]
+    fn link_edges_brackets_and_code_spans_keep_text_and_addresses() {
+        // White space at a link's edges stays, outside the link.
+        let (text, marks) = parse_inline_markdown("see [foo ](https://x.test)bar and[  baz](https://y.test)");
+        assert_eq!(text, "see foo bar and  baz");
+        let links: Vec<_> = marks.links().iter().map(|l| (l.range(), l.target.as_str())).collect();
+        assert_eq!(links, vec![(4..7, "https://x.test"), (17..20, "https://y.test")]);
+
+        // A backtick in a link's text pairs with nothing past the link.
+        let (text, marks) =
+            parse_inline_markdown("[a `b](https://one.test) and `c` [d](https://two.test)");
+        assert_eq!(text, "a `b and c d");
+        let links: Vec<_> = marks.links().iter().map(|l| (l.range(), l.target.as_str())).collect();
+        assert_eq!(links, vec![(0..4, "https://one.test"), (11..12, "https://two.test")]);
+
+        // Brackets inside `<` and `>` don't end the address.
+        for url in ["https://x.test/a(b", "https://x.test/a)b"] {
+            let md = format!("see [here](<{url}>) now (note) ok");
+            let (text, marks) = parse_inline_markdown(&md);
+            assert_eq!(text, "see here now (note) ok", "{url}");
+            assert_eq!(marks.links()[0].target.as_str(), url);
+            assert_eq!(marks.links()[0].range(), 4..8);
+        }
+    }
+
+    #[test]
+    fn a_link_with_spaces_at_its_edges_and_a_deep_line_with_no_parent_export_as_markdown_reads_them() {
+        let space = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let block = |n: u8, kind: BlockKind, text: &str, marks: Marks, depth: u8| {
+            crate::Block::from_stored(
+                BlockId::from_bytes(&[n; 16]).unwrap(),
+                space,
+                None,
+                OrderKey::from_bytes(vec![n]).unwrap(),
+                kind,
+                text.to_owned(),
+                marks,
+                None,
+            )
+            .unwrap()
+            .with_depth(depth)
+        };
+        let mut marks = Marks::plain(11);
+        marks.set_link(4..8, Some(LinkTarget::Web(WebUrl::parse("https://x.test").unwrap())));
+        let mut blank = Marks::plain(1);
+        blank.set_link(0..1, Some(LinkTarget::Web(WebUrl::parse("https://y.test").unwrap())));
+        let doc = Document::pages(
+            space,
+            vec![
+                block(1, BlockKind::Paragraph, "see foo bar", marks, 0),
+                block(2, BlockKind::Paragraph, " ", blank, 0),
+                block(3, BlockKind::Bulleted, "deep", Marks::plain(4), 2),
+                block(4, BlockKind::Bulleted, "a", Marks::plain(1), 0),
+                block(5, BlockKind::Bulleted, "three in", Marks::plain(8), 3),
+            ],
+            vec![],
+        )
+        .unwrap();
+        let (exported, _) = markdown(&doc, "Test", vec![], |_| "png");
+        assert!(exported.starts_with("see [foo](https://x.test) bar\n"), "{exported}");
+        assert!(!exported.contains("https://y.test"), "a link of only a space is text");
+        assert!(exported.ends_with("- deep\n- a\n  - three in\n"), "{exported}");
     }
 
     #[test]
@@ -1514,7 +1823,7 @@ Second answer line.
     fn line_numbers_count_the_lines_a_fence_spans() {
         let md = "```\none\ntwo\nthree\n```\n> quoted\n\n```python\nx\n```\n| a |\n| - |";
         let (_, notes) = parse_markdown_report(md);
-        assert_eq!(constructs(&notes), vec![(6, "blockquote"), (11, "table")]);
+        assert_eq!(constructs(&notes), vec![(11, "table")]);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use focus_model::{
 use focus_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
 use focus_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
 use focus_model::{Folder, FolderId};
+use focus_model::{LinkSpan, LinkTarget, MAX_DEPTH, WebUrl};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::OpenError;
@@ -46,10 +47,11 @@ fn layout_from_key(key: &str, pdf: bool) -> Option<Layout> {
     }
 }
 
-/// The stored `kind`, `lang`, and `done` columns.
+/// The stored `kind`, `lang`, and `done` columns. A quote is a paragraph
+/// with a `block_quote` row.
 fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
     match kind {
-        BlockKind::Paragraph => ("p", None, false),
+        BlockKind::Paragraph | BlockKind::Quote => ("p", None, false),
         BlockKind::Heading(HeadingLevel::One) => ("h1", None, false),
         BlockKind::Heading(HeadingLevel::Two) => ("h2", None, false),
         BlockKind::Heading(HeadingLevel::Three) => ("h3", None, false),
@@ -138,12 +140,28 @@ fn mark_key(mark: Mark) -> char {
     }
 }
 
-/// Parses what `marks_text` writes. `None` for anything else.
-fn spans_from_text(text: &str) -> Option<Vec<MarkSpan>> {
+/// Parses what `marks_text` writes: its mark spans and its links. `None`
+/// for anything else.
+fn spans_from_text(text: &str) -> Option<(Vec<MarkSpan>, Vec<LinkSpan>)> {
     if text.is_empty() {
-        return Some(vec![]);
+        return Some((vec![], vec![]));
     }
-    text.split(' ')
+    let (links, spans): (Vec<&str>, Vec<&str>) =
+        text.split(' ').partition(|token| token.starts_with('l'));
+    let links = links
+        .into_iter()
+        .map(|token| {
+            let (range, url) = token[1..].split_once(':')?;
+            let (start, end) = range.split_once('-')?;
+            Some(LinkSpan {
+                start: start.parse().ok()?,
+                end: end.parse().ok()?,
+                target: LinkTarget::Web(WebUrl::parse(url).filter(|u| u.as_str() == url)?),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let spans = spans
+        .into_iter()
         .map(|token| {
             let mut chars = token.chars();
             let first = chars.next();
@@ -157,16 +175,21 @@ fn spans_from_text(text: &str) -> Option<Vec<MarkSpan>> {
                 mark,
             })
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    Some((spans, links))
 }
 
-/// Canonical spans as tokens such as `b0-5 i3-9`, readable in the sqlite3
-/// shell. An empty string means no marks.
+/// Canonical spans as tokens such as `b0-5 i3-9`, then each link as
+/// `l0-5:https://...`, readable in the sqlite3 shell. An address holds no
+/// space, so each stays one token. An empty string means no marks.
 fn marks_text(marks: &Marks) -> String {
     let tokens: Vec<String> = marks
         .spans()
         .iter()
         .map(|span| format!("{}{}-{}", mark_key(span.mark), span.start, span.end))
+        .chain(marks.links().iter().map(|link| {
+            format!("l{}-{}:{}", link.start, link.end, link.target.as_str())
+        }))
         .collect();
     tokens.join(" ")
 }
@@ -429,6 +452,11 @@ commit_statements! {
     BLOCK_COLOR_UPSERT = "INSERT INTO block_color (block, color) VALUES (?1, ?2)
                  ON CONFLICT (block) DO UPDATE SET color = excluded.color";
     BLOCK_COLOR_DELETE = "DELETE FROM block_color WHERE block = ?1";
+    BLOCK_DEPTH_UPSERT = "INSERT INTO block_depth (block, depth) VALUES (?1, ?2)
+                 ON CONFLICT (block) DO UPDATE SET depth = excluded.depth";
+    BLOCK_DEPTH_DELETE = "DELETE FROM block_depth WHERE block = ?1";
+    BLOCK_QUOTE_INSERT = "INSERT INTO block_quote (block) VALUES (?1) ON CONFLICT (block) DO NOTHING";
+    BLOCK_QUOTE_DELETE = "DELETE FROM block_quote WHERE block = ?1";
     LOCKED_UPSERT = "INSERT INTO locked (id, space) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING";
     LOCKED_DELETE = "DELETE FROM locked WHERE id = ?1";
     STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points,
@@ -805,11 +833,31 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .prepare_cached(BLOCK_COLOR_UPSERT)?
                     .execute(params![block.id().to_bytes(), color.key()])?,
             };
+            match block.depth() {
+                0 => conn
+                    .prepare_cached(BLOCK_DEPTH_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+                depth => conn
+                    .prepare_cached(BLOCK_DEPTH_UPSERT)?
+                    .execute(params![block.id().to_bytes(), depth])?,
+            };
+            match block.kind() {
+                BlockKind::Quote => conn
+                    .prepare_cached(BLOCK_QUOTE_INSERT)?
+                    .execute(params![block.id().to_bytes()])?,
+                _ => conn
+                    .prepare_cached(BLOCK_QUOTE_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+            };
         }
         Change::BlockRemoved { id, .. } => {
             conn.prepare_cached(BLOCK_ALT_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_COLOR_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_DEPTH_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_QUOTE_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_DELETE)?
                 .execute(params![id.to_bytes()])?;
@@ -2393,7 +2441,9 @@ pub(crate) fn load_document(
             "SELECT id, ord, kind, lang, done, text, marks, textbox, created_at,
                  image, image_w, image_h, width,
                  (SELECT alt FROM block_alt WHERE block_alt.block = block.id),
-                 (SELECT color FROM block_color WHERE block_color.block = block.id)
+                 (SELECT color FROM block_color WHERE block_color.block = block.id),
+                 (SELECT depth FROM block_depth WHERE block_depth.block = block.id),
+                 EXISTS (SELECT 1 FROM block_quote WHERE block_quote.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -2765,6 +2815,8 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         row.get(11).map_err(column)?,
         row.get(12).map_err(column)?,
     );
+    let quote: bool = row.get(16).map_err(column)?;
+    let depth: Option<u8> = row.get(15).map_err(column)?;
     let kind = kind_from_key(&key, lang.as_deref(), done, image.clone()).ok_or_else(|| {
         bad(if key == "image" || image != NO_IMAGE {
             format!(
@@ -2775,10 +2827,23 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         })
     })?;
     let text: String = row.get(5).map_err(column)?;
+    let kind = match (kind, quote) {
+        (BlockKind::Paragraph, true) => BlockKind::Quote,
+        (kind, false) => kind,
+        (kind, true) => return Err(bad(format!("a quote row on a {kind:?}"))),
+    };
+    let depth = match depth {
+        Some(depth) if !kind.is_list() || !(1..=MAX_DEPTH).contains(&depth) => {
+            return Err(bad(format!("depth {depth} on a {kind:?}")));
+        }
+        depth => depth.unwrap_or(0),
+    };
     let marks: String = row.get(6).map_err(column)?;
-    let spans =
+    let (spans, links) =
         spans_from_text(&marks).ok_or_else(|| bad(format!("marks {marks:?} don't parse")))?;
-    let marks = Marks::from_spans(&text, &spans).map_err(|e| bad(format!("marks: {e:?}")))?;
+    let marks = Marks::from_spans(&text, &spans)
+        .and_then(|marks| marks.with_links(&text, links))
+        .map_err(|e| bad(format!("marks: {e:?}")))?;
     let textbox = match row.get::<_, Option<Vec<u8>>>(7).map_err(column)? {
         None => None,
         Some(raw) => Some(
@@ -2803,6 +2868,7 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         block
             .with_alt(alt.as_deref().unwrap_or(""))
             .with_color(color.as_deref().and_then(focus_model::TagColor::from_key))
+            .with_depth(depth)
     })
     .map_err(|e| bad(format!("{e:?}")))
 }

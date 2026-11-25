@@ -68,10 +68,10 @@ pub use connection::{
 pub use day::{Day, Weekday};
 pub use document::{
     ALT_MAX, Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel,
-    Marker, Point, Rev, Selected, Selection, TextRange, clean_alt,
+    MAX_DEPTH, Marker, Point, Rev, Selected, Selection, TextRange, clean_alt,
 };
 pub use edit::{
-    BoxPlacement, DeleteBy, Edit, ImageAt, InsertBy, LayerItem, LinePlacement, LookChange,
+    BoxPlacement, DeleteBy, Edit, Fragment, ImageAt, InsertBy, LayerItem, LinePlacement, LookChange,
     NewImage, NewLine, NewShape, ObjectIds, Paste, PastedBox, PastedLine, PastedShape,
     PastedStroke, Reorder, ShapePlacement, StrokeCut, StrokeOrigin, StrokePlacement,
 };
@@ -110,7 +110,7 @@ pub use markdown_import::{
     ImportNote, ParsedBlock, WEB_IMAGE_BECAME, parse_canvas_markdown, parse_code_lang,
     parse_inline_markdown, parse_markdown, parse_markdown_report,
 };
-pub use marks::{Mark, MarkSet, MarkSpan, Marks, MarksError};
+pub use marks::{LinkSpan, LinkTarget, Mark, MarkSet, MarkSpan, Marks, MarksError, WebUrl};
 pub use order::OrderKey;
 pub use pdf::{
     KeptCopy, Located, Markup, MarkupKind, PdfFile, PdfMarks, PdfSeen, UNUSED_COPY_DAYS,

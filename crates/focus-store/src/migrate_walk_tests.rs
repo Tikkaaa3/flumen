@@ -1438,6 +1438,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     tables.insert("board_label", Vec::new());
     // Migration 32's folders, which no seeded database has.
     tables.insert("folder", Vec::new());
+    // Migration 36's list depth and quotes, which no seeded block has.
+    tables.insert("block_depth", Vec::new());
+    tables.insert("block_quote", Vec::new());
 
     tables
 }

@@ -40,6 +40,9 @@ pub enum BlockKind {
     /// A flashcard. Its text is the question, then optionally `'\n'` and
     /// the answer, see `CardParts`.
     Card,
+    /// A line of a quote, drawn with a bar down its left. Quotes don't
+    /// nest and hold no list.
+    Quote,
     /// Its text and marks are empty. On a canvas it is the only block of
     /// its box, with `ImageFit::Box`. On Pages it has `ImageFit::Own`.
     Image {
@@ -62,7 +65,19 @@ impl BlockKind {
     pub fn is_multiline(self) -> bool {
         matches!(self, BlockKind::Code(_) | BlockKind::Card)
     }
+
+    /// A list line: bulleted, numbered, or a checklist line, the kinds that
+    /// can sit a level in.
+    pub fn is_list(self) -> bool {
+        matches!(
+            self,
+            BlockKind::Bulleted | BlockKind::Numbered | BlockKind::Check { .. }
+        )
+    }
 }
+
+/// The deepest a list line sits: four levels, 0 to 3.
+pub const MAX_DEPTH: u8 = 3;
 
 /// A card's text split into its question and its answer, as byte ranges.
 /// The question runs to the first `'\n'`. The answer is everything after
@@ -116,6 +131,9 @@ pub struct Block {
     /// A card's colour, from the tag palette, which its face's edge and
     /// Study show. `None` for none, and always for any other kind.
     color: Option<TagColor>,
+    /// How many levels in a list line sits, 0 to `MAX_DEPTH`. Always 0 for
+    /// any other kind.
+    depth: u8,
 }
 
 /// The most characters an image's alt text keeps.
@@ -158,7 +176,9 @@ impl Block {
         if !kind.is_multiline() && text.contains('\n') {
             return Err(BlockError::NewlineInOneLineKind);
         }
-        if kind.is_code() && marks.runs().any(|(_, set)| !set.is_empty()) {
+        if kind.is_code()
+            && (marks.runs().any(|(_, set)| !set.is_empty()) || !marks.links().is_empty())
+        {
             return Err(BlockError::MarksInCode);
         }
         if kind.is_image() && !(text.is_empty() && marks.len() == 0) {
@@ -182,6 +202,7 @@ impl Block {
             created_at,
             alt: String::new(),
             color: None,
+            depth: 0,
         })
     }
 
@@ -194,6 +215,18 @@ impl Block {
     /// A card's colour, `None` when it has none.
     pub fn color(&self) -> Option<TagColor> {
         self.color
+    }
+
+    /// The block `depth` levels in, at most `MAX_DEPTH`. Only a list line
+    /// keeps one.
+    pub fn with_depth(mut self, depth: u8) -> Block {
+        self.set_depth(depth);
+        self
+    }
+
+    /// How many levels in a list line sits; 0 for any other kind.
+    pub fn depth(&self) -> u8 {
+        self.depth
     }
 
     /// The block with `alt` as its alt text, cleaned. Only an image keeps
@@ -290,6 +323,7 @@ impl Block {
             created_at,
             alt: String::new(),
             color: None,
+            depth: 0,
         }
     }
 }
@@ -355,6 +389,37 @@ impl Block {
             self.marks = Marks::plain(self.len());
         }
         self.kind = kind;
+        if !kind.is_list() {
+            self.depth = 0;
+        }
+    }
+
+    /// Only a list line sits a level in, and never past `MAX_DEPTH`.
+    fn set_depth(&mut self, depth: u8) {
+        self.depth = match self.kind.is_list() {
+            true => depth.min(MAX_DEPTH),
+            false => 0,
+        };
+    }
+
+    /// A code block takes no link, and a link never reaches past the text
+    /// or cuts a character, so what is saved always loads again.
+    fn set_link(&mut self, range: Range<u32>, target: Option<crate::marks::LinkTarget>) {
+        let fits = range.end as usize <= self.text.len()
+            && self.text.is_char_boundary(range.start as usize)
+            && self.text.is_char_boundary(range.end as usize);
+        debug_assert!(fits, "a link {range:?} outside a block of {} bytes", self.text.len());
+        if fits && !self.kind.is_code() {
+            self.marks.set_link(range, target);
+        }
+    }
+
+    /// Lays `marks` over the text from `at`, which they tile. A code block
+    /// keeps none.
+    fn overlay_marks(&mut self, at: u32, marks: &Marks) {
+        if !self.kind.is_code() {
+            self.marks.overlay(at, marks);
+        }
     }
 
     /// A code block takes no marks.
@@ -381,7 +446,7 @@ impl Block {
             self.text.is_empty(),
             "a copy is written into an empty block"
         );
-        let (kind, text, marks, created_at, alt, color) = copy.into_parts();
+        let (kind, text, marks, created_at, alt, color, depth) = copy.into_parts();
         self.kind = kind;
         self.text = text;
         self.marks = marks;
@@ -391,6 +456,7 @@ impl Block {
             false => String::new(),
         };
         self.color = color.filter(|_| kind == BlockKind::Card);
+        self.set_depth(depth);
     }
 
     fn set_alt(&mut self, alt: &str) {
@@ -494,9 +560,66 @@ pub struct Rev(u64);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Marker {
     None,
-    Bullet,
-    Number(u32),
+    /// A bullet at its line's depth: •, ◦, ▪, ◦ from the top level in.
+    Bullet(u8),
+    /// A line's number in its list, and its depth, which says how it is
+    /// written: `1.`, `a.`, `i.`, `1.` from the top level in.
+    Number(u32, u8),
     Check { done: bool },
+}
+
+impl Marker {
+    /// A number as a list at `depth` writes it, with its dot.
+    pub fn number_label(n: u32, depth: u8) -> String {
+        match depth % 3 {
+            1 => format!("{}.", letters(n)),
+            2 => format!("{}.", roman(n)),
+            _ => format!("{n}."),
+        }
+    }
+}
+
+/// `n` as a list's letters: a to z, then aa, ab, and on.
+fn letters(n: u32) -> String {
+    let mut n = n.max(1);
+    let mut out = vec![];
+    while n > 0 {
+        n -= 1;
+        out.push(char::from(b'a' + (n % 26) as u8));
+        n /= 26;
+    }
+    out.iter().rev().collect()
+}
+
+/// `n` in lower-case Roman numerals, or as digits past 3999.
+fn roman(n: u32) -> String {
+    if n == 0 || n > 3999 {
+        return n.to_string();
+    }
+    const NUMERALS: [(u32, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut n = n;
+    let mut out = String::new();
+    for (value, numeral) in NUMERALS {
+        while n >= value {
+            out.push_str(numeral);
+            n -= value;
+        }
+    }
+    out
 }
 
 /// The blocks of one Space, sorted by `(order, id)`, its text boxes on a
@@ -1255,28 +1378,43 @@ impl Document {
                 .all(|(ix, bytes)| self.slots[ix].block.marks().covers(bytes, mark))
     }
 
-    /// One marker per block, in order. Each run of consecutive `Numbered`
-    /// blocks counts from 1, and any other block or a new text box restarts
-    /// the count.
+    /// One marker per block, in order. Each level of a list counts on its
+    /// own: a run of `Numbered` lines at one depth counts from 1, lines
+    /// deeper in don't break it, and a line further out, another kind at
+    /// that depth, any other block, or a new text box restarts it.
     pub fn markers(&self) -> Vec<Marker> {
-        let mut number = 0;
+        let mut numbers = [0u32; MAX_DEPTH as usize + 1];
         let mut textbox = None;
         self.slots
             .iter()
             .map(|slot| {
-                if slot.block.textbox != textbox {
-                    textbox = slot.block.textbox;
-                    number = 0;
+                let block = &slot.block;
+                if block.textbox != textbox {
+                    textbox = block.textbox;
+                    numbers = [0; MAX_DEPTH as usize + 1];
                 }
-                if slot.block.kind == BlockKind::Numbered {
-                    number += 1;
-                    return Marker::Number(number);
+                if !block.kind.is_list() {
+                    numbers = [0; MAX_DEPTH as usize + 1];
+                    return Marker::None;
                 }
-                number = 0;
-                match slot.block.kind {
-                    BlockKind::Bulleted => Marker::Bullet,
-                    BlockKind::Check { done } => Marker::Check { done },
-                    _ => Marker::None,
+                let depth = block.depth.min(MAX_DEPTH);
+                for deeper in &mut numbers[depth as usize + 1..] {
+                    *deeper = 0;
+                }
+                let number = &mut numbers[depth as usize];
+                match block.kind {
+                    BlockKind::Numbered => {
+                        *number += 1;
+                        Marker::Number(*number, depth)
+                    }
+                    BlockKind::Check { done } => {
+                        *number = 0;
+                        Marker::Check { done }
+                    }
+                    _ => {
+                        *number = 0;
+                        Marker::Bullet(depth)
+                    }
                 }
             })
             .collect()
@@ -2260,14 +2398,14 @@ mod tests {
         assert_eq!(
             doc.markers(),
             vec![
-                Marker::Number(1),
-                Marker::Number(2),
+                Marker::Number(1, 0),
+                Marker::Number(2, 0),
                 Marker::None,
-                Marker::Number(1),
-                Marker::Bullet,
+                Marker::Number(1, 0),
+                Marker::Bullet(0),
                 Marker::Check { done: true },
-                Marker::Number(1),
-                Marker::Number(2),
+                Marker::Number(1, 0),
+                Marker::Number(2, 0),
                 Marker::None,
             ],
             "an empty paragraph restarts the count"

@@ -378,6 +378,7 @@ pub fn paint_face(
         text: color,
         strike: color,
         underline: None,
+        links: &[],
         colors: &[],
     };
     let letter_size = super::surface::card_letter_size(style);

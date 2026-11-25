@@ -1234,6 +1234,11 @@ pub struct Overlay {
     pub face_images: HashMap<ImageHash, ImagePaint>,
     /// Each card that has a colour, by block index, which its edge shows.
     pub card_colors: HashMap<usize, TagColor>,
+    /// Each block's links as byte ranges, by block index, which paint in
+    /// the link colour and underlined.
+    pub links: HashMap<usize, Vec<Range<u32>>>,
+    /// The quote lines, by block index, which paint a bar down their left.
+    pub quotes: std::collections::HashSet<usize>,
     /// The cards suspended from Study, by block index, which their faces
     /// say.
     pub suspended: std::collections::HashSet<usize>,
@@ -2048,6 +2053,26 @@ impl Frame {
     }
 
     /// One rectangle per selected row fragment of `piece`.
+    /// Whether `at` is on the text of `bytes` in block `block`, as a
+    /// selection of it would tint.
+    pub fn covers(&self, at: PagePoint, block: usize, bytes: Range<u32>) -> bool {
+        let (start, end) = (
+            Spot {
+                block,
+                offset: bytes.start,
+            },
+            Spot {
+                block,
+                offset: bytes.end,
+            },
+        );
+        self.pieces_of(block).any(|piece| {
+            self.selection_rects(piece, start, end)
+                .iter()
+                .any(|rect| rect.contains(&at.0))
+        })
+    }
+
     fn selection_rects(&self, piece: &Piece, start: Spot, end: Spot) -> Vec<Bounds<Pixels>> {
         let mut rects = vec![];
         if piece.block < start.block || piece.block > end.block {
@@ -2231,7 +2256,7 @@ impl Frame {
         let side = CHECKBOX * layout.style.scale;
         Some(Bounds::new(
             point(
-                piece.origin.x + px(4.) * layout.style.scale,
+                piece.origin.x + layout.style.indent + px(4.) * layout.style.scale,
                 piece.origin.y + (layout.line_height() - side) / 2.,
             ),
             size(side, side),
@@ -3097,6 +3122,9 @@ impl Frame {
             else {
                 continue;
             };
+            if overlay.quotes.contains(&piece.block) {
+                self.paint_quote_bar(piece, &overlay.quotes, view, theme, window);
+            }
             if piece.rows.start == 0 {
                 let pop = overlay.check_pops.get(&piece.block).copied();
                 self.paint_marker(piece, view, text, pop, theme, window);
@@ -3123,13 +3151,19 @@ impl Frame {
                 });
                 continue;
             }
-            let colors: Vec<(Range<u32>, Hsla)> =
-                overlay.code.get(&piece.block).map_or(vec![], |spans| {
+            let links = overlay.links.get(&piece.block);
+            let colors: Vec<(Range<u32>, Hsla)> = match links {
+                Some(links) => links
+                    .iter()
+                    .map(|bytes| (bytes.clone(), theme.link.opacity(shows)))
+                    .collect(),
+                None => overlay.code.get(&piece.block).map_or(vec![], |spans| {
                     spans
                         .iter()
                         .map(|span| (span.bytes.clone(), theme.token(span.token)))
                         .collect()
-                });
+                }),
+            };
             self.paint_rows(piece, view, window, |row, layout, at, window| {
                 let bytes = &layout.rows()[row].bytes;
                 // The row paints from its shift, which its caret stops hold.
@@ -3139,10 +3173,21 @@ impl Frame {
                     let hi = range.end.min(bytes.end);
                     (lo < hi).then(|| layout.x_for(row, lo) - shift..layout.x_for(row, hi) - shift)
                 });
+                let x = |at: u32| layout.x_for(row, at) - shift;
+                let link_lines: Vec<(Range<Pixels>, Hsla)> = links
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|link| {
+                        let lo = link.start.max(bytes.start);
+                        let hi = link.end.min(bytes.end);
+                        (lo < hi).then(|| (x(lo)..x(hi), theme.link.opacity(shows)))
+                    })
+                    .collect();
                 let ink = Ink {
                     text: color,
                     strike: theme.muted,
                     underline,
+                    links: &link_lines,
                     colors: &colors,
                 };
                 painter::text(layout.ink(row), layout.style.font_size, at, &ink, window);
@@ -3181,6 +3226,36 @@ impl Frame {
         }
     }
 
+    /// The bar down a quote line's left, which runs on up through the gap
+    /// to the quote line before it, so lines in a row show one bar.
+    fn paint_quote_bar(
+        &self,
+        piece: &Piece,
+        quotes: &std::collections::HashSet<usize>,
+        view: &ViewMap,
+        theme: &Theme,
+        window: &mut Window,
+    ) {
+        let style = self.blocks[piece.block].style();
+        let joined = piece.rows.start == 0
+            && piece.block > 0
+            && quotes.contains(&(piece.block - 1))
+            && self.pieces_of(piece.block - 1).last().is_some_and(|before| {
+                before.page == piece.page
+                    && (before.origin.y + self.piece_height(before) - piece.origin.y).abs()
+                        <= style.before + px(0.5)
+            });
+        let up = if joined { style.before } else { px(0.) };
+        let bounds = Bounds::new(
+            point(piece.origin.x + px(4.) * style.scale, piece.origin.y - up),
+            size(px(3.) * style.scale, self.piece_height(piece) + up),
+        );
+        let color = self
+            .text_tint(piece)
+            .map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
+        window.paint_quad(fill(view.rect(bounds), color).corner_radii(px(1.5) * view.zoom));
+    }
+
     fn paint_marker(
         &self,
         piece: &Piece,
@@ -3196,20 +3271,31 @@ impl Frame {
         let at = piece.origin;
         match placed.marker {
             Marker::None => {}
-            Marker::Bullet => {
+            Marker::Bullet(depth) => {
                 let dot = px(6.) * style.scale;
                 let bounds = Bounds::new(
-                    point(at.x + px(10.) * style.scale, at.y + (height - dot) / 2.),
+                    point(
+                        at.x + style.indent + px(10.) * style.scale,
+                        at.y + (height - dot) / 2.,
+                    ),
                     size(dot, dot),
                 );
                 let color = self
                     .text_tint(piece)
                     .map_or(theme.text, |tint| theme.tint(tint));
-                window
-                    .paint_quad(fill(view.rect(bounds), color).corner_radii(dot / 2. * view.zoom));
+                let rect = view.rect(bounds);
+                let round = dot / 2. * view.zoom;
+                window.paint_quad(match bullet(depth) {
+                    Bullet::Disc => fill(rect, color).corner_radii(round),
+                    Bullet::Circle => fill(rect, gpui::transparent_black())
+                        .corner_radii(round)
+                        .border_widths(px(1.25) * style.scale * view.zoom)
+                        .border_color(color),
+                    Bullet::Square => fill(rect, color),
+                });
             }
-            Marker::Number(n) => {
-                let line = label(format!("{n}.").into(), style.font_size, window);
+            Marker::Number(n, depth) => {
+                let line = label(Marker::number_label(n, depth).into(), style.font_size, window);
                 let x = at.x + style.inset - px(6.) * style.scale - line.width;
                 let place = Place {
                     origin: view.point(point(x, at.y)),
@@ -3313,6 +3399,23 @@ fn nearest_character((piece, layout, row, line): SheetRow<'_>, centre: Point<Pix
     })
 }
 
+/// How a bullet looks at each depth: a disc, a circle, a square, and a
+/// circle again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Bullet {
+    Disc,
+    Circle,
+    Square,
+}
+
+pub(super) fn bullet(depth: u8) -> Bullet {
+    match depth {
+        0 => Bullet::Disc,
+        2 => Bullet::Square,
+        _ => Bullet::Circle,
+    }
+}
+
 pub(super) fn paint_label(
     line: &ShapedLine,
     font_size: Pixels,
@@ -3324,6 +3427,7 @@ pub(super) fn paint_label(
         text: color,
         strike: color,
         underline: None,
+        links: &[],
         colors: &[],
     };
     painter::text(
@@ -3392,6 +3496,7 @@ fn paint_card(
         text: theme.muted,
         strike: theme.muted,
         underline: None,
+        links: &[],
         colors: &[],
     };
     let letter_size = card_letter_size(style);
@@ -5045,7 +5150,7 @@ mod tests {
     }
 
     fn bulleted(rows: u32) -> (Metrics, Marker) {
-        (layout(BlockKind::Bulleted, rows), Marker::Bullet)
+        (layout(BlockKind::Bulleted, rows), Marker::Bullet(0))
     }
 
     #[test]

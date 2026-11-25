@@ -3745,6 +3745,7 @@ fn build_qa_card(question: &str, answer: &str) -> (String, focus_model::Marks) {
     let (q_text, q_marks) = parse_inline_markdown(question);
     let mut full = q_text;
     let mut spans = q_marks.spans();
+    let mut links = q_marks.links().to_vec();
     let norm_answer = answer.replace("\r\n", "\n").replace('\r', "\n");
     if !norm_answer.is_empty() {
         for line in norm_answer.split('\n') {
@@ -3759,9 +3760,15 @@ fn build_qa_card(question: &str, answer: &str) -> (String, focus_model::Marks) {
                     mark: span.mark,
                 });
             }
+            links.extend(a_marks.links().iter().map(|link| focus_model::LinkSpan {
+                start: base + link.start,
+                end: base + link.end,
+                target: link.target.clone(),
+            }));
         }
     }
     let marks = focus_model::Marks::from_spans(&full, &spans)
+        .and_then(|marks| marks.with_links(&full, links))
         .unwrap_or_else(|_| focus_model::Marks::plain(full.len() as u32));
     (full, marks)
 }
