@@ -272,6 +272,7 @@ impl<P: Persist> Library<P> {
         // As no step under the old ones, an older undo could restore a block
         // with the order key the capture took.
         target.history = History::default();
+        self.follow_titles(vec![to], now);
         Ok(())
     }
 }

@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::id::SpaceId;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Mark {
     Bold,
@@ -64,18 +66,29 @@ pub enum MarksError {
     BadLink(u32, u32),
 }
 
-/// Where a link goes. A web address for now; links between notes add a
-/// variant of their own.
+/// Where a link goes: a web address, or another note by its id. A note
+/// link's text is ordinary block text, the note's title when the link was
+/// made, which renaming the note keeps up.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum LinkTarget {
     Web(WebUrl),
+    Note(SpaceId),
 }
 
 impl LinkTarget {
-    /// The text a link stores and shows: its address.
-    pub fn as_str(&self) -> &str {
+    /// The address of a web link.
+    pub fn web(&self) -> Option<&WebUrl> {
         match self {
-            LinkTarget::Web(url) => url.as_str(),
+            LinkTarget::Web(url) => Some(url),
+            LinkTarget::Note(_) => None,
+        }
+    }
+
+    /// The note a note link goes to.
+    pub fn note(&self) -> Option<SpaceId> {
+        match self {
+            LinkTarget::Note(space) => Some(*space),
+            LinkTarget::Web(_) => None,
         }
     }
 }

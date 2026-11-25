@@ -99,16 +99,16 @@ pub use library::{
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
     CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,
     CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, InsertAt, LabelAt, Library,
-    MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteSort, PageEdits, PageOp, Persist, Purged,
+    LinkedFrom, MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteLinkState, NoteSort, PageEdits, PageOp, Persist, Purged,
     Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
-    ShapeLabel, Snapshot, SpaceFilter, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
-    TagMatch, ToTask, UpdatedCanvas, code_text, file_title, first_line, label_shape,
+    ShapeLabel, Snapshot, SpaceFilter, StoredNoteLink, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
+    TagMatch, ToTask, UpdatedCanvas, code_text, file_title, first_line, label_shape, link_title,
     parse_allowlist_tag, shape_label,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{
-    ImportNote, ParsedBlock, WEB_IMAGE_BECAME, parse_canvas_markdown, parse_code_lang,
-    parse_inline_markdown, parse_markdown, parse_markdown_report,
+    ImportNote, ParsedBlock, WEB_IMAGE_BECAME, link_note_titles, parse_canvas_markdown,
+    parse_code_lang, parse_inline_markdown, parse_markdown, parse_markdown_report,
 };
 pub use marks::{LinkSpan, LinkTarget, Mark, MarkSet, MarkSpan, Marks, MarksError, WebUrl};
 pub use order::OrderKey;

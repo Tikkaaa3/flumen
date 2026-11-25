@@ -26,6 +26,7 @@ mod layout;
 mod line_control;
 mod link;
 mod motion;
+mod note_pick;
 mod painter;
 mod panel;
 mod pick;
@@ -449,6 +450,10 @@ pub struct DocumentEditor {
     link_edit: Option<link::LinkEdit>,
     /// The link under the pointer, which a tip names.
     hover_link: Option<link::HoverLink>,
+    /// The offer to restore a note in the Trash, by its link.
+    restore_offer: Option<link::RestoreOffer>,
+    /// The note picker `[[` opened, while it is open.
+    note_pick: Option<note_pick::NotePick>,
     /// The find bar, while it is open.
     find: Option<find::NoteFind>,
     /// Set while draw mode is on.
@@ -636,6 +641,8 @@ impl DocumentEditor {
             alt_edit: None,
             link_edit: None,
             hover_link: None,
+            restore_offer: None,
+            note_pick: None,
             find: None,
             draw: None,
             text_row: false,
@@ -1641,7 +1648,13 @@ impl DocumentEditor {
                 .iter()
                 .filter(|(block, _)| !block.marks().links().is_empty())
                 .filter_map(|(block, _)| {
-                    let links = block.marks().links().iter().map(|l| l.range()).collect();
+                    let library = self.library.read(cx);
+                    let links = block
+                        .marks()
+                        .links()
+                        .iter()
+                        .map(|l| (l.range(), link::LinkLook::of(&l.target, library)))
+                        .collect();
                     Some((frame.index_of(block.id())?, links))
                 })
                 .collect(),
@@ -2329,6 +2342,9 @@ impl DocumentEditor {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note_pick_key(note_pick::PickKey::Enter, window, cx) {
+            return;
+        }
         if self.place_by_keys(window, cx) {
             return;
         }
@@ -2592,7 +2608,7 @@ impl DocumentEditor {
         self.cancel_camera_tween();
         window.focus(&self.focus, cx);
         // A plain click only places the caret; `Ctrl` opens the link.
-        if self.press_link(self.view.to_page(event.position), event.modifiers.control, cx) {
+        if self.press_link(event.position, event.modifiers.control, window, cx) {
             return;
         }
         if let Some(canvas) = &self.canvas {
@@ -2857,7 +2873,12 @@ impl DocumentEditor {
     /// `Esc` cancels what the pointer is doing, and otherwise leaves draw
     /// mode.
     fn leave_draw(&mut self, _: &LeaveDraw, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_capture_menu(window, cx)
+        if self.restore_offer.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.note_pick_key(note_pick::PickKey::Escape, window, cx)
+            || self.close_capture_menu(window, cx)
             || (self.draw.is_none() && self.close_find(window, cx))
             || (self.draw.is_none() && self.stop_writing_card(cx))
             || self.canvas_escape(window, cx)
@@ -3410,7 +3431,10 @@ impl Render for DocumentEditor {
         let lang_menu = self.lang_menu(&theme, window, cx);
         let layer_menu = self.layer_menu(&theme, cx);
         let link_field = self.link_field(&theme, cx);
-        let link_tip = self.link_tip(&theme);
+        let link_tip = self.link_tip(&theme, cx);
+        let restore_card = self.restore_card(&theme, cx);
+        self.follow_note_pick(cx);
+        let note_pick = self.note_pick_list(&theme, cx);
         self.refresh_find(cx);
         let find_bar = self.find_bar(&theme, cx);
         // The popups sit outside the div that holds the key context, so a
@@ -3496,8 +3520,16 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &SelectWordRight, w, cx| {
                 e.horizontal(Dir::Forward, Unit::Word, true, w, cx)
             }))
-            .on_action(cx.listener(|e, _: &Up, w, cx| e.vertical(Dir::Back, false, w, cx)))
-            .on_action(cx.listener(|e, _: &Down, w, cx| e.vertical(Dir::Forward, false, w, cx)))
+            .on_action(cx.listener(|e, _: &Up, w, cx| {
+                if !e.note_pick_key(note_pick::PickKey::Up, w, cx) {
+                    e.vertical(Dir::Back, false, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|e, _: &Down, w, cx| {
+                if !e.note_pick_key(note_pick::PickKey::Down, w, cx) {
+                    e.vertical(Dir::Forward, false, w, cx)
+                }
+            }))
             .on_action(cx.listener(|e, _: &SelectUp, w, cx| e.vertical(Dir::Back, true, w, cx)))
             .on_action(
                 cx.listener(|e, _: &SelectDown, w, cx| e.vertical(Dir::Forward, true, w, cx)),
@@ -3549,8 +3581,16 @@ impl Render for DocumentEditor {
                     e.toggle_done(selection.head.block, w, cx)
                 }
             }))
-            .on_action(cx.listener(|e, _: &Indent, w, cx| e.indent(false, w, cx)))
-            .on_action(cx.listener(|e, _: &Outdent, w, cx| e.indent(true, w, cx)))
+            .on_action(cx.listener(|e, _: &Indent, w, cx| {
+                if !e.note_pick_key(note_pick::PickKey::Down, w, cx) {
+                    e.indent(false, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|e, _: &Outdent, w, cx| {
+                if !e.note_pick_key(note_pick::PickKey::Up, w, cx) {
+                    e.indent(true, w, cx)
+                }
+            }))
             .on_action(cx.listener(|e, _: &EditLink, w, cx| e.open_link(w, cx)))
             .on_modifiers_changed(cx.listener(|e, _, _, cx| {
                 if e.hover_link.is_some() {
@@ -3719,6 +3759,8 @@ impl Render for DocumentEditor {
                 .children(layer_menu)
                 .children(link_field)
                 .children(link_tip)
+                .children(restore_card)
+                .children(note_pick)
                 .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
         )
     }

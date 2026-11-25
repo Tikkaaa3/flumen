@@ -1429,3 +1429,124 @@ fn list_depth_quotes_and_links_come_back_and_a_bad_row_is_corrupt() {
         .unwrap();
     }
 }
+
+#[test]
+fn a_note_link_comes_back_counts_in_linked_from_and_a_bad_token_is_corrupt() {
+    use focus_model::{LinkTarget, StoredNoteLink};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let plan = library.create_named_page("Plan", Timestamp::now()).unwrap();
+    let source = library.create_space(Layout::Pages, Timestamp::now());
+    let start_point = library.document(source).unwrap().start().unwrap();
+    let range = library
+        .document(source)
+        .unwrap()
+        .range(start_point, start_point)
+        .unwrap();
+    library.edit(
+        source,
+        Selection::caret(start_point).into(),
+        Edit::InsertLink {
+            range,
+            text: "Plan".into(),
+            link: LinkTarget::Note(plan),
+        },
+        Timestamp::now(),
+    );
+    // Somewhere else, so the note isn't the open one and loads on demand.
+    library.open_space(plan, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let block = library
+        .document(source)
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap()
+        .0
+        .id();
+    drop((library, writer));
+
+    let conn = Connection::open(&path).unwrap();
+    let marks: String = conn
+        .query_row(
+            "SELECT marks FROM block WHERE id = ?1",
+            [block.to_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let hex: String = plan.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(marks, format!("n0-4:{hex}"), "readable in the shell");
+    let rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM note_link WHERE target = ?1",
+            [plan.to_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the index holds the link");
+    drop(conn);
+
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        snapshot.note_links,
+        vec![StoredNoteLink {
+            target: plan,
+            space: source,
+            block,
+            line: "Plan".into(),
+        }]
+    );
+    let loaded = block_on(writer.load_document(source, Layout::Pages)).unwrap();
+    let links = loaded.iter().next().unwrap().0.marks().links().to_vec();
+    assert_eq!(links[0].target, LinkTarget::Note(plan));
+
+    // Taking the link off takes its row out of the index.
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    library.attach_document(loaded, Timestamp::now());
+    let range = library
+        .document(source)
+        .unwrap()
+        .range(Point { block, offset: 0 }, Point { block, offset: 4 })
+        .unwrap();
+    library.edit(
+        source,
+        Selection::caret(Point { block, offset: 0 }).into(),
+        Edit::SetLink { range, link: None },
+        Timestamp::now(),
+    );
+    writer.flush(Duration::from_secs(2)).unwrap();
+    drop((library, writer));
+    let conn = Connection::open(&path).unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM note_link", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    drop(conn);
+
+    // A note token that isn't 32 lowercase hex digits doesn't parse, and
+    // neither does a web address in one, so the note reads as damaged.
+    for bad in [
+        "n0-4:not-an-id",
+        "n0-4:https://x.test",
+        "l0-4:0123456789abcdef0123456789abcdef",
+    ] {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE block SET marks = ?1 WHERE id = ?2",
+            rusqlite::params![bad, block.to_bytes()],
+        )
+        .unwrap();
+        drop(conn);
+        let (writer, _) = start(path.clone()).wait().unwrap();
+        assert_eq!(
+            block_on(writer.load_document(source, Layout::Pages)).map(|_| ()),
+            Err(LoadError::Corrupt {
+                reason: format!("block {block}: marks {bad:?} don't parse"),
+            }),
+            "{bad}"
+        );
+        drop(writer);
+    }
+}

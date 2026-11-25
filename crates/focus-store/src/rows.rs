@@ -22,7 +22,7 @@ use focus_model::{
 use focus_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
 use focus_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
 use focus_model::{Folder, FolderId};
-use focus_model::{LinkSpan, LinkTarget, MAX_DEPTH, WebUrl};
+use focus_model::{LinkSpan, LinkTarget, MAX_DEPTH, StoredNoteLink, WebUrl};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::OpenError;
@@ -146,17 +146,22 @@ fn spans_from_text(text: &str) -> Option<(Vec<MarkSpan>, Vec<LinkSpan>)> {
     if text.is_empty() {
         return Some((vec![], vec![]));
     }
-    let (links, spans): (Vec<&str>, Vec<&str>) =
-        text.split(' ').partition(|token| token.starts_with('l'));
+    let (links, spans): (Vec<&str>, Vec<&str>) = text
+        .split(' ')
+        .partition(|token| token.starts_with('l') || token.starts_with('n'));
     let links = links
         .into_iter()
         .map(|token| {
-            let (range, url) = token[1..].split_once(':')?;
+            let (range, to) = token[1..].split_once(':')?;
             let (start, end) = range.split_once('-')?;
+            let target = match token.as_bytes()[0] {
+                b'n' => LinkTarget::Note(note_from_key(to)?),
+                _ => LinkTarget::Web(WebUrl::parse(to).filter(|u| u.as_str() == to)?),
+            };
             Some(LinkSpan {
                 start: start.parse().ok()?,
                 end: end.parse().ok()?,
-                target: LinkTarget::Web(WebUrl::parse(url).filter(|u| u.as_str() == url)?),
+                target,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -179,19 +184,45 @@ fn spans_from_text(text: &str) -> Option<(Vec<MarkSpan>, Vec<LinkSpan>)> {
     Some((spans, links))
 }
 
-/// Canonical spans as tokens such as `b0-5 i3-9`, then each link as
-/// `l0-5:https://...`, readable in the sqlite3 shell. An address holds no
-/// space, so each stays one token. An empty string means no marks.
-fn marks_text(marks: &Marks) -> String {
+/// Canonical spans as tokens such as `b0-5 i3-9`, then each link in order:
+/// a web link as `l0-5:https://...` and a note link as `n0-5:` and the
+/// note's id in 32 lowercase hex digits, readable in the sqlite3 shell. An
+/// address holds no space, so each stays one token, and the first letter
+/// tells the two apart, so neither can read as the other. An empty string
+/// means no marks.
+pub(crate) fn marks_text(marks: &Marks) -> String {
     let tokens: Vec<String> = marks
         .spans()
         .iter()
         .map(|span| format!("{}{}-{}", mark_key(span.mark), span.start, span.end))
-        .chain(marks.links().iter().map(|link| {
-            format!("l{}-{}:{}", link.start, link.end, link.target.as_str())
+        .chain(marks.links().iter().map(|link| match &link.target {
+            LinkTarget::Web(url) => format!("l{}-{}:{}", link.start, link.end, url.as_str()),
+            LinkTarget::Note(space) => {
+                format!("n{}-{}:{}", link.start, link.end, note_key(*space))
+            }
         }))
         .collect();
     tokens.join(" ")
+}
+
+/// A note link's target as its token writes it: 32 lowercase hex digits.
+pub(crate) fn note_key(space: SpaceId) -> String {
+    space
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Parses what `note_key` writes, and nothing else.
+fn note_from_key(key: &str) -> Option<SpaceId> {
+    if key.len() != 32 || !key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..16)
+        .map(|ix| u8::from_str_radix(&key[ix * 2..ix * 2 + 2], 16).ok())
+        .collect::<Option<_>>()?;
+    SpaceId::from_bytes(&bytes)
 }
 
 /// The stored `anchor`, `block`, `at`, `x`, and `y` columns. `block` and
@@ -457,6 +488,9 @@ commit_statements! {
     BLOCK_DEPTH_DELETE = "DELETE FROM block_depth WHERE block = ?1";
     BLOCK_QUOTE_INSERT = "INSERT INTO block_quote (block) VALUES (?1) ON CONFLICT (block) DO NOTHING";
     BLOCK_QUOTE_DELETE = "DELETE FROM block_quote WHERE block = ?1";
+    NOTE_LINK_CLEAR = "DELETE FROM note_link WHERE block = ?1";
+    NOTE_LINK_INSERT = "INSERT INTO note_link (block, target) VALUES (?1, ?2)
+                 ON CONFLICT (block, target) DO NOTHING";
     LOCKED_UPSERT = "INSERT INTO locked (id, space) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING";
     LOCKED_DELETE = "DELETE FROM locked WHERE id = ?1";
     STROKE_UPSERT = "INSERT INTO stroke (id, space, block, anchor, at, x, y, width, color, seq, points,
@@ -849,6 +883,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .prepare_cached(BLOCK_QUOTE_DELETE)?
                     .execute(params![block.id().to_bytes()])?,
             };
+            conn.prepare_cached(NOTE_LINK_CLEAR)?
+                .execute(params![block.id().to_bytes()])?;
+            let mut link = conn.prepare_cached(NOTE_LINK_INSERT)?;
+            for target in block.marks().links().iter().filter_map(|l| l.target.note()) {
+                link.execute(params![block.id().to_bytes(), target.to_bytes()])?;
+            }
         }
         Change::BlockRemoved { id, .. } => {
             conn.prepare_cached(BLOCK_ALT_DELETE)?
@@ -858,6 +898,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached(BLOCK_DEPTH_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_QUOTE_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_DELETE)?
                 .execute(params![id.to_bytes()])?;
@@ -1509,6 +1551,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         pdf_marks: load_pdf_marks(conn)?,
         card_schedules: load_card_schedules(conn)?,
         card_suspended: load_card_suspended(conn)?,
+        note_links: load_note_links(conn)?,
     })
 }
 
@@ -1566,6 +1609,41 @@ fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError
         if let Some(schedule) = row.map_err(sql_error)? {
             out.push(schedule);
         }
+    }
+    Ok(out)
+}
+
+/// Every line that links to a note, in each note's order, with the text it
+/// holds, for "Linked from" before the linking note is read. A row whose ids
+/// aren't 16 bytes is left out, as a suspended card's is.
+fn load_note_links(conn: &Connection) -> Result<Vec<StoredNoteLink>, OpenError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.target, b.space, b.id, b.text FROM note_link n
+             JOIN block b ON b.id = n.block
+             ORDER BY b.space, b.ord, n.target",
+        )
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let target: Vec<u8> = row.get(0)?;
+            let space: Vec<u8> = row.get(1)?;
+            let block: Vec<u8> = row.get(2)?;
+            let line: String = row.get(3)?;
+            Ok(SpaceId::from_bytes(&target)
+                .zip(SpaceId::from_bytes(&space))
+                .zip(BlockId::from_bytes(&block))
+                .map(|((target, space), block)| StoredNoteLink {
+                    target,
+                    space,
+                    block,
+                    line,
+                }))
+        })
+        .map_err(sql_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.extend(row.map_err(sql_error)?);
     }
     Ok(out)
 }

@@ -1441,6 +1441,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     // Migration 36's list depth and quotes, which no seeded block has.
     tables.insert("block_depth", Vec::new());
     tables.insert("block_quote", Vec::new());
+    // Migration 37's index of links between notes, and no seeded block
+    // links a note.
+    tables.insert("note_link", Vec::new());
 
     tables
 }

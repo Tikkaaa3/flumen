@@ -1,23 +1,64 @@
 //! Links on a note's text: the field `Ctrl+Shift+K` and the bar's Link
 //! button open, a web address pasted over a selection, `Ctrl+click` to open
 //! one, and the hand and the address shown while the pointer is on one.
+//! A link to a note opens that note, never a shell path; one to a note in
+//! the Trash offers to restore it.
 //!
 //! The field floats under the text it links. `Enter` keeps the address as
 //! one undo step, `Esc` leaves things as they were, and on a link already
 //! there it changes the address, or Remove takes the link off. With a caret
 //! and no link, the address goes in as its own linked text.
 
-use focus_model::{Document, Edit, LinkTarget, Selection, TextRange, WebUrl};
+use focus_model::{
+    Document, Edit, LinkTarget, NoteLinkState, Selection, SpaceId, TextRange, WebUrl, link_title,
+};
 use gpui::{
-    AnyElement, App, Context, Focusable, Pixels, Point, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Focusable, Hsla, Pixels, Point, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use super::connect::text_button;
 use super::surface::{Frame, PagePoint, Spot};
 use super::{Caret, DocumentEditor};
+use crate::clock::Clock;
 use crate::platform::UI_FONT;
+use crate::shell::{AppLibrary, OpenNote};
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
+
+/// How a link paints: in the link colour, muted for a note in the Trash,
+/// or muted and struck through for a note deleted for good.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkLook {
+    Live,
+    Trashed,
+    Gone,
+}
+
+impl LinkLook {
+    pub fn of(target: &LinkTarget, library: &AppLibrary) -> LinkLook {
+        match target.note().map(|note| library.note_link_state(note)) {
+            None | Some(NoteLinkState::Live) => LinkLook::Live,
+            Some(NoteLinkState::Trashed) => LinkLook::Trashed,
+            Some(NoteLinkState::Gone) => LinkLook::Gone,
+        }
+    }
+
+    pub fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            LinkLook::Live => theme.link,
+            LinkLook::Trashed | LinkLook::Gone => theme.muted,
+        }
+    }
+}
+
+/// The offer `Ctrl+click` on a link to a note in the Trash makes: restore
+/// it and open it, by the link.
+pub struct RestoreOffer {
+    note: SpaceId,
+    /// Where the pointer pressed, in the editor.
+    at: Point<Pixels>,
+}
 
 /// The address being typed, and the text it links.
 pub struct LinkEdit {
@@ -31,11 +72,11 @@ pub struct LinkEdit {
     _events: [Subscription; 3],
 }
 
-/// The link under the pointer: its address, and where the pointer is in
+/// The link under the pointer: where it goes, and where the pointer is in
 /// the editor, for the tip that names it.
 #[derive(Clone, PartialEq)]
 pub struct HoverLink {
-    pub url: String,
+    pub target: LinkTarget,
     pub at: Point<Pixels>,
 }
 
@@ -72,7 +113,13 @@ impl DocumentEditor {
                     block: start.block,
                     offset: link.end,
                 },
-                Some(link.target.as_str().to_owned()),
+                // A note link opens the field empty; an address links the
+                // text to the web instead, and Remove unlinks it.
+                Some(
+                    link.target
+                        .web()
+                        .map_or(String::new(), |url| url.as_str().to_owned()),
+                ),
             ),
             _ => (start, end, None),
         })
@@ -177,9 +224,9 @@ impl DocumentEditor {
                 match (range.is_empty(), link) {
                     (true, Some(link)) => Some(Edit::InsertLink {
                         range,
-                        text: match shown.is_empty() {
-                            true => link.as_str().to_owned(),
-                            false => shown,
+                        text: match (shown.is_empty(), link.web()) {
+                            (true, Some(url)) => url.as_str().to_owned(),
+                            _ => shown,
                         },
                         link,
                     }),
@@ -290,8 +337,8 @@ impl DocumentEditor {
     }
 
     /// The link under `at` in the editor's window, when the pointer is on
-    /// its text, with the address it opens.
-    pub(super) fn link_at(&self, frame: &Frame, at: PagePoint, cx: &App) -> Option<String> {
+    /// its text, with where it goes.
+    pub(super) fn link_at(&self, frame: &Frame, at: PagePoint, cx: &App) -> Option<LinkTarget> {
         let (spot, _) = frame.hit(at)?;
         let block = self.document(cx).block(frame.id(spot.block))?;
         let link = block
@@ -300,38 +347,146 @@ impl DocumentEditor {
             .or_else(|| block.marks().link_at(spot.offset.checked_sub(1)?))?;
         frame
             .covers(at, spot.block, link.range())
-            .then(|| link.target.as_str().to_owned())
+            .then(|| link.target.clone())
     }
 
-    /// `Ctrl+click` on a link opens it. True when the press was one.
-    pub(super) fn press_link(&mut self, at: PagePoint, ctrl: bool, cx: &mut Context<Self>) -> bool {
+    /// `Ctrl+click` on a link opens it: a web address in the browser, a
+    /// note in its tab, as the notes bar opens one. A note in the Trash
+    /// offers to restore it, and one deleted for good does nothing. True
+    /// when the press was one.
+    pub(super) fn press_link(
+        &mut self,
+        position: Point<Pixels>,
+        ctrl: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.restore_offer.take().is_some() {
+            cx.notify();
+        }
         if !ctrl || self.draw.is_some() {
             return false;
         }
         let Some(frame) = self.frame.clone() else {
             return false;
         };
-        let Some(url) = self.link_at(&frame, at, cx) else {
+        let Some(target) = self.link_at(&frame, self.view.to_page(position), cx) else {
             return false;
         };
-        if let Some(url) = WebUrl::parse(&url) {
-            open(&url, cx);
+        match target {
+            LinkTarget::Web(url) => open(&url, cx),
+            LinkTarget::Note(note) => match self.library.read(cx).note_link_state(note) {
+                NoteLinkState::Live => open_note(note, window, cx),
+                NoteLinkState::Trashed => {
+                    self.restore_offer = Some(RestoreOffer {
+                        note,
+                        at: position - self.view.viewport().origin,
+                    });
+                    cx.notify();
+                }
+                NoteLinkState::Gone => {}
+            },
         }
         true
+    }
+
+    /// Restores the note the offer is for, and opens it.
+    fn restore_offered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(offer) = self.restore_offer.take() else {
+            return;
+        };
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            library.restore_space(offer.note, now);
+            cx.notify();
+        });
+        open_note(offer.note, window, cx);
+    }
+
+    /// The offer to restore a note in the Trash, by the link that asked.
+    pub(super) fn restore_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let offer = self.restore_offer.as_ref()?;
+        let title = self.library.read(cx).space(offer.note).map_or_else(
+            || "This note".to_owned(),
+            |space| format!("\u{201c}{}\u{201d}", link_title(space)),
+        );
+        let view = self.view.viewport();
+        let width = px(260.);
+        let room = (view.size.width - width - px(8.)).max(px(8.));
+        let left = (offer.at.x - px(12.)).clamp(px(8.), room);
+        let top = (offer.at.y + px(18.))
+            .min(view.size.height - px(76.))
+            .max(px(8.));
+        let restore = text_button(
+            "note-restore",
+            0,
+            "Restore",
+            "Restore the note and open it",
+            false,
+            theme,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(|editor, _, window, cx| editor.restore_offered(window, cx)));
+        let close = text_button(
+            "note-restore-close",
+            0,
+            "Not now",
+            "Leave it in the Trash",
+            false,
+            theme,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(|editor, _, _, cx| {
+            editor.restore_offer = None;
+            cx.notify();
+        }));
+        Some(
+            div()
+                .id("note-restore-card")
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.raised)
+                .shadow_sm()
+                .occlude()
+                .font_family(UI_FONT)
+                .text_size(px(12.))
+                .text_color(theme.text)
+                .child(format!("{title} is in the Trash."))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(close)
+                        .child(restore),
+                )
+                .child(crate::replay::probe("note-restore", 0))
+                .into_any_element(),
+        )
     }
 
     /// Follows the pointer over links: the tip with the address while it is
     /// on one, gone once it leaves.
     pub(super) fn hover_links(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let hover = self.frame.clone().and_then(|frame| {
-            let url = self.link_at(&frame, self.view.to_page(position), cx)?;
+            let target = self.link_at(&frame, self.view.to_page(position), cx)?;
             Some(HoverLink {
-                url,
+                target,
                 at: position - self.view.viewport().origin,
             })
         });
         let changed = match (&self.hover_link, &hover) {
-            (Some(a), Some(b)) => a.url != b.url,
+            (Some(a), Some(b)) => a.target != b.target,
             (None, None) => false,
             _ => true,
         };
@@ -342,12 +497,29 @@ impl DocumentEditor {
     }
 
     /// The tip that names the link under the pointer, and says how to open
-    /// it.
-    pub(super) fn link_tip(&self, theme: &Theme) -> Option<AnyElement> {
-        let hover = self.hover_link.as_ref().filter(|_| self.link_edit.is_none())?;
-        let shown: String = match hover.url.chars().count() > 80 {
-            true => hover.url.chars().take(79).chain(Some('\u{2026}')).collect(),
-            false => hover.url.clone(),
+    /// it: a web link's address, or a note link's note and its state.
+    pub(super) fn link_tip(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let hover = self
+            .hover_link
+            .as_ref()
+            .filter(|_| self.link_edit.is_none() && self.restore_offer.is_none())?;
+        let (named, how) = match &hover.target {
+            LinkTarget::Web(url) => (url.as_str().to_owned(), "Ctrl+click to open"),
+            LinkTarget::Note(note) => {
+                let library = self.library.read(cx);
+                let title = library.space(*note).map(link_title).unwrap_or_default();
+                match library.note_link_state(*note) {
+                    NoteLinkState::Live => (title, "Ctrl+click to open the note"),
+                    NoteLinkState::Trashed => (title, "In the Trash. Ctrl+click to restore it"),
+                    NoteLinkState::Gone => {
+                        ("A note deleted for good".to_owned(), "It can't be opened")
+                    }
+                }
+            }
+        };
+        let shown: String = match named.chars().count() > 80 {
+            true => named.chars().take(79).chain(Some('\u{2026}')).collect(),
+            false => named,
         };
         Some(
             div()
@@ -366,12 +538,7 @@ impl DocumentEditor {
                 .text_size(px(12.))
                 .text_color(theme.text)
                 .child(shown)
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
-                        .child("Ctrl+click to open"),
-                )
+                .child(div().text_size(px(11.)).text_color(theme.muted).child(how))
                 .child(crate::replay::probe("link-tip", 0))
                 .into_any_element(),
         )
@@ -388,6 +555,15 @@ impl DocumentEditor {
 fn one_box(doc: &Document, range: TextRange) -> bool {
     let textbox = |id| doc.block(id).map(|b| b.textbox());
     textbox(range.start().block) == textbox(range.end().block)
+}
+
+/// Opens `note` in its tab with the keys in it, as a click on its row in
+/// the notes bar does. It never reaches the shell. A replay prints it too.
+fn open_note(note: SpaceId, window: &mut Window, cx: &mut App) {
+    if crate::replay::probing(cx) {
+        println!("link-open note={note}");
+    }
+    window.dispatch_action(Box::new(OpenNote(note)), cx);
 }
 
 /// Opens `url` in the default browser or mail app. A replay prints it

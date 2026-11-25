@@ -44,7 +44,7 @@ fn links(lib: &Lib) -> Vec<Vec<(String, String)>> {
                 .map(|l| {
                     (
                         b.text()[l.start as usize..l.end as usize].to_owned(),
-                        l.target.as_str().to_owned(),
+                        l.target.web().unwrap().as_str().to_owned(),
                     )
                 })
                 .collect()

@@ -264,6 +264,8 @@ pub struct Snapshot {
     pub card_schedules: Vec<CardSchedule>,
     /// Every suspended flashcard block, with its Space.
     pub card_suspended: Vec<(SpaceId, BlockId)>,
+    /// Every line that links to a note, from the store's index.
+    pub note_links: Vec<StoredNoteLink>,
 }
 
 /// The single owner of the state the UI renders.
@@ -312,6 +314,8 @@ pub struct Library<P: Persist> {
     pdf_marks: BTreeMap<SpaceId, PdfMarks>,
     /// Each card's schedules and suspension.
     card_study: study::CardStudy,
+    /// What links to each note, and the titles note links last showed.
+    note_links: note_links::NoteLinks,
     sink: P,
 }
 
@@ -402,8 +406,11 @@ impl<P: Persist> Library<P> {
                 .map(|marks| (marks.space(), marks))
                 .collect(),
             card_study: study::CardStudy::new(snapshot.card_schedules, snapshot.card_suspended),
+            note_links: note_links::NoteLinks::default(),
             sink,
         };
+        library.note_links =
+            note_links::NoteLinks::new(snapshot.note_links, library.spaces.values());
         for document in [snapshot.open_document, snapshot.inbox_document]
             .into_iter()
             .flatten()
@@ -619,6 +626,7 @@ impl<P: Persist> Library<P> {
         notes::retitle(&mut self.spaces, &document, &mut batch);
         self.documents.insert(space, Loaded::new(document));
         self.commit(batch);
+        self.relabel_loaded(space, now);
     }
 
     /// Applies one edit to an active Space's document at what the view has
@@ -632,6 +640,18 @@ impl<P: Persist> Library<P> {
     /// collapses the selection. A Markdown shortcut is a second batch and a
     /// second undo step.
     pub fn edit(
+        &mut self,
+        space: SpaceId,
+        at: Selected,
+        edit: Edit,
+        now: Timestamp,
+    ) -> Option<Selected> {
+        let selected = self.edit_document(space, at, edit, now);
+        self.follow_titles(vec![space], now);
+        selected
+    }
+
+    fn edit_document(
         &mut self,
         space: SpaceId,
         at: Selected,
@@ -712,13 +732,17 @@ impl<P: Persist> Library<P> {
     /// Restores the records of the last step and returns what was selected
     /// before it. Persists like an edit.
     pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
-        self.step(space, now, History::take_undo, History::push_redo)
+        let selected = self.step(space, now, History::take_undo, History::push_redo);
+        self.follow_titles(vec![space], now);
+        selected
     }
 
     /// Restores the records of the last undone step and returns what was
     /// selected after it.
     pub fn redo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
-        self.step(space, now, History::take_redo, History::push_undo)
+        let selected = self.step(space, now, History::take_redo, History::push_undo);
+        self.follow_titles(vec![space], now);
+        selected
     }
 
     fn step(
@@ -917,8 +941,29 @@ impl<P: Persist> Library<P> {
 
     fn commit(&mut self, mut batch: Vec<Change>) {
         self.mark_pdfs_behind(&mut batch);
-        if !batch.is_empty() {
-            self.sink.persist(batch);
+        if batch.is_empty() {
+            return;
+        }
+        let mut retitled = vec![];
+        for change in &batch {
+            match change {
+                Change::Space(space) => retitled.push(space.id()),
+                Change::SpaceRemoved { id } => self.forget_note_links(*id),
+                _ => {}
+            }
+        }
+        // The changes carry no clock; a relabel's step and rows only need
+        // one that is no earlier than the last edit.
+        let now = batch
+            .iter()
+            .filter_map(|change| match change {
+                Change::Space(space) => Some(space.updated_at()),
+                _ => None,
+            })
+            .max();
+        self.sink.persist(batch);
+        if let Some(now) = now {
+            self.follow_titles(retitled, now);
         }
     }
 }
@@ -1001,6 +1046,7 @@ mod companion;
 mod focus;
 mod folders;
 mod links;
+mod note_links;
 mod notes;
 mod pdfs;
 mod quick;
@@ -1021,6 +1067,7 @@ pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::{Blocked, Chime};
 pub use folders::AI_FOLDER;
 use links::Links;
+pub use note_links::{LinkedFrom, NoteLinkState, StoredNoteLink, link_title};
 pub use notes::{
     FIRST_LINE_MAX, NoteFilter, NoteSort, Purged, SCRATCH_TAG, TRASH_RETENTION_DAYS,
     TRASH_RETENTION_MS, TagMatch, first_line,
@@ -1057,6 +1104,8 @@ mod history_tests;
 mod image_tests;
 #[cfg(test)]
 mod ink_tests;
+#[cfg(test)]
+mod note_links_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]

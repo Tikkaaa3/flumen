@@ -191,6 +191,10 @@ pub struct SpacesPage {
     delete_armed: Option<SpaceId>,
     /// Whether Empty Trash was pressed once and waits for confirmation.
     empty_trash_armed: bool,
+    /// How many frames in a row a note page drew again for its name over
+    /// the sheet, which caps them so a sheet that never lays out can't keep
+    /// the window drawing.
+    head_waits: u8,
     /// Whether a note showed when the library last changed, so coming back
     /// from another page gives the editor the keys.
     shown: bool,
@@ -203,6 +207,8 @@ pub struct SpacesPage {
     tasks: Entity<TasksPage>,
     /// The notes whose Linked panel is open, for the session.
     linked_open: HashSet<SpaceId>,
+    /// The notes whose Linked from list is open, for the session.
+    linked_from_open: HashSet<SpaceId>,
     /// Where the caret goes once this note's editor is open.
     landing: Option<(SpaceId, Landing)>,
     /// The open note's or multi-note card review, while its overlay shows.
@@ -408,12 +414,14 @@ impl SpacesPage {
             pane_width: Rc::default(),
             delete_armed: None,
             empty_trash_armed: false,
+            head_waits: 0,
             shown: false,
             list_focus: cx.focus_handle(),
             store,
             workspace,
             tasks,
             linked_open: HashSet::new(),
+            linked_from_open: HashSet::new(),
             landing: None,
             reviewing: None,
             review_orphan_images: Vec::new(),
@@ -2375,6 +2383,8 @@ impl SpacesPage {
         let sessions = self.linked_sessions(id, cx);
         let count = linked.len() + sessions.len();
         let open = count > 0 && self.linked_open.contains(&id);
+        let linked_from = self.library.read(cx).linked_from(id);
+        let from_open = !linked_from.is_empty() && !open && self.linked_from_open.contains(&id);
         if !passive {
             FocusReport::observe_linked(
                 cx,
@@ -2410,6 +2420,14 @@ impl SpacesPage {
             }),
             Layout::Canvas | Layout::Pdf => None,
         };
+        // A new editor lays its sheet out in its first frame, and the name
+        // over the sheet needs that, so the page draws again next frame.
+        if head.is_some() || space.layout() != Layout::Pages || workspace.editor(id).is_none() {
+            self.head_waits = 0;
+        } else if self.head_waits < 3 {
+            self.head_waits += 1;
+            window.request_animation_frame();
+        }
         let body = match (workspace.editor(id), workspace.load_failure(id)) {
             _ if pdf.is_some() => div()
                 .flex()
@@ -2459,6 +2477,33 @@ impl SpacesPage {
                 true => crate::session::TIMER_WIDTH + 6.,
                 false => 0.,
             };
+        // The notes that link here, beside the tasks and sessions that do.
+        let from_count = linked_from.len();
+        let from_chip = (from_count > 0).then(|| {
+            let label = match from_count {
+                1 => "Linked from 1 note".to_owned(),
+                n => format!("Linked from {n} notes"),
+            };
+            button("linked-from", label, theme)
+                .relative()
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .py(px(0.))
+                .rounded(px(8.))
+                .bg(theme.raised)
+                .text_color(theme.muted)
+                .when(from_open, |button| button.bg(theme.selected))
+                .child(probe("linked-from", usize::from(passive)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    if !page.linked_from_open.remove(&id) {
+                        page.linked_from_open.insert(id);
+                        page.linked_open.remove(&id);
+                    }
+                    cx.notify();
+                }))
+        });
         let linked_chip = (count > 0).then(|| {
             button("linked", "Linked", theme)
                 .relative()
@@ -2476,6 +2521,7 @@ impl SpacesPage {
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if !page.linked_open.remove(&id) {
                         page.linked_open.insert(id);
+                        page.linked_from_open.remove(&id);
                     }
                     cx.notify();
                 }))
@@ -2503,6 +2549,7 @@ impl SpacesPage {
         )
         .children(study_keys)
         .children(study_face)
+        .children(from_chip)
         .children(linked_chip);
         let more = controls(
             div().absolute().top(px(CORNER_TOP)).right(px(MORE_RIGHT)),
@@ -2574,6 +2621,19 @@ impl SpacesPage {
                                 .flex_col()
                                 .p(px(8.))
                                 .child(self.linked_panel(id, linked, sessions, theme, window, cx)),
+                        )
+                    })
+                    .when(from_open, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .top(px(CORNER_TOP + 32.))
+                                .bottom_0()
+                                .right(px(44.))
+                                .flex()
+                                .flex_col()
+                                .p(px(8.))
+                                .child(self.linked_from_panel(id, linked_from, theme, cx)),
                         )
                     })
                     .children(overlay),
@@ -3803,6 +3863,123 @@ impl SpacesPage {
                     .children(session_rows),
             ),
             "linked-panel-enter",
+            -4.,
+        )
+    }
+}
+
+impl SpacesPage {
+    /// The short list **Linked from** opens: each note that links here,
+    /// by its name, with the line that holds the link. A click opens that
+    /// note at the line.
+    fn linked_from_panel(
+        &self,
+        space: SpaceId,
+        from: Vec<focus_model::LinkedFrom>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hover = theme.hover;
+        let library = self.library.read(cx);
+        let rows: Vec<_> = from
+            .into_iter()
+            .enumerate()
+            .map(|(k, from)| {
+                let title: SharedString = library
+                    .space(from.space)
+                    .map_or("Untitled".into(), display_title);
+                let (note, block) = (from.space, from.block);
+                keys::keep_keys_on_click(keys::tab_stop(
+                    div().id(SharedString::from(format!("linked-from-{note}"))),
+                    Role::Link,
+                    title.clone(),
+                    theme,
+                ))
+                .relative()
+                .flex()
+                .flex_col()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .hover(move |s| s.bg(hover))
+                .child(probe("linked-from-row", k))
+                .child(div().text_size(px(13.)).truncate().child(title))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(from.line.trim().to_owned()),
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.linked_from_open.remove(&space);
+                    page.open_at(note, Landing::LineEnd(block), cx);
+                }))
+            })
+            .collect();
+        crate::motion::popover_enter(
+            div()
+                .occlude()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .w(px(LINKED_WIDTH))
+                .gap(px(2.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_lg()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.))
+                        .pb(px(6.))
+                        .child(div().text_size(px(14.)).child("Linked from"))
+                        .child(
+                            keys::keep_keys_on_click(keys::tab_stop(
+                                div().id("linked-from-close"),
+                                Role::Button,
+                                "Close Linked from",
+                                theme,
+                            ))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(hover))
+                            .child(GLYPH_CLOSE)
+                            .child(probe("linked-from-close", 0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |page, _, _, cx| {
+                                    page.linked_from_open.remove(&space);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("linked-from-rows")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(2.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                ),
+            "linked-from-enter",
             -4.,
         )
     }

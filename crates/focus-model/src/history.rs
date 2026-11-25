@@ -4,6 +4,8 @@ use crate::id::{BlockId, BoxId};
 use crate::time::Timestamp;
 
 const GROUP_PAUSE_MS: i64 = 1_000;
+/// How long after a relabel the next one still joins its step.
+const RELABEL_PAUSE_MS: i64 = 10_000;
 const MAX_STEPS: usize = 500;
 
 /// Undo restores records instead of inverting operations. A step holds the
@@ -16,6 +18,8 @@ pub(crate) struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
     open: Option<Open>,
+    /// When the latest step was last a relabel, while nothing came after.
+    relabeled: Option<Timestamp>,
 }
 
 pub(crate) struct Step {
@@ -50,10 +54,17 @@ impl History {
         let latest = self.redo.is_empty();
         self.redo.clear();
         let open = self.open.take();
+        let relabeled = self.relabeled.take();
         let caret = after.text().map(|after| after.head);
         let joins = |top: &Step| match class {
             Class::EmptyBoxRemoval(id) => latest && top.emptied(id),
             Class::EndLineRemoval(id) => latest && top.made(id),
+            Class::Relabel => {
+                latest
+                    && relabeled.is_some_and(|then| {
+                        (0..RELABEL_PAUSE_MS).contains(&(now.as_millis() - then.as_millis()))
+                    })
+            }
             _ => open.is_some_and(|open| open.joins(class, &at, now)),
         };
         match self.undo.last_mut() {
@@ -81,9 +92,15 @@ impl History {
             self.undo.pop();
             return;
         }
+        if class == Class::Relabel {
+            self.relabeled = Some(now);
+        }
         let groups = !matches!(
             class,
-            Class::Standalone | Class::EmptyBoxRemoval(_) | Class::EndLineRemoval(_)
+            Class::Standalone
+                | Class::EmptyBoxRemoval(_)
+                | Class::EndLineRemoval(_)
+                | Class::Relabel
         );
         self.open = caret.filter(|_| groups).map(|caret| Open {
             class,
@@ -106,6 +123,7 @@ impl History {
         if records.is_empty() {
             return;
         }
+        self.relabeled = None;
         match self.undo.last_mut() {
             Some(top) if self.redo.is_empty() => {
                 for record in records {
@@ -127,11 +145,13 @@ impl History {
 
     pub(crate) fn take_undo(&mut self) -> Option<Step> {
         self.open = None;
+        self.relabeled = None;
         self.undo.pop()
     }
 
     pub(crate) fn take_redo(&mut self) -> Option<Step> {
         self.open = None;
+        self.relabeled = None;
         self.redo.pop()
     }
 

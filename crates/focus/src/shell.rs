@@ -72,6 +72,12 @@ pub struct OpenLine {
     pub block: BlockId,
 }
 
+/// Opens a note in its tab with the keys in it, as a click on its row in
+/// the notes bar does: from a link to it in another note.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = focus, no_json)]
+pub struct OpenNote(pub SpaceId);
+
 /// Studies every due and new flashcard in every note, from the notes bar or
 /// the Focus page.
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -311,6 +317,8 @@ pub struct Shell {
     /// The Focus rail item's ring, in hundredths, as last drawn: the
     /// ticker redraws the shell only when it moves a step.
     rail_ring: Option<u8>,
+    /// Notes loading so their links to a renamed note take its new title.
+    relabeling: std::collections::HashSet<SpaceId>,
 }
 
 impl Shell {
@@ -455,6 +463,10 @@ impl Shell {
                 page.open_at(line.space, Landing::LineEnd(line.block), cx)
             });
         });
+        let opening = spaces.downgrade();
+        App::on_action(cx, move |OpenNote(note): &OpenNote, cx| {
+            let _ = opening.update(cx, |page, cx| page.open_at(*note, Landing::Open, cx));
+        });
         let float = cx.new(|cx| Float::new(library.clone(), ticker.clone(), launch, window, cx));
         // App-level, so it works wherever the keys are in this window, and
         // the companion's roots can stop it. The key's dispatch holds this
@@ -554,6 +566,7 @@ impl Shell {
             store,
             save: SaveHealth::Saving,
             rail_ring: None,
+            relabeling: std::collections::HashSet::new(),
             page,
             note,
         }
@@ -1019,9 +1032,40 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Loads each note whose links to a renamed note wait for its new
+    /// title, which it takes as it loads. A note already loading isn't
+    /// asked for again.
+    fn load_relabels(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.library.read(cx).notes_to_relabel();
+        for note in waiting {
+            if !self.relabeling.insert(note) {
+                continue;
+            }
+            let loading = crate::loads::load(&self.store, &self.library, note, cx);
+            cx.spawn(async move |shell, cx| {
+                // One that fails stays marked, so it isn't asked for again
+                // on every frame; its links keep their old title.
+                match loading.await {
+                    Ok(()) => {
+                        let _ = shell.update(cx, |shell, _| shell.relabeling.remove(&note));
+                    }
+                    Err(reason) => {
+                        eprintln!(
+                            "focus: a note that links to a renamed note didn't load: {reason}"
+                        )
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::report::SplitReport::frame_began(cx);
+        self.load_relabels(cx);
         let theme = *cx.global::<Theme>();
         if self.search.is_none() {
             FocusReport::observe_search(cx, SearchSnapshot::default());

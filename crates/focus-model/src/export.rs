@@ -942,7 +942,8 @@ fn format_inline(text: &str, marks: &Marks, slice: Range<u32>) -> String {
     format_inline_at(text, marks, slice, true)
 }
 
-/// Inline Markdown for `slice`, each link in it as `[text](url)`;
+/// Inline Markdown for `slice`, each web link in it as `[text](url)` and
+/// each note link as `[[text]]`;
 /// `line_start` says whether it begins a line, where `#`, `-`, or `1.`
 /// would start a block and so are escaped.
 fn format_inline_at(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) -> String {
@@ -962,16 +963,42 @@ fn format_inline_at(text: &str, marks: &Marks, slice: Range<u32>, line_start: bo
         if start >= end {
             continue;
         }
+        // A note link is `[[its text]]`, which is the note's title unless
+        // someone changed it. Text that can't sit between `[[` and `]]`
+        // stays plain.
+        let words = &text[start as usize..end as usize];
+        let wiki = link.target.note().is_some()
+            && !words.contains(['[', ']', '|', '\n'])
+            && !words.starts_with(' ');
+        if link.target.web().is_none() && !wiki {
+            continue;
+        }
         if at < start {
             let line_start = line_start && at == slice.start;
             out.push_str(&format_marks(text, marks, at..start, line_start));
         }
-        out.push('[');
-        out.push_str(&format_marks(text, marks, start..end, false));
-        out.push_str("](");
-        out.push_str(&link_destination(link.target.as_str()));
-        out.push(')');
+        match link.target.web() {
+            Some(url) => {
+                out.push('[');
+                out.push_str(&format_marks(text, marks, start..end, false));
+                out.push_str("](");
+                out.push_str(&link_destination(url.as_str()));
+                out.push(')');
+            }
+            None => {
+                out.push_str("[[");
+                out.push_str(words);
+                out.push_str("]]");
+            }
+        }
         at = end;
+        // `[[Title]](...)` reads back as a web link's text, so a `(` just
+        // after a note link is escaped, unless a link of its own holds it.
+        let held = marks.links().iter().any(|l| l.start <= end && end < l.end);
+        if wiki && end < slice.end && text[end as usize..].starts_with('(') && !held {
+            out.push_str("\\(");
+            at = end + 1;
+        }
     }
     if at < slice.end {
         let line_start = line_start && at == slice.start;

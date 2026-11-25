@@ -245,6 +245,7 @@ impl<P: Persist> Library<P> {
             Class::Standalone,
             now,
         );
+        self.follow_titles(vec![id], now);
         Ok(id)
     }
 

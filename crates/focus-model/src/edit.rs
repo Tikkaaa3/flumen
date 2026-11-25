@@ -1234,6 +1234,10 @@ pub(crate) enum Class {
     EmptyBoxRemoval(BoxId),
     /// Joins the latest step when that step made the line.
     EndLineRemoval(BlockId),
+    /// A note link's text taking the new title of the note it names. Joins
+    /// the latest step when that was a relabel a moment ago, so a title
+    /// typed a letter at a time is one undo step in each note that links.
+    Relabel,
     Standalone,
 }
 

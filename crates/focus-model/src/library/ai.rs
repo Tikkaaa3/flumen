@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use super::note_links::NoteNames;
 use super::{Change, Library, Loaded, Persist, changes, notes, prune_card_study, touch};
 use crate::code_lang::CodeLang;
 use crate::connection::{BoxSide, Connection, ConnectionChange, End, EndAt, Head, LineStyle, Tint};
@@ -14,7 +15,7 @@ use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, SpaceId, TagId};
 use crate::image::Image;
 use crate::ink::{InkAnchor, InkColor, InkWidth};
 use crate::markdown_import::{
-    ParsedBlock, parse_canvas_markdown, parse_inline_markdown, parse_markdown,
+    ParsedBlock, link_note_titles, parse_canvas_markdown, parse_inline_markdown, parse_markdown,
 };
 use crate::marks::{MarkSet, Marks};
 use crate::shape::{Dash, Fill, Look, Rough, Shape, ShapeKind, check_box, within_reach};
@@ -468,6 +469,11 @@ impl<P: Persist> Library<P> {
     ) -> Result<(SpaceId, Vec<BlockId>), AiNoteError> {
         let allow_name = parse_allowlist_tag(allowlist_tag)
             .ok_or_else(|| AiNoteError::InvalidOp("invalid allowlist tag".into()))?;
+        // The bridge links only notes it may see, so `[[Title]]` for any
+        // other note stays text.
+        let mut blocks = blocks;
+        let names = NoteNames::of(self.ai_notes(allowlist_tag).into_iter());
+        link_note_titles(&mut blocks, &|title| names.find(title));
         let (id, block_ids, mut batch) = self.build_page(title, blocks, now);
         self.apply_ai_tags(id, &allow_name, extra_tags, now, &mut batch);
         self.commit(batch);
@@ -483,6 +489,13 @@ impl<P: Persist> Library<P> {
         blocks: Vec<ParsedBlock>,
         now: Timestamp,
     ) -> SpaceId {
+        let mut blocks = blocks;
+        let names = NoteNames::of(
+            self.spaces
+                .values()
+                .filter(|s| s.is_active() && !s.is_inbox()),
+        );
+        link_note_titles(&mut blocks, &|title| names.find(title));
         let (id, _, batch) = self.build_page(title, blocks, now);
         self.commit(batch);
         self.sink.commit_now();
@@ -779,6 +792,13 @@ impl<P: Persist> Library<P> {
             }
         }
 
+        // `[[Title]]` links a note the bridge may see, or one this note
+        // already links by that text, so a note that goes out as Markdown
+        // and comes back keeps its links. Any other stays text.
+        let names = NoteNames::of(self.ai_notes(allowlist_tag).into_iter())
+            .holding(&self.documents[&space].document);
+        let resolve = |title: &str| names.find(title);
+
         // Run all ops inside `Tx` and roll back cleanly if any op fails, BEFORE
         // renaming or committing anything.
         let (records, edits) = {
@@ -804,7 +824,7 @@ impl<P: Persist> Library<P> {
                     at_op = index;
                     match op {
                         PageOp::AppendMarkdown { markdown } => {
-                            let copies = markdown_to_copies(&markdown, now);
+                            let copies = markdown_to_copies(&markdown, &resolve, now);
                             if !copies.is_empty() {
                                 let range = tx.append_filling(copies);
                                 touched_ids.extend(range.map(|ix| tx.block(ix).id()));
@@ -816,7 +836,7 @@ impl<P: Persist> Library<P> {
                                     "block {block_id} isn't in this note; read_note again for current block ids"
                                 )));
                             };
-                            let copies = markdown_to_copies(&markdown, now);
+                            let copies = markdown_to_copies(&markdown, &resolve, now);
                             if !copies.is_empty() {
                                 touched_ids.extend(tx.insert_copies_after(ix, copies));
                             }
@@ -827,12 +847,13 @@ impl<P: Persist> Library<P> {
                                     "block {block_id} isn't in this note; read_note again for current block ids"
                                 )));
                             };
-                            let copies = markdown_to_copies(&markdown, now);
+                            let copies = markdown_to_copies(&markdown, &resolve, now);
                             if !copies.is_empty() {
                                 touched_ids.extend(tx.insert_copies_before(ix, copies));
                             }
                         }
-                        PageOp::InsertBlocks { at, blocks } => {
+                        PageOp::InsertBlocks { at, mut blocks } => {
+                            link_note_titles(&mut blocks, &resolve);
                             let copies = copies_of(blocks, now);
                             if copies.is_empty() {
                                 continue;
@@ -899,7 +920,8 @@ impl<P: Persist> Library<P> {
                                         let marks = Marks::plain(code.len() as u32);
                                         (code, marks)
                                     } else {
-                                        let parsed = parse_markdown(&md);
+                                        let mut parsed = parse_markdown(&md);
+                                        link_note_titles(&mut parsed, &resolve);
                                         if parsed.len() > 1 {
                                             return Err(AiNoteError::InvalidOp(format!(
                                                 "update_block changes one block, and this Markdown makes {}; update this block with the first and add the rest with insert_after {block_id}",
@@ -1133,6 +1155,7 @@ impl<P: Persist> Library<P> {
             );
             sink.commit_now();
         }
+        self.follow_titles(vec![space], now);
         Ok(edits)
     }
 
@@ -1832,8 +1855,14 @@ fn article(word: &str) -> &'static str {
     }
 }
 
-fn markdown_to_copies(markdown: &str, now: Timestamp) -> Vec<Copied> {
-    parse_markdown(markdown)
+fn markdown_to_copies(
+    markdown: &str,
+    resolve: &dyn Fn(&str) -> Option<SpaceId>,
+    now: Timestamp,
+) -> Vec<Copied> {
+    let mut blocks = parse_markdown(markdown);
+    link_note_titles(&mut blocks, resolve);
+    blocks
         .into_iter()
         .map(|b| Copied::with_marks(b.kind, b.text, b.marks, now).with_depth(b.depth))
         .collect()

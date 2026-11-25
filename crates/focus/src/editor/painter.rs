@@ -34,6 +34,9 @@ pub struct Ink<'a> {
     pub underline: Option<Range<Pixels>>,
     /// Each link's x range on this row and its colour, underlined.
     pub links: &'a [(Range<Pixels>, Hsla)],
+    /// The x ranges of links to notes deleted for good, struck through in
+    /// `strike`.
+    pub struck: &'a [Range<Pixels>],
     /// Colours by byte of the block's text, sorted and disjoint. A glyph
     /// outside them, or from a byte past a range left over from older
     /// text, takes `text`.
@@ -173,6 +176,8 @@ pub fn bar(row: &RowInk, font_size: Pixels, at: Place, color: Hsla, window: &mut
 
 fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Window) {
     let zoom = at.zoom;
+    // Through the middle of the lowercase letters, as a done line's strike.
+    let struck_y = at.origin.y + (row.baseline - font_size * 0.3) * zoom;
     let font_size = font_size * at.text_zoom;
     let baseline = at.origin.y + row.baseline * zoom;
     let mut x = at.origin.x;
@@ -198,6 +203,16 @@ fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Wi
                 at.origin.y + stroke.y * zoom,
             ),
             (stroke.x.end - stroke.x.start) * zoom,
+            &StrikethroughStyle {
+                thickness: px(zoom),
+                color: Some(ink.strike),
+            },
+        );
+    }
+    for x in ink.struck {
+        window.paint_strikethrough(
+            point(at.origin.x + x.start * zoom, struck_y),
+            (x.end - x.start) * zoom,
             &StrikethroughStyle {
                 thickness: px(zoom),
                 color: Some(ink.strike),
@@ -303,6 +318,7 @@ mod tests {
             strike: text,
             underline: None,
             links: &[],
+            struck: &[],
             colors: &colors,
         };
         let at: Vec<Hsla> = [0, 1, 2, 3, 4, 5, 7, 8, 19, 20, 99]

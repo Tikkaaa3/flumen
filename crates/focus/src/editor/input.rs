@@ -155,7 +155,12 @@ impl EntityInputHandler for DocumentEditor {
             return;
         };
         self.marked = None;
-        self.insert(target, text, by, window, cx);
+        if self.insert(target, text, by, window, cx)
+            && by == InsertBy::Typing
+            && text.ends_with('[')
+        {
+            self.open_note_pick(cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(

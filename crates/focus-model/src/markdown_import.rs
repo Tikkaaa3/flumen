@@ -4,14 +4,17 @@
 //! checklists (`- [ ]` / `- [x]`), each up to four levels deep, quotes
 //! (`> `), fenced code blocks with language detection, inline marks
 //! (`**bold**`, `*italic*`, `` `code` ``), web links (`[text](url)` and
-//! `<https://...>`), and flashcards (`**Q:**` / `**A:**` or `?? `
+//! `<https://...>`), `[[Title]]` links to notes, which
+//! [`link_note_titles`] resolves, and flashcards (`**Q:**` / `**A:**` or `?? `
 //! shorthand, with cloze syntax preserved).
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::code_lang::CodeLang;
 use crate::document::{BlockKind, HeadingLevel};
 use crate::document::MAX_DEPTH;
+use crate::id::SpaceId;
 use crate::marks::{LinkSpan, LinkTarget, Mark, MarkSpan, Marks, WebUrl};
 
 /// One parsed Focus block ready to insert into a `Document` via `Tx`.
@@ -25,6 +28,10 @@ pub struct ParsedBlock {
     /// How many levels in a list line sits, 0 to `MAX_DEPTH`; 0 for every
     /// other kind.
     pub depth: u8,
+    /// Each `[[Title]]` or `[[Title|text]]` in the text, as the bytes of the
+    /// whole of it, brackets included. It stays that text until
+    /// [`link_note_titles`] makes the ones a note has the title of links.
+    pub note_titles: Vec<Range<u32>>,
 }
 
 impl ParsedBlock {
@@ -36,6 +43,7 @@ impl ParsedBlock {
             marks,
             alt: String::new(),
             depth: 0,
+            note_titles: vec![],
         }
     }
 
@@ -62,6 +70,7 @@ impl ParsedBlock {
             marks: Marks::default(),
             alt: crate::clean_alt(alt),
             depth: 0,
+            note_titles: vec![],
         }
     }
 
@@ -77,6 +86,54 @@ impl ParsedBlock {
             marks,
             alt: String::new(),
             depth: 0,
+            note_titles: vec![],
+        }
+    }
+
+    /// The same block with the `[[Title]]`s inline parsing found in it.
+    fn with_note_titles(mut self, found: Vec<Range<u32>>) -> ParsedBlock {
+        if !self.kind.is_code() && self.text.len() == self.marks.len() as usize {
+            self.note_titles = found;
+        }
+        self
+    }
+}
+
+/// The title and the text of a `[[Title]]` or `[[Title|text]]`, given the
+/// whole of it.
+fn note_title_parts(whole: &str) -> Option<(&str, &str)> {
+    let inner = whole.strip_prefix("[[")?.strip_suffix("]]")?;
+    let (title, shown) = inner.split_once('|').unwrap_or((inner, inner));
+    let (title, shown) = (title.trim(), shown.trim());
+    (!title.is_empty() && !shown.is_empty()).then_some((title, shown))
+}
+
+/// Makes each `[[Title]]` in `blocks` a link to the note `resolve` names for
+/// its title, showing its text. One `resolve` turns down stays text as it
+/// was, brackets and all.
+pub fn link_note_titles(blocks: &mut [ParsedBlock], resolve: &dyn Fn(&str) -> Option<SpaceId>) {
+    for block in blocks {
+        let found = std::mem::take(&mut block.note_titles);
+        for range in found.into_iter().rev() {
+            let (start, end) = (range.start as usize, range.end as usize);
+            let Some(whole) = block.text.get(start..end) else {
+                continue;
+            };
+            let Some((title, shown)) = note_title_parts(whole) else {
+                continue;
+            };
+            let Some(note) = resolve(title) else {
+                continue;
+            };
+            let shown = shown.to_owned();
+            let len = shown.len() as u32;
+            let set = block.marks.inherited_at(range.end);
+            block.marks.insert(range.end, len, set);
+            block.marks.remove(range.start..range.end);
+            block.text.replace_range(start..end, &shown);
+            block
+                .marks
+                .set_link(range.start..range.start + len, Some(LinkTarget::Note(note)));
         }
     }
 }
@@ -251,7 +308,7 @@ impl ListIndents {
 
 /// Inline Markdown at input line `line` as text and marks, noting what it
 /// had that Focus doesn't keep.
-fn inline(raw: &str, line: usize, notes: &mut Notes) -> (String, Marks) {
+fn inline(raw: &str, line: usize, notes: &mut Notes) -> (String, Marks, Vec<Range<u32>>) {
     let raw = without_link_marks(raw);
     let (rewritten, found, urls) = rewrite_inline(&raw);
     if found.links {
@@ -421,7 +478,7 @@ fn parse_markdown_inner(
 
         // 6. Footnote or link reference definition: its own line of text.
         if let Some(construct) = definition_kind(trimmed) {
-            let (text, marks) = parse_inline_raw(&without_link_marks(trimmed), vec![]);
+            let (text, marks, _) = parse_inline_raw(&without_link_marks(trimmed), vec![]);
             blocks.push(ParsedBlock::with_marks(BlockKind::Paragraph, text, marks));
             notes.add(line_no, construct, "text");
             i += 1;
@@ -465,12 +522,11 @@ fn parse_markdown_inner(
             if trimmed.starts_with("####") {
                 notes.add(line_no, "heading level 4-6", "heading 3");
             }
-            let (text, marks) = inline(body, line_no, notes);
-            blocks.push(ParsedBlock::with_marks(
-                BlockKind::Heading(level),
-                text,
-                marks,
-            ));
+            let (text, marks, titles) = inline(body, line_no, notes);
+            blocks.push(
+                ParsedBlock::with_marks(BlockKind::Heading(level), text, marks)
+                    .with_note_titles(titles),
+            );
             i += 1;
             continue;
         }
@@ -509,8 +565,12 @@ fn parse_markdown_inner(
                 raw.push_str(next_trim);
                 i += 1;
             }
-            let (text, marks) = inline(&raw, line_no, notes);
-            blocks.push(ParsedBlock::with_marks(kind, text, marks).with_depth(depth));
+            let (text, marks, titles) = inline(&raw, line_no, notes);
+            blocks.push(
+                ParsedBlock::with_marks(kind, text, marks)
+                    .with_depth(depth)
+                    .with_note_titles(titles),
+            );
             continue;
         }
 
@@ -519,7 +579,7 @@ fn parse_markdown_inner(
         // single `\n` line as its own paragraph block. A `===` or `---` line
         // under it makes it a heading.
         if preserve_line_breaks {
-            let (text, marks) = inline(trimmed, line_no, notes);
+            let (text, marks, titles) = inline(trimmed, line_no, notes);
             i += 1;
             let kind = match lines.get(i).and_then(|l| setext_level(l.trim())) {
                 Some(level) => {
@@ -529,7 +589,7 @@ fn parse_markdown_inner(
                 None => BlockKind::Paragraph,
             };
             if !text.is_empty() {
-                blocks.push(ParsedBlock::with_marks(kind, text, marks));
+                blocks.push(ParsedBlock::with_marks(kind, text, marks).with_note_titles(titles));
             }
         } else {
             let mut para = String::new();
@@ -559,9 +619,9 @@ fn parse_markdown_inner(
             if joined > 1 {
                 joined_run = Some(notes.joined(joined_run.take(), line_no, joined));
             }
-            let (text, marks) = inline(&para, line_no, notes);
+            let (text, marks, titles) = inline(&para, line_no, notes);
             if !text.is_empty() {
-                blocks.push(ParsedBlock::with_marks(kind, text, marks));
+                blocks.push(ParsedBlock::with_marks(kind, text, marks).with_note_titles(titles));
             }
         }
     }
@@ -787,7 +847,7 @@ fn build_card_block(lines: &[String], first_line: usize, notes: &mut Notes) -> P
             full_text.push('\n');
         }
         let base = full_text.len() as u32;
-        let (text, marks) = inline(line, first_line + idx, notes);
+        let (text, marks, _) = inline(line, first_line + idx, notes);
         full_text.push_str(&text);
         for span in marks.spans() {
             full_spans.push(MarkSpan {
@@ -823,7 +883,8 @@ fn build_card_block(lines: &[String], first_line: usize, notes: &mut Notes) -> P
 /// result is always safe for single-line Focus blocks.
 pub fn parse_inline_markdown(input: &str) -> (String, Marks) {
     let (rewritten, _, urls) = rewrite_inline(&without_link_marks(input));
-    parse_inline_raw(&rewritten, urls)
+    let (text, marks, _) = parse_inline_raw(&rewritten, urls);
+    (text, marks)
 }
 
 /// Where a link's text starts and ends in rewritten inline Markdown, for
@@ -855,7 +916,7 @@ struct Found {
 /// link and inline image written out as `text (url)`, its url escaped so
 /// it stays literal; and a list of the other things Focus keeps only as
 /// text. Code spans are left alone.
-fn rewrite_inline(raw: &str) -> (String, Found, Vec<WebUrl>) {
+fn rewrite_inline(raw: &str) -> (String, Found, Vec<Option<WebUrl>>) {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut found = Found::default();
@@ -875,6 +936,16 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<WebUrl>) {
                 None => i + ticks,
             };
             out.push_str(&raw[i..end]);
+            i = end;
+            continue;
+        }
+        // `[[Title]]` stays its own text, every character literal, between
+        // the link's marks with no address, so the parser notes where it is.
+        if let Some(end) = note_title_end(raw, i) {
+            out.push(LINK_OPEN);
+            out.push_str(&escape_literal(&raw[i..end]));
+            out.push(LINK_CLOSE);
+            urls.push(None);
             i = end;
             continue;
         }
@@ -908,7 +979,7 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<WebUrl>) {
                     if !words.is_empty() {
                         out.push_str(after);
                     }
-                    urls.push(url);
+                    urls.push(Some(url));
                     i = end;
                     continue;
                 }
@@ -941,7 +1012,7 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<WebUrl>) {
                         out.push(LINK_OPEN);
                         out.push_str(&escape_literal(dest));
                         out.push(LINK_CLOSE);
-                        urls.push(url);
+                        urls.push(Some(url));
                     }
                     None => {
                         out.push_str(&escape_literal(dest));
@@ -961,6 +1032,23 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<WebUrl>) {
         i += ch.len_utf8();
     }
     (out, found, urls)
+}
+
+/// Where a `[[Title]]` or `[[Title|text]]` that starts at `at` ends: just
+/// past its `]]`, with no bracket or line break inside, and not the text of
+/// a `[...](url)`.
+fn note_title_end(raw: &str, at: usize) -> Option<usize> {
+    let rest = raw.get(at..)?.strip_prefix("[[")?;
+    let close = rest.find("]]")?;
+    let inner = &rest[..close];
+    if inner.contains(['[', ']', '\n']) {
+        return None;
+    }
+    let end = at + 2 + close + 2;
+    if raw[end..].starts_with('(') {
+        return None;
+    }
+    note_title_parts(&raw[at..end]).map(|_| end)
 }
 
 /// A link destination with its backslash escapes taken out, as CommonMark
@@ -1104,12 +1192,13 @@ fn escape_literal(text: &str) -> String {
 
 /// [`parse_inline_markdown`] after the link rewrite: each link's text
 /// between `LINK_OPEN` and `LINK_CLOSE` takes the next of `urls`.
-fn parse_inline_raw(input: &str, urls: Vec<WebUrl>) -> (String, Marks) {
+fn parse_inline_raw(input: &str, urls: Vec<Option<WebUrl>>) -> (String, Marks, Vec<Range<u32>>) {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
     let mut spans: Vec<MarkSpan> = Vec::new();
     let mut links: Vec<LinkSpan> = Vec::new();
+    let mut titles: Vec<Range<u32>> = Vec::new();
     let mut urls = urls.into_iter();
     let mut link_start: Option<u32> = None;
     let mut active_bold: Option<(char, u32)> = None;
@@ -1126,14 +1215,14 @@ fn parse_inline_raw(input: &str, urls: Vec<WebUrl>) -> (String, Marks) {
         }
         if input[i..].starts_with(LINK_CLOSE) {
             let end = out.len() as u32;
-            if let (Some(start), Some(url)) = (link_start.take(), urls.next())
-                && start < end
-            {
-                links.push(LinkSpan {
+            match (link_start.take(), urls.next()) {
+                (Some(start), Some(Some(url))) if start < end => links.push(LinkSpan {
                     start,
                     end,
                     target: LinkTarget::Web(url),
-                });
+                }),
+                (Some(start), Some(None)) if start < end => titles.push(start..end),
+                _ => {}
             }
             i += LINK_CLOSE.len_utf8();
             continue;
@@ -1271,7 +1360,7 @@ fn parse_inline_raw(input: &str, urls: Vec<WebUrl>) -> (String, Marks) {
 
     let marks = Marks::from_spans(&out, &spans).unwrap_or_else(|_| Marks::plain(out.len() as u32));
     let marks = marks.clone().with_links(&out, links).unwrap_or(marks);
-    (out, marks)
+    (out, marks, titles)
 }
 
 fn push_sanitized(out: &mut String, text: &str) {
@@ -1576,7 +1665,7 @@ Second answer line.
             .map(|link| {
                 (
                     &block.text[link.start as usize..link.end as usize],
-                    link.target.as_str(),
+                    link.target.web().unwrap().as_str(),
                 )
             })
             .collect()
@@ -1716,22 +1805,36 @@ Second answer line.
         // White space at a link's edges stays, outside the link.
         let (text, marks) = parse_inline_markdown("see [foo ](https://x.test)bar and[  baz](https://y.test)");
         assert_eq!(text, "see foo bar and  baz");
-        let links: Vec<_> = marks.links().iter().map(|l| (l.range(), l.target.as_str())).collect();
-        assert_eq!(links, vec![(4..7, "https://x.test"), (17..20, "https://y.test")]);
+        let links: Vec<_> = marks
+            .links()
+            .iter()
+            .map(|l| (l.range(), l.target.web().unwrap().as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            vec![(4..7, "https://x.test"), (17..20, "https://y.test")]
+        );
 
         // A backtick in a link's text pairs with nothing past the link.
         let (text, marks) =
             parse_inline_markdown("[a `b](https://one.test) and `c` [d](https://two.test)");
         assert_eq!(text, "a `b and c d");
-        let links: Vec<_> = marks.links().iter().map(|l| (l.range(), l.target.as_str())).collect();
-        assert_eq!(links, vec![(0..4, "https://one.test"), (11..12, "https://two.test")]);
+        let links: Vec<_> = marks
+            .links()
+            .iter()
+            .map(|l| (l.range(), l.target.web().unwrap().as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            vec![(0..4, "https://one.test"), (11..12, "https://two.test")]
+        );
 
         // Brackets inside `<` and `>` don't end the address.
         for url in ["https://x.test/a(b", "https://x.test/a)b"] {
             let md = format!("see [here](<{url}>) now (note) ok");
             let (text, marks) = parse_inline_markdown(&md);
             assert_eq!(text, "see here now (note) ok", "{url}");
-            assert_eq!(marks.links()[0].target.as_str(), url);
+            assert_eq!(marks.links()[0].target.web().unwrap().as_str(), url);
             assert_eq!(marks.links()[0].range(), 4..8);
         }
     }

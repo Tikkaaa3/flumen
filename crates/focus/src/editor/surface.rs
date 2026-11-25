@@ -1234,9 +1234,10 @@ pub struct Overlay {
     pub face_images: HashMap<ImageHash, ImagePaint>,
     /// Each card that has a colour, by block index, which its edge shows.
     pub card_colors: HashMap<usize, TagColor>,
-    /// Each block's links as byte ranges, by block index, which paint in
-    /// the link colour and underlined.
-    pub links: HashMap<usize, Vec<Range<u32>>>,
+    /// Each block's links as byte ranges with their look, by block index,
+    /// which paint in the link colour and underlined, or muted, or struck
+    /// through.
+    pub links: HashMap<usize, Vec<(Range<u32>, super::link::LinkLook)>>,
     /// The quote lines, by block index, which paint a bar down their left.
     pub quotes: std::collections::HashSet<usize>,
     /// The cards suspended from Study, by block index, which their faces
@@ -3155,7 +3156,7 @@ impl Frame {
             let colors: Vec<(Range<u32>, Hsla)> = match links {
                 Some(links) => links
                     .iter()
-                    .map(|bytes| (bytes.clone(), theme.link.opacity(shows)))
+                    .map(|(bytes, look)| (bytes.clone(), look.color(theme).opacity(shows)))
                     .collect(),
                 None => overlay.code.get(&piece.block).map_or(vec![], |spans| {
                     spans
@@ -3174,20 +3175,30 @@ impl Frame {
                     (lo < hi).then(|| layout.x_for(row, lo) - shift..layout.x_for(row, hi) - shift)
                 });
                 let x = |at: u32| layout.x_for(row, at) - shift;
+                let on_row = |link: &Range<u32>| {
+                    let lo = link.start.max(bytes.start);
+                    let hi = link.end.min(bytes.end);
+                    (lo < hi).then(|| x(lo)..x(hi))
+                };
                 let link_lines: Vec<(Range<Pixels>, Hsla)> = links
                     .into_iter()
                     .flatten()
-                    .filter_map(|link| {
-                        let lo = link.start.max(bytes.start);
-                        let hi = link.end.min(bytes.end);
-                        (lo < hi).then(|| (x(lo)..x(hi), theme.link.opacity(shows)))
+                    .filter_map(|(link, look)| {
+                        Some((on_row(link)?, look.color(theme).opacity(shows)))
                     })
+                    .collect();
+                let struck: Vec<Range<Pixels>> = links
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, look)| *look == super::link::LinkLook::Gone)
+                    .filter_map(|(link, _)| on_row(link))
                     .collect();
                 let ink = Ink {
                     text: color,
                     strike: theme.muted,
                     underline,
                     links: &link_lines,
+                    struck: &struck,
                     colors: &colors,
                 };
                 painter::text(layout.ink(row), layout.style.font_size, at, &ink, window);
@@ -3428,6 +3439,7 @@ pub(super) fn paint_label(
         strike: color,
         underline: None,
         links: &[],
+        struck: &[],
         colors: &[],
     };
     painter::text(
@@ -3497,6 +3509,7 @@ fn paint_card(
         strike: theme.muted,
         underline: None,
         links: &[],
+        struck: &[],
         colors: &[],
     };
     let letter_size = card_letter_size(style);
