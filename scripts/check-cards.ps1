@@ -20,8 +20,11 @@
 param(
     [string]$Exe = 'target\release\focus.exe',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-cards'),
-    [string]$Shots
+    [string]$Shots,
+    # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
+    [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
+$styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -81,6 +84,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'

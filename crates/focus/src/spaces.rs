@@ -2887,24 +2887,19 @@ impl SpacesPage {
     /// removal, and a `+` / `+ Tag` button that opens the tag picker right there.
     /// A note space's corner, folded: one small pill with its title and
     /// how many tags it has. A press opens the title and tags in full.
-    /// Where a note space's title sits and how wide it may be: in the
-    /// corner, up to the centred toolbar, or under the toolbar when the
-    /// pane leaves too little room beside it.
+    /// Where a note space's title sits and how wide it may be: in the top
+    /// left corner, as wide as it needs short of the note's own corner at
+    /// the top right. Nothing floats over the top of the note any more.
     fn canvas_head_room(&self) -> (f32, f32) {
-        // Half the toolbar's width, with a gap to it.
-        const TOOLBAR_HALF: f32 = 150.;
         const LEFT: f32 = 12.;
         const WIDEST: f32 = 520.;
+        // The note's corner: Study, Linked from, Linked, the timer, `...`.
+        const CORNER: f32 = 300.;
         let pane = self.pane_width.get();
         if pane <= 0. {
             return (CORNER_TOP, WIDEST);
         }
-        let beside = pane / 2. - TOOLBAR_HALF - LEFT;
-        if beside >= 180. {
-            return (CORNER_TOP, beside.min(WIDEST));
-        }
-        let under = f32::from(crate::editor::toolbar_bottom()) + 8.;
-        (under, (pane - 2. * LEFT).clamp(120., WIDEST))
+        (CORNER_TOP, (pane - 2. * LEFT - CORNER).clamp(120., WIDEST))
     }
 
     fn folded_canvas_head(

@@ -12,8 +12,11 @@
 # --replay, and reads --report-focus and --report-pdf.
 param(
     [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-pdfs')
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-pdfs'),
+    # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
+    [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
+$styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -46,6 +49,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Invoke-Focus([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'

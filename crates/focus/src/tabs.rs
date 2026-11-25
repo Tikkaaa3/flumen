@@ -35,7 +35,7 @@ use gpui::{
 pub use state::{Pane, Shows, Tab, Tabs};
 
 use crate::clock::Clock;
-use crate::editor::{DocumentEditor, MoveCapture, editor_toolbar};
+use crate::editor::{DocumentEditor, MoveCapture, editor_dock};
 use crate::keys;
 use crate::loads::{self, LoadQueue};
 use crate::pdf::PdfView;
@@ -1908,21 +1908,32 @@ impl Workspace {
         let split = self.tabs.is_split();
         let keyed = self.tabs.keyed();
         let share = self.tabs.share();
-        let mut bar = self
-            .keyed_editor(cx)
-            .map(|editor| editor_toolbar(editor, &theme, cx));
+        let ribbon = crate::theme::ribbon();
+        let history = self.history_note();
         for (pane, shows) in self.panes() {
             let Some(note) = shows.note() else { continue };
             let mark = split.then_some((pane, pane == keyed));
+            let in_history = history == Some(note);
             if let Some(editor) = self.editors.get(&note) {
-                editor.update(cx, |editor, _| editor.pane_mark = mark);
+                editor.update(cx, |editor, _| {
+                    editor.pane_mark = mark;
+                    editor.in_history = in_history;
+                });
             }
             if let Some(view) = self.pdfs.get(&note) {
-                view.update(cx, |view, _| view.pane_mark = mark);
+                view.update(cx, |view, _| {
+                    view.pane_mark = mark;
+                    view.in_history = in_history;
+                });
             }
         }
+        let mut bar = match ribbon {
+            true => None,
+            false => self
+                .keyed_editor(cx)
+                .map(|editor| editor_dock(editor, &theme, cx)),
+        };
         let mut children: Vec<AnyElement> = Vec::new();
-        let history = self.history_note();
         for (pane, element) in panes {
             let element = match self.tabs.shows(pane).note() {
                 Some(note) if Some(note) == history => self.history_frame(element, &theme, cx),
@@ -2002,7 +2013,8 @@ impl Workspace {
             }
         }
         let overlay = self.dragging.then(|| self.drop_zones(&theme, cx));
-        div()
+        let ribbon = ribbon.then(|| self.ribbon(&theme, window, cx));
+        let panes = div()
             .id("panes")
             .relative()
             .flex()
@@ -2020,7 +2032,81 @@ impl Workspace {
                     let least = (PANE_MIN / width).min(0.5);
                     workspace.set_share(at.clamp(least, 1. - least), cx);
                 }),
-            )
+            );
+        match ribbon {
+            None => panes.into_any_element(),
+            Some(ribbon) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(ribbon)
+                .child(panes)
+                .into_any_element(),
+        }
+    }
+
+    /// The Ribbon, under the title bar across the content area: the modes
+    /// with the keyed pane's undo and zoom, that row's tools, and its
+    /// settings. It acts on the pane that holds the keys, and while that
+    /// pane shows an earlier version only its first line shows, greyed.
+    fn ribbon(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let note = self.tabs.shows(self.tabs.keyed()).note();
+        let in_history = note.is_some() && note == self.history_note();
+        let editor = self.keyed_editor(cx);
+        let pdf = note.and_then(|note| self.pdfs.get(&note).cloned());
+        let corner: Option<(crate::editor::Corner, crate::editor::PanePress)> = match (&pdf, &editor) {
+            (Some(view), _) => {
+                let corner = view.read(cx).corner();
+                let view = view.downgrade();
+                let press: crate::editor::PanePress = std::rc::Rc::new(move |does, window, cx| {
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, |view, cx| view.press_pane(does, window, cx));
+                    }
+                });
+                Some((corner, press))
+            }
+            (None, Some(editor)) => {
+                let corner = editor.read(cx).corner();
+                let editor = editor.downgrade();
+                let press: crate::editor::PanePress = std::rc::Rc::new(move |does, window, cx| {
+                    if let Some(editor) = editor.upgrade() {
+                        editor.update(cx, |editor, cx| {
+                            window.focus(&editor.focus_handle(cx), cx);
+                            editor.press_pane(does, window, cx)
+                        });
+                    }
+                });
+                Some((corner, press))
+            }
+            (None, None) => None,
+        };
+        let target = crate::editor::RibbonTarget {
+            editor: editor.clone(),
+            corner,
+            inert: in_history.then_some("An earlier version takes no edits"),
+        };
+        let narrow = f32::from(self.content_width(window)) < crate::editor::RIBBON_NARROW;
+        let modes = crate::editor::ribbon_modes(&target, narrow, theme, cx);
+        let (tools, settings) = match (editor, in_history) {
+            (Some(editor), false) => (
+                crate::editor::ribbon_tools(&editor, theme, cx),
+                editor.update(cx, |editor, cx| editor.settings_line(theme, window, cx)),
+            ),
+            _ => (None, None),
+        };
+        div()
+            .id("ribbon")
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(theme.background)
+            .child(modes)
+            .children(tools)
+            .children(settings)
+            .child(probe("ribbon", 0))
             .into_any_element()
     }
 

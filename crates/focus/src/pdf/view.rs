@@ -254,6 +254,8 @@ pub struct PdfView {
     /// While split, the pane the PDF shows in and whether it holds the
     /// keys, whose icon stands before the zoom.
     pub pane_mark: Option<(crate::tabs::Pane, bool)>,
+    /// The pane shows History's earlier version, so no undo and zoom.
+    pub in_history: bool,
     /// Where the right-click menu opened, while it is open.
     menu: Option<Point<Pixels>>,
     /// While the middle button pans the pages: where the pointer was.
@@ -316,6 +318,7 @@ impl PdfView {
             keep_file_marks: false,
             restore: None,
             pane_mark: None,
+            in_history: false,
             menu: None,
             middle_pan: None,
             middle_from: None,
@@ -717,6 +720,91 @@ impl PdfView {
         cx.notify();
     }
 
+    /// What the pane's undo and zoom show: the zoom, and undo and redo
+    /// once the marks can be drawn.
+    pub fn corner(&self) -> crate::editor::Corner {
+        crate::editor::Corner {
+            page: None,
+            zoom: self.zoom_label().into(),
+            undo: self.editor.is_some(),
+            pdf: true,
+        }
+    }
+
+    fn zoom_label(&self) -> String {
+        match self.fitted() {
+            true => format!("Fit {} {:.0}%", '\u{b7}', self.zoom * 100.),
+            false => format!("{:.0}%", self.zoom * 100.),
+        }
+    }
+
+    /// A press on the pane's undo and zoom, from its corner or the Ribbon:
+    /// undo and redo are the marks', and the keys come back to the pane.
+    pub fn press_pane(
+        &mut self,
+        does: crate::editor::PaneDoes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::editor::PaneDoes;
+        match does {
+            PaneDoes::ZoomIn => self.zoom_by(ZOOM_STEP, cx),
+            PaneDoes::ZoomOut => self.zoom_by(1. / ZOOM_STEP, cx),
+            PaneDoes::Fit => self.fit_width(cx),
+            PaneDoes::Undo | PaneDoes::Redo => {
+                if let Some(editor) = self.editor.clone() {
+                    editor.update(cx, |editor, cx| editor.press_pane(does, window, cx));
+                }
+            }
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    /// The pane's foot in the Dock style: Save to file, then its undo and
+    /// zoom, raised above the Dock in a keyed pane too narrow for both.
+    /// With the Ribbon, and in History, Save to file and the pane's icon.
+    fn foot(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let save = self.save_chip(theme, cx);
+        if self.in_history || crate::theme::ribbon() {
+            return div()
+                .absolute()
+                .bottom(px(8.))
+                .right(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .children(save)
+                .children(self.pane_mark.map(|(pane, keyed)| {
+                    let color = if keyed { theme.accent } else { theme.muted };
+                    crate::tabs::pane_icon(pane, color, crate::tabs::CORNER_ICON)
+                }))
+                .into_any_element();
+        }
+        let corner = self.corner();
+        let keyed = self.pane_mark.is_none_or(|(_, keyed)| keyed);
+        let width = self.bounds.map_or(0., |bounds| f32::from(bounds.size.width));
+        let dock = self.editor.as_ref().map(|editor| {
+            let editor = editor.read(cx);
+            crate::editor::dock_width(editor.bar_state(cx), true)
+        });
+        let lift = keyed
+            && width > 0.
+            && dock.is_some_and(|dock| {
+                crate::editor::cluster_lifts(
+                    width,
+                    dock,
+                    crate::editor::cluster_width(&corner, self.pane_mark.is_some()),
+                )
+            });
+        let view = cx.entity().downgrade();
+        let press: crate::editor::PanePress = std::rc::Rc::new(move |does, window, cx| {
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| view.press_pane(does, window, cx));
+            }
+        });
+        crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme)
+    }
+
     fn zoom_by(&mut self, step: f32, cx: &mut Context<Self>) {
         let zoom = self.zoom * step;
         self.set_zoom(zoom, false, cx);
@@ -816,6 +904,16 @@ impl PdfView {
             return;
         }
         let first = self.bounds.is_none();
+        // As the Ribbon's lines come and go the pane's top moves and its
+        // foot stays: the pages move with the top, so they stay still on
+        // screen.
+        if let Some(old) = self.bounds
+            && crate::theme::ribbon()
+            && old.bottom() == bounds.bottom()
+            && old.size.width == bounds.size.width
+        {
+            self.scroll.y += f32::from(bounds.top() - old.top());
+        }
         self.bounds = Some(bounds);
         // The zoom belongs to the note: it fits the pane the PDF opens in
         // when it kept none. A pane narrower than the pages at that zoom, as
@@ -1675,6 +1773,13 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let started = Instant::now();
         let theme = *cx.global::<Theme>();
+        // The middle button's pan shows the closed hand at once, as a note
+        // space's does.
+        crate::platform::want_cursor(
+            cx.entity_id().as_u64(),
+            self.middle_pan.map(|_| crate::platform::Cursor::Grab),
+            window.scale_factor(),
+        );
         let body = match &self.state {
             State::Ready(_) => self.pages(window, cx),
             State::Reading => message("Opening the PDF.", None, &theme),
@@ -1850,10 +1955,6 @@ impl PdfView {
             },
         )
         .size_full();
-        let zoom_label = match self.fitted() {
-            true => format!("Fit \u{b7} {:.0}%", self.zoom * 100.),
-            false => format!("{:.0}%", self.zoom * 100.),
-        };
         div()
             .id("pdf-pages")
             .relative()
@@ -1898,7 +1999,7 @@ impl PdfView {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .when(self.middle_pan.is_some(), |pages| {
-                pages.cursor(gpui::CursorStyle::ClosedHand)
+                pages.cursor(gpui::CursorStyle::PointingHand)
             })
             .child(surface)
             .child(self.follow_pointer(cx))
@@ -1908,96 +2009,7 @@ impl PdfView {
             .children(self.context_menu(&theme, cx))
             .children(self.auto.as_ref().map(|auto| auto.mark(&theme)))
             .children(ready.then(|| probe("pdf-ready", 0)))
-            .child(self.column(&theme, cx))
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(8.))
-                    .right(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .children(self.save_chip(&theme, cx))
-                    .children(self.pane_mark.map(|(pane, keyed)| {
-                        let color = if keyed { theme.accent } else { theme.muted };
-                        crate::tabs::pane_icon(pane, color, crate::tabs::CORNER_ICON)
-                    }))
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .text_size(px(11.5))
-                            .text_color(theme.faint)
-                            .child(zoom_label),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// The pill at the pane's right edge, as a note space's: undo and redo
-    /// of the marks once they can be drawn, then zoom in, zoom out, and fit
-    /// to width.
-    fn column(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let buttons: [(&'static str, &'static str, &'static str, u8); 5] = [
-            ("pane-undo", "\u{E7A7}", "Undo (Ctrl+Z)", 3),
-            ("pane-redo", "\u{E7A6}", "Redo (Ctrl+Y)", 4),
-            ("pdf-zoom-in", "\u{E8A3}", "Zoom in (Ctrl+=)", 0),
-            ("pdf-zoom-out", "\u{E71F}", "Zoom out (Ctrl+-)", 1),
-            ("pdf-fit", "\u{E9A6}", "Fit to width (Ctrl+0)", 2),
-        ];
-        let hover = theme.hover;
-        let marks = self.editor.is_some();
-        let border = theme.border;
-        crate::editor::pill_frame(theme)
-            .children(
-                buttons
-                    .into_iter()
-                    .filter(|(_, _, _, does)| marks || *does < 3)
-                    .map(|(id, glyph, tip, does)| {
-                        let line = (marks && does == 0).then(|| crate::editor::pill_line(border));
-                        let button = keys::tab_stop(div().id(id), Role::Button, tip, theme)
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.))
-                            .rounded(px(7.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(13.))
-                            .text_color(theme.muted)
-                            .hover(move |s| s.bg(hover))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                match does {
-                                    0 => view.zoom_by(ZOOM_STEP, cx),
-                                    1 => view.zoom_by(1. / ZOOM_STEP, cx),
-                                    2 => view.fit_width(cx),
-                                    _ => {
-                                        if let Some(editor) = view.editor.clone() {
-                                            let pressed = match does {
-                                                3 => crate::editor::PaneDoes::Undo,
-                                                _ => crate::editor::PaneDoes::Redo,
-                                            };
-                                            editor.update(cx, |editor, cx| {
-                                                editor.press_pane(pressed, window, cx)
-                                            });
-                                        }
-                                    }
-                                }
-                                window.focus(&view.focus, cx);
-                            }))
-                            .child(glyph)
-                            .child(probe(id, 0));
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .children(line)
-                            .child(button)
-                    }),
-            )
+            .child(self.foot(&theme, cx))
             .into_any_element()
     }
 

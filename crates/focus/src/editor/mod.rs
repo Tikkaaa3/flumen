@@ -19,6 +19,7 @@ mod find;
 pub use find::FindInNote;
 pub use outline::toggle as toggle_outline;
 mod fit;
+pub mod icons;
 mod image;
 mod ink;
 mod input;
@@ -95,9 +96,11 @@ use surface::{
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
 };
 
-pub use toolbar::bar as editor_toolbar;
-pub use toolbar::bottom as toolbar_bottom;
-pub use toolbar::{PaneDoes, pill_frame, pill_line};
+pub use toolbar::dock as editor_dock;
+pub use toolbar::{
+    Corner, PaneDoes, PanePress, RibbonTarget, cluster, cluster_lifts,
+    cluster_width, dock_width, ribbon_modes, ribbon_tools, RIBBON_NARROW,
+};
 
 const CONTEXT: &str = "Editor";
 /// The editor's context on a canvas with no caret, where `Tab` and
@@ -509,11 +512,6 @@ pub struct DocumentEditor {
     code: code::Code,
     /// The open right-click menu, if one is open.
     layer_menu: Option<layer_menu::EditorMenu>,
-    /// While the middle button pans a note page: where the pointer was.
-    page_pan: Option<Point<Pixels>>,
-    /// Where that middle press began, so one that didn't move starts
-    /// autoscroll when it goes up.
-    page_pan_from: Option<Point<Pixels>>,
     /// A note page's middle-click autoscroll, while one runs.
     auto: Option<crate::autoscroll::Autoscroll>,
     images: image::Images,
@@ -582,6 +580,17 @@ pub struct DocumentEditor {
     /// While split, the pane the note shows in and whether it holds the
     /// keys, whose icon the strip paints before the zoom.
     pub pane_mark: Option<(crate::tabs::Pane, bool)>,
+    /// The pane shows an earlier version of the note, which takes no edits,
+    /// so it gets no toolbar and no undo and zoom.
+    pub in_history: bool,
+    /// The page the view is at on a note page, as the last frame laid it
+    /// out, which the pane's corner shows.
+    page_now: Option<surface::PageNumber>,
+    /// Where the last frame painted the note, so the note stays still on
+    /// screen as the Ribbon's lines come and go above it, and how far they
+    /// have moved the view's top down so far.
+    painted_at: Option<Bounds<Pixels>>,
+    shifted: Pixels,
 }
 
 impl Drop for DocumentEditor {
@@ -671,8 +680,6 @@ impl DocumentEditor {
             check_pops: HashMap::new(),
             code: code::Code::default(),
             layer_menu: None,
-            page_pan: None,
-            page_pan_from: None,
             auto: None,
             images,
             intakes: intake::Intakes::default(),
@@ -706,6 +713,10 @@ impl DocumentEditor {
             _activation,
             pdf,
             pane_mark: None,
+            in_history: false,
+            page_now: None,
+            painted_at: None,
+            shifted: px(0.),
         }
     }
 
@@ -1014,6 +1025,9 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Rc<Frame> {
+        if mode == PrepareMode::Paint {
+            self.keep_still(viewport);
+        }
         if self.canvas.is_some() {
             return self.prepare_canvas(viewport, mode, window, cx);
         }
@@ -1091,6 +1105,9 @@ impl DocumentEditor {
         });
         let (reveal, centre) = (self.reveal, self.centre);
         let drag = fit.page_length(drag_scroll);
+        // The Dock covers the view's foot, so the last line scrolls above
+        // it and the caret is kept clear of it.
+        let foot = fit.page_length(self.foot_room());
         let view_of = |frame: &Frame| {
             let mut desired = frame
                 .resolve(scroll)
@@ -1103,11 +1120,11 @@ impl DocumentEditor {
                 let at = fit.at(desired);
                 desired = match centre {
                     true => at.centre(caret),
-                    false => at.reveal(caret),
+                    false => at.reveal_over(caret, foot),
                 };
             }
-            let desired = desired.clamp(px(0.), (frame.height() - fit.height()).max(px(0.)));
-            (desired, frame.settle(desired, fit.height()))
+            let desired = desired.clamp(px(0.), (frame.height() - fit.height() + foot).max(px(0.)));
+            (desired, frame.settle(desired, fit.height() - foot))
         };
 
         let started = Instant::now();
@@ -2125,7 +2142,158 @@ impl DocumentEditor {
         }
     }
 
-    fn bar_state(&self, cx: &App) -> toolbar::State {
+    /// Moves the view with the pane's top when only the top moved, as the
+    /// Ribbon's second and third lines come and go: the page scrolls, and a
+    /// note space's view pans, by the same height, so the note stays still.
+    fn keep_still(&mut self, viewport: Bounds<Pixels>) {
+        let Some(last) = self.painted_at.replace(viewport) else {
+            return;
+        };
+        let dy = viewport.top() - last.top();
+        // Back in the Dock, the view goes back to where the Ribbon's first
+        // line alone left it.
+        if !crate::theme::ribbon() {
+            let back = std::mem::replace(&mut self.shifted, px(0.));
+            if back != px(0.) {
+                self.move_view(-back, viewport);
+            }
+            return;
+        }
+        if dy == px(0.)
+            || last.bottom() != viewport.bottom()
+            || last.size.width != viewport.size.width
+        {
+            return;
+        }
+        self.shifted += dy;
+        self.move_view(dy, viewport);
+    }
+
+    /// Moves what the view shows `dy` screen pixels up: a page scrolls on,
+    /// and a note space's view pans.
+    fn move_view(&mut self, dy: Pixels, viewport: Bounds<Pixels>) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.view.pan(point(px(0.), -dy), viewport);
+        } else if let Some(frame) = &self.frame
+            && let Some(top) = frame.resolve(self.scroll)
+        {
+            self.scroll = frame.capture(top + self.view.page_length(dy));
+        }
+    }
+
+    /// What the pane's undo and zoom show: the page, on a note page, and
+    /// the zoom, which says so at fit width since it isn't the note's own.
+    pub fn corner(&self) -> toolbar::Corner {
+        let zoom = match self.page_fitted {
+            true => format!("Fit \u{b7} {:.0}%", self.view.zoom() * 100.),
+            false => format!("{:.0}%", self.view.zoom() * 100.),
+        };
+        toolbar::Corner {
+            page: self.page_now.map(|page| page.to_string().into()),
+            zoom: zoom.into(),
+            undo: true,
+            pdf: false,
+        }
+    }
+
+    /// Keeps the page the view is at for the pane's corner, and draws the
+    /// corner again when it changes.
+    fn note_page(&mut self, page: Option<surface::PageNumber>, cx: &mut Context<Self>) {
+        if self.page_now != page {
+            self.page_now = page;
+            cx.notify();
+        }
+    }
+
+    /// The room at the pane's foot that whatever opens near the bottom
+    /// keeps clear of: the Dock and the corner, in the Dock style, outside
+    /// History.
+    pub(super) fn foot_room(&self) -> Pixels {
+        match self.in_history {
+            true => px(0.),
+            false => toolbar::dock_room(),
+        }
+    }
+
+    /// The room at the foot that something centred over it keeps clear
+    /// of: the Dock, or above the corner when it has risen over the Dock.
+    pub(super) fn foot_clear(&self, cx: &App) -> Pixels {
+        if self.in_history || crate::theme::ribbon() {
+            return px(0.);
+        }
+        match self.cluster_lifts(&self.corner(), cx) {
+            true => toolbar::cluster_room(true),
+            false => toolbar::dock_room(),
+        }
+    }
+
+    /// How wide the foot's status line may run from the left before the
+    /// Dock, or the pane's corner in a pane without one.
+    pub(super) fn foot_width(&self, cx: &App) -> Pixels {
+        const WIDEST: f32 = 560.;
+        if self.in_history || crate::theme::ribbon() {
+            return px(WIDEST);
+        }
+        let pane = f32::from(self.view.viewport().size.width);
+        let corner = self.corner();
+        let keyed = self.pane_mark.is_none_or(|(_, keyed)| keyed);
+        let room = match keyed {
+            true => (pane - toolbar::dock_width(self.bar_state(cx), self.pdf)) / 2. - 24.,
+            false => pane - toolbar::cluster_width(&corner, self.pane_mark.is_some()) - 46.,
+        };
+        px(room.clamp(80., WIDEST))
+    }
+
+    /// How tall the outline may grow: to the pane's corner at the foot in
+    /// the Dock style, so it stays above the corner in a short pane.
+    pub(super) fn outline_height(&self, cx: &App) -> Pixels {
+        const TALLEST: f32 = 420.;
+        let pane = f32::from(self.view.viewport().size.height);
+        if pane <= 0. {
+            return px(TALLEST);
+        }
+        let foot = match self.in_history || crate::theme::ribbon() {
+            true => 12.,
+            false => f32::from(toolbar::cluster_room(self.cluster_lifts(&self.corner(), cx))),
+        };
+        px((pane - outline::TOP - foot).clamp(80., TALLEST))
+    }
+
+    /// The Dock's corner for this pane, outside History in the Dock style.
+    /// It rises above the Dock in a keyed pane too narrow for both.
+    fn cluster(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.in_history || crate::theme::ribbon() {
+            return None;
+        }
+        let corner = self.corner();
+        let lift = self.cluster_lifts(&corner, cx);
+        let editor = cx.entity().downgrade();
+        let press: toolbar::PanePress = std::rc::Rc::new(move |does, window, cx| {
+            if let Some(editor) = editor.upgrade() {
+                editor.update(cx, |editor, cx| {
+                    window.focus(&editor.focus.clone(), cx);
+                    editor.press_pane(does, window, cx)
+                })
+            }
+        });
+        Some(toolbar::cluster(corner, self.pane_mark, None, lift, press, theme))
+    }
+
+    /// Whether this pane's corner rises above the Dock: only the pane with
+    /// the keys has a Dock.
+    pub fn cluster_lifts(&self, corner: &toolbar::Corner, cx: &App) -> bool {
+        let keyed = self.pane_mark.is_none_or(|(_, keyed)| keyed);
+        let pane = f32::from(self.view.viewport().size.width);
+        keyed
+            && pane > 0.
+            && toolbar::cluster_lifts(
+                pane,
+                toolbar::dock_width(self.bar_state(cx), self.pdf),
+                toolbar::cluster_width(corner, self.pane_mark.is_some()),
+            )
+    }
+
+    pub fn bar_state(&self, cx: &App) -> toolbar::State {
         match (&self.draw, self.text_row) {
             (Some(draw), _) => toolbar::State::Draw {
                 tool: draw.gesture.tool(),
@@ -2809,9 +2977,6 @@ impl DocumentEditor {
             auto.pointer(event.position);
             return;
         }
-        if self.page_pan_move(event, cx) {
-            return;
-        }
         if self.drag_grip(event, window, cx) {
             return;
         }
@@ -3394,6 +3559,45 @@ impl DocumentEditor {
         Some(CursorStyle::Crosshair)
     }
 
+    /// Focus's own cursor for what the pointer does now, where GPUI shows
+    /// `shown`, and whether it is a drag under way: the closed hand while a
+    /// drag pans, move while one moves a pick, the open hand ready to pan,
+    /// move over a pick to drag, and the pen or highlighter ready to draw.
+    pub(super) fn own_cursor(
+        &self,
+        shown: Option<CursorStyle>,
+    ) -> Option<(crate::platform::Cursor, bool)> {
+        use crate::platform::Cursor;
+        use pointer::Under;
+        let pointer = self.canvas.as_ref().map(|canvas| &canvas.pointer);
+        match pointer {
+            Some(Pointer::Panning { drag: Some(_), .. }) => return Some((Cursor::Grab, true)),
+            Some(Pointer::Panning { drag: None, .. }) => return Some((Cursor::Open, false)),
+            Some(Pointer::Moving { .. }) => return Some((Cursor::Move, true)),
+            _ => {}
+        }
+        let draw = self.draw.as_ref();
+        if draw.is_some_and(|draw| matches!(draw.gesture, Gesture::Moving { .. })) {
+            return Some((Cursor::Move, true));
+        }
+        match shown? {
+            CursorStyle::PointingHand if self.hand => Some((Cursor::Open, false)),
+            // In draw mode the pointing hand is over the pick's box.
+            CursorStyle::PointingHand if draw.is_some() => Some((Cursor::Move, false)),
+            CursorStyle::PointingHand => {
+                let hover = self.canvas.as_ref().map(|canvas| &canvas.hover);
+                matches!(hover, Some(Under::Grip(_) | Under::Picked))
+                    .then_some((Cursor::Move, false))
+            }
+            CursorStyle::Crosshair => match draw?.gesture.tool() {
+                Tool::Pen => Some((Cursor::Pen, false)),
+                Tool::Highlighter => Some((Cursor::Highlighter, false)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The radius of the eraser's ring around the pointer, while an eraser
     /// is the tool and the pointer is where a stroke may start: the size a
     /// drag that is down keeps, else the size the next one takes.
@@ -3509,7 +3713,7 @@ impl Render for DocumentEditor {
         let theme = *cx.global::<Theme>();
         // On a PDF page the pane draws the one pill, with this editor's undo
         // and redo in it.
-        let column = (!self.pdf).then(|| toolbar::column(&theme, cx));
+        let column = (!self.pdf).then(|| self.cluster(&theme, cx)).flatten();
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
@@ -3537,7 +3741,14 @@ impl Render for DocumentEditor {
             _ => CONTEXT,
         };
         let floating_bar = self.floating_bar(&theme, cx);
-        let settings_panel = self.settings_panel(&theme, window, cx);
+        // The Ribbon shows the settings on its third line, for the pane
+        // that holds the keys; the Dock shows them over the note.
+        let settings_panel = match crate::theme::ribbon() || self.in_history {
+            true => None,
+            false => self
+                .settings(&theme, window, cx)
+                .map(|settings| self.settings_dock(settings, floating_bar.is_some(), &theme, cx)),
+        };
         let mut keys = KeyContext::parse(key_context).unwrap_or_default();
         if self.draw.is_some() {
             keys.add("DrawRow");

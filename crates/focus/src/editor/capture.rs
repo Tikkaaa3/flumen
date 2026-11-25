@@ -429,7 +429,7 @@ impl DocumentEditor {
             MenuView::Spaces(picker) => (1usize, picker.clone().into_any_element(), PICKER_HEIGHT),
         };
         let below = captures.origin.y + menu.anchor.bottom() + px(height);
-        let fits = below <= window.viewport_size().height;
+        let fits = below <= window.viewport_size().height - self.foot_room();
         let (top, corner) = if fits {
             (menu.anchor.bottom(), Anchor::TopRight)
         } else {
@@ -548,7 +548,7 @@ impl DocumentEditor {
                 .left(px(16.))
                 .bottom_0()
                 .h(super::element::STRIP_HEIGHT)
-                .max_w(px(560.))
+                .max_w(self.foot_width(cx))
                 .flex()
                 .items_center()
                 .gap(px(10.))

@@ -26,7 +26,14 @@ use crate::theme::Theme;
 
 actions!(
     palette,
-    [TogglePalette, NewNotePage, NewNoteSpace, OpenAFile, OpenAFolder]
+    [
+        TogglePalette,
+        NewNotePage,
+        NewNoteSpace,
+        OpenAFile,
+        OpenAFolder,
+        SwitchToolbar
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -179,6 +186,13 @@ pub fn entries(
         ("Go to Tasks", Navigate(Page::Tasks).boxed_clone(), true),
         ("Settings", ToggleSettings.boxed_clone(), true),
     ]);
+    // One entry that switches to the other style: the tools in hand are
+    // not actions, so the palette lists none of them.
+    let toolbar = match crate::theme::toolbar_style() {
+        crate::theme::ToolbarStyle::Dock => "Toolbar: Ribbon",
+        crate::theme::ToolbarStyle::Ribbon => "Toolbar: Dock",
+    };
+    wanted.push((toolbar, SwitchToolbar.boxed_clone(), true));
     wanted
         .into_iter()
         .filter(|(_, action, always)| *always || window.is_action_available(&**action, cx))

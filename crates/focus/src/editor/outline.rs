@@ -40,6 +40,8 @@ pub fn is_open(space: SpaceId, cx: &App) -> bool {
 }
 
 const WIDTH: f32 = 208.;
+/// How far down the outline sits, under the note's corner.
+pub(super) const TOP: f32 = 56.;
 
 /// One heading: its block, its level, and its text.
 struct Heading {
@@ -166,10 +168,10 @@ impl DocumentEditor {
                 .role(Role::Navigation)
                 .aria_label("Outline")
                 .absolute()
-                .top(px(56.))
-                .right(px(56.))
+                .top(px(TOP))
+                .right(px(12.))
                 .w(px(WIDTH))
-                .max_h(px(420.))
+                .max_h(self.outline_height(cx))
                 .flex()
                 .flex_col()
                 .p(px(6.))

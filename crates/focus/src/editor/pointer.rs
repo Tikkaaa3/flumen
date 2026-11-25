@@ -2443,14 +2443,21 @@ impl DocumentEditor {
         }
     }
 
-    /// The middle button pans at any time, and the pointer goes back to the
-    /// caret or the pick when it goes up.
+    /// On a note space the middle button pans at any time, and the pointer
+    /// goes back to the caret or the pick when it goes up. On a note page it
+    /// autoscrolls, as a browser does: the press leaves the mark, and the
+    /// page scrolls toward the pointer, faster the further it goes.
     pub(super) fn canvas_middle_down(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.canvas.is_none() {
-            // A note page pans by the middle button too.
             if !self.pdf {
-                self.page_pan = Some(at);
-                self.page_pan_from = Some(at);
+                self.auto = Some(crate::autoscroll::Autoscroll::start(
+                    at,
+                    true,
+                    |editor: &mut Self| &mut editor.auto,
+                    |editor, dx, dy, cx| editor.pan_page_by(-dx, -dy, cx),
+                    cx,
+                ));
+                cx.notify();
             }
             return;
         }
@@ -2483,37 +2490,13 @@ impl DocumentEditor {
         cx.notify();
     }
 
-    /// While the middle button is down on a note page, the page follows
-    /// the pointer. False when no such pan is under way.
-    pub(super) fn page_pan_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        let Some(last) = self.page_pan else {
-            return false;
-        };
-        if event.pressed_button != Some(MouseButton::Middle) {
-            self.page_pan = None;
-            return false;
-        }
-        self.page_pan = Some(event.position);
-        let moved = event.position - last;
-        self.pan_page_by(f32::from(moved.x), f32::from(moved.y), cx);
-        true
-    }
-
-    /// The middle button went up at `at`: a pan ends, and on a note page a
-    /// press that didn't move starts autoscroll from where it was.
+    /// The middle button went up at `at`: a note space's pan ends. On a
+    /// note page, autoscroll held and dragged stops, as a browser's does,
+    /// and after a click it keeps going until the next press.
     pub(super) fn canvas_middle_up(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.page_pan.take().is_some() {
-            let from = self.page_pan_from.take();
-            if let Some(from) = from
-                && crate::autoscroll::is_click(from, at)
-            {
-                self.auto = Some(crate::autoscroll::Autoscroll::start(
-                    from,
-                    true,
-                    |editor: &mut Self| &mut editor.auto,
-                    |editor, dx, dy, cx| editor.pan_page_by(-dx, -dy, cx),
-                    cx,
-                ));
+        if self.canvas.is_none() {
+            if self.auto.as_ref().is_some_and(|auto| auto.held_away(at)) {
+                self.auto = None;
                 cx.notify();
             }
             return;

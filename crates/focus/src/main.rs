@@ -77,6 +77,7 @@ struct Args {
     slow_loads: Option<Duration>,
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
+    toolbar: Option<theme::ToolbarStyle>,
     clock_offset_ms: i64,
     google_endpoint: Option<String>,
     google_task_calendar: Option<String>,
@@ -105,7 +106,8 @@ impl Args {
     /// logical pixels instead of 1040 by 680, so a check can keep a
     /// viewport the size an older build's was.
     /// `--theme light|dark` replaces the Windows setting at launch, so
-    /// scripts can capture both palettes. `--no-activate` opens the window
+    /// scripts can capture both palettes, and `--toolbar dock|ribbon` the
+    /// Toolbar setting, so checks run in both styles. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
     /// desktop to whoever is using it. `--no-companion` runs with the
     /// floating companion off whatever the stored setting says, and changes
@@ -144,6 +146,7 @@ impl Args {
         let mut slow_loads = None;
         let mut replay = None;
         let mut appearance = None;
+        let mut toolbar = None;
         let mut clock_offset_ms = 0;
         let mut google_endpoint = None;
         let mut google_task_calendar = None;
@@ -221,6 +224,16 @@ impl Args {
                         _ => return Err("--theme needs light or dark".into()),
                     };
                 }
+                Some("--toolbar") => {
+                    let style = args.next();
+                    toolbar = Some(
+                        style
+                            .as_ref()
+                            .and_then(|a| a.to_str())
+                            .and_then(theme::ToolbarStyle::from_key)
+                            .ok_or("--toolbar needs dock or ribbon")?,
+                    );
+                }
                 Some("--report-pdf") => report_pdf = true,
                 _ if !arg.to_string_lossy().starts_with("--") => open.push(PathBuf::from(arg)),
                 _ => return Err(format!("unknown argument {}", arg.display())),
@@ -248,6 +261,7 @@ impl Args {
             slow_loads,
             replay,
             appearance,
+            toolbar,
             clock_offset_ms,
             google_endpoint,
             google_task_calendar,
@@ -433,7 +447,7 @@ fn main() {
             }
         })
         .detach();
-        theme::load_appearance(args.data_dir.join("appearance.json"));
+        theme::load_appearance(args.data_dir.join("appearance.json"), args.toolbar);
         Theme::init(args.appearance, cx);
         Clock::init(args.clock_offset_ms, cx);
         let files = images.clone();

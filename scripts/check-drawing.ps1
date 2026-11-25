@@ -11,8 +11,11 @@
 # --replay, and reads what was saved with the dump example.
 param(
     [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-drawing')
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-drawing'),
+    # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
+    [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
+$styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -44,6 +47,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 140) {
 function Invoke-Focus([string]$folder, [string]$name, [object[]]$steps) {
     $replay = Save-Replay $name $steps
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $folder 'tabs.json'
@@ -109,7 +113,7 @@ $boxMid = @((($boxes[0].X + $boxes[0].W / 2 - $viewX) * $zoom), (($boxes[0].Y + 
 
 # 1. R takes the rectangle, a drag draws one, and it stays picked with the tool in hand.
 $rect = @($left, $top, ($left + 180), ($top + 90))
-Invoke-Focus $dir 'rectangle' (@((Click 'bar-draw'), (Key 'r')) + (Drag $rect[0] $rect[1] $rect[2] $rect[3]) + @((Click 'panel-fill-hatch'), (Click 'panel-rough-full'), (Click 'panel-dash-dashed'), (Click 'bar-thick'), (Key 'escape'), (Key 'escape'))) | Out-Null
+Invoke-Focus $dir 'rectangle' (@((Click 'bar-draw'), (Key 'r')) + (Drag $rect[0] $rect[1] $rect[2] $rect[3]) + @((Click 'chip-fill'), (Click 'panel-fill-hatch'), (Click 'chip-rough'), (Click 'panel-rough-full'), (Click 'chip-dash'), (Click 'panel-dash-dashed'), (Click 'chip-width'), (Click 'bar-thick'), (Key 'escape'), (Key 'escape'))) | Out-Null
 $dump = Get-Dump $dir
 $shapes = Shapes $dump
 Check ($shapes.Count -eq 1 -and $shapes[0] -match ' rectangle canvas ') "R and a drag make one rectangle ($($shapes.Count))"
@@ -121,7 +125,7 @@ Check ([Math]::Abs((Num $Matches[1]) - 180 / $zoom) -lt 1 -and [Math]::Abs((Num 
 # Every key used to drop the pick, and the field with it.
 $edgeMid = ($rect[1] + $rect[3]) / 2
 $hexPick = @((Move-To $rect[0] $edgeMid), (Down $rect[0] $edgeMid), (Up $rect[0] $edgeMid))
-Invoke-Focus $dir 'hex' ($hexPick + @((Click 'panel-custom-color'), @{ wait = 'panel-hex' }, (Click 'panel-hex'), @{ text = '#c03a2b' }, (Key 'enter'), (Key 'escape'), (Key 'escape'))) | Out-Null
+Invoke-Focus $dir 'hex' ($hexPick + @((Click 'chip-stroke'), (Click 'panel-custom-color'), @{ wait = 'panel-hex' }, (Click 'panel-hex'), @{ text = '#c03a2b' }, (Key 'enter'), (Key 'escape'), (Key 'escape'))) | Out-Null
 $hexed = Shapes (Get-Dump $dir)
 Check ($hexed.Count -eq 1 -and $hexed[0] -match 'stroke=#c03a2b ') "a typed hex code colours the picked shape ($($hexed[0]))"
 

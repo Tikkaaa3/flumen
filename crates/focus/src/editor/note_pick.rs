@@ -222,8 +222,9 @@ impl DocumentEditor {
         let height = px(36. + 30. * rows.len() as f32);
         let room = (view.size.width - width - px(8.)).max(px(8.));
         let left = (at.x - px(8.)).clamp(px(8.), room);
-        // Under the line, or over it when there is no room below.
-        let top = match at.y + px(4.) + height > view.size.height {
+        // Under the line, or over it when there is no room below, the
+        // Dock's height counting as none.
+        let top = match at.y + px(4.) + height > view.size.height - self.foot_room() {
             true => {
                 let line = px(f32::from(rect.height()) * self.view.zoom());
                 (at.y - line - height - px(4.)).max(px(8.))

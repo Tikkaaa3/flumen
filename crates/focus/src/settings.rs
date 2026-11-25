@@ -34,7 +34,7 @@ use crate::platform::{self, PathAnswer, Refusal};
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::tasks::dates;
-use crate::theme::{self, Appearance, Theme};
+use crate::theme::{self, Appearance, Theme, ToolbarStyle};
 
 /// What a keystroke means to the hotkey recorder.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -933,6 +933,45 @@ impl SettingsPage {
             .border_1()
             .border_color(theme.border)
             .children(modes);
+        let style = theme::toolbar_style();
+        let styles = ToolbarStyle::ALL.into_iter().enumerate().map(|(k, each)| {
+            let on = each == style;
+            let hover = theme.hover;
+            keys::tab_stop(
+                div().id(("settings-toolbar", k)),
+                Role::RadioButton,
+                each.label(),
+                theme,
+            )
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .when(on, |mode| mode.bg(theme.selected))
+            .when(!on, |mode| {
+                mode.text_color(theme.muted).hover(move |s| s.bg(hover))
+            })
+            .child(probe("settings-toolbar", k))
+            .child(each.label())
+            .cursor_pointer()
+            .on_click(move |_, _, cx| theme::set_toolbar_style(each, cx))
+        });
+        let toolbar = div()
+            .id("settings-toolbar")
+            .role(Role::RadioGroup)
+            .aria_label("Toolbar")
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(theme.border)
+            .children(styles);
         let companion_switch = keys::tab_stop(
             div().id("settings-companion"),
             Role::Switch,
@@ -1051,6 +1090,18 @@ impl SettingsPage {
                 "Appearance",
                 Some(detail_text("System follows Windows.", theme).into_any_element()),
                 appearance,
+                theme,
+            ),
+            setting_row(
+                "Toolbar",
+                Some(
+                    detail_text(
+                        "Dock: one bar at the bottom, and settings beside what you work on. Ribbon: lines under the tabs, and nothing over the note.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                toolbar,
                 theme,
             ),
             setting_row(

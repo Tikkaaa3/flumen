@@ -407,6 +407,7 @@ impl Shell {
         let sync_shortcuts = launch.system_wide;
         let initial_dark = cx.global::<Theme>().dark;
         crate::platform::set_window_icon(main_hwnd, initial_dark);
+        crate::platform::adopt_cursors(main_hwnd);
         if sync_shortcuts {
             crate::platform::sync_app_icon_shortcuts(initial_dark);
         }
@@ -538,6 +539,10 @@ impl Shell {
             |s, w, cx| crate::open_file::pick_and_open(s.library.clone(), w, cx),
             cx,
         );
+        App::on_action(cx, |_: &crate::palette::SwitchToolbar, cx| {
+            let other = crate::theme::toolbar_style().other();
+            crate::theme::set_toolbar_style(other, cx);
+        });
         on_shell::<crate::palette::OpenAFolder>(
             shell.clone(),
             main,

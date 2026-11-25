@@ -494,10 +494,12 @@ impl DocumentEditor {
                 .child(GLYPH_CLOSE)
                 .child(probe("note-find-close", 0)),
             );
+        // Just above the Dock and the pane's corner, which take the foot.
+        let bottom = px(40.).max(self.foot_clear(cx));
         Some(
             div()
                 .absolute()
-                .bottom(px(40.))
+                .bottom(bottom)
                 .left_0()
                 .right_0()
                 .flex()

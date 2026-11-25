@@ -1,9 +1,10 @@
-//! Middle-click autoscroll, as a browser has it: a middle click that doesn't
-//! drag leaves a mark where it was, and the view scrolls toward the pointer,
-//! faster the further the pointer is from the mark. Any button press, the
-//! wheel, or `Esc` stops it. A middle-button drag still pans where a view
-//! pans by one; in a list, which has no such pan, holding the middle button
-//! scrolls until it goes up. While nothing autoscrolls, nothing wakes.
+//! Middle-click autoscroll, as a browser has it: a middle press leaves a
+//! mark where it was, and the view scrolls toward the pointer, faster the
+//! further the pointer is from the mark. Held and dragged, it stops when the
+//! button goes up; clicked, it keeps going until any button press, the
+//! wheel, or `Esc`. Note pages and lists scroll this way. A PDF starts it on
+//! a click, as its middle-button drag pans; a note space only pans. While
+//! nothing autoscrolls, nothing wakes.
 
 use std::time::{Duration, Instant};
 
@@ -97,7 +98,7 @@ pub fn list<V: 'static, E: InteractiveElement>(
             cx.listener(move |view, event: &MouseUpEvent, _, cx| {
                 let held = slot(view)
                     .as_ref()
-                    .is_some_and(|auto| !is_click(auto.anchor, event.position));
+                    .is_some_and(|auto| auto.held_away(event.position));
                 if held {
                     *slot(view) = None;
                     cx.notify();
@@ -172,6 +173,12 @@ impl Autoscroll {
             last: Instant::now(),
             _ticks: ticks,
         }
+    }
+
+    /// Whether a middle button that went up at `at` was held and dragged
+    /// away from the mark, which ends autoscroll, rather than clicked.
+    pub fn held_away(&self, at: Point<Pixels>) -> bool {
+        !is_click(self.anchor, at)
     }
 
     /// The pointer moved to `at`, in window pixels.

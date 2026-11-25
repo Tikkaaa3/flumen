@@ -46,6 +46,8 @@ Source: "{#SourcePath}..\target\release\focus.exe"; DestDir: "{app}"; Flags: ign
 ; The pinned PDFium that scripts\fetch-pdfium.ps1 fetched, and its licence notices.
 Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
+; The cursors are drawn from Phosphor's icons.
+Source: "{#SourcePath}notices\phosphor.txt"; DestDir: "{app}\notices"; Flags: ignoreversion
 
 [InstallDelete]
 ; Local AI (MCP) is part of focus.exe now (`focus.exe --mcp`), and nothing is set up

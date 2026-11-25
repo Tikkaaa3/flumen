@@ -110,6 +110,8 @@ impl Element for DocumentElement {
                 editor.end_space_pan(cx);
             }
             let frame = editor.prepare(sheets, PrepareMode::Paint, window, cx);
+            let page = frame.page_number(&editor.view);
+            editor.note_page(page, cx);
             editor.report_head(cx);
             let prepared = started.elapsed();
             editor.follow_composition(window);
@@ -259,15 +261,14 @@ impl Element for DocumentElement {
                 |window| paint_guides(&guides, view, &theme, window),
             );
         }
-        // At fit width the zoom says so, since it isn't the note's own.
-        let zoom = match self.editor.read(cx).page_fitted {
-            true => format!("Fit \u{b7} {:.0}%", view.zoom() * 100.),
-            false => format!("{:.0}%", view.zoom() * 100.),
-        };
-        let label = match frame.page_number(view) {
-            Some(page) => format!("{page} \u{b7} {zoom}"),
-            None => zoom,
-        };
+        // The Dock's corner shows the page and the zoom. With the Ribbon,
+        // and in History, the page stays painted here with the pane's icon,
+        // and the zoom is on the Ribbon's first line.
+        let label = frame
+            .page_number(view)
+            .map(|page| page.to_string())
+            .unwrap_or_default();
+        let docked = !crate::theme::ribbon() && !self.editor.read(cx).in_history;
         window.with_content_mask(
             Some(ContentMask {
                 bounds: sheets_of(bounds, pdf),
@@ -278,21 +279,33 @@ impl Element for DocumentElement {
                 }
             },
         );
-        if !pdf {
+        if !pdf && !docked {
             let mark = self.editor.read(cx).pane_mark;
             paint_strip(bounds, label, mark, &theme, window, cx);
         }
         let editor = self.editor.read(cx);
-        if let Some(cursor) = editor
+        let shown = editor
             .grip_cursor(frame, view.to_page(window.mouse_position()), cx)
             .or_else(|| editor.draw_cursor(frame, view, selection.or(overlay.marks.group), window))
             .or_else(|| editor.link_cursor(window))
             .or_else(|| editor.card_cursor(frame, view, window))
             .or_else(|| editor.canvas_cursor())
-            .or_else(|| editor.image_cursor(frame, view, window))
-        {
+            .or_else(|| editor.image_cursor(frame, view, window));
+        if let Some(cursor) = shown {
             window.set_cursor_style(cursor, hitbox);
         }
+        // The cursors GPUI can't name on Windows: the hands, move, and the
+        // pens. One for a drag under way holds while the pointer leaves the
+        // note, as the window holds the mouse; the others only over it.
+        let own = editor
+            .own_cursor(shown)
+            .filter(|&(_, dragging)| dragging || hitbox.is_hovered(window))
+            .map(|(cursor, _)| cursor);
+        crate::platform::want_cursor(
+            self.editor.entity_id().as_u64(),
+            own,
+            window.scale_factor(),
+        );
         if let Some(radius) = editor.eraser_ring() {
             paint_ring(window.mouse_position(), radius, view, &theme, window);
         }

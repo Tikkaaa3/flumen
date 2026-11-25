@@ -4065,6 +4065,20 @@ impl ViewMap {
         }
     }
 
+    /// `reveal`, with `foot` page units at the view's bottom counted as
+    /// out of view, as the Dock covers them.
+    pub fn reveal_over(&self, caret: PageRect, foot: Pixels) -> Pixels {
+        let viewport = Bounds::new(
+            self.viewport.origin,
+            size(
+                self.viewport.size.width,
+                (self.viewport.size.height - foot * self.zoom).max(px(1.)),
+            ),
+        );
+        let short = ViewMap { viewport, ..*self };
+        short.reveal(caret)
+    }
+
     /// The top that puts the middle of `caret` at the view's middle.
     pub fn centre(&self, caret: PageRect) -> Pixels {
         caret.0.center().y - self.height() / 2.
@@ -4262,6 +4276,13 @@ impl CanvasView {
             corner: point(edge(x), edge(y)),
             zoom: step_zoom(nearest_step(saved.zoom())),
         }
+    }
+
+    /// This view with its top `dy` screen pixels lower, as before the
+    /// Ribbon's lines moved the note's view, which is the view to keep.
+    pub fn before_shift(mut self, dy: Pixels) -> CanvasView {
+        self.corner.y -= dy / self.zoom;
+        self
     }
 
     /// What `Library::set_view` keeps.

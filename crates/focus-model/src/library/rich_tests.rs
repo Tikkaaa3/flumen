@@ -280,6 +280,25 @@ fn an_address_typed_then_a_space_or_enter_becomes_a_link_as_its_own_step() {
 }
 
 #[test]
+fn a_typed_line_break_after_an_address_neither_links_nor_panics() {
+    // A line break typed as text, as an IME may commit one, leaves the
+    // caret at the start of the next line, before what it typed.
+    let mut lib = lib_with(&[(P, "")]);
+    type_text(&mut lib, at(1, 0), "go https://x.test", InsertBy::Paste);
+    type_text(&mut lib, at(1, 17), "\n", InsertBy::Typing);
+    assert!(links(&lib).iter().all(Vec::is_empty));
+}
+
+#[test]
+fn a_typed_crlf_after_accented_text_does_not_panic() {
+    // "\r\n" goes in as "\n", one byte shorter than what was typed, so
+    // stepping back by the typed length would land inside the "é".
+    let mut lib = lib_with(&[(BlockKind::Card, "café")]);
+    type_text(&mut lib, at(1, 5), "\r\n", InsertBy::Typing);
+    assert!(links(&lib).iter().all(Vec::is_empty));
+}
+
+#[test]
 fn an_address_with_a_hidden_or_turning_character_is_no_link() {
     for bad in ["https://x.test/\u{202E}gpj", "https://x\u{200B}.test", "https://x.test/\u{FEFF}"] {
         assert_eq!(WebUrl::parse(bad), None, "{bad:?}");

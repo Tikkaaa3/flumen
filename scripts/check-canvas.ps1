@@ -24,8 +24,11 @@
 param(
     [string]$Exe = 'target\release\focus.exe',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-canvas'),
-    [string]$Shots
+    [string]$Shots,
+    # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
+    [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
+$styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -136,6 +139,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [switch]$Report, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     $list = @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra
     if ($Report) { $list += '--report-canvas' }
     foreach ($a in $list) { $psi.ArgumentList.Add($a) }

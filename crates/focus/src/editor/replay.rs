@@ -30,7 +30,8 @@
 //! Either way the view scrolls to show the point first, and on a canvas it
 //! pans to show a character point. A view point is in
 //! window pixels from the editor view's top-left corner, wherever the view
-//! is. An `up` moves the pointer there before it releases. A `button` is
+//! is, and with the Ribbon from where its top is under the Ribbon's first
+//! line alone. An `up` moves the pointer there before it releases. A `button` is
 //! `left`, the default, or `middle`, and `"ctrl": true` on a `down` holds
 //! `Ctrl` for the press, as `Ctrl+click` on a link does. `compose` and `commit` call the
 //! text input handler as an IME does: `compose` marks text, replacing
@@ -461,11 +462,14 @@ impl DocumentEditor {
         Ok(())
     }
 
-    /// The window position of a view point, or the view's centre.
+    /// The window position of a view point, or the view's centre. With
+    /// the Ribbon a view point counts from where the view's top is under
+    /// its first line alone, so it names the same spot of the note while
+    /// the second and third lines come and go and the note stays still.
     fn replay_over(&self, over: Option<[f32; 2]>) -> Point<Pixels> {
         let viewport = self.view.viewport();
         match over {
-            Some([x, y]) => viewport.origin + point(px(x), px(y)),
+            Some([x, y]) => viewport.origin + point(px(x), px(y) - self.shifted),
             None => viewport.center(),
         }
     }

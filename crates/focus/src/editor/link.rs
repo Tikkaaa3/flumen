@@ -292,7 +292,16 @@ impl DocumentEditor {
         let width = px(300.);
         let room = (view.size.width - width - px(8.)).max(px(8.));
         let left = (at.x - px(12.)).clamp(px(8.), room);
-        let top = (at.y + px(6.)).min(view.size.height - px(76.)).max(px(8.));
+        // Under the line, or over it when the Dock would cover it.
+        let height = px(76.);
+        let floor = view.size.height - self.foot_room();
+        let top = match at.y + px(6.) + height > floor {
+            true => {
+                let line = px(f32::from(rect.height()) * self.view.zoom());
+                (at.y - line - height - px(6.)).max(px(8.))
+            }
+            false => at.y + px(6.),
+        };
         let remove = edit.existing.then(|| {
             text_button("link-remove", 0, "Remove", "Remove link", false, theme)
                 .cursor_pointer()
@@ -414,9 +423,12 @@ impl DocumentEditor {
         let width = px(260.);
         let room = (view.size.width - width - px(8.)).max(px(8.));
         let left = (offer.at.x - px(12.)).clamp(px(8.), room);
-        let top = (offer.at.y + px(18.))
-            .min(view.size.height - px(76.))
-            .max(px(8.));
+        // Under the pointer, or over it when the Dock would cover it.
+        let height = px(76.);
+        let top = match offer.at.y + px(18.) + height > view.size.height - self.foot_room() {
+            true => (offer.at.y - height - px(8.)).max(px(8.)),
+            false => offer.at.y + px(18.),
+        };
         let restore = text_button(
             "note-restore",
             0,
@@ -521,11 +533,18 @@ impl DocumentEditor {
             true => named.chars().take(79).chain(Some('\u{2026}')).collect(),
             false => named,
         };
+        // Under the pointer, or over it when the Dock would cover it.
+        let height = px(44.);
+        let floor = self.view.viewport().size.height - self.foot_room();
+        let top = match hover.at.y + px(18.) + height > floor {
+            true => hover.at.y - height - px(8.),
+            false => hover.at.y + px(18.),
+        };
         Some(
             div()
                 .absolute()
                 .left(hover.at.x + px(12.))
-                .top(hover.at.y + px(18.))
+                .top(top)
                 .max_w(px(420.))
                 .px(px(8.))
                 .py(px(4.))

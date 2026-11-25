@@ -1308,6 +1308,7 @@ fn open_companion_window<V: 'static + Render>(
     let hwnd = handle
         .update(cx, |_, window, _| Hwnd::of(window))
         .map_err(|error| error.to_string())?;
+    crate::platform::adopt_cursors(hwnd);
     out.push(Effect::Seat { hwnd, rect, kind });
     if let Some(outline) = outline {
         out.push(Effect::Shape { hwnd, outline });

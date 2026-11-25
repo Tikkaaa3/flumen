@@ -2453,8 +2453,16 @@ pub(crate) fn shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<Shor
         return Some(wrap);
     }
     let typed_space = clean(text).chars().count() == 1 && text.chars().all(char::is_whitespace);
+    // A typed line break leaves the caret at the start of the next line,
+    // before the text it typed, so there is nothing before it to link. The
+    // caret is after the cleaned text, which can be shorter than what was
+    // typed ("\r\n" goes in as "\n"), so that length is the one to step back.
+    let end = caret.offset.checked_sub(clean(text).len() as u32)?;
+    if !block.text().is_char_boundary(end as usize) {
+        return None;
+    }
     (typed_space && !block.kind().is_code())
-        .then(|| typed_link(block, caret.offset - text.len() as u32))
+        .then(|| typed_link(block, end))
         .flatten()
 }
 

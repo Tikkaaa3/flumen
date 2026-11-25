@@ -1,40 +1,33 @@
-//! The editor toolbar, one per window, centred at the top of the main pane
-//! and acting on the pane that holds the keys. Its main row picks the tool:
-//! the hand on a note space, select, text, draw, and image. Text and draw
-//! swap the row for that tool's buttons and Done. One table per row gives
-//! every button: the bar, its tooltips, its probes, and `--report-toolbar`
-//! all read it, and a button's `Does` says both what a press does and when
-//! it is lit. Each pane's own column at its right edge, with undo, redo,
-//! and a note space's zoom, is `column`.
+//! The editor toolbar, laid out in one of two styles, Settings' Toolbar.
+//! The Dock floats at the bottom centre of the pane that holds the keys;
+//! the Ribbon is lines under the title bar, one per window, acting on that
+//! pane. Either way the main row picks the tool: the hand on a note space,
+//! select, text, the flashcard, draw, and image, and text and draw bring
+//! that tool's row with Done. One table per row gives every button: both
+//! styles, the tooltips, the probes, and `--report-toolbar` all read it,
+//! and a button's `Does` says both what a press does and when it is lit.
+//! Undo, redo, and zoom are `cluster` in a pane's bottom-right corner in the
+//! Dock, and on the Ribbon's first line.
+
+use std::rc::Rc;
 
 use focus_model::{
     BlockKind, CodeLang, Document, HeadingLevel, Mark, MarkSet, Selection, TextRange,
 };
 use gpui::{
-    AnyElement, App, Bounds, Entity, Hsla, Pixels, Render, Role, Toggled, Window, canvas, div,
-    point, prelude::*, px,
+    AnyElement, App, Entity, Hsla, Pixels, Render, Role, SharedString, Toggled, Window, div,
+    prelude::*, px,
 };
 
 use super::DocumentEditor;
+use super::icons::{self, Glyph};
 use super::ink::Tool;
 use crate::keys;
-use crate::platform::{CAPTION_FONT, UI_FONT};
+use crate::platform::UI_FONT;
 use crate::replay::probe;
 use crate::report::{ToolbarItemLine, ToolbarReport, ToolbarSnapshot};
 use crate::theme::Theme;
 
-pub const HEIGHT: Pixels = px(38.);
-/// How far the floating toolbar sits below the pane's top.
-pub const TOP: Pixels = px(10.);
-
-/// Where the toolbar's pill ends, from the pane's top.
-pub fn bottom() -> Pixels {
-    TOP + HEIGHT
-}
-const BUTTON: Pixels = px(30.);
-/// How narrow a button gets in a narrow pane, where the buttons shrink so
-/// the whole row stays in view.
-const NARROWEST: Pixels = px(22.);
 const NO_CARET: &str = "Click in a text box first";
 const IN_CODE: &str = "Code has no formatting";
 
@@ -218,19 +211,8 @@ pub enum Does {
 }
 
 enum Icon {
-    Glyph(&'static str),
-    Label(&'static str),
+    Drawn(Glyph),
     Word(&'static str),
-    Lasso,
-    Arrow,
-    Pan,
-    Card,
-    Rectangle,
-    Diamond,
-    Ellipse,
-    Frame,
-    Line,
-    LineArrow,
 }
 
 pub struct Item {
@@ -250,38 +232,39 @@ const fn item(id: &'static str, icon: Icon, tip: &'static str, does: Does) -> It
     }
 }
 
+const fn drawn(glyph: Glyph) -> Icon {
+    Icon::Drawn(glyph)
+}
+
 /// The keep-tool lock, on a note space's draw row.
 const KEEP: Item = item(
     "bar-keep-tool",
-    Icon::Glyph("\u{E72E}"),
+    drawn(icons::LOCK),
     "Keep the tool after drawing (Q)",
     Does::KeepTool,
 );
+
+const DONE: Item = item("bar-done", Icon::Word("Done"), "Done (Esc)", Does::Done);
 
 /// The main row. The hand shows only on a note space. The shapes are in
 /// the draw row.
 const MAIN: &[&[Item]] = &[
     &[
-        item("bar-hand", Icon::Pan, "Hand (hold Space)", Does::Hand),
-        item("bar-select", Icon::Arrow, "Select (Esc)", Does::Select),
+        item("bar-hand", drawn(icons::HAND), "Hand (hold Space)", Does::Hand),
+        item("bar-select", drawn(icons::SELECT), "Select (Esc)", Does::Select),
     ],
     &[
-        item("bar-text-tool", Icon::Label("T"), "Text", Does::TextRow),
+        item("bar-text-tool", drawn(icons::TEXT), "Text", Does::TextRow),
         item(
             "bar-new-card",
-            Icon::Card,
+            drawn(icons::CARD),
             "Flashcard (click to place one, or type ?? )",
             Does::Shape(Shape::Card),
         ),
-        item(
-            "bar-draw",
-            Icon::Glyph("\u{EE56}"),
-            "Draw (Ctrl+D)",
-            Does::Draw,
-        ),
+        item("bar-draw", drawn(icons::DRAW), "Draw (Ctrl+D)", Does::Draw),
         item(
             "bar-image",
-            Icon::Glyph("\u{E91B}"),
+            drawn(icons::IMAGE),
             "Image (paste or drag one in)",
             Does::Image,
         ),
@@ -293,31 +276,31 @@ const TEXT: &[&[Item]] = &[
     &[
         item(
             "bar-text",
-            Icon::Label("\u{00B6}"),
+            drawn(icons::PARAGRAPH),
             "Paragraph",
             Does::Shape(Shape::Paragraph),
         ),
         item(
             "bar-heading",
-            Icon::Label("H"),
+            drawn(icons::HEADING),
             "Heading (type # , ## or ### )",
             Does::Cycle(Cycle::Heading),
         ),
         item(
             "bar-list",
-            Icon::Glyph("\u{E8FD}"),
+            drawn(icons::LIST),
             "List (type - or 1. )",
             Does::Cycle(Cycle::List),
         ),
         item(
             "bar-checklist",
-            Icon::Glyph("\u{E9D5}"),
+            drawn(icons::CHECK),
             "Checklist (type [ ] ; Tab moves a line in)",
             Does::Shape(Shape::Check),
         ),
         item(
             "bar-quote",
-            Icon::Label("\u{201C}"),
+            drawn(icons::QUOTE),
             "Quote (type > )",
             Does::Shape(Shape::Quote),
         ),
@@ -325,81 +308,71 @@ const TEXT: &[&[Item]] = &[
     &[
         item(
             "bar-bold",
-            Icon::Glyph("\u{E8DD}"),
+            drawn(icons::BOLD),
             "Bold (Ctrl+B)",
             Does::Mark(Mark::Bold),
         ),
         item(
             "bar-italic",
-            Icon::Glyph("\u{E8DB}"),
+            drawn(icons::ITALIC),
             "Italic (Ctrl+I)",
             Does::Mark(Mark::Italic),
         ),
         item(
             "bar-highlight",
-            Icon::Glyph("\u{E7E6}"),
+            drawn(icons::HIGHLIGHT),
             "Highlight (Ctrl+Shift+H, or type ==text==)",
             Does::Mark(Mark::Highlight),
         ),
         item(
             "bar-strike",
-            Icon::Glyph("\u{EDE0}"),
+            drawn(icons::STRIKE),
             "Strikethrough (Ctrl+Shift+X, or type ~~text~~)",
             Does::Mark(Mark::Strike),
         ),
         item(
             "bar-link",
-            Icon::Glyph("\u{E71B}"),
+            drawn(icons::LINK),
             "Link (Ctrl+Shift+K)",
             Does::Link,
         ),
         item(
             "bar-code",
-            Icon::Glyph("\u{E943}"),
+            drawn(icons::CODE),
             "Code (type ```)",
             Does::Shape(Shape::Code),
         ),
     ],
-    &[item(
-        "bar-done",
-        Icon::Word("Done"),
-        "Done (Esc)",
-        Does::Done,
-    )],
+    &[DONE],
 ];
 
 /// The draw row: the pens and erasers, the lasso, and the shape tools. What
-/// each draws with is in the settings panel.
+/// each draws with is in the settings.
 const DRAW: &[&[Item]] = &[
     &[
         KEEP,
-        item(
-            "bar-pen",
-            Icon::Glyph(crate::platform::GLYPH_PEN),
-            "Pen (P)",
-            Does::Tool(Tool::Pen),
-        ),
+        item("bar-pen", drawn(icons::PEN), "Pen (P)", Does::Tool(Tool::Pen)),
         item(
             "bar-highlighter",
-            Icon::Glyph("\u{E7E6}"),
+            drawn(icons::HIGHLIGHTER),
             "Highlighter (H)",
             Does::Tool(Tool::Highlighter),
         ),
         item(
             "bar-eraser",
-            Icon::Glyph(crate::platform::GLYPH_ERASER),
+            drawn(icons::ERASER),
             "Eraser (E)",
             Does::Tool(Tool::Eraser),
         ),
         item(
             "bar-stroke-eraser",
-            Icon::Glyph(crate::platform::GLYPH_STROKE_ERASER),
+            drawn(icons::STROKE_ERASER),
             "Stroke eraser (X)",
             Does::Tool(Tool::StrokeEraser),
         ),
         item(
             "bar-lasso",
-            Icon::Lasso,
+            drawn(icons::LASSO),
             "Lasso (S)",
             Does::Tool(Tool::Lasso),
         ),
@@ -407,38 +380,46 @@ const DRAW: &[&[Item]] = &[
     &[
         item(
             "bar-rectangle",
-            Icon::Rectangle,
+            drawn(icons::RECTANGLE),
             "Rectangle (R)",
             Does::Tool(Tool::Rectangle),
         ),
         item(
             "bar-diamond",
-            Icon::Diamond,
+            drawn(icons::DIAMOND),
             "Diamond (D)",
             Does::Tool(Tool::Diamond),
         ),
         item(
             "bar-ellipse",
-            Icon::Ellipse,
+            drawn(icons::ELLIPSE),
             "Ellipse (O)",
             Does::Tool(Tool::Ellipse),
         ),
-        item("bar-frame", Icon::Frame, "Frame", Does::Tool(Tool::Frame)),
-        item("bar-line", Icon::Line, "Line (L)", Does::Tool(Tool::Line)),
+        item("bar-frame", drawn(icons::FRAME), "Frame", Does::Tool(Tool::Frame)),
+        item("bar-line", drawn(icons::LINE), "Line (L)", Does::Tool(Tool::Line)),
         item(
             "bar-arrow",
-            Icon::LineArrow,
+            drawn(icons::ARROW),
             "Arrow (A)",
             Does::Tool(Tool::Arrow),
         ),
     ],
-    &[item(
-        "bar-done",
-        Icon::Word("Done"),
-        "Done (Esc)",
-        Does::Done,
-    )],
+    &[DONE],
 ];
+
+/// The word a mode takes on the Ribbon's first line, beside its icon.
+fn word(does: Does) -> &'static str {
+    match does {
+        Does::Hand => "Hand",
+        Does::Select => "Select",
+        Does::TextRow => "Text",
+        Does::Shape(Shape::Card) => "Flashcard",
+        Does::Draw => "Draw",
+        Does::Image => "Image",
+        _ => "",
+    }
+}
 
 /// What the bar shows, read from the editor each frame.
 #[derive(Clone, Copy, PartialEq)]
@@ -524,6 +505,15 @@ impl State {
         }
     }
 
+    /// The row's name, which the Dock shows before a tool's row.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            State::Main { .. } => None,
+            State::Text { .. } => Some("Text"),
+            State::Draw { .. } => Some("Draw"),
+        }
+    }
+
     /// Whether the row shows `item`: the hand and the frame tool only on a
     /// note space.
     fn shows(self, item: &Item) -> bool {
@@ -540,6 +530,12 @@ impl State {
     /// place and the PDF pane pans.
     fn shows_on(self, item: &Item, pdf: bool) -> bool {
         self.shows(item) && !(pdf && matches!(item.does, Does::Image | Does::Hand))
+    }
+
+    /// Whether the main row shows `item` whatever row is up, as the
+    /// Ribbon's first line always does: the hand on a note space only.
+    fn main_shows(item: &Item, canvas: bool, pdf: bool) -> bool {
+        (canvas || item.does != Does::Hand) && !(pdf && matches!(item.does, Does::Image | Does::Hand))
     }
 
     fn lit(self, does: Does) -> bool {
@@ -561,6 +557,16 @@ impl State {
         }
     }
 
+    /// Which mode the Ribbon's first line underlines: the main row's lit
+    /// tool, or the row that is up.
+    fn mode_lit(self, does: Does) -> bool {
+        match (self, does) {
+            (State::Main { .. }, does) => self.lit(does),
+            (State::Text { .. }, Does::TextRow) | (State::Draw { .. }, Does::Draw) => true,
+            _ => false,
+        }
+    }
+
     /// Why a press of `does` would do nothing, which its tooltip adds.
     fn inert(self, does: Does) -> Option<&'static str> {
         match (self, does) {
@@ -577,31 +583,107 @@ impl State {
             _ => None,
         }
     }
+
+    /// The row's groups with what of each shows, the empty ones dropped,
+    /// and Done apart, which each style puts at the row's end.
+    fn groups(self, pdf: bool) -> (Vec<Vec<&'static Item>>, bool) {
+        let (_, rows) = self.rows();
+        let mut done = false;
+        let groups = rows
+            .iter()
+            .filter_map(|group| {
+                let shown: Vec<&'static Item> = group
+                    .iter()
+                    .filter(|item| self.shows_on(item, pdf))
+                    .filter(|item| {
+                        let word = item.does == Does::Done;
+                        done |= word;
+                        !word
+                    })
+                    .collect();
+                (!shown.is_empty()).then_some(shown)
+            })
+            .collect();
+        (groups, done)
+    }
+
+    /// Tells `--report-toolbar` what the row shows, which both styles do.
+    fn observe(self, pdf: bool, cx: &mut App) {
+        let (name, rows) = self.rows();
+        ToolbarReport::observe(cx, || ToolbarSnapshot {
+            bar: name,
+            items: rows
+                .iter()
+                .flat_map(|group| group.iter())
+                .filter(|item| self.shows_on(item, pdf))
+                .map(|item| ToolbarItemLine {
+                    id: item.id,
+                    lit: self.lit(item.does),
+                    inert: self.inert(item.does).is_some(),
+                    tip: item.tip,
+                })
+                .collect(),
+        });
+    }
 }
 
-/// The bar for `editor`, centred in its strip. Each press goes to
-/// `DocumentEditor::press`, and leaves the keys where they were, then gives
-/// them to `editor`.
-pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyElement {
+/// How far the Dock floats above the pane's foot, and how tall it is.
+pub const DOCK_BOTTOM: Pixels = px(16.);
+pub const DOCK_HEIGHT: Pixels = px(52.);
+/// The Dock's button, and how narrow one gets in a narrow pane, where the
+/// buttons shrink so the whole row stays in view.
+const DOCK_BUTTON: Pixels = px(40.);
+const DOCK_NARROWEST: Pixels = px(26.);
+/// The gap kept between the Dock and what sits over it.
+pub const DOCK_GAP: Pixels = px(8.);
+
+/// The room the Dock and the pane's corner take from the pane's foot in the
+/// Dock style: whatever opens near the bottom counts it as no room.
+pub fn dock_room() -> Pixels {
+    match crate::theme::ribbon() {
+        true => px(0.),
+        false => DOCK_BOTTOM + DOCK_HEIGHT + DOCK_GAP,
+    }
+}
+
+/// The Dock for `editor`, at the bottom centre of its pane. Each press goes
+/// to `DocumentEditor::press`, and leaves the keys where they were, then
+/// gives them to `editor`.
+pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyElement {
     let state = editor.read(cx).bar_state(cx);
     let pdf = editor.read(cx).is_pdf();
-    let (name, rows) = state.rows();
-    ToolbarReport::observe(cx, || ToolbarSnapshot {
-        bar: name,
-        items: rows
-            .iter()
-            .flat_map(|group| group.iter())
-            .filter(|item| state.shows_on(item, pdf))
-            .map(|item| ToolbarItemLine {
-                id: item.id,
-                lit: state.lit(item.does),
-                inert: state.inert(item.does).is_some(),
-                tip: item.tip,
-            })
-            .collect(),
+    state.observe(pdf, cx);
+    let (groups, done) = state.groups(pdf);
+    let name = state.name().map(|name| {
+        div()
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(6.))
+            .text_size(px(12.))
+            .text_color(theme.faint)
+            .child(name)
     });
-    // A press on the bar is the bar's: it never reaches the page under it,
-    // which would place a caret or start a box before the button acts.
+    let rows = groups.into_iter().enumerate().map(|(ix, group)| {
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(2.))
+            .when(ix > 0, |row| row.child(separator(px(22.), px(5.), theme)))
+            .children(group.into_iter().map(|item| {
+                dock_button(item, state, editor.clone(), theme).into_any_element()
+            }))
+    });
+    let done = done.then(|| {
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .child(separator(px(22.), px(5.), theme))
+            .child(dock_button(&DONE, state, editor.clone(), theme))
+    });
+    // A press on the Dock is the Dock's: it never reaches the page under
+    // it, which would place a caret or start a box before the button acts.
     let pill = div()
         .id("toolbar")
         .occlude()
@@ -610,47 +692,50 @@ pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyEl
         .flex()
         .flex_shrink(1.)
         .min_w_0()
-        .h(HEIGHT)
-        .px(px(3.))
+        .h(DOCK_HEIGHT)
+        .p(px(5.))
         .items_center()
         .gap(px(2.))
         .overflow_hidden()
-        .rounded(px(11.))
+        .rounded(px(18.))
         .border_1()
         .border_color(theme.border)
         .bg(theme.raised)
         .shadow_md()
         .cursor_default()
-        .children(
-            rows.iter()
-                .filter(|group| group.iter().any(|item| state.shows_on(item, pdf)))
-                .enumerate()
-                .map(|(ix, group)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .when(ix > 0, |row| row.child(separator(theme)))
-                        .children(group.iter().filter(|item| state.shows_on(item, pdf)).map(
-                            |item| button(item, state, editor.clone(), theme).into_any_element(),
-                        ))
-                }),
-        );
-    // It floats over the note at the top centre, where the 48 px band was.
+        .font_family(UI_FONT)
+        .children(name)
+        .children(rows)
+        .children(done);
     div()
         .absolute()
-        .top(TOP)
+        .bottom(DOCK_BOTTOM)
         .left_0()
         .right_0()
         .flex()
-        .px(px(56.))
+        .px(px(12.))
         .justify_center()
         .child(pill)
         .into_any_element()
 }
 
-fn button(
+/// About how wide the Dock is for `state`, before any button shrinks, so a
+/// pane can tell whether its corner fits beside it.
+pub fn dock_width(state: State, pdf: bool) -> f32 {
+    let (groups, done) = state.groups(pdf);
+    let buttons: usize = groups.iter().map(Vec::len).sum();
+    let gaps = buttons.saturating_sub(1) + groups.len().saturating_sub(1) * 2;
+    let mut width = 12. + 40. * buttons as f32 + 2. * gaps as f32 + 11. * groups.len().saturating_sub(1) as f32;
+    if done {
+        width += 11. + 52.;
+    }
+    if state.name().is_some() {
+        width += 44.;
+    }
+    width
+}
+
+fn dock_button(
     item: &'static Item,
     state: State,
     editor: Entity<DocumentEditor>,
@@ -661,48 +746,355 @@ fn button(
     let inert = note.is_some();
     let hover = theme.hover;
     let wide = matches!(item.icon, Icon::Word(_));
-    // The tool you hold is in the accent colour, as where you are is.
-    let color = if lit { theme.accent } else { theme.muted };
-    keys::keep_keys_on_click(div().id(item.id))
-        .role(Role::Button)
-        .cursor_pointer()
-        .aria_label(item.tip)
-        .when(lit, |b| b.aria_toggled(Toggled::True))
-        .when_some(note, |b, note| b.aria_description(note))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(BUTTON)
-        .map(|b| match wide {
-            true => b.flex_none().min_w(BUTTON).px(px(10.)),
-            false => b.flex_shrink(1.).w(BUTTON).min_w(NARROWEST),
-        })
-        .rounded(px(6.))
-        .text_color(color)
-        .when(lit, |b| b.bg(theme.accent_soft))
-        .when(inert, |b| keys::disabled(b.opacity(0.4), true))
-        .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
-        .when(!inert, |b| {
-            b.on_click(move |_, window, cx| {
-                editor.update(cx, |editor, cx| {
-                    window.focus(&editor.focus.clone(), cx);
-                    editor.press(item.does, window, cx)
-                })
+    let color = if lit { theme.text } else { theme.muted };
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id(item.id)),
+        Role::Button,
+        item.tip,
+        theme,
+    )
+    .when(lit, |b| b.aria_toggled(Toggled::True))
+    .when_some(note, |b, note| b.aria_description(note))
+    .relative()
+    .flex()
+    .items_center()
+    .justify_center()
+    .h(DOCK_BUTTON)
+    .map(|b| match wide {
+        true => b.flex_none().min_w(DOCK_BUTTON).px(px(8.)),
+        false => b.flex_shrink(1.).w(DOCK_BUTTON).min_w(DOCK_NARROWEST),
+    })
+    .rounded(px(12.))
+    .text_color(color)
+    .when(lit, |b| b.bg(theme.selected))
+    .when(inert, |b| keys::disabled(b.opacity(0.35), true))
+    .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
+    .when(!inert, |b| {
+        b.on_click(move |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                window.focus(&editor.focus.clone(), cx);
+                editor.press(item.does, window, cx)
             })
         })
-        .tooltip(move |_, cx| {
-            cx.new(|_| Tip {
-                text: item.tip,
-                note,
-            })
-            .into()
+    })
+    .tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            text: item.tip,
+            note,
         })
-        .child(icon(&item.icon, color, theme))
-        .child(probe(item.id, 0))
+        .into()
+    })
+    .child(icon(&item.icon, 20., color, theme))
+    // The tool in hand: a small accent dot under its icon.
+    .when(lit, |b| {
+        b.child(
+            div()
+                .absolute()
+                .bottom(px(3.))
+                .left(gpui::relative(0.5))
+                .ml(px(-2.))
+                .size(px(4.))
+                .rounded(px(2.))
+                .bg(theme.accent),
+        )
+    })
+    .child(probe(item.id, 0))
 }
 
-/// What a button of a pane's column does.
+/// How tall the Ribbon's first and second lines are.
+pub const RIBBON_MODES: Pixels = px(42.);
+pub const RIBBON_TOOLS: Pixels = px(40.);
+/// Below this many points across, the Ribbon's modes show their icons only.
+pub const RIBBON_NARROW: f32 = 760.;
+
+/// What the Ribbon acts on: the editor of the pane that holds the keys,
+/// that pane's undo and zoom, and why none of it takes a press, as while
+/// the pane shows an earlier version.
+pub struct RibbonTarget {
+    pub editor: Option<Entity<DocumentEditor>>,
+    pub corner: Option<(Corner, PanePress)>,
+    pub inert: Option<&'static str>,
+}
+
+/// The Ribbon's first line: the modes, each an icon and a word with the lit
+/// one underlined, then the keyed pane's undo, redo, and zoom.
+pub fn ribbon_modes(target: &RibbonTarget, narrow: bool, theme: &Theme, cx: &mut App) -> AnyElement {
+    let state = target.editor.as_ref().map(|editor| editor.read(cx).bar_state(cx));
+    let pdf = target.editor.as_ref().is_some_and(|editor| editor.read(cx).is_pdf());
+    let canvas = target
+        .editor
+        .as_ref()
+        .is_some_and(|editor| editor.read(cx).canvas.is_some());
+    if let (Some(state), None) = (state, target.inert) {
+        state.observe(pdf, cx);
+    }
+    let modes = state.into_iter().flat_map(|state| {
+        MAIN.iter()
+            .flat_map(|group| group.iter())
+            .filter(move |item| State::main_shows(item, canvas, pdf))
+            .map(move |item| (item, state))
+    });
+    let modes: Vec<AnyElement> = modes
+        .map(|(item, state)| {
+            let lit = target.inert.is_none() && state.mode_lit(item.does);
+            let inert = target.inert;
+            let color = if lit { theme.text } else { theme.muted };
+            let hover = theme.hover;
+            let editor = target.editor.clone();
+            keys::tab_stop(
+                keys::keep_keys_on_click(div().id(item.id)),
+                Role::Button,
+                item.tip,
+                theme,
+            )
+            .when(lit, |b| b.aria_toggled(Toggled::True))
+            .when_some(inert, |b, note| keys::disabled(b.aria_description(note).opacity(0.4), true))
+            .relative()
+            .flex()
+            .flex_shrink(1.)
+            .min_w_0()
+            .items_center()
+            .gap(px(7.))
+            .h_full()
+            .px(px(if narrow { 9. } else { 12. }))
+            .text_size(px(13.))
+            .font_weight(if lit {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .text_color(color)
+            .when(inert.is_none(), |b| b.hover(move |s| s.bg(hover)))
+            .when_some(editor.filter(|_| inert.is_none()), |b, editor| {
+                b.on_click(move |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        window.focus(&editor.focus.clone(), cx);
+                        ribbon_press(editor, state, item.does, window, cx)
+                    })
+                })
+            })
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip {
+                    text: item.tip,
+                    note: inert,
+                })
+                .into()
+            })
+            .child(icon(&item.icon, 16., color, theme))
+            .when(!narrow, |b| b.child(div().flex_none().child(word(item.does))))
+            .when(lit, |b| {
+                b.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(theme.accent))
+            })
+            .child(probe(item.id, 0))
+            .into_any_element()
+        })
+        .collect();
+    let corner = target.corner.as_ref().map(|(corner, press)| {
+        div()
+            .id("ribbon-corner")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .role(Role::Group)
+            .aria_label("Undo and zoom")
+            .children(pane_buttons(
+                corner,
+                press.clone(),
+                target.inert,
+                [px(32.), px(30.)],
+                px(6.),
+                theme,
+            ))
+    });
+    div()
+        .id("ribbon-modes")
+        .role(Role::Toolbar)
+        .aria_label("Editor toolbar")
+        .flex()
+        .flex_none()
+        .items_stretch()
+        .h(RIBBON_MODES)
+        .pl(px(8.))
+        .pr(px(6.))
+        .border_b_1()
+        .border_color(theme.border)
+        .font_family(UI_FONT)
+        .cursor_default()
+        .child(div().flex().min_w_0().overflow_hidden().children(modes))
+        .child(div().flex_1())
+        .children(corner)
+        .into_any_element()
+}
+
+/// A press on one of the Ribbon's modes. The main row's tools act from
+/// the main row, so a press while a tool's row is up closes that row
+/// first, and the lit row's own mode closes it, as Done does.
+fn ribbon_press(
+    editor: &mut DocumentEditor,
+    state: State,
+    does: Does,
+    window: &mut Window,
+    cx: &mut gpui::Context<DocumentEditor>,
+) {
+    match (state, does) {
+        (State::Text { .. }, Does::TextRow) | (State::Draw { .. }, Does::Draw) => {
+            editor.press(Does::Done, window, cx)
+        }
+        (State::Main { .. }, _) | (State::Draw { .. }, Does::TextRow) | (_, Does::Image) => {
+            editor.press(does, window, cx)
+        }
+        _ => {
+            editor.press(Does::Done, window, cx);
+            editor.press(does, window, cx);
+        }
+    }
+}
+
+/// The Ribbon's second line, while a tool's row is up: that row's buttons
+/// in named groups, and Done at its end.
+pub fn ribbon_tools(editor: &Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> Option<AnyElement> {
+    let state = editor.read(cx).bar_state(cx);
+    let pdf = editor.read(cx).is_pdf();
+    let labels: [&'static str; 2] = match state {
+        State::Main { .. } => return None,
+        State::Text { .. } => ["Block", "Inline"],
+        State::Draw { .. } => ["Ink", "Shapes"],
+    };
+    let (groups, _) = state.groups(pdf);
+    let groups = groups.into_iter().enumerate().map(|(ix, group)| {
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(2.))
+            .when(ix > 0, |row| row.child(separator(px(18.), px(8.), theme)))
+            .child(
+                div()
+                    .flex_none()
+                    .mr(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme.faint)
+                    .child(labels.get(ix).copied().unwrap_or_default()),
+            )
+            .children(group.into_iter().map(|item| ribbon_tool(item, state, editor.clone(), theme)))
+    });
+    let hover = theme.hover;
+    let done_editor = editor.clone();
+    let done = keys::tab_stop(
+        keys::keep_keys_on_click(div().id(DONE.id)),
+        Role::Button,
+        DONE.tip,
+        theme,
+    )
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .h(px(28.))
+    .px(px(12.))
+    .rounded(px(6.))
+    .border_1()
+    .border_color(theme.border)
+    .text_size(px(12.))
+    .text_color(theme.text)
+    .hover(move |s| s.bg(hover))
+    .on_click(move |_, window, cx| {
+        done_editor.update(cx, |editor, cx| {
+            window.focus(&editor.focus.clone(), cx);
+            editor.press(Does::Done, window, cx)
+        })
+    })
+    .tooltip(|_, cx| {
+        cx.new(|_| Tip {
+            text: DONE.tip,
+            note: None,
+        })
+        .into()
+    })
+    .child("Done")
+    .child(probe(DONE.id, 0));
+    Some(
+        div()
+            .id("ribbon-tools")
+            .role(Role::Toolbar)
+            .aria_label(match state {
+                State::Draw { .. } => "Draw tools",
+                _ => "Text tools",
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(RIBBON_TOOLS)
+            .px(px(12.))
+            .border_b_1()
+            .border_color(theme.border)
+            .font_family(UI_FONT)
+            .cursor_default()
+            .child(div().flex().items_center().min_w_0().overflow_hidden().children(groups))
+            .child(div().flex_1())
+            .child(done)
+            .into_any_element(),
+    )
+}
+
+fn ribbon_tool(
+    item: &'static Item,
+    state: State,
+    editor: Entity<DocumentEditor>,
+    theme: &Theme,
+) -> AnyElement {
+    let lit = state.lit(item.does);
+    let note = state.inert(item.does);
+    let inert = note.is_some();
+    let hover = theme.hover;
+    let color = if lit { theme.text } else { theme.muted };
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id(item.id)),
+        Role::Button,
+        item.tip,
+        theme,
+    )
+    .when(lit, |b| b.aria_toggled(Toggled::True))
+    .when_some(note, |b, note| b.aria_description(note))
+    .relative()
+    .flex()
+    .flex_shrink(1.)
+    .items_center()
+    .justify_center()
+    .w(px(32.))
+    .min_w(px(24.))
+    .h(px(30.))
+    .rounded(px(6.))
+    .text_color(color)
+    .when(lit, |b| b.bg(theme.selected))
+    .when(inert, |b| keys::disabled(b.opacity(0.35), true))
+    .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
+    .when(!inert, |b| {
+        b.on_click(move |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                window.focus(&editor.focus.clone(), cx);
+                editor.press(item.does, window, cx)
+            })
+        })
+    })
+    .tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            text: item.tip,
+            note,
+        })
+        .into()
+    })
+    .child(icon(&item.icon, 18., color, theme))
+    .when(lit, |b| {
+        b.child(div().absolute().left(px(6.)).right(px(6.)).bottom_0().h(px(2.)).bg(theme.accent))
+    })
+    .child(probe(item.id, 0))
+    .into_any_element()
+}
+
+/// What a button of a pane's undo and zoom does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PaneDoes {
     Undo,
@@ -712,231 +1104,221 @@ pub enum PaneDoes {
     Fit,
 }
 
-/// Where the pill sits: under the pane's `...`, at its right edge.
-pub const PILL_TOP: Pixels = px(52.);
-pub const PILL_RIGHT: Pixels = px(10.);
-
-/// The pill at a pane's right edge: undo and redo, then zoom in, zoom out,
-/// and fit under a line, on a note space and a note page alike. It sits
-/// inside the editor's own keyed div, so a press gives the editor the keys.
-pub fn column(theme: &Theme, cx: &mut gpui::Context<DocumentEditor>) -> AnyElement {
-    let buttons: &[(&'static str, &'static str, &'static str, PaneDoes)] = &[
-        ("pane-undo", "\u{E7A7}", "Undo (Ctrl+Z)", PaneDoes::Undo),
-        ("pane-redo", "\u{E7A6}", "Redo (Ctrl+Y)", PaneDoes::Redo),
-        (
-            "pane-zoom-in",
-            "\u{E8A3}",
-            "Zoom in (Ctrl+=)",
-            PaneDoes::ZoomIn,
-        ),
-        (
-            "pane-zoom-out",
-            "\u{E71F}",
-            "Zoom out (Ctrl+-)",
-            PaneDoes::ZoomOut,
-        ),
-        ("pane-fit", "\u{E9A6}", "Fit", PaneDoes::Fit),
-    ];
-    let hover = theme.hover;
-    let border = theme.border;
-    pill_frame(theme)
-        .children(buttons.iter().map(|&(id, glyph, tip, does)| {
-            let line = (does == PaneDoes::ZoomIn).then(|| pill_line(border));
-            div().flex().flex_col().items_center().children(line).child(
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(tip)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.))
-                    .rounded(px(7.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .hover(move |s| s.bg(hover))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| Tip {
-                            text: tip,
-                            note: None,
-                        })
-                        .into()
-                    })
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |editor, _, window, cx| {
-                            editor.press_pane(does, window, cx)
-                        }),
-                    )
-                    .child(glyph)
-                    .child(probe(id, 0)),
-            )
-        }))
-        .into_any_element()
+/// What a pane's undo and zoom show: the page it is at on a note page, its
+/// zoom, whether it has undo and redo, and whether it is a PDF's, whose
+/// buttons have probes and a fit of their own.
+#[derive(Clone)]
+pub struct Corner {
+    pub page: Option<SharedString>,
+    pub zoom: SharedString,
+    pub undo: bool,
+    pub pdf: bool,
 }
 
-/// The vertical pill's frame at a pane's right edge, which the editor and
-/// a PDF's pane both fill.
-/// It takes every press on it, so none reaches the page under it.
-pub fn pill_frame(theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
+/// What a press on a pane's undo and zoom does, for the pane it shows.
+pub type PanePress = Rc<dyn Fn(PaneDoes, &mut Window, &mut App)>;
+
+/// Where the Dock's corner sits, from the pane's right and its foot.
+pub const CLUSTER_RIGHT: Pixels = px(14.);
+pub const CLUSTER_BOTTOM: Pixels = px(16.);
+const CLUSTER_HEIGHT: f32 = 42.;
+
+/// Undo and redo, a line, then zoom out, the zoom, zoom in, and Fit, each
+/// `size` with corners of `radius`. With `inert` none takes a press.
+fn pane_buttons(
+    corner: &Corner,
+    press: PanePress,
+    inert: Option<&'static str>,
+    size: [Pixels; 2],
+    radius: Pixels,
+    theme: &Theme,
+) -> Vec<AnyElement> {
+    let (zoom_in, zoom_out, fit, fit_tip) = match corner.pdf {
+        true => ("pdf-zoom-in", "pdf-zoom-out", "pdf-fit", "Fit to width (Ctrl+0)"),
+        false => ("pane-zoom-in", "pane-zoom-out", "pane-fit", "Fit"),
+    };
+    let button = |id: &'static str, glyph: Glyph, tip: &'static str, does: PaneDoes| {
+        let press = press.clone();
+        let hover = theme.hover;
+        keys::tab_stop(
+            keys::keep_keys_on_click(div().id(id)),
+            Role::Button,
+            tip,
+            theme,
+        )
+        .when_some(inert, |b, note| keys::disabled(b.aria_description(note).opacity(0.4), true))
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(size[0])
+        .h(size[1])
+        .rounded(radius)
+        .text_color(theme.muted)
+        .when(inert.is_none(), |b| {
+            b.hover(move |s| s.bg(hover))
+                .on_click(move |_, window, cx| press(does, window, cx))
+        })
+        .tooltip(move |_, cx| {
+            cx.new(|_| Tip {
+                text: tip,
+                note: inert,
+            })
+            .into()
+        })
+        .child(icons::icon(glyph, 17., theme.muted))
+        .child(probe(id, 0))
+        .into_any_element()
+    };
+    let mut row = vec![];
+    if corner.undo {
+        row.push(button("pane-undo", icons::UNDO, "Undo (Ctrl+Z)", PaneDoes::Undo));
+        row.push(button("pane-redo", icons::REDO, "Redo (Ctrl+Y)", PaneDoes::Redo));
+        row.push(separator(px(18.), px(4.), theme).into_any_element());
+    }
+    row.push(button(zoom_out, icons::ZOOM_OUT, "Zoom out (Ctrl+-)", PaneDoes::ZoomOut));
+    row.push(
+        div()
+            .flex_none()
+            .min_w(px(38.))
+            .px(px(2.))
+            .flex()
+            .justify_center()
+            .text_size(px(12.))
+            .text_color(theme.muted)
+            .when(inert.is_some(), |label| label.opacity(0.4))
+            .child(corner.zoom.clone())
+            .into_any_element(),
+    );
+    row.push(button(zoom_in, icons::ZOOM_IN, "Zoom in (Ctrl+=)", PaneDoes::ZoomIn));
+    row.push(button(fit, icons::FIT, fit_tip, PaneDoes::Fit));
+    row
+}
+
+/// The Dock's corner of a pane: a note page's "Page 2 of 5", while split
+/// the pane's icon, then undo, redo, and zoom. `before` sits just left of
+/// it, as a PDF's Save to file chip does, and `lift` raises it above the
+/// Dock in a pane too narrow for both side by side. It takes every press
+/// on it, so none reaches the page under it.
+pub fn cluster(
+    corner: Corner,
+    mark: Option<(crate::tabs::Pane, bool)>,
+    before: Option<AnyElement>,
+    lift: bool,
+    press: PanePress,
+    theme: &Theme,
+) -> AnyElement {
+    let page = corner.page.clone().map(|page| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(
+                div()
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .text_color(theme.faint)
+                    .child(page),
+            )
+            .child(separator(px(18.), px(2.), theme))
+    });
+    let icon = mark.map(|(pane, keyed)| {
+        let color = if keyed { theme.accent } else { theme.muted };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .px(px(6.))
+            .child(crate::tabs::pane_icon(pane, color, crate::tabs::CORNER_ICON))
+    });
+    let pill = div()
         .id("pane-pill")
         .occlude()
-        .absolute()
-        .top(PILL_TOP)
-        .right(PILL_RIGHT)
+        .role(Role::Toolbar)
+        .aria_label("Undo and zoom")
         .flex()
-        .flex_col()
+        .flex_none()
         .items_center()
-        .gap(px(1.))
-        .p(px(3.))
-        .rounded(px(10.))
+        .gap(px(2.))
+        .p(px(4.))
+        .rounded(px(14.))
         .border_1()
         .border_color(theme.border)
         .bg(theme.raised)
         .shadow_sm()
         .cursor_default()
+        .font_family(UI_FONT)
+        .children(page)
+        .children(icon)
+        .children(pane_buttons(&corner, press, None, [px(32.), px(32.)], px(10.), theme));
+    div()
+        .absolute()
+        .right(CLUSTER_RIGHT)
+        .bottom(match lift {
+            true => DOCK_BOTTOM + DOCK_HEIGHT + DOCK_GAP,
+            false => CLUSTER_BOTTOM,
+        })
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .children(before)
+        .child(pill)
+        .into_any_element()
 }
 
-/// The line between the pill's undo and its zoom.
-pub fn pill_line(color: Hsla) -> impl IntoElement {
-    div().w(px(16.)).h(px(1.)).my(px(3.)).bg(color)
+/// About how wide the corner is, to tell whether it fits beside the Dock.
+pub fn cluster_width(corner: &Corner, mark: bool) -> f32 {
+    // 12 point text runs about 5.5 points a character.
+    let text = |text: &str| 5.5 * text.chars().count() as f32;
+    // The frame, then zoom out, the zoom, zoom in, and Fit with their gaps.
+    let mut width = 12. + 3. * 34. + (text(&corner.zoom) + 4.).max(38.);
+    if corner.undo {
+        width += 2. * 34. + 11.;
+    }
+    if let Some(page) = &corner.page {
+        width += text(page) + 21.;
+    }
+    if mark {
+        width += 30.;
+    }
+    width
 }
 
-/// `color` is the button's text colour, which a drawn icon can't inherit.
-fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
+/// Whether the corner rises above the Dock: in the pane with the keys, when
+/// the Dock centred in `pane` points across would run into it.
+pub fn cluster_lifts(pane: f32, dock: f32, corner: f32) -> bool {
+    (pane - dock) / 2. < corner + f32::from(CLUSTER_RIGHT) + 8.
+}
+
+/// How much of the pane's foot the corner takes, lifted or not, which the
+/// outline and the popups keep clear of.
+pub fn cluster_room(lift: bool) -> Pixels {
+    match lift {
+        true => DOCK_BOTTOM + DOCK_HEIGHT + DOCK_GAP + px(CLUSTER_HEIGHT) + DOCK_GAP,
+        false => CLUSTER_BOTTOM + px(CLUSTER_HEIGHT) + DOCK_GAP,
+    }
+}
+
+/// `icon` `size` points square; a word takes the text's colour.
+fn icon(icon: &Icon, size: f32, color: Hsla, theme: &Theme) -> AnyElement {
     match *icon {
-        Icon::Glyph(glyph) => div()
-            .font_family(CAPTION_FONT)
-            .text_size(px(15.))
-            .child(glyph)
-            .into_any_element(),
-        Icon::Label(label) => div()
-            .font_family(UI_FONT)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_size(px(13.))
-            .child(label)
-            .into_any_element(),
+        Icon::Drawn(glyph) => icons::icon(glyph, size, color),
         Icon::Word(word) => div()
             .font_family(UI_FONT)
             .text_size(px(13.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text)
             .child(word)
             .into_any_element(),
-        Icon::Lasso => lasso(color),
-        Icon::Arrow => arrow(color),
-        Icon::Pan => pan(color),
-        // Two cards, one behind the other, the front one with a line of
-        // writing: a deck, as study apps draw one.
-        Icon::Card => drawn(
-            color,
-            |at, path| {
-                let rounded = |path: &mut gpui::PathBuilder, l: f32, t: f32, r: f32, b: f32| {
-                    let k = 1.6;
-                    path.move_to(at(l + k, t));
-                    path.line_to(at(r - k, t));
-                    path.curve_to(at(r, t + k), at(r, t));
-                    path.line_to(at(r, b - k));
-                    path.curve_to(at(r - k, b), at(r, b));
-                    path.line_to(at(l + k, b));
-                    path.curve_to(at(l, b - k), at(l, b));
-                    path.line_to(at(l, t + k));
-                    path.curve_to(at(l + k, t), at(l, t));
-                };
-                rounded(path, -7., -2.5, 4., 6.5);
-                // The card behind shows only past the front one's corner.
-                path.move_to(at(-4., -2.5));
-                path.line_to(at(-4., -4.));
-                path.curve_to(at(-2.4, -5.5), at(-4., -5.5));
-                path.line_to(at(5.4, -5.5));
-                path.curve_to(at(7., -3.9), at(7., -5.5));
-                path.line_to(at(7., 2.));
-                path.curve_to(at(5.4, 3.5), at(7., 3.5));
-                path.line_to(at(4., 3.5));
-                path.move_to(at(-4.5, 2.));
-                path.line_to(at(1.5, 2.));
-            },
-            false,
-        ),
-        Icon::Rectangle => drawn(
-            color,
-            |at, path| {
-                path.move_to(at(-6.5, -4.5));
-                path.line_to(at(6.5, -4.5));
-                path.line_to(at(6.5, 4.5));
-                path.line_to(at(-6.5, 4.5));
-                path.close();
-            },
-            false,
-        ),
-        Icon::Diamond => drawn(
-            color,
-            |at, path| {
-                path.move_to(at(0., -6.5));
-                path.line_to(at(7., 0.));
-                path.line_to(at(0., 6.5));
-                path.line_to(at(-7., 0.));
-                path.close();
-            },
-            false,
-        ),
-        Icon::Ellipse => drawn(
-            color,
-            |at, path| {
-                let ring = |k: usize| {
-                    let a = std::f32::consts::TAU * k as f32 / 24.;
-                    at(7. * a.cos(), 5. * a.sin())
-                };
-                path.move_to(ring(0));
-                for k in 1..24 {
-                    path.line_to(ring(k));
-                }
-                path.close();
-            },
-            false,
-        ),
-        Icon::Frame => drawn(
-            color,
-            |at, path| {
-                path.move_to(at(-6.5, -2.5));
-                path.line_to(at(6.5, -2.5));
-                path.line_to(at(6.5, 5.5));
-                path.line_to(at(-6.5, 5.5));
-                path.close();
-                path.move_to(at(-6.5, -5.5));
-                path.line_to(at(-1., -5.5));
-            },
-            false,
-        ),
-        Icon::Line => drawn(
-            color,
-            |at, path| {
-                path.move_to(at(-6., 5.));
-                path.line_to(at(6., -5.));
-            },
-            false,
-        ),
-        Icon::LineArrow => drawn(
-            color,
-            |at, path| {
-                path.move_to(at(-6., 5.));
-                path.line_to(at(6., -5.));
-                path.move_to(at(1., -5.));
-                path.line_to(at(6., -5.));
-                path.line_to(at(6., 0.));
-            },
-            false,
-        ),
     }
 }
 
 /// A tooltip: the button's name and keyboard way, and under it why an
 /// inert button does nothing.
-struct Tip {
-    text: &'static str,
-    note: Option<&'static str>,
+pub struct Tip {
+    pub text: &'static str,
+    pub note: Option<&'static str>,
 }
 
 impl Render for Tip {
@@ -960,107 +1342,13 @@ impl Render for Tip {
     }
 }
 
-fn separator(theme: &Theme) -> impl IntoElement {
+pub fn separator(height: Pixels, margin: Pixels, theme: &Theme) -> impl IntoElement {
     div()
         .flex_none()
         .w(px(1.))
-        .h(px(18.))
-        .mx(px(4.))
+        .h(height)
+        .mx(margin)
         .bg(theme.border)
-}
-
-/// A drawn icon, `size` px square, painted by `paint` around its centre.
-fn drawn(
-    color: Hsla,
-    paint: impl Fn(&dyn Fn(f32, f32) -> gpui::Point<Pixels>, &mut gpui::PathBuilder) + 'static,
-    filled: bool,
-) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let c = bounds.center();
-            let at = |x: f32, y: f32| point(c.x + px(x), c.y + px(y));
-            let mut path = match filled {
-                true => gpui::PathBuilder::fill(),
-                false => gpui::PathBuilder::stroke(px(1.25)),
-            };
-            paint(&at, &mut path);
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .size(px(16.))
-    .into_any_element()
-}
-
-/// The select tool: a pointer arrow.
-fn arrow(color: Hsla) -> AnyElement {
-    drawn(
-        color,
-        |at, path| {
-            path.move_to(at(-4., -6.5));
-            path.line_to(at(-4., 5.));
-            path.line_to(at(-1., 2.));
-            path.line_to(at(1.5, 6.5));
-            path.line_to(at(3., 5.8));
-            path.line_to(at(0.6, 1.2));
-            path.line_to(at(4.5, 1.));
-            path.close();
-        },
-        true,
-    )
-}
-
-/// The hand: arrows out to the four sides, as a drag moves the view.
-fn pan(color: Hsla) -> AnyElement {
-    drawn(
-        color,
-        |at, path| {
-            path.move_to(at(0., -7.));
-            path.line_to(at(0., 7.));
-            path.move_to(at(-7., 0.));
-            path.line_to(at(7., 0.));
-            for (dx, dy) in [(0., -1.), (0., 1.), (-1., 0.), (1., 0.)] {
-                let tip = at(7. * dx, 7. * dy);
-                let side = |s: f32| {
-                    at(
-                        7. * dx - 2.5 * dx + 2.5 * dy * s,
-                        7. * dy - 2.5 * dy + 2.5 * dx * s,
-                    )
-                };
-                path.move_to(side(1.));
-                path.line_to(tip);
-                path.line_to(side(-1.));
-            }
-        },
-        false,
-    )
-}
-
-/// The lasso has no glyph in Segoe Fluent Icons, so it is drawn: a dashed
-/// loop with a short rope from its lower left.
-fn lasso(color: Hsla) -> AnyElement {
-    drawn(
-        color,
-        |at, path| {
-            let on_loop = |turn: f32| {
-                let a = std::f32::consts::TAU * turn;
-                at(6.5 * a.cos(), -1.5 + 4.5 * a.sin())
-            };
-            let dashes = 9;
-            for k in 0..dashes {
-                let from = k as f32 / dashes as f32;
-                path.move_to(on_loop(from));
-                for step in 1..=4 {
-                    path.line_to(on_loop(from + 0.6 * step as f32 / (4 * dashes) as f32));
-                }
-            }
-            path.move_to(at(-4.2, 2.));
-            path.curve_to(at(-3., 7.5), at(-6., 5.));
-        },
-        false,
-    )
 }
 
 #[cfg(test)]

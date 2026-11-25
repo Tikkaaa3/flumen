@@ -27,8 +27,11 @@
 param(
     [string]$Exe = 'target\release\focus.exe',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-toolbar'),
-    [string]$Shots
+    [string]$Shots,
+    # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
+    [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
+$styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -108,6 +111,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
+    foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
@@ -212,8 +216,8 @@ $pages = @(
     Click 'bar-draw'; Pause 200
     foreach ($id in $drawRow.Keys) { Hover $id; Pause 700 }
     Click 'bar-eraser'; Click 'bar-stroke-eraser'; Click 'bar-lasso'; Click 'bar-pen'
-    Click 'bar-thin'; Click 'bar-medium'; Click 'bar-thick'
-    Click 'bar-ink'; Click 'bar-blue'; Click 'bar-green'; Click 'bar-red'
+    Click 'chip-width'; Click 'bar-thin'; Click 'bar-medium'; Click 'bar-thick'
+    Click 'chip-stroke'; Click 'bar-ink'; Click 'bar-blue'; Click 'bar-green'; Click 'bar-red'
     @{ down = @{ page = 1; x = 600; y = 900 } }
     @{ move = @{ page = 1; x = 640; y = 930 } }
     @{ move = @{ page = 1; x = 680; y = 900 } }
@@ -415,7 +419,7 @@ if ($Shots) {
     foreach ($shot in @(
             , @('pages-light', 'bar', @(Pause 300; Key 'down'), @('--theme', 'light'))
             , @('pages-dark', 'bar', @(Pause 300; Key 'ctrl-end'), @('--theme', 'dark'))
-            , @('draw', 'bar', @(Pause 300; Click 'bar-draw'; Click 'bar-blue'), @('--theme', 'light'))
+            , @('draw', 'bar', @(Pause 300; Click 'bar-draw'; Click 'chip-stroke'; Click 'bar-blue'), @('--theme', 'light'))
             , @('canvas', 'toolbar', @(Pause 300), @('--theme', 'light'))
         )) {
         $shotDir = Join-Path $Data "shot-$($shot[0])"

@@ -771,7 +771,10 @@ impl DocumentEditor {
             return;
         };
         canvas.save = None;
-        let (space, Some(view)) = (self.space, canvas.target_view().saved()) else {
+        // The view kept is the one under the Ribbon's first line alone, so
+        // the note opens where it was on screen, whatever lines were open.
+        let shown = canvas.target_view().before_shift(self.shifted);
+        let (space, Some(view)) = (self.space, shown.saved()) else {
             return;
         };
         self.library
@@ -833,8 +836,16 @@ impl DocumentEditor {
         let bounds = self.frame.as_ref().and_then(|frame| {
             super::canvas_export::content_bounds(document, frame).map(|rect| rect.bounds())
         });
+        // What fits keeps clear of the Dock at the pane's foot.
+        let foot = self.foot_room();
         self.tween_canvas(cx, |view, viewport| match bounds {
-            Some(bounds) => view.fit(bounds, viewport),
+            Some(bounds) => {
+                let clear = Bounds::new(
+                    viewport.origin,
+                    gpui::size(viewport.size.width, (viewport.size.height - foot).max(px(1.))),
+                );
+                view.fit(bounds, clear)
+            }
             None => view.actual_size(viewport.center(), viewport),
         });
     }

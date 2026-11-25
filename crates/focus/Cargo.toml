@@ -14,6 +14,9 @@ focus-mcp = { path = "../focus-mcp" }
 gpui.workspace = true
 gpui_platform.workspace = true
 global-hotkey = "=0.9.0"
+# The tessellator's line caps, for the toolbar's round-ended icons; GPUI
+# already builds this version.
+lyon = "=1.0.19"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 raw-window-handle = "=0.6.2"
 serde_json = "=1.0.154"

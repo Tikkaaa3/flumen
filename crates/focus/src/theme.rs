@@ -87,9 +87,14 @@ pub fn appearance() -> Appearance {
 }
 
 /// Reads the Appearance setting saved at `path`, before `Theme::init`.
-pub fn load_appearance(path: PathBuf) {
-    let choice = Appearance::read(std::fs::read(&path).ok().as_deref());
+/// The Toolbar setting is read from the same file, and `toolbar`, from
+/// `--toolbar`, replaces it for this launch without being saved.
+pub fn load_appearance(path: PathBuf, toolbar: Option<ToolbarStyle>) {
+    let text = std::fs::read(&path).ok();
+    let choice = Appearance::read(text.as_deref());
     CHOSEN.store(choice as u8, Ordering::Relaxed);
+    let style = toolbar.unwrap_or_else(|| ToolbarStyle::read(text.as_deref()));
+    TOOLBAR.store(style as u8, Ordering::Relaxed);
     let _ = SAVED_AT.set(path);
 }
 
@@ -99,13 +104,113 @@ pub fn set_appearance(choice: Appearance, cx: &mut App) {
         return;
     }
     CHOSEN.store(choice as u8, Ordering::Relaxed);
-    if let Some(path) = SAVED_AT.get() {
-        let text = serde_json::json!({ "appearance": choice.key() }).to_string();
-        // A failed save costs the setting at the next launch and nothing else.
-        let _ = std::fs::write(path, text);
-    }
+    save("appearance", choice.key());
     cx.set_global(Theme::for_appearance(cx.window_appearance()));
     cx.refresh_windows();
+}
+
+/// Settings' Toolbar: every tool in one dock at the bottom of the note, or
+/// in lines under the tabs with nothing over the note.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ToolbarStyle {
+    #[default]
+    Dock,
+    Ribbon,
+}
+
+/// The Toolbar setting, as `ToolbarStyle::ALL`'s index. `--toolbar` sets
+/// it for one launch without saving it.
+static TOOLBAR: AtomicU8 = AtomicU8::new(0);
+
+impl ToolbarStyle {
+    pub const ALL: [ToolbarStyle; 2] = [ToolbarStyle::Dock, ToolbarStyle::Ribbon];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolbarStyle::Dock => "Dock",
+            ToolbarStyle::Ribbon => "Ribbon",
+        }
+    }
+
+    /// The name saved in `appearance.json`, and `--toolbar`'s value.
+    pub fn key(self) -> &'static str {
+        match self {
+            ToolbarStyle::Dock => "dock",
+            ToolbarStyle::Ribbon => "ribbon",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ToolbarStyle> {
+        ToolbarStyle::ALL.into_iter().find(|each| each.key() == key)
+    }
+
+    /// The other style, which the palette's one entry switches to.
+    pub fn other(self) -> ToolbarStyle {
+        match self {
+            ToolbarStyle::Dock => ToolbarStyle::Ribbon,
+            ToolbarStyle::Ribbon => ToolbarStyle::Dock,
+        }
+    }
+
+    /// The setting `appearance.json`'s text holds, the Dock when it holds
+    /// none or the file is unreadable.
+    fn read(text: Option<&[u8]>) -> ToolbarStyle {
+        text.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            .and_then(|value| {
+                value
+                    .get("toolbar")
+                    .and_then(|v| v.as_str())
+                    .and_then(ToolbarStyle::from_key)
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// The Toolbar setting now.
+pub fn toolbar_style() -> ToolbarStyle {
+    ToolbarStyle::ALL
+        .get(usize::from(TOOLBAR.load(Ordering::Relaxed)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Whether the toolbar is the ribbon under the tabs.
+pub fn ribbon() -> bool {
+    toolbar_style() == ToolbarStyle::Ribbon
+}
+
+/// Saves the Toolbar setting and redraws every window in it, at once.
+pub fn set_toolbar_style(choice: ToolbarStyle, cx: &mut App) {
+    if choice == toolbar_style() {
+        return;
+    }
+    TOOLBAR.store(choice as u8, Ordering::Relaxed);
+    save("toolbar", choice.key());
+    cx.refresh_windows();
+}
+
+/// Writes one setting into `appearance.json`, keeping every other key the
+/// file holds, so the appearance and the toolbar never undo each other.
+fn save(key: &str, value: &str) {
+    let Some(path) = SAVED_AT.get() else { return };
+    let text = merged(std::fs::read(path).ok().as_deref(), key, value);
+    // A failed save costs the setting at the next launch and nothing else.
+    let _ = std::fs::write(path, text);
+}
+
+/// `appearance.json`'s text with `key` set to `value` and every other key
+/// kept. A file that isn't a JSON object is dropped, which costs only the
+/// settings it held.
+fn merged(text: Option<&[u8]>, key: &str, value: &str) -> String {
+    let mut object = text
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+        .and_then(|value| match value {
+            serde_json::Value::Object(object) => Some(object),
+            _ => None,
+        })
+        .unwrap_or_default();
+    object.insert(key.to_owned(), serde_json::Value::from(value));
+    serde_json::Value::Object(object).to_string()
 }
 
 /// The highlight mark's colour, one amber for both themes: pale under dark
@@ -406,6 +511,34 @@ mod tests {
             Some(br#"{"appearance":"blue"}"#),
         ] {
             assert_eq!(Appearance::read(text), Appearance::System);
+        }
+    }
+
+    #[test]
+    fn each_writer_of_appearance_json_keeps_the_other_setting() {
+        let file = merged(None, "appearance", "dark");
+        let file = merged(Some(file.as_bytes()), "toolbar", "ribbon");
+        assert_eq!(Appearance::read(Some(file.as_bytes())), Appearance::Dark);
+        assert_eq!(ToolbarStyle::read(Some(file.as_bytes())), ToolbarStyle::Ribbon);
+        let file = merged(Some(file.as_bytes()), "appearance", "light");
+        assert_eq!(Appearance::read(Some(file.as_bytes())), Appearance::Light);
+        assert_eq!(ToolbarStyle::read(Some(file.as_bytes())), ToolbarStyle::Ribbon);
+        let file = merged(Some(file.as_bytes()), "toolbar", "dock");
+        assert_eq!(Appearance::read(Some(file.as_bytes())), Appearance::Light);
+        assert_eq!(ToolbarStyle::read(Some(file.as_bytes())), ToolbarStyle::Dock);
+        // A key a later build adds survives both writers too.
+        let file = merged(Some(br#"{"later":1}"#), "toolbar", "ribbon");
+        let file = merged(Some(file.as_bytes()), "appearance", "dark");
+        assert!(file.contains(r#""later":1"#));
+    }
+
+    #[test]
+    fn a_lost_appearance_file_costs_only_the_settings() {
+        for text in [None, Some(&b"not json"[..]), Some(b"[1,2]")] {
+            let file = merged(text, "toolbar", "ribbon");
+            assert_eq!(ToolbarStyle::read(Some(file.as_bytes())), ToolbarStyle::Ribbon);
+            assert_eq!(Appearance::read(Some(file.as_bytes())), Appearance::System);
+            assert_eq!(ToolbarStyle::read(text), ToolbarStyle::Dock);
         }
     }
 }
