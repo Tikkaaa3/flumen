@@ -121,7 +121,7 @@ pub fn measure_box(document: &Document, id: BoxId, text_system: &WindowTextSyste
         .blocks
         .clone()
         .filter_map(|block| frame.layout(block))
-        .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.line_width(row))))
+        .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.text_width(row))))
         .fold(0., f32::max);
     [widest, f32::from(column.bounds.size.height)]
 }
@@ -143,7 +143,7 @@ pub fn measure_lone_box(
         .blocks
         .clone()
         .filter_map(|block| frame.layout(block))
-        .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.line_width(row))))
+        .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.text_width(row))))
         .fold(0., f32::max);
     [widest, f32::from(column.bounds.size.height)]
 }

@@ -14,13 +14,14 @@ use focus_model::{
     TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
     UiState, Viewport,
 };
+use focus_model::{BoxText, TextAlign, TextSize};
 use focus_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
     TaskEvent,
 };
 use focus_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
-use focus_model::{Folder, FolderId};
 use focus_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
+use focus_model::{Folder, FolderId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::OpenError;
@@ -448,15 +449,19 @@ commit_statements! {
                      pace = excluded.pace,
                      grp = excluded.grp";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
-    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp, text_color,
+                     text_size, text_align)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
                      width = excluded.width,
                      seq = excluded.seq,
                      border = excluded.border,
-                     grp = excluded.grp";
+                     grp = excluded.grp,
+                     text_color = excluded.text_color,
+                     text_size = excluded.text_size,
+                     text_align = excluded.text_align";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
     TEXTBOX_FILL_UPSERT = "INSERT INTO textbox_fill (textbox, color, gradient, gradient_to)
                  VALUES (?1, ?2, ?3, ?4)
@@ -467,9 +472,10 @@ commit_statements! {
     TEXTBOX_FILL_DELETE = "DELETE FROM textbox_fill WHERE textbox = ?1";
     CONNECTION_UPSERT = "INSERT INTO connection (id, space, from_box, from_shape, from_side, from_x,
                      from_y, from_head, to_box, to_shape, to_side, to_x, to_y, to_head, color, label,
-                     line, seq, width, dash, rough, opacity, anchor, block, at, x, y, grp)
+                     line, seq, width, dash, rough, opacity, anchor, block, at, x, y, grp,
+                     bend_x, bend_y)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
                  ON CONFLICT (id) DO UPDATE SET
                      from_box = excluded.from_box,
                      from_shape = excluded.from_shape,
@@ -496,7 +502,9 @@ commit_statements! {
                      at = excluded.at,
                      x = excluded.x,
                      y = excluded.y,
-                     grp = excluded.grp";
+                     grp = excluded.grp,
+                     bend_x = excluded.bend_x,
+                     bend_y = excluded.bend_y";
     CONNECTION_DELETE = "DELETE FROM connection WHERE id = ?1";
     SHAPE_UPSERT = "INSERT INTO shape (id, space, kind, block, anchor, at, x, y, box_x, box_y, box_w,
                      box_h, angle, stroke, fill, fill_color, width, dash, rough, round, opacity, seq,
@@ -849,6 +857,9 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 textbox.seq() as i64,
                 textbox.border().map(Tint::key),
                 textbox.group().map(|id| id.to_bytes()),
+                textbox.text().color.key(),
+                textbox.text().size.key(),
+                textbox.text().align.key(),
             ])?;
             write_lock(
                 conn,
@@ -911,6 +922,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 x,
                 y,
                 connection.group().map(|id| id.to_bytes()),
+                connection.bend().map(|[x, _]| f64::from(x)),
+                connection.bend().map(|[_, y]| f64::from(y)),
             ])?;
             let id = connection.id().to_bytes();
             write_lock(conn, id, connection.space(), connection.locked())?;
@@ -2556,7 +2569,7 @@ fn load_connections(
             "SELECT id, from_box, from_shape, from_side, from_x, from_y, from_head,
                  to_box, to_shape, to_side, to_x, to_y, to_head,
                  color, label, line, seq, width, dash, rough, opacity,
-                 anchor, block, at, x, y, grp
+                 anchor, block, at, x, y, grp, bend_x, bend_y
              FROM connection WHERE space = ?1 ORDER BY seq, id",
         )
         .map_err(sql)?;
@@ -2622,7 +2635,15 @@ fn connection_from_row(row: &Row, space: SpaceId) -> Option<focus_model::Connect
         LineStyle::from_key(&text(15)?)?,
         u64::try_from(row.get::<_, i64>(16).ok()?).ok()?,
     )?;
-    Some(line.styled(look, anchor, group_from(row.get(26).ok()?)))
+    let bend = match (
+        row.get::<_, Option<f64>>(27).ok()?,
+        row.get::<_, Option<f64>>(28).ok()?,
+    ) {
+        (Some(x), Some(y)) => Some([x as f32, y as f32]),
+        _ => None,
+    };
+    let line = line.styled(look, anchor, group_from(row.get(26).ok()?));
+    Some(line.with_bend(bend))
 }
 
 fn load_view(conn: &Connection, space: SpaceId) -> Result<Option<Viewport>, String> {
@@ -2648,7 +2669,7 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, x, y, width, seq, border, grp, fill.color, fill.gradient,
-                 fill.gradient_to
+                 fill.gradient_to, text_color, text_size, text_align
              FROM textbox LEFT JOIN textbox_fill AS fill ON fill.textbox = textbox.id
              WHERE space = ?1 ORDER BY seq, id",
         )
@@ -2703,11 +2724,20 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
         }),
         (fill, ..) => fill,
     };
+    let key = |ix: usize| -> Result<String, String> { row.get(ix).map_err(column) };
+    let text = BoxText {
+        color: tint(10)?.unwrap_or(Tint::Text),
+        size: TextSize::from_key(&key(11)?)
+            .ok_or_else(|| bad("unknown text size".into()))?,
+        align: TextAlign::from_key(&key(12)?)
+            .ok_or_else(|| bad("unknown text alignment".into()))?,
+    };
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
         .map(|textbox| {
             textbox
                 .with_border(border)
                 .with_fill(fill)
+                .with_text(text)
                 .with_group(group)
         })
         .map_err(|e| bad(format!("{e:?}")))

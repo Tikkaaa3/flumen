@@ -237,6 +237,18 @@ fn print_connections(document: &Document) {
         if let Some(border) = textbox.border() {
             println!("border {} {}", textbox.seq(), border.key());
         }
+        // Only a box whose text isn't Pages' prints its look, so older
+        // dumps compare.
+        let text = textbox.text();
+        if text != focus_model::BoxText::default() {
+            println!(
+                "text {} {} {} {}",
+                textbox.seq(),
+                text.color.key(),
+                text.size.key(),
+                text.align.key()
+            );
+        }
     }
     let seq = |id| document.textbox(id).map_or(0, |textbox| textbox.seq());
     let mut connections: Vec<_> = document.connections().collect();
@@ -259,8 +271,12 @@ fn print_connections(document: &Document) {
                 c.label()
             );
         } else {
+            // A bend shows only on a bent line, so older dumps compare.
+            let bend = c
+                .bend()
+                .map_or(String::new(), |[x, y]| format!(" bend={x},{y}"));
             println!(
-                "line {} {} {} {} {} {} group={}",
+                "line {} {} {} {} {} {} group={}{bend}",
                 c.seq(),
                 c.line().key(),
                 anchor_line(document, c.anchor()),

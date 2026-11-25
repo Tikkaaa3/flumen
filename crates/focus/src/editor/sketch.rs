@@ -322,7 +322,11 @@ pub fn line_sketch(points: &[[f32; 2]], look: &Look, seed: u64, plain: bool) -> 
                     // smooth line to wander along.
                     let step = (points.len() / 6).max(1);
                     let mut knots: Vec<_> = points.iter().step_by(step).copied().map(at).collect();
-                    knots.push(at(points[points.len() - 1]));
+                    // The last point once: a knot twice over wanders off
+                    // twice, which hooks the line's end past its arrowhead.
+                    if !(points.len() - 1).is_multiple_of(step) {
+                        knots.push(at(points[points.len() - 1]));
+                    }
                     generator.curve(&knots, &options)
                 }
             };

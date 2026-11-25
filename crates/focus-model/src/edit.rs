@@ -16,7 +16,7 @@ use crate::shape::{
 };
 use crate::space::Layout;
 use crate::tag::TagColor;
-use crate::textbox::{BoxFillChange, TextBox};
+use crate::textbox::{BoxFillChange, BoxLookChange, TextBox};
 
 /// One user intent. The view turns geometry, graphemes, and words into
 /// explicit ranges. What an intent does to blocks is decided here.
@@ -215,6 +215,12 @@ pub enum Edit {
         boxes: Vec<BoxId>,
         change: BoxFillChange,
     },
+    /// Changes the colour, size, or alignment of the text of each box
+    /// named, or its border.
+    SetBoxLook {
+        boxes: Vec<BoxId>,
+        change: BoxLookChange,
+    },
     /// A frame's title, cleaned. The title it has already is refused.
     SetFrameTitle {
         id: ShapeId,
@@ -243,6 +249,12 @@ pub enum Edit {
     AddShape(NewShape),
     /// A line or an arrow, which is picked once it is made.
     AddLine(NewLine),
+    /// Bends a line through a point, given from the middle of its two ends
+    /// in page units, or straightens it back to its style with `None`.
+    BendLine {
+        id: ConnectionId,
+        bend: Option<[f32; 2]>,
+    },
     /// Removes shapes and lines. A line on a removed shape goes with it.
     RemoveDrawn {
         shapes: Vec<ShapeId>,
@@ -312,6 +324,8 @@ pub struct NewLine {
     pub to: End,
     pub line: LineStyle,
     pub look: Look,
+    /// Where it bends through, from the middle of its ends.
+    pub bend: Option<[f32; 2]>,
 }
 
 /// Where a moved box goes.
@@ -338,6 +352,8 @@ pub struct LinePlacement {
     pub anchor: InkAnchor,
     pub from: EndAt,
     pub to: EndAt,
+    /// Its bend afterwards, which a turn or a resize carries round.
+    pub bend: Option<[f32; 2]>,
 }
 
 /// The objects a change applies to, by kind.
@@ -570,11 +586,12 @@ impl Edit {
                 || (doc.layout() == Layout::Canvas && matches!(anchor, InkAnchor::Canvas { .. }));
             framed.then_some(NewShape { anchor, ..new })
         };
+        let bend_ok = |bend: Option<[f32; 2]>| bend.is_none_or(|bend| within_reach(&bend));
         let new_line = |new: NewLine| {
             let anchor = doc.clamp_drawn_anchor(new.anchor)?;
             end_at(new.from.at)?;
             end_at(new.to.at)?;
-            Some(NewLine { anchor, ..new })
+            bend_ok(new.bend).then_some(NewLine { anchor, ..new })
         };
         let known = |objects: &ObjectIds| {
             objects.boxes.iter().all(|id| doc.textbox(*id).is_some())
@@ -598,6 +615,10 @@ impl Edit {
             },
             Edit::AddShape(new) => Edit::AddShape(new_shape(new)?),
             Edit::AddLine(new) => Edit::AddLine(new_line(new)?),
+            Edit::BendLine { id, bend } => {
+                doc.connection(id)?;
+                bend_ok(bend).then_some(Edit::BendLine { id, bend })?
+            }
             Edit::RemoveDrawn { shapes, lines } => {
                 let shapes = shapes.into_iter().filter(|id| doc.shape(*id).is_some());
                 let lines = lines.into_iter().filter(|id| doc.connection(*id).is_some());
@@ -648,6 +669,7 @@ impl Edit {
                             anchor: doc.clamp_drawn_anchor(p.anchor)?,
                             from: end_at(p.from)?,
                             to: end_at(p.to)?,
+                            bend: bend_ok(p.bend).then_some(p.bend)?,
                         })
                     })
                     .collect::<Option<_>>()?,
@@ -701,7 +723,8 @@ impl Edit {
                     .into_iter()
                     .map(|p| {
                         let anchor = doc.clamp_drawn_anchor(p.line.anchor)?;
-                        let fits = lands(p.line.from.at) && lands(p.line.to.at);
+                        let fits =
+                            lands(p.line.from.at) && lands(p.line.to.at) && bend_ok(p.line.bend);
                         fits.then_some(PastedLine {
                             line: NewLine { anchor, ..p.line },
                             group: p.group,
@@ -835,6 +858,10 @@ impl Edit {
                 boxes: boxes.into_iter().map(textbox).collect::<Option<_>>()?,
                 change,
             },
+            Edit::SetBoxLook { boxes, change } => {
+                let boxes: Vec<BoxId> = boxes.into_iter().map(textbox).collect::<Option<_>>()?;
+                (!boxes.is_empty()).then_some(Edit::SetBoxLook { boxes, change })?
+            }
             Edit::SetFrameTitle { id, title } => {
                 let frame = doc.shape(id).filter(|shape| shape.kind().is_frame())?;
                 (frame.title() != clean_frame_title(&title))
@@ -1119,7 +1146,14 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         Edit::AddLine(new) => {
             let ends = (new.from, new.to);
             let id = tx.add_line(new.anchor, ends, new.line, new.look)?;
+            if new.bend.is_some() {
+                tx.edit_line(id, |line| line.set_bend(new.bend));
+            }
             standalone(picked_objects(vec![], vec![], vec![], vec![id]))
+        }
+        Edit::BendLine { id, bend } => {
+            tx.edit_line(*id, |line| line.set_bend(*bend));
+            standalone(at.clone())
         }
         Edit::RemoveDrawn { shapes, lines } => {
             for id in lines {
@@ -1146,7 +1180,7 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 tx.place_shape(p.id, p.anchor, p.at, p.size, p.angle);
             }
             for p in lines {
-                tx.place_line(p.id, p.anchor, p.from, p.to);
+                tx.place_line(p.id, p.anchor, (p.from, p.to), p.bend);
             }
             standalone(at.clone())
         }
@@ -1266,6 +1300,17 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             for id in boxes {
                 let now = tx.document().textbox(*id).and_then(TextBox::fill);
                 tx.set_box_fill(*id, change.applied(now));
+            }
+            standalone(at.clone())
+        }
+        Edit::SetBoxLook { boxes, change } => {
+            for id in boxes {
+                match change {
+                    BoxLookChange::Border(border) => tx.set_border(*id, *border),
+                    _ => tx.edit_box(*id, |textbox| {
+                        textbox.set_text(change.applied(textbox.text()));
+                    }),
+                }
             }
             standalone(at.clone())
         }
@@ -1749,7 +1794,10 @@ fn paste_objects(tx: &mut Tx, paste: &Paste) -> Selected {
         let ends = (landed(new.from), landed(new.to));
         if let Some(id) = tx.add_line(new.anchor, ends, new.line, new.look) {
             let group = group(copy.group);
-            tx.edit_line(id, |line| line.set_group(group));
+            tx.edit_line(id, |line| {
+                line.set_group(group);
+                line.set_bend(new.bend);
+            });
             lines.push(id);
             stack.push((copy.order, Layered::Drawn(Held::Line(id))));
         }

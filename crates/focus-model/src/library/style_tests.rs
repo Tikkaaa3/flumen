@@ -433,3 +433,131 @@ fn json_canvas_writes_a_frame_as_a_group_and_a_background_as_a_nodes_colour() {
         "a frame is not one of the drawn shapes"
     );
 }
+
+#[test]
+fn a_boxs_text_look_and_border_change_as_one_step_for_every_box_named() {
+    use crate::textbox::{BoxLookChange, BoxText, TextAlign, TextSize};
+    let mut lib = two_boxes();
+    let look = |lib: &Lib, n: u8| doc(lib).textbox(bx(n)).unwrap().text();
+    assert_eq!(
+        look(&lib, 1),
+        BoxText::default(),
+        "a box starts as Pages text"
+    );
+    let set = |lib: &mut Lib, change| {
+        edit(
+            lib,
+            Edit::SetBoxLook {
+                boxes: vec![bx(1), bx(2)],
+                change,
+            },
+        );
+    };
+    set(&mut lib, BoxLookChange::TextSize(TextSize::Huge));
+    set(&mut lib, BoxLookChange::TextColor(PINK));
+    set(&mut lib, BoxLookChange::TextAlign(TextAlign::Centre));
+    set(&mut lib, BoxLookChange::Border(Some(TEAL)));
+    let want = BoxText {
+        color: PINK,
+        size: TextSize::Huge,
+        align: TextAlign::Centre,
+    };
+    for n in [1, 2] {
+        assert_eq!(look(&lib, n), want);
+        assert_eq!(doc(&lib).textbox(bx(n)).unwrap().border(), Some(TEAL));
+    }
+    lib.undo(space_id(), NOW);
+    assert_eq!(doc(&lib).textbox(bx(2)).unwrap().border(), None);
+    lib.undo(space_id(), NOW);
+    assert_eq!(look(&lib, 1).align, TextAlign::Left, "one step per change");
+    assert_eq!(look(&lib, 2).color, PINK);
+    lib.redo(space_id(), NOW);
+    assert_eq!(look(&lib, 2), want);
+
+    let unknown = Edit::SetBoxLook {
+        boxes: vec![bx(1), bx(9)],
+        change: BoxLookChange::TextSize(TextSize::Small),
+    };
+    assert!(
+        apply_at(&mut lib, Selected::Nothing, unknown).is_none(),
+        "a box the note lacks refuses the whole change"
+    );
+    let none = Edit::SetBoxLook {
+        boxes: vec![],
+        change: BoxLookChange::TextSize(TextSize::Small),
+    };
+    assert!(apply_at(&mut lib, Selected::Nothing, none).is_none());
+
+    let paste = Paste {
+        boxes: vec![PastedBox {
+            source: bx(1),
+            origin: [500., 0.],
+            group: None,
+            order: 0,
+        }],
+        ..Paste::default()
+    };
+    let Selected::Objects { boxes, .. } = edit(&mut lib, Edit::PasteObjects(paste)) else {
+        panic!("the copy is picked");
+    };
+    let copy = doc(&lib).textbox(*boxes.first().unwrap()).unwrap();
+    assert_eq!(copy.text(), want, "a copy keeps the look of its text");
+}
+
+#[test]
+fn text_sizes_and_alignments_keep_their_stored_names() {
+    use crate::textbox::{TextAlign, TextSize};
+    for size in TextSize::ALL {
+        assert_eq!(TextSize::from_key(size.key()), Some(size));
+    }
+    for align in TextAlign::ALL {
+        assert_eq!(TextAlign::from_key(align.key()), Some(align));
+    }
+    assert_eq!(TextSize::default().scale(), 1., "medium is Pages' size");
+    let scales: Vec<f32> = TextSize::ALL.into_iter().map(TextSize::scale).collect();
+    assert!(
+        scales.windows(2).all(|w| w[0] < w[1]),
+        "the sizes grow in order"
+    );
+}
+
+#[test]
+fn a_new_box_takes_the_text_tool_look_in_the_step_that_starts_it() {
+    use crate::BlockKind;
+    use crate::textbox::{BoxText, TextAlign, TextSize};
+    let mut lib = two_boxes();
+    let edit = Edit::AddBox {
+        origin: [300., 300.],
+        text: "new".into(),
+        kind: BlockKind::Paragraph,
+        marks: MarkSet::EMPTY,
+        by: InsertBy::Typing,
+    };
+    lib.edit(space_id(), Selected::Nothing, edit, NOW).unwrap();
+    let id = doc(&lib)
+        .boxes()
+        .map(|textbox| textbox.id())
+        .find(|id| *id != bx(1) && *id != bx(2))
+        .expect("a third box");
+    let text = BoxText {
+        color: PINK,
+        size: TextSize::Huge,
+        align: TextAlign::Centre,
+    };
+    let fill = Some(BoxFill::solid(TEAL));
+    assert!(lib.style_new_box(space_id(), id, text, fill, Some(PINK), NOW));
+    let textbox = doc(&lib).textbox(id).unwrap();
+    assert_eq!(textbox.text(), text);
+    assert_eq!(textbox.fill(), fill);
+    assert_eq!(textbox.border(), Some(PINK));
+
+    lib.undo(space_id(), LATER);
+    assert!(
+        doc(&lib).textbox(id).is_none(),
+        "one undo takes the box away with its look"
+    );
+    assert!(
+        !lib.style_new_box(space_id(), id, text, fill, None, LATER),
+        "a box the note lacks is refused"
+    );
+}

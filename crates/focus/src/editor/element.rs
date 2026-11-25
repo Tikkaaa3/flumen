@@ -121,6 +121,9 @@ impl Element for DocumentElement {
             lines
                 .controls
                 .extend(editor.code_labels(&frame, window, cx));
+            lines
+                .controls
+                .extend(editor.card_cloze(&frame, focused, window, cx));
             editor.pin_capture_menu(&lines, bounds.origin, window, cx);
             editor.pin_lang_picker(&lines, bounds.origin, window, cx);
             editor.observe_lines(&frame, &lines, cx);
@@ -490,11 +493,14 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         (Control::Track | Control::Capture, true) => Some(theme.selected),
         (Control::Mark(_), false) => None,
         (Control::Lang(lang), _) => return paint_label(lang, bounds, pressed, theme, window, cx),
+        (Control::Cloze { ready }, _) => {
+            return paint_cloze(ready, bounds, pressed, theme, window, cx);
+        }
     };
     let glyph = match control.kind {
         Control::Track | Control::Mark(_) => GLYPH_LINE,
         Control::Capture => GLYPH_MORE,
-        Control::Lang(_) => return,
+        Control::Lang(_) | Control::Cloze { .. } => return,
     };
     if let Some(tint) = tint {
         window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
@@ -504,7 +510,9 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         font: font(CAPTION_FONT),
         color: match control.kind {
             Control::Mark(_) => theme.accent,
-            Control::Track | Control::Capture | Control::Lang(_) => theme.muted,
+            Control::Track | Control::Capture | Control::Lang(_) | Control::Cloze { .. } => {
+                theme.muted
+            }
         },
         background_color: None,
         underline: None,
@@ -519,6 +527,40 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         bounds.top(),
     );
     let _ = glyph.paint(
+        origin,
+        bounds.size.height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+/// A card's Cloze button: in the accent colour on its soft tint once words
+/// are selected, and muted on the card's own ground until then.
+fn paint_cloze(
+    ready: bool,
+    bounds: Bounds<Pixels>,
+    pressed: bool,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let radius = bounds.size.height / 4.;
+    let (ground, ink) = match ready {
+        true => (theme.accent_soft, theme.accent),
+        false => (theme.card, theme.muted),
+    };
+    window.paint_quad(fill(bounds, ground).corner_radii(radius));
+    if pressed {
+        window.paint_quad(fill(bounds, theme.hover).corner_radii(radius));
+    }
+    let line = super::code::cloze_line(ready, ink, window);
+    let origin = point(
+        bounds.left() + (bounds.size.width - line.width) / 2.,
+        bounds.top(),
+    );
+    let _ = line.paint(
         origin,
         bounds.size.height,
         TextAlign::Left,
@@ -594,7 +636,8 @@ fn paint_guides(guides: &[super::snap::Guide], view: &ViewMap, theme: &Theme, wi
 }
 
 /// The frame around a pick: its dashed box, a handle at each corner and side
-/// and one above it to turn it, or a lone line's two ends.
+/// and one above it to turn it, or a lone line's two ends and the round
+/// handle at its middle that bends it.
 fn paint_pick_frame(shown: &PickFrame, view: &ViewMap, theme: &Theme, window: &mut Window) {
     const HANDLE: Pixels = px(8.);
     let square = |at: gpui::Point<Pixels>, window: &mut Window| {
@@ -608,10 +651,24 @@ fn paint_pick_frame(shown: &PickFrame, view: &ViewMap, theme: &Theme, window: &m
             BorderStyle::Solid,
         ));
     };
+    let dot = |at: gpui::Point<Pixels>, window: &mut Window| {
+        let rect = Bounds::new(at - point(HANDLE, HANDLE) / 2., size(HANDLE, HANDLE));
+        window.paint_quad(quad(
+            rect,
+            HANDLE / 2.,
+            theme.surface,
+            px(1.5),
+            theme.accent,
+            BorderStyle::Solid,
+        ));
+    };
     if let Some((_, start, end)) = shown.ends {
         let spot = |[x, y]: [f32; 2]| view.to_window(PagePoint::new(x, y));
         square(spot(start), window);
         square(spot(end), window);
+        if let Some(bend) = shown.bend {
+            dot(spot(bend.at), window);
+        }
         return;
     }
     let rect = view.to_screen(shown.rect);
@@ -644,15 +701,7 @@ fn paint_pick_frame(shown: &PickFrame, view: &ViewMap, theme: &Theme, window: &m
             Bounds::new(point(cx - px(0.5), t - TURN_GAP), size(px(1.), TURN_GAP)),
             theme.accent,
         ));
-        let dot = Bounds::new(at - point(HANDLE, HANDLE) / 2., size(HANDLE, HANDLE));
-        window.paint_quad(quad(
-            dot,
-            HANDLE / 2.,
-            theme.surface,
-            px(1.5),
-            theme.accent,
-            BorderStyle::Solid,
-        ));
+        dot(at, window);
     }
 }
 

@@ -57,6 +57,7 @@ fn add_line(lib: &mut Lib, anchor: InkAnchor, from: End, to: End) -> ConnectionI
         to,
         line: LineStyle::Straight,
         look: Look::default(),
+        bend: None,
     };
     let picked = edit(lib, Edit::AddLine(new));
     let Selected::Objects { lines, .. } = picked else {
@@ -79,6 +80,7 @@ fn on_a_canvas_shapes_and_lines_sit_on_the_canvas_never_in_a_box() {
         to: free([50., 0.], Head::Arrow),
         line: LineStyle::Straight,
         look: Look::default(),
+        bend: None,
     };
     assert!(apply_at(&mut lib, caret(at(1, 0)), Edit::AddLine(line)).is_none());
     let far = NewLine {
@@ -87,6 +89,7 @@ fn on_a_canvas_shapes_and_lines_sit_on_the_canvas_never_in_a_box() {
         to: free([1e10, 0.], Head::Arrow),
         line: LineStyle::Straight,
         look: Look::default(),
+        bend: None,
     };
     assert!(
         apply_at(&mut lib, caret(at(1, 0)), Edit::AddLine(far)).is_none(),
@@ -205,6 +208,7 @@ fn a_line_cannot_hold_one_shape_at_both_ends() {
         to: end,
         line: LineStyle::Straight,
         look: Look::default(),
+        bend: None,
     };
     assert_eq!(
         apply_at(&mut lib, caret(at(1, 0)), Edit::AddLine(new)),
@@ -242,6 +246,7 @@ fn placing_objects_is_one_step_and_a_line_keeps_its_arrowheads() {
                 shape,
                 side: BoxSide::Left,
             },
+            bend: None,
         }],
     };
     edit(&mut lib, placed);
@@ -496,6 +501,7 @@ fn a_paste_copies_a_shape_with_its_arrow_onto_the_copy_and_keeps_the_group_apart
                 to: end,
                 line: LineStyle::Straight,
                 look: Look::default(),
+                bend: None,
             },
             group: None,
             order: 2,
@@ -682,6 +688,7 @@ fn the_first_mark_on_an_empty_note_changes_its_revisions() {
         to: free([50., 0.], Head::Arrow),
         line: LineStyle::Straight,
         look: Look::default(),
+        bend: None,
     };
     apply_at(&mut lib, Selected::Nothing, Edit::AddLine(line)).expect("the line applies");
     assert_ne!(doc(&lib).rev(), rev, "the first line changes the note");
@@ -808,4 +815,69 @@ fn a_targeted_step_lands_just_above_or_under_what_it_names() {
         ["a", "box", "b", "c"],
         "naming itself moves nothing"
     );
+}
+
+#[test]
+fn a_bend_is_one_step_a_place_carries_it_and_a_paste_copies_it() {
+    let mut lib = canvas_with(&[&[(P, "ab")]]);
+    let anchor = InkAnchor::Canvas { origin: [0., 0.] };
+    let line = add_line(
+        &mut lib,
+        anchor,
+        free([0., 0.], Head::None),
+        free([100., 0.], Head::Arrow),
+    );
+    assert_eq!(doc(&lib).connection(line).unwrap().bend(), None);
+
+    let bend = |bend| Edit::BendLine { id: line, bend };
+    edit(&mut lib, bend(Some([0., 40.])));
+    assert_eq!(doc(&lib).connection(line).unwrap().bend(), Some([0., 40.]));
+    for wild in [[f32::NAN, 0.], [0., f32::INFINITY], [1e10, 0.]] {
+        assert!(
+            apply_at(&mut lib, caret(at(1, 0)), bend(Some(wild))).is_none(),
+            "a bend that isn't finite or is out of reach is refused"
+        );
+    }
+    lib.undo(space_id(), NOW);
+    assert_eq!(doc(&lib).connection(line).unwrap().bend(), None);
+    lib.redo(space_id(), NOW);
+    assert_eq!(doc(&lib).connection(line).unwrap().bend(), Some([0., 40.]));
+
+    let placed = Edit::PlaceObjects {
+        boxes: vec![],
+        strokes: vec![],
+        shapes: vec![],
+        lines: vec![LinePlacement {
+            id: line,
+            anchor,
+            from: EndAt::Free { at: [0., 0.] },
+            to: EndAt::Free { at: [0., 100.] },
+            bend: Some([-40., 0.]),
+        }],
+    };
+    edit(&mut lib, placed);
+    assert_eq!(doc(&lib).connection(line).unwrap().bend(), Some([-40., 0.]));
+    edit(&mut lib, bend(None));
+    assert_eq!(doc(&lib).connection(line).unwrap().bend(), None);
+
+    let paste = Paste {
+        lines: vec![PastedLine {
+            line: NewLine {
+                anchor,
+                from: free([0., 0.], Head::None),
+                to: free([60., 0.], Head::None),
+                line: LineStyle::Curve,
+                look: Look::default(),
+                bend: Some([0., -20.]),
+            },
+            group: None,
+            order: 0,
+        }],
+        ..Paste::default()
+    };
+    let Selected::Objects { lines, .. } = edit(&mut lib, Edit::PasteObjects(paste)) else {
+        panic!("the copy is picked");
+    };
+    let copy = doc(&lib).connection(*lines.first().unwrap()).unwrap();
+    assert_eq!(copy.bend(), Some([0., -20.]));
 }

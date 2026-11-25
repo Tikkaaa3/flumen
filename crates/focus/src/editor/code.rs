@@ -228,6 +228,48 @@ impl DocumentEditor {
         labels
     }
 
+    /// The Cloze button at the top right of the flashcard the caret is in,
+    /// while the editor has the keys, outside draw mode, and near enough to
+    /// read the card.
+    pub(super) fn card_cloze(
+        &self,
+        frame: &Frame,
+        focused: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<LineControl> {
+        if !focused
+            || self.draw.is_some()
+            || (self.canvas.is_some() && Text::on_canvas(&self.view) == Text::Bars)
+        {
+            return None;
+        }
+        let selection = self.selection?;
+        let id = selection.head.block;
+        if self.document(cx).block(id).map(Block::kind) != Some(BlockKind::Card) {
+            return None;
+        }
+        let block = frame.index_of(id)?;
+        let ready = !selection.is_caret() && selection.anchor.block == id;
+        let width = cloze_line(ready, black(), window).width + LABEL_PAD * 2.;
+        let panel = self.view.to_screen(frame.card_panel(block)?);
+        let bounds = Bounds::new(
+            point(
+                panel.right() - LABEL_INSET - width,
+                panel.top() + LABEL_INSET,
+            ),
+            size(width, LABEL_HEIGHT),
+        );
+        Some(LineControl {
+            block,
+            id,
+            kind: Control::Cloze { ready },
+            bounds,
+            hovered: self.pointer.is_some_and(|at| bounds.contains(&at)),
+            pinned: false,
+        })
+    }
+
     /// The block whose label is under the pointer in the last frame, so
     /// moving onto or off one draws again.
     pub(super) fn label_at_pointer(&self) -> Option<usize> {
@@ -421,6 +463,26 @@ fn lang_rows(query: &str, current: CodeLang) -> Listed {
         })
         .collect::<Vec<_>>()
         .into()
+}
+
+/// The Cloze button's words, shaped in `color`: what a press does once
+/// words are selected, and what to do before.
+pub fn cloze_line(ready: bool, color: Hsla, window: &Window) -> ShapedLine {
+    let words = match ready {
+        true => "Hide as cloze",
+        false => "Select words to hide",
+    };
+    let run = TextRun {
+        len: words.len(),
+        font: font(UI_FONT),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(words.into(), LABEL_FONT, &[run], None)
 }
 
 /// A label's name, shaped in `color`.

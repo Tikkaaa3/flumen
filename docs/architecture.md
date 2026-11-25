@@ -113,8 +113,10 @@ On a canvas every block belongs to one `TextBox`, which has an origin, a width, 
 
 - Canvas units are page units. One unit is one CSS px at 96 dpi.
 - Each box's blocks are one contiguous, non-empty run in the Space's block order. `Tx::insert_after` and `Tx::insert_before` copy the box of the block they insert beside, so a split stays in its box.
-- A box's height comes from its text and is not stored. A new box is 320 units wide. A resize is clamped to 80 to 1,600 units.
-- A box whose text becomes empty stays while it holds the caret. When the caret leaves, `Edit::RemoveEmptyBox` removes it.
+- A box's height comes from its text and is not stored. A handle drag is clamped to 80 to 1,600 units.
+- A box of text fits its text, as on a whiteboard: a new one starts as wide as its first text, and while a box is as wide as its widest line with no row wrapped, each edit in it sets its width again through `Library::fit_box`, which joins the edit's undo step and may go below 80 units. A box given another width by its handles wraps there. Nothing is stored for this; `editor/fit.rs` reads it from the width and the text. Boxes with a card, a code block, or an image keep their width, and a new card or code box is 320 units wide.
+- A box's text has a colour, one of the palette's nine, a size, S, M, L, or XL, and an alignment, left, centre, or right (`BoxText`, migration 35). A new box has the text's colour at M, Pages' size, on the left. The size multiplies every length of each block's style, 0.75, 1, 1.5, or 2.25 times, through the `Room` a box's blocks are shaped in, so the caret, clicks, selection, height, fitting, markers, and checkboxes follow it. The alignment moves each row's caret stops right by its share of the room it leaves, so the painter adds the same shift; cards and code blocks stay on the left, and code keeps its own colours. `Edit::SetBoxLook` changes one of them, or the border, on many boxes as one step, and a box that fit its text is fitted again in that step at a new size.
+- A box whose text becomes empty stays while it holds the caret. When the caret leaves, `Edit::RemoveEmptyBox` removes it. A box with an empty card or code block stays, as a drawn shape does, so one placed can be moved and filled later.
 - The canvas reaches 1,000,000 units from its origin in each direction.
 
 ### Strokes and ink anchors
@@ -589,7 +591,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 | `Marquee` | A rectangle that picks the boxes and strokes wholly inside it |
 | `Selected` | A pick of boxes and strokes, never empty |
 | `Moving` | The pick follows the pointer |
-| `Resizing` | A box's right edge, or an image box's corner, follows the pointer |
+| `Resizing` | A box's left or right edge, or one of an image box's corners, follows the pointer. The left edge and the top corners move the origin, so the opposite side stays |
 | `Panning` | `Space` with no caret, or the middle button, drags the view |
 
 - `Resizing` and `Panning` carry a `Rest`, so a pan or a resize returns to the caret or the pick it interrupted.
@@ -601,7 +603,8 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 - A canvas has no frontier. Every block of every box in view is shaped before the frame paints. A box out of view is placed at its estimated height until the background pass measures it.
 - Below 40% zoom, text paints as bars, one per row. A card keeps its frame and divider and shows no letter or placeholder. A code block shows no label and no colours.
 - A capture moved to a canvas lands in a new box 48 units right of the rightmost box or canvas stroke, level with the topmost. Nothing already there moves.
-- An image on a canvas is a text box that holds one image block, so a marquee, the lasso, a second `Ctrl+A`, a move, a delete, and undo treat it as any box. The box's width is the image's, and its height follows from the image's aspect. A press anywhere on it is its grip, and its corner is its handle. Its corner drag keeps the aspect, within 16 to 1,600 units. See "Images in the editor".
+- An image on a canvas is a text box that holds one image block, so a marquee, the lasso, a second `Ctrl+A`, a move, a delete, and undo treat it as any box. The box's width is the image's, and its height follows from the image's aspect. A press anywhere on it is its grip, and its four corners are its handles. A corner drag keeps the aspect, within 16 to 1,600 units. See "Images in the editor".
+- A press anywhere on a box that isn't being written in picks it up, so a drag moves it; released without moving, it is a click, which puts the caret there. A still click on a text box picked alone writes in it too. In the box with the caret a drag selects text, except in an empty card or code block, which it moves. `Esc` from the caret picks the box with its group. A box picked alone shows square handles on its outline, as a picked shape does: a text box's left and right edges resize it from either side, and those handles take a press before its connection handles, which sit just past them at any zoom. A box narrower than a drag's 80 units, as a short fitting one is, may stay that narrow; it widens to a new panel's 320 when it becomes a card or a code block. The box under the pointer shows only its outline.
 
 ### Ink
 
@@ -622,7 +625,17 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 
 `editor/toolbar.rs` draws one 36 px row across the top of the editor, on Pages, on a canvas, and in the Inbox, so every block kind, mark, and the drawing tools can be clicked. Each button's tooltip names it and its keyboard way, such as "Heading 1 (type # )" or "Bold (Ctrl+B)", so the bar teaches the shortcuts.
 
-- Two tables, `TEXT` and `DRAW`, list every button of the two rows in order: its id, icon, tooltip, and `Does`. The bar, the tooltips, the probes, and `--report-toolbar` all read them. Draw mode shows the draw row, and otherwise the text row shows.
+- Three tables, `MAIN`, `TEXT`, and `DRAW`, list every button of the rows in order: its id, icon, tooltip, and `Does`. The bar, the tooltips, the probes, and `--report-toolbar` all read them. Draw mode shows the draw row, the text tool the text row, and otherwise the main row shows.
+- A note space's title and tags fold into one small pill in its corner, the title and a `#n` count of its tags, until it is pressed; open, a chevron beside the title folds them again. Each pane starts folded.
+- The main row holds the hand on a note space, Select, text, card, draw, and image; the shapes and lines are in the draw row. On a note space with nothing to type into, `R`, `D`, `O`, `A`, and `L` open the draw row with that tool.
+- A drawn shape or line goes back to Select with it picked, ending draw mode on a note space, unless the draw row's lock, "Keep the tool after drawing" (`Q`), is on. Pages and PDF pages keep the tool.
+- A shape under or near the pointer shows four connection handles past the middle of its sides, turned with it, as a box shows its own; a picked shape shows its frame's handles instead. Dragging one draws an arrow to the box or shape it is dropped on, a line whose ends sit on the two (`shape_link.rs`). Box to box stays a connection.
+- Cloze is not on the toolbar. While the caret is in a flashcard, a `Control::Cloze` button sits at the card's top right: "Select words to hide" until words in it are selected, then "Hide as cloze", which makes them the card's next cloze. `Ctrl+Shift+C` does the same.
+- The settings panel holds only what styles the pick or the tool: colours, fill, width, line style, hand-drawn look, corners on a rectangle or diamond, path, arrowheads, opacity, a box's text colour, size, and alignment, its background and border, and align and spread for two things or more. It shows no position or size fields; stacking, grouping, duplicating, and deleting are in the right-click menu and on their keys.
+- A picked box has no bar of its own either: the panel is its one toolbar, and it shows from the first key typed into a box, while the caret is in it, so a size or colour can be set without leaving the box, and with the text tool on and no caret it sets the look the next box typed starts with (`Library::style_new_box`, joined to the step that starts the box), and `Del` and the right-click menu delete it. An image's "Alt text..." in its right-click menu opens the alt text's field over the image. A Pages image keeps its bar for alt text.
+- A picked line has no bar of its own; the panel holds its colour and arrowheads. Its label's field opens on the line itself, from a double click, `Enter`, or "Add label" in the right-click menu. On a labelled line the bend handle sits just above the label.
+- A press on a line drags it, as on a shape: free ends move with it, and an end on a box stays. A line takes a press 8 px either side.
+- A pick with anything drawn in it turns from the handle above its frame. Shapes, lines, and ink turn about the pick's centre; a text box or an image travels round it by its centre and stays upright, as text and images have no angle. A text box or an image alone has no turn handle, and a lone line turns by its ends.
 - `Does` says what a press does and what lights the button. A block button lights when every block the selection touches has its kind, a checklist done or not and code in any language. A mark button lights when its shortcut would remove the mark: with a caret, when the typing marks hold it, and with a selection, when `Document::marked` says the selection has a markable byte and every one has it. A selection of empty lines lights none. A draw button lights for the tool, the width the width buttons show, and the pen's colour.
 - A block button applies `Edit::SetKind` over the selected lines: its kind, or a paragraph when it is lit. Code keeps the language of the first code block among the lines, and is `Plain` otherwise. `SetKind` to a checklist leaves a line that is already one as it is, so a done line stays done and its task stays closed. Each press is one undo step.
 - Without a caret, as on a canvas with nothing in a box or with a pick, the block and mark buttons are muted and inert, and their tooltip adds "Click in a text box first". With the caret or the whole selection in code, the mark buttons are muted and inert, and their tooltip adds "Code has no formatting". `Ctrl+B`, `Ctrl+I`, and ``Ctrl+` `` do nothing at a caret in code either. Draw always works.
@@ -1137,7 +1150,8 @@ Every control a key or the pointer reaches has a role, a name, and its state, an
 
 **Canvas**
 
-- Boxes can overlap, with no "bring to front". There is no snapping, and a box has no border or fill.
+- Boxes can overlap, with no "bring to front". There is no snapping.
+- A PDF note's payload keeps a box's border, but not its background or the look of its text.
 - Text selection stays inside one box.
 - A box out of view whose real height reaches into view can stay hidden for the first frames after opening.
 - Canvas placement of a moved capture ignores ink drawn over a box's text.

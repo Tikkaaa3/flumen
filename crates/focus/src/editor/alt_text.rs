@@ -1,10 +1,12 @@
-//! An image's alt text: the button in the bar above a picked image, and
-//! the field it opens. `Enter` keeps what the field says as one undo step,
-//! and `Esc` leaves the alt text as it was.
+//! An image's alt text: the button in the bar above a picked Pages image,
+//! or "Alt text..." in a note space image's right-click menu, and the field
+//! they open, which on a note space floats over the image. `Enter` keeps
+//! what the field says as one undo step, and `Esc` leaves the alt text as
+//! it was.
 
 use focus_model::{BlockId, Edit, clean_alt};
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, Pixels, Subscription, Window, div, prelude::*, px,
 };
 
 use super::DocumentEditor;
@@ -152,6 +154,50 @@ impl DocumentEditor {
                     .into_any_element()
             }
         }
+    }
+
+    /// The alt text's field over a note space's image while it is typed,
+    /// centred above the image, or below it when there is no room above.
+    pub(super) fn canvas_alt_field(
+        &self,
+        frame: &Frame,
+        theme: &Theme,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let edit = self.alt_edit.as_ref()?;
+        let textbox = self.document(cx).block(edit.block)?.textbox()?;
+        let column = frame.boxes().iter().find(|column| column.id == textbox)?;
+        let bounds = column.outline();
+        let origin = self.view.viewport().origin;
+        let spot = |x: Pixels, y: Pixels| {
+            self.view
+                .to_window(PagePoint::new(f32::from(x), f32::from(y)))
+                - origin
+        };
+        let top = spot(bounds.left() + bounds.size.width / 2., bounds.top());
+        let below = spot(bounds.left(), bounds.bottom()).y;
+        let (width, height, gap) = (px(240.), px(32.), px(10.));
+        let room = (self.view.viewport().size.width - width - px(8.)).max(px(8.));
+        let left = (top.x - width / 2.).clamp(px(8.), room);
+        let above = top.y - height - gap;
+        let y = if above >= px(8.) { above } else { below + gap };
+        Some(
+            div()
+                .id("image-alt-field")
+                .absolute()
+                .left(left)
+                .top(y)
+                .w(width)
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_sm()
+                .occlude()
+                .child(edit.field.clone())
+                .child(crate::replay::probe("image-alt-field", 0))
+                .into_any_element(),
+        )
     }
 
     /// The bar above a picked Pages image, which holds its alt text.

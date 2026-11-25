@@ -729,7 +729,7 @@ fn emit_column(
             let row_ink = layout.ink(row_ix);
             let row_y = f32::from(origin.y) + line_height * row_ix as f32;
             for bg in &row_ink.backgrounds {
-                let x = f32::from(origin.x) + inset + f32::from(bg.start);
+                let x = f32::from(origin.x) + inset + f32::from(layout.shift(row_ix) + bg.start);
                 let w = f32::from(bg.end - bg.start);
                 if w > 0.0 {
                     let _ = writeln!(
@@ -760,17 +760,18 @@ fn emit_column(
         let Some(origin) = frame.piece_origin(block_ix) else {
             continue;
         };
+        let tint = frame.block_tint(block_ix).map(|tint| theme.tint(tint));
         emit_marker(
             svg,
             frame,
             block_ix,
             origin,
             layout,
-            frame.block_marker(block_ix),
+            (frame.block_marker(block_ix), tint),
             background,
             theme,
         );
-        emit_text_block(svg, block, origin, layout, theme);
+        emit_text_block(svg, block, origin, layout, tint, theme);
     }
 
     // Pass E: Code block language badges painted over code text on an opaque
@@ -815,8 +816,8 @@ fn emit_card_panel(
         );
     }
     let (muted, muted_a) = hsla_hex(theme.muted);
-    let letter_x = f32::from(rect.left() + CARD_LETTER_X);
-    let letter_size = f32::from(CARD_LETTER_SIZE);
+    let letter_x = f32::from(rect.left() + CARD_LETTER_X * layout.style.scale);
+    let letter_size = f32::from(CARD_LETTER_SIZE * layout.style.scale);
     let text_size = f32::from(layout.style.font_size);
     let line_height = f32::from(layout.style.line_height);
     for part in &card.parts {
@@ -914,7 +915,7 @@ fn emit_marker(
     block_ix: usize,
     origin: gpui::Point<Pixels>,
     layout: &BlockLayout,
-    marker: Marker,
+    (marker, tint): (Marker, Option<Hsla>),
     background: CanvasBackground,
     theme: &Theme,
 ) {
@@ -923,20 +924,21 @@ fn emit_marker(
     match marker {
         Marker::None => {}
         Marker::Bullet => {
-            let (fill, fill_a) = hsla_hex(theme.text);
-            let cx = f32::from(origin.x) + 13.0;
+            let (fill, fill_a) = hsla_hex(tint.unwrap_or(theme.text));
+            let cx = f32::from(origin.x) + 13.0 * style.scale;
             let cy = f32::from(origin.y) + line_height / 2.0;
             let _ = writeln!(
                 svg,
-                r#"    <circle cx="{}" cy="{}" r="3" fill="{fill}"{}/>"#,
+                r#"    <circle cx="{}" cy="{}" r="{}" fill="{fill}"{}/>"#,
                 fmt_f(cx),
                 fmt_f(cy),
+                fmt_f(3.0 * style.scale),
                 fill_opacity_attr(fill_a),
             );
         }
         Marker::Number(n) => {
             let (muted, muted_a) = hsla_hex(theme.muted);
-            let x = f32::from(origin.x + style.inset) - 6.0;
+            let x = f32::from(origin.x + style.inset) - 6.0 * style.scale;
             let baseline = f32::from(layout.ink(0).baseline);
             let baseline = if baseline > 0.0 {
                 baseline
@@ -1010,6 +1012,7 @@ fn emit_text_block(
     block: &Block,
     origin: gpui::Point<Pixels>,
     layout: &BlockLayout,
+    tint: Option<Hsla>,
     theme: &Theme,
 ) {
     let style = &layout.style;
@@ -1025,7 +1028,7 @@ fn emit_text_block(
     let base_color = if layout.muted() {
         theme.muted
     } else {
-        theme.text
+        tint.unwrap_or(theme.text)
     };
     let (base_hex, base_a) = hsla_hex(base_color);
 
@@ -1049,7 +1052,7 @@ fn emit_text_block(
             } else {
                 (line_height + font_size * 0.72) / 2.0
             };
-        let x = f32::from(origin.x) + inset;
+        let x = f32::from(origin.x) + inset + f32::from(layout.shift(row_ix));
 
         let lo = (row.bytes.start as usize).min(text.len());
         let hi = (row.bytes.end as usize).min(text.len());
@@ -2377,5 +2380,37 @@ mod tests {
             bottom[2] > 200 && bottom[0] < 60,
             "blue at the bottom: {bottom:?}"
         );
+    }
+
+    #[test]
+    fn a_boxs_text_colour_size_and_alignment_show_in_the_svg() {
+        use focus_model::{BoxText, TextAlign, TextSize};
+        let text_system = test_text_system();
+        let pink = Tint::Tag(TagColor::Pink);
+        let look = BoxText {
+            color: pink,
+            size: TextSize::Huge,
+            align: TextAlign::Right,
+        };
+        let tb = TextBox::from_stored(box_id(1), space_id(), [0.0, 0.0], 400.0, 1)
+            .unwrap()
+            .with_text(look);
+        let block = make_block(1, box_id(1), BlockKind::Paragraph, "Hi", &[]);
+        let doc = Document::canvas(space_id(), None, vec![tb], vec![block], vec![]).unwrap();
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |_| None);
+        let row = svg
+            .lines()
+            .find(|line| line.contains(">Hi</text>"))
+            .expect("the box's text");
+        let (pink_hex, _) = hsla_hex(CanvasBackground::Light.theme().tint(pink));
+        assert!(row.contains(r#"font-size="36""#), "extra large: {row}");
+        assert!(row.contains(&format!(r#"fill="{pink_hex}""#)), "pink: {row}");
+        let x: f32 = row
+            .split(r#"<text x=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|x| x.parse().ok())
+            .expect("the row's x");
+        assert!(x > 300.0, "on the right of a 400 wide box: {row}");
     }
 }

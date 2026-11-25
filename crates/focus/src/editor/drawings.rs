@@ -69,7 +69,7 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                 .zip(markers)
                 .map(|((block, _), marker)| {
                     let layout = layout::image(block, room)
-                        .unwrap_or_else(|| layout::shape_with(block, room.width, text_system));
+                        .unwrap_or_else(|| layout::shape_with(block, room, text_system));
                     Placed {
                         id: block.id(),
                         metrics: Metrics::Measured(Rc::new(layout)),
@@ -90,9 +90,9 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                     .textbox()
                     .and_then(|id| document.textbox(id))
                     .expect("every block of a canvas is in a box it holds");
-                let room = surface::box_room(px(textbox.width()));
+                let room = surface::box_room(px(textbox.width()), textbox.text());
                 let layout = layout::image(block, room)
-                    .unwrap_or_else(|| layout::shape_with(block, room.width, text_system));
+                    .unwrap_or_else(|| layout::shape_with(block, room, text_system));
                 placed.push(Placed {
                     id: block.id(),
                     metrics: Metrics::Measured(Rc::new(layout)),
@@ -119,7 +119,7 @@ pub(crate) fn place_box(
     let textbox = document.textbox(id)?;
     let run = document.box_blocks(id)?;
     let spare = super::canvas::spare_lines(document, None);
-    let room = surface::box_room(px(textbox.width()));
+    let room = surface::box_room(px(textbox.width()), textbox.text());
     let placed: Vec<Placed> = document
         .markers()
         .into_iter()
@@ -128,7 +128,7 @@ pub(crate) fn place_box(
         .map(|(ix, marker)| {
             let block = document.get(ix)?;
             let layout = layout::image(block, room)
-                .unwrap_or_else(|| layout::shape_with(block, room.width, text_system));
+                .unwrap_or_else(|| layout::shape_with(block, room, text_system));
             Some(Placed {
                 id: block.id(),
                 metrics: Metrics::Measured(Rc::new(layout)),

@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use focus_model::{
-    BlockId, BlockKind, BoxFill, BoxId, BoxSide, GradientDir, ImageHash, Marker, TagColor, TextBox,
-    Tint, Viewport,
+    BlockId, BlockKind, BoxFill, BoxId, BoxSide, BoxText, GradientDir, ImageHash, Marker, TagColor,
+    TextBox, Tint, Viewport,
 };
 use gpui::{
     Background, BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels,
@@ -66,17 +66,17 @@ const CANVAS_STEPS: RangeInclusive<i32> = -26..=16;
 /// so a box over another keeps a little space around its own text.
 const BOX_PAD: Pixels = px(4.);
 /// Where each side's connection handle sits outside a box, in screen pixels:
-/// past the grip's band above it and the resize handle on its right.
-const CONNECTOR_TOP: Pixels = px(25.);
-const CONNECTOR_RIGHT: Pixels = px(17.);
-const CONNECTOR_OTHER: Pixels = px(12.);
+/// the same on every side, past the reach of its resize handles.
+const CONNECTOR_TOP: Pixels = px(19.);
+const CONNECTOR_RIGHT: Pixels = px(19.);
+const CONNECTOR_OTHER: Pixels = px(19.);
 /// How wide a handle is drawn, and how far around it a press takes it.
 const CONNECTOR_SIZE: Pixels = px(9.);
-const CONNECTOR_REACH: Pixels = px(11.);
+const CONNECTOR_REACH: Pixels = px(9.);
 /// A connection's label, in canvas units.
-pub(super) const LINE_LABEL_SIZE: Pixels = px(12.);
-pub(super) const LINE_LABEL_HEIGHT: Pixels = px(20.);
-pub(super) const LINE_LABEL_PAD: Pixels = px(5.);
+pub(super) const LINE_LABEL_SIZE: Pixels = px(16.);
+pub(super) const LINE_LABEL_HEIGHT: Pixels = px(26.);
+pub(super) const LINE_LABEL_PAD: Pixels = px(6.);
 /// How strongly a box's background colour shows under its text, so the
 /// text stays easy to read on any colour of the palette.
 pub const BOX_FILL_ALPHA: f32 = 0.22;
@@ -131,12 +131,13 @@ pub fn frame_title_band(rect: Bounds<Pixels>, wide: Pixels) -> Bounds<Pixels> {
         size(wide + LINE_LABEL_PAD * 2., LINE_LABEL_HEIGHT),
     )
 }
-/// How tall the band above a box is where a press takes its grip, in
-/// screen pixels, so it is as easy to grab at any zoom.
-const GRIP_BAND: Pixels = px(14.);
-/// How far either side of a box's right edge a press takes its handle, in
-/// screen pixels.
+/// How far either side of a text box's left or right edge a press takes
+/// that edge, in screen pixels, so it is as easy to grab at any zoom.
 const HANDLE_REACH: Pixels = px(5.);
+/// How far into the text an edge reaches, in screen pixels.
+const HANDLE_INSIDE: Pixels = px(2.);
+/// The square handles on a held box's corners and sides, in screen pixels.
+const BOX_HANDLE: Pixels = px(8.);
 /// An image's corner handle on Pages and on a canvas alike, in screen
 /// pixels: the square painted on its bottom-right corner, and the larger
 /// square centred there where a press takes it.
@@ -265,6 +266,8 @@ impl Surface {
         Room {
             width: self.paper.text_width(),
             height: Some(self.paper.size.height - self.paper.margin * 2.),
+            size: Default::default(),
+            align: Default::default(),
         }
     }
 
@@ -398,6 +401,7 @@ pub struct Shown {
     pub width: f32,
     pub border: Option<Tint>,
     pub fill: Option<BoxFill>,
+    pub text: BoxText,
 }
 
 impl From<&TextBox> for Shown {
@@ -409,7 +413,15 @@ impl From<&TextBox> for Shown {
             width: textbox.width(),
             border: textbox.border(),
             fill: textbox.fill(),
+            text: textbox.text(),
         }
+    }
+}
+
+impl Shown {
+    /// What its blocks are laid out in.
+    pub fn room(&self) -> Room {
+        box_room(px(self.width), self.text)
     }
 }
 
@@ -460,6 +472,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             seq: textbox.seq,
             border: textbox.border,
             fill: textbox.fill,
+            text: textbox.text,
             measured: blocks[run.clone()]
                 .iter()
                 .all(|placed| placed.layout().is_some()),
@@ -497,10 +510,14 @@ fn spare_end(blocks: &[Placed], run: Range<usize>) -> Range<usize> {
     }
 }
 
-pub fn box_room(width: Pixels) -> Room {
+/// What a box's blocks are laid out in: its width, at its text's size and
+/// alignment.
+pub fn box_room(width: Pixels, text: BoxText) -> Room {
     Room {
         width,
         height: None,
+        size: text.size,
+        align: text.align,
     }
 }
 
@@ -607,6 +624,8 @@ pub struct Column {
     pub border: Option<Tint>,
     /// What paints under its text, when it has a background.
     pub fill: Option<BoxFill>,
+    /// Its text's colour, size, and alignment.
+    pub text: BoxText,
     /// Its blocks, by index, which are also its pieces.
     pub blocks: Range<usize>,
     /// The spare lines that end it after a card, which take no room, show
@@ -643,28 +662,44 @@ impl Column {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BoxPart {
     Handle(Handle),
-    /// What picks it up: the band above a text box's top edge, or the whole
-    /// of an image box.
+    /// What picks it up and moves it: the margin around a text box's text,
+    /// or the whole of an image box.
     Grip,
     Text,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Handle {
-    /// A text box's right edge, which its rows wrap at.
-    Edge,
-    /// An image box's bottom-right corner. The image's height follows its
-    /// width.
-    Corner,
+    /// A text box's left or right edge, its corners included, which its
+    /// rows wrap at. The left edge takes the box's origin with it.
+    Edge { left: bool },
+    /// One of an image box's corners. The image's height follows its
+    /// width, and the opposite corner stays put.
+    Corner { left: bool, top: bool },
 }
 
 impl Handle {
     /// The widths the model keeps the box in, so a drag shows what the
     /// release commits.
     pub fn widths(self) -> RangeInclusive<f32> {
-        TextBox::widths(self == Handle::Corner)
+        TextBox::widths(matches!(self, Handle::Corner { .. }))
+    }
+
+    /// Whether the drag moves the box's left edge, so its origin.
+    pub fn left(self) -> bool {
+        match self {
+            Handle::Edge { left } | Handle::Corner { left, .. } => left,
+        }
+    }
+
+    /// Whether the drag moves an image's top edge, so its origin.
+    pub fn top(self) -> bool {
+        matches!(self, Handle::Corner { top: true, .. })
     }
 }
+
+/// A shape's four connection handles on screen, by side.
+pub type ShapeHandles = [(BoxSide, Point<Pixels>); 4];
 
 /// What the pointer shows over a canvas's boxes, by box id.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -681,6 +716,9 @@ pub struct CanvasMarks {
     pub pending: Option<PagePoint>,
     /// The boxes that show the four handles a connection starts from.
     pub connectors: Vec<BoxId>,
+    /// The connection handles shapes show, on screen, with the one a drop
+    /// would land on lit.
+    pub shape_handles: Vec<(ShapeHandles, Option<BoxSide>)>,
     /// The box a connection being made would land on, and by which side.
     pub target: Option<(BoxId, Option<BoxSide>)>,
     /// The boxes that show a faint outline, so a box with no fill can be
@@ -1462,40 +1500,63 @@ impl Frame {
     }
 
     /// The part of the topmost box a point is on, by the box's index in
-    /// `boxes`: its handle, its grip, or its text, in that order of
-    /// preference within one box. The grip and the handle reach a fixed
-    /// distance on screen, whatever the zoom. An image box has a corner
-    /// handle and is grip everywhere else, never text, so no caret goes
-    /// into it.
+    /// `boxes`: a handle, the grip, or the text, in that order of preference
+    /// within one box. A text box's handles are its left and right edges,
+    /// and its grip the margin around its text. An image box has a handle
+    /// on each corner and is grip everywhere else, never text, so no caret
+    /// goes into it. The handles reach a fixed distance on screen, whatever
+    /// the zoom. Only a held box takes a press on its handles, which
+    /// `under` in `pointer.rs` decides.
     pub fn part_at(&self, at: PagePoint, view: &ViewMap) -> Option<(usize, BoxPart)> {
         let boxes = self.boxes();
-        let (reach, band) = (view.page_length(HANDLE_REACH), view.page_length(GRIP_BAND));
+        let reach = view.page_length(HANDLE_REACH);
+        // An edge reaches only a little into the text, so a click at the
+        // start or end of a row still places the caret, and never as far
+        // out as the connection handles, whatever the zoom.
+        let inside = view.page_length(HANDLE_INSIDE);
+        let outmost = view.page_length(CONNECTOR_OTHER - CONNECTOR_REACH);
         let corner_reach = view.page_length(IMAGE_HANDLE_REACH / 2.);
         let at = at.0;
-        let near = |edge: Pixels, x: Pixels| (edge - reach..=edge + reach).contains(&x);
-        let on_corner = |b: Bounds<Pixels>| {
-            (at.x - b.right()).abs() <= corner_reach && (at.y - b.bottom()).abs() <= corner_reach
+        let near = |outer: Pixels, edge: Pixels, x: Pixels, left: bool| match left {
+            true => ((outer - reach).max(edge - outmost)..=edge + inside).contains(&x),
+            false => (edge - inside..=(outer + reach).min(edge + outmost)).contains(&x),
+        };
+        let corner = |b: Bounds<Pixels>| {
+            [false, true].into_iter().find_map(|left| {
+                let x = if left { b.left() } else { b.right() };
+                if (at.x - x).abs() > corner_reach {
+                    return None;
+                }
+                [false, true].into_iter().find_map(|top| {
+                    let y = if top { b.top() } else { b.bottom() };
+                    ((at.y - y).abs() <= corner_reach).then_some(Handle::Corner { left, top })
+                })
+            })
         };
         let mut order: Vec<usize> = (0..boxes.len()).collect();
         order.sort_by_key(|&ix| std::cmp::Reverse(boxes[ix].seq));
         order.into_iter().find_map(|ix| {
             let b = boxes[ix].bounds;
+            // A text box's edges are taken at its outline, where its handles
+            // paint, and reach a little into the text.
+            let o = boxes[ix].outline();
+            let rows = o.top() - reach..=o.bottom() + reach;
             let part = if boxes[ix].image {
-                if on_corner(b) {
-                    BoxPart::Handle(Handle::Corner)
+                if let Some(handle) = corner(b) {
+                    BoxPart::Handle(handle)
                 } else if b.contains(&at) {
                     BoxPart::Grip
                 } else {
                     return None;
                 }
-            } else if near(b.right(), at.x) && (b.top()..=b.bottom()).contains(&at.y) {
-                BoxPart::Handle(Handle::Edge)
-            } else if (b.left()..=b.right()).contains(&at.x)
-                && (b.top() - band..b.top()).contains(&at.y)
-            {
-                BoxPart::Grip
+            } else if near(o.right(), b.right(), at.x, false) && rows.contains(&at.y) {
+                BoxPart::Handle(Handle::Edge { left: false })
+            } else if near(o.left(), b.left(), at.x, true) && rows.contains(&at.y) {
+                BoxPart::Handle(Handle::Edge { left: true })
             } else if b.contains(&at) {
                 BoxPart::Text
+            } else if boxes[ix].outline().contains(&at) {
+                BoxPart::Grip
             } else {
                 return None;
             };
@@ -1559,6 +1620,15 @@ impl Frame {
             .map(|(side, spot)| (side, view.to_page(spot)))
     }
 
+    /// The frame of card `block`'s first piece, where its Cloze button sits
+    /// while it is written in.
+    pub fn card_panel(&self, block: usize) -> Option<PageRect> {
+        let piece = self.pieces.iter().find(|piece| piece.block == block)?;
+        self.blocks[block].layout()?.card.as_ref()?;
+        let (bounds, first, _) = self.panel(piece)?;
+        first.then_some(PageRect(bounds))
+    }
+
     /// The frame of each card in box `ix`, as the painter draws it: a face,
     /// or its editable form while it is written in, for `--report-canvas`.
     pub fn card_frames(&self, ix: usize) -> Vec<Bounds<Pixels>> {
@@ -1575,13 +1645,13 @@ impl Frame {
         &self,
         at: PagePoint,
         view: &ViewMap,
-        from: BoxId,
+        from: Option<BoxId>,
     ) -> Option<(BoxId, BoxSide)> {
         let others: Vec<BoxId> = self
             .boxes()
             .iter()
             .map(|column| column.id)
-            .filter(|id| *id != from)
+            .filter(|id| Some(*id) != from)
             .collect();
         if let Some(on_handle) = self.connector_at(at, view, &others) {
             return Some(on_handle);
@@ -1589,7 +1659,8 @@ impl Frame {
         let ix = self.box_at(at)?;
         let column = &self.boxes()[ix];
         let edges = super::connect::edges(column.bounds);
-        (column.id != from).then(|| (column.id, super::connect::nearest_side(edges, at.coords())))
+        (Some(column.id) != from)
+            .then(|| (column.id, super::connect::nearest_side(edges, at.coords())))
     }
 
     /// The box holding block `block`, by its index in `boxes`.
@@ -2157,13 +2228,33 @@ impl Frame {
         }
         let layout = placed.layout()?;
         let piece = self.pieces_of(block).next()?;
+        let side = CHECKBOX * layout.style.scale;
         Some(Bounds::new(
             point(
-                piece.origin.x + px(4.),
-                piece.origin.y + (layout.line_height() - CHECKBOX) / 2.,
+                piece.origin.x + px(4.) * layout.style.scale,
+                piece.origin.y + (layout.line_height() - side) / 2.,
             ),
-            size(CHECKBOX, CHECKBOX),
+            size(side, side),
         ))
+    }
+
+    /// The colour a box's text takes where it isn't the text's own: `None`
+    /// on Pages, in a box with the text's colour, and in a code block,
+    /// whose colours are its own.
+    fn text_tint(&self, piece: &Piece) -> Option<Tint> {
+        let Ground::Canvas(columns) = &self.ground else {
+            return None;
+        };
+        let tint = columns.get(piece.page)?.text.color;
+        let code = self.blocks[piece.block].style().mono;
+        (tint != Tint::Text && !code).then_some(tint)
+    }
+
+    /// The colour the text of block `block` takes, as `text_tint` gives it.
+    pub(super) fn block_tint(&self, block: usize) -> Option<Tint> {
+        self.pieces_of(block)
+            .next()
+            .and_then(|piece| self.text_tint(piece))
     }
 
     /// The checklist block whose checkbox is at `at`, with a little slack.
@@ -2801,10 +2892,12 @@ impl Frame {
                         paint_connectors(view.rect(bounds), lit, theme, window);
                     }
                     if overlay.marks.handles.contains(&id) {
-                        match boxes[ix].image {
-                            true => paint_image_handle(view.rect(bounds), theme, window),
-                            false => paint_handles(view.rect(bounds), theme, window),
-                        }
+                        paint_box_handles(view.rect(outline), boxes[ix].image, theme, window);
+                    }
+                }
+                for (spots, lit) in &overlay.marks.shape_handles {
+                    for (side, spot) in spots {
+                        paint_connector(*spot, *lit == Some(*side), theme, window);
                     }
                 }
                 paint_line_labels(view, &overlay.lines, text, theme, window);
@@ -3015,7 +3108,8 @@ impl Frame {
             let color = if layout.muted() {
                 theme.muted
             } else {
-                theme.text
+                self.text_tint(piece)
+                    .map_or(theme.text, |tint| theme.tint(tint))
             };
             // A face turning over shows its new side once it is edge-on.
             let shows = turning(piece).map_or(1., card_face::text_shows);
@@ -3038,10 +3132,12 @@ impl Frame {
                 });
             self.paint_rows(piece, view, window, |row, layout, at, window| {
                 let bytes = &layout.rows()[row].bytes;
+                // The row paints from its shift, which its caret stops hold.
+                let shift = layout.shift(row);
                 let underline = composition.and_then(|(_, range)| {
                     let lo = range.start.max(bytes.start);
                     let hi = range.end.min(bytes.end);
-                    (lo < hi).then(|| layout.x_for(row, lo)..layout.x_for(row, hi))
+                    (lo < hi).then(|| layout.x_for(row, lo) - shift..layout.x_for(row, hi) - shift)
                 });
                 let ink = Ink {
                     text: color,
@@ -3074,8 +3170,9 @@ impl Frame {
             if y + height < top || y > bottom {
                 continue;
             }
+            let x = piece.origin.x + layout.style.inset + layout.shift(row);
             let at = Place {
-                origin: view.point(point(piece.origin.x + layout.style.inset, y)),
+                origin: view.point(point(x, y)),
                 line_height: height,
                 zoom: view.zoom,
                 text_zoom: view.text_zoom,
@@ -3100,18 +3197,20 @@ impl Frame {
         match placed.marker {
             Marker::None => {}
             Marker::Bullet => {
-                let dot = px(6.);
+                let dot = px(6.) * style.scale;
                 let bounds = Bounds::new(
-                    point(at.x + px(10.), at.y + (height - dot) / 2.),
+                    point(at.x + px(10.) * style.scale, at.y + (height - dot) / 2.),
                     size(dot, dot),
                 );
-                window.paint_quad(
-                    fill(view.rect(bounds), theme.text).corner_radii(dot / 2. * view.zoom),
-                );
+                let color = self
+                    .text_tint(piece)
+                    .map_or(theme.text, |tint| theme.tint(tint));
+                window
+                    .paint_quad(fill(view.rect(bounds), color).corner_radii(dot / 2. * view.zoom));
             }
             Marker::Number(n) => {
                 let line = label(format!("{n}.").into(), style.font_size, window);
-                let x = at.x + style.inset - px(6.) - line.width;
+                let x = at.x + style.inset - px(6.) * style.scale - line.width;
                 let place = Place {
                     origin: view.point(point(x, at.y)),
                     line_height: height,
@@ -3163,7 +3262,8 @@ impl Frame {
                     if text == Text::Bars || tick_alpha <= 0. {
                         return;
                     }
-                    let tick = label("\u{2713}".into(), px(12.), window);
+                    let tick_size = px(12.) * style.scale;
+                    let tick = label("\u{2713}".into(), tick_size, window);
                     let x = bounds.left() + (bounds.size.width - tick.width) / 2.;
                     let place = Place {
                         origin: view.point(point(x, bounds.top())),
@@ -3173,7 +3273,7 @@ impl Frame {
                     };
                     paint_label(
                         &tick,
-                        px(12.),
+                        tick_size,
                         place,
                         theme.surface.opacity(tick_alpha),
                         window,
@@ -3294,16 +3394,11 @@ fn paint_card(
         underline: None,
         colors: &[],
     };
+    let letter_size = card_letter_size(style);
     for row in &card.parts {
-        let letter = label(row.part.letter().into(), CARD_LETTER_SIZE, window);
-        let at = place(card.frame.left() + CARD_LETTER_X, row.top);
-        painter::text(
-            &letter_ink(&letter, style),
-            CARD_LETTER_SIZE,
-            at,
-            &muted,
-            window,
-        );
+        let letter = label(row.part.letter().into(), letter_size, window);
+        let at = place(card.frame.left() + CARD_LETTER_X * style.scale, row.top);
+        painter::text(&letter_ink(&letter, style), letter_size, at, &muted, window);
         if row.blank {
             let name = label(row.part.placeholder().into(), style.font_size, window);
             paint_label(
@@ -3392,11 +3487,16 @@ pub(super) fn paint_card_edge(
     }));
 }
 
+/// The size of a card's Q and A, which follow its box's text size.
+pub(super) fn card_letter_size(style: &BlockStyle) -> Pixels {
+    CARD_LETTER_SIZE * style.scale
+}
+
 /// A card letter's ink on the baseline its row's text sits on, which is
 /// lower in the line box than a smaller font's own.
 pub(super) fn letter_ink(letter: &ShapedLine, style: &BlockStyle) -> RowInk {
     let mut ink = label_ink(letter, style.line_height);
-    let scale = style.font_size / CARD_LETTER_SIZE;
+    let scale = style.font_size / card_letter_size(style);
     let (ascent, descent) = (letter.ascent * scale, letter.descent * scale);
     ink.baseline = (style.line_height - ascent - descent) / 2. + ascent;
     ink
@@ -3547,19 +3647,20 @@ fn paint_connectors(
     window: &mut Window,
 ) {
     for (side, spot) in connectors(rect) {
-        let dot = Bounds::centered_at(spot, size(CONNECTOR_SIZE, CONNECTOR_SIZE));
-        let color = if lit == Some(side) {
-            theme.accent
-        } else {
-            theme.surface
-        };
-        window.paint_quad(
-            fill(dot, color)
-                .corner_radii(CONNECTOR_SIZE / 2.)
-                .border_widths(px(1.5))
-                .border_color(theme.accent),
-        );
+        paint_connector(spot, lit == Some(side), theme, window);
     }
+}
+
+/// One connection handle, a dot on screen, filled in the accent when lit.
+fn paint_connector(spot: Point<Pixels>, lit: bool, theme: &Theme, window: &mut Window) {
+    let dot = Bounds::centered_at(spot, size(CONNECTOR_SIZE, CONNECTOR_SIZE));
+    let color = if lit { theme.accent } else { theme.surface };
+    window.paint_quad(
+        fill(dot, color)
+            .corner_radii(CONNECTOR_SIZE / 2.)
+            .border_widths(px(1.5))
+            .border_color(theme.accent),
+    );
 }
 
 /// The connections, each run of one colour as one path. A picked one paints
@@ -3645,28 +3746,25 @@ fn paint_dashed(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     ));
 }
 
-/// A box's grip, a short bar centred in the band above it, and its handle,
-/// a short bar on its right edge, in screen pixels.
-fn paint_handles(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
-    let bar = px(5.);
-    let grip_width = px(28.).min(rect.size.width);
-    let grip = Bounds::new(
-        point(
-            rect.left() + (rect.size.width - grip_width) / 2.,
-            rect.top() - GRIP_BAND / 2. - bar / 2.,
-        ),
-        size(grip_width, bar),
-    );
-    let handle_height = px(28.).min(rect.size.height);
-    let handle = Bounds::new(
-        point(
-            rect.right() - bar / 2.,
-            rect.top() + (rect.size.height - handle_height) / 2.,
-        ),
-        size(bar, handle_height),
-    );
-    for bar_rect in [grip, handle] {
-        window.paint_quad(fill(bar_rect, theme.muted).corner_radii(bar / 2.));
+/// A picked box's handles, small squares in screen pixels on its outline,
+/// as a picked shape has: on a text box's four corners and, when it is
+/// tall enough to leave them room, the middle of its left and right edges,
+/// which a drag of either side resizes; and on an image box's four corners.
+fn paint_box_handles(rect: Bounds<Pixels>, image: bool, theme: &Theme, window: &mut Window) {
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    let mid = t + rect.size.height / 2.;
+    let mut spots = vec![point(l, t), point(r, t), point(l, b), point(r, b)];
+    if !image && rect.size.height > BOX_HANDLE * 5. {
+        spots.extend([point(l, mid), point(r, mid)]);
+    }
+    for spot in spots {
+        let square = Bounds::centered_at(spot, size(BOX_HANDLE, BOX_HANDLE));
+        window.paint_quad(
+            fill(square, theme.surface)
+                .corner_radii(px(2.))
+                .border_widths(px(1.5))
+                .border_color(theme.accent),
+        );
     }
 }
 
@@ -5182,7 +5280,7 @@ mod tests {
 
     #[test]
     fn ink_on_a_canvas_follows_the_image_box_under_it() {
-        let image = picture(640, 480, None, box_room(px(200.)));
+        let image = picture(640, 480, None, box_room(px(200.), BoxText::default()));
         let frame = place_canvas(
             placed(vec![paragraph(1), image]),
             vec![
@@ -5210,7 +5308,7 @@ mod tests {
 
     #[test]
     fn an_image_box_is_grip_with_a_corner_handle_and_never_text() {
-        let image = picture(640, 480, None, box_room(px(200.)));
+        let image = picture(640, 480, None, box_room(px(200.), BoxText::default()));
         let frame = place_canvas(
             placed(vec![paragraph(1), image]),
             vec![
@@ -5221,12 +5319,16 @@ mod tests {
         assert!(!frame.boxes()[0].image && frame.boxes()[1].image);
         let at_100 = canvas_view([0., 0.], 1., 800., 600.);
         let part = |x, y| frame.part_at(at(x, y), &at_100);
-        assert_eq!(part(300., 250.), Some((1, BoxPart::Handle(Handle::Corner))));
+        let corner = |left, top| Some((1, BoxPart::Handle(Handle::Corner { left, top })));
+        assert_eq!(part(300., 250.), corner(false, false));
         assert_eq!(
             part(308., 242.),
-            Some((1, BoxPart::Handle(Handle::Corner))),
+            corner(false, false),
             "8 px either way of the corner at 300,250"
         );
+        assert_eq!(part(100., 100.), corner(true, true), "every corner resizes it");
+        assert_eq!(part(300., 100.), corner(false, true));
+        assert_eq!(part(100., 250.), corner(true, false));
         assert_eq!(part(309., 250.), None);
         assert_eq!(
             part(299., 200.),
@@ -5242,11 +5344,18 @@ mod tests {
         let at_25 = canvas_view([0., 0.], 0.25, 800., 600.);
         assert_eq!(
             frame.part_at(at(332., 282.), &at_25),
-            Some((1, BoxPart::Handle(Handle::Corner))),
+            corner(false, false),
             "at 25%, below the bars, the 8 px reach 32 units"
         );
-        assert_eq!(Handle::Corner.widths(), 16.0..=1600.0);
-        assert_eq!(Handle::Edge.widths(), 80.0..=1600.0);
+        assert_eq!(
+            Handle::Corner {
+                left: true,
+                top: false
+            }
+            .widths(),
+            16.0..=1600.0
+        );
+        assert_eq!(Handle::Edge { left: true }.widths(), 80.0..=1600.0);
     }
 
     #[test]
@@ -5920,26 +6029,34 @@ mod tests {
         );
         let at_100 = canvas_view([0., 0.], 1., 800., 600.);
         let part = |x, y| frame.part_at(at(x, y), &at_100);
+        let right = Some((0, BoxPart::Handle(Handle::Edge { left: false })));
+        assert_eq!(part(199., 40.), right, "2 px inside x 200, 5 px past the outline at 204");
+        assert_eq!(part(209., 40.), right);
+        assert_eq!(part(210., 40.), None);
+        assert_eq!(part(197., 40.), Some((0, BoxPart::Text)), "the end of a row");
         assert_eq!(
-            part(199., 40.),
-            Some((0, BoxPart::Handle(Handle::Edge))),
-            "5 px either side of x 200"
+            part(-4., 40.),
+            Some((0, BoxPart::Handle(Handle::Edge { left: true }))),
+            "the left edge resizes too"
         );
-        assert_eq!(part(204., 40.), Some((0, BoxPart::Handle(Handle::Edge))));
-        assert_eq!(part(206., 40.), None);
+        assert_eq!(part(3., 40.), Some((0, BoxPart::Text)), "the start of a row");
         assert_eq!(
             part(200., 20.),
             Some((1, BoxPart::Text)),
             "the newer box's text covers the older box's handle"
         );
-        assert_eq!(part(250., 5.), Some((1, BoxPart::Grip)), "14 px above y 10");
-        assert_eq!(part(100., -5.), Some((0, BoxPart::Grip)));
-        assert_eq!(part(100., -15.), None);
+        assert_eq!(
+            part(250., 7.),
+            Some((1, BoxPart::Grip)),
+            "the margin above its text, 4 units"
+        );
+        assert_eq!(part(100., -3.), Some((0, BoxPart::Grip)));
+        assert_eq!(part(100., -5.), None, "no grip band above it");
         assert_eq!(part(100., 45.), Some((0, BoxPart::Text)));
         let at_50 = canvas_view([0., 0.], 0.5, 800., 600.);
         assert_eq!(
             frame.part_at(at(209., 40.), &at_50),
-            Some((0, BoxPart::Handle(Handle::Edge))),
+            right,
             "at 50% the 5 px reach 10 units"
         );
         assert_eq!(frame.box_of(1), Some(1));

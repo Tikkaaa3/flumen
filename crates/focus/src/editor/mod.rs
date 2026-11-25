@@ -16,6 +16,7 @@ mod drawings;
 mod drawn;
 mod element;
 mod find;
+mod fit;
 mod image;
 mod ink;
 mod input;
@@ -28,9 +29,9 @@ mod painter;
 mod panel;
 mod pick;
 mod picks;
-mod place;
 mod pointer;
 mod replay;
+mod shape_link;
 mod sketch;
 mod snap;
 mod surface;
@@ -76,7 +77,7 @@ use ink::{
     Done, Draw, DrawStyle, Drawing as InkDrawing, Gesture, InkCache, Live, OnScreen,
     SIMPLIFY_TOLERANCE, Tool,
 };
-use layout::{Affinity, BlockLayout, BlockStyle, Cache, Room};
+use layout::{Affinity, BlockLayout, Cache, Room};
 use motion::{Dir, Unit};
 use pointer::Pointer;
 pub use replay::{
@@ -89,6 +90,7 @@ use surface::{
 };
 
 pub use toolbar::bar as editor_toolbar;
+pub use toolbar::bottom as toolbar_bottom;
 pub use toolbar::{PaneDoes, pill_frame, pill_line};
 
 const CONTEXT: &str = "Editor";
@@ -102,6 +104,9 @@ const LINE_PICKED: &str = "Editor NoCaret LinePicked";
 const BOX_PICKED: &str = "Editor NoCaret BoxPicked";
 /// The editor while the draw row is open.
 const DRAW_ROW: &str = "Editor && DrawRow";
+/// A note space with nothing to type into, where a letter opens the draw
+/// row with that shape tool.
+const TOOL_KEYS: &str = "Editor && ToolKeys";
 /// How far `Alt+Left` and `Alt+Right` resize a box or an image, and with
 /// `Shift`.
 const RESIZE_STEP: f32 = 10.;
@@ -210,6 +215,7 @@ actions!(
         ColorBlue,
         ColorGreen,
         SelectPen,
+        KeepTool,
         SelectEraser,
         SelectStrokeEraser,
         SelectLasso,
@@ -254,6 +260,11 @@ pub struct Resize(f32);
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = editor, no_json)]
 pub struct MoveImage(bool);
+
+/// Opens the draw row with a shape or line tool, from its letter.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = editor, no_json)]
+pub struct QuickTool(Tool);
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(CONTEXT);
@@ -346,6 +357,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("a", SelectArrow, Some(DRAW_ROW)),
         KeyBinding::new("tab", PickNext, Some(DRAW_ROW)),
         KeyBinding::new("shift-tab", PickPrev, Some(DRAW_ROW)),
+        KeyBinding::new("q", KeepTool, Some(DRAW_ROW)),
+        KeyBinding::new("r", QuickTool(Tool::Rectangle), Some(TOOL_KEYS)),
+        KeyBinding::new("d", QuickTool(Tool::Diamond), Some(TOOL_KEYS)),
+        KeyBinding::new("o", QuickTool(Tool::Ellipse), Some(TOOL_KEYS)),
+        KeyBinding::new("a", QuickTool(Tool::Arrow), Some(TOOL_KEYS)),
+        KeyBinding::new("l", QuickTool(Tool::Line), Some(TOOL_KEYS)),
     ]);
     find::bind_keys(cx);
 }
@@ -426,6 +443,12 @@ pub struct DocumentEditor {
     /// Whether the toolbar shows its text row. Draw mode shows the draw
     /// row, and otherwise the main row shows.
     text_row: bool,
+    /// Whether a shape or line tool stays after drawing one, the toolbar's
+    /// lock. Otherwise one shape hands back to Select, with it picked.
+    keep_tool: bool,
+    /// The box last fitted to its text and the width that gave it, so
+    /// typing faster than frames paint keeps it fitting. See `fit.rs`.
+    fitted: Option<(BoxId, f32)>,
     /// Whether the toolbar's hand is the tool, so the left button pans a
     /// note space.
     hand: bool,
@@ -601,6 +624,8 @@ impl DocumentEditor {
             find: None,
             draw: None,
             text_row: false,
+            keep_tool: false,
+            fitted: None,
             hand: false,
             pointer: None,
             style: draw_prefs::style(cx),
@@ -926,13 +951,13 @@ impl DocumentEditor {
     }
 
     fn metrics(&mut self, block: &Block, rev: Rev, room: Room) -> Metrics {
-        let style = BlockStyle::of(block.kind());
+        let style = room.style(block.kind());
         if let Some(resize) = self.resizing.filter(|resize| resize.block == block.id())
             && let Some(layout) = layout::image_at(block, room, resize.width)
         {
             return Metrics::Measured(Rc::new(layout));
         }
-        if let Some(layout) = self.layouts.fresh(block.id(), rev, room.width) {
+        if let Some(layout) = self.layouts.fresh(block.id(), rev, room) {
             return Metrics::Measured(layout);
         }
         if let Some(layout) = self.layouts.image(block, rev, room) {
@@ -942,7 +967,7 @@ impl DocumentEditor {
             Some(rows) => Metrics::Stale { style, rows },
             None => Metrics::Estimated {
                 style,
-                rows: layout::estimate(block, room.width),
+                rows: layout::estimate(block, room),
             },
         }
     }
@@ -1323,7 +1348,7 @@ impl DocumentEditor {
             .nth(ix)
             .expect("a fresh frame has the document's blocks");
         let room = match block.textbox().and_then(|id| doc.textbox(id)) {
-            Some(textbox) => surface::box_room(px(textbox.width())),
+            Some(textbox) => surface::box_room(px(textbox.width()), textbox.text()),
             None => self.surface.room(),
         };
         self.layouts.shape(block, rev, room, window)
@@ -1720,11 +1745,16 @@ impl DocumentEditor {
             return false;
         };
         let now = Clock::now(cx);
+        let fitting = self.fitting_box(cx);
         let selected = self.library.update(cx, |library, _| {
             let edit = edit(library.document(space)?, at)?;
             library.edit(space, at.into(), edit, now)
         });
-        self.land(selected, window, cx)
+        let landed = self.land(selected, window, cx);
+        if landed && let Some(textbox) = fitting {
+            self.fit_box(textbox, window, cx);
+        }
+        landed
     }
 
     /// Applies an edit that needs no caret, such as adding, moving,
@@ -1754,6 +1784,12 @@ impl DocumentEditor {
         let Some(&Pointer::Editing { textbox }) = self.canvas.as_ref().map(|c| &c.pointer) else {
             return;
         };
+        self.centre_box_label(textbox, window, cx);
+    }
+
+    /// Sizes `textbox` to its text and centres it on its shape again, when
+    /// it is a shape's label, as part of the edit just made.
+    fn centre_box_label(&mut self, textbox: BoxId, window: &mut Window, cx: &mut Context<Self>) {
         if focus_model::label_shape(self.document(cx), textbox).is_none() {
             return;
         }
@@ -1892,10 +1928,8 @@ impl DocumentEditor {
             toolbar::Does::Shape(_)
             | toolbar::Does::Cycle(_)
             | toolbar::Does::Mark(_)
-            | toolbar::Does::Cloze
             | toolbar::Does::Image
                 if composing => {}
-            toolbar::Does::Cloze => self.make_cloze(window, cx),
             toolbar::Does::Image => self.pick_images(window, cx),
             toolbar::Does::Hand => {
                 self.hand = self.canvas.is_some();
@@ -1903,6 +1937,10 @@ impl DocumentEditor {
             }
             toolbar::Does::Select => {
                 self.hand = false;
+                cx.notify();
+            }
+            toolbar::Does::KeepTool => {
+                self.keep_tool = !self.keep_tool;
                 cx.notify();
             }
             toolbar::Does::TextRow => {
@@ -2000,6 +2038,7 @@ impl DocumentEditor {
             (Some(draw), _) => toolbar::State::Draw {
                 tool: draw.gesture.tool(),
                 canvas: self.document(cx).layout() == Layout::Canvas,
+                keep: self.keep_tool,
             },
             (None, true) => toolbar::State::Text {
                 at: match self.selection {
@@ -2747,6 +2786,22 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    /// Opens the draw row with a shape or line tool, from its letter on a
+    /// note space with nothing to type into.
+    fn take_quick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_none() || self.pdf {
+            return;
+        }
+        self.hand = false;
+        self.text_row = false;
+        self.pending_kind = BlockKind::Paragraph;
+        if self.draw.is_none() {
+            self.toggle_draw(&ToggleDraw, window, cx);
+        }
+        self.choose(tool, cx);
+        cx.notify();
+    }
+
     /// Takes a tool and drops what was picked.
     fn choose(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if let Some(draw) = &mut self.draw {
@@ -3286,6 +3341,21 @@ impl Render for DocumentEditor {
         if self.draw.is_some() {
             keys.add("DrawRow");
         }
+        // With nothing to type into on a note space, a shape tool's letter
+        // takes it from the main row, as on a whiteboard. A click on empty
+        // canvas waits for typing, so it takes no letters.
+        if self.draw.is_none()
+            && !self.pdf
+            && !self.text_row
+            && no_caret
+            && key_context != LINE_PICKED
+            && matches!(
+                self.canvas.as_ref().map(|canvas| &canvas.pointer),
+                Some(Pointer::Idle | Pointer::Selected { .. })
+            )
+        {
+            keys.add("ToolKeys");
+        }
         let caret_block: SharedString = self
             .selection
             .map(|at| at.head.block)
@@ -3405,6 +3475,12 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &ColorBlue, _, cx| e.set_color(InkColor::Blue, cx)))
             .on_action(cx.listener(|e, _: &ColorGreen, _, cx| e.set_color(InkColor::Green, cx)))
             .on_action(cx.listener(|e, _: &SelectPen, _, cx| e.choose(Tool::Pen, cx)))
+            .on_action(cx.listener(|e, _: &KeepTool, window, cx| {
+                e.press(toolbar::Does::KeepTool, window, cx)
+            }))
+            .on_action(cx.listener(|e, QuickTool(tool): &QuickTool, window, cx| {
+                e.take_quick_tool(*tool, window, cx)
+            }))
             .on_action(cx.listener(|e, _: &SelectEraser, _, cx| e.choose(Tool::Eraser, cx)))
             .on_action(
                 cx.listener(|e, _: &SelectStrokeEraser, _, cx| e.choose(Tool::StrokeEraser, cx)),

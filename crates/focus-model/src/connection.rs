@@ -215,6 +215,10 @@ pub struct Connection {
     group: Option<GroupId>,
     /// Whether it is locked in place.
     locked: bool,
+    /// Where the line bends through, in page units from the middle of its
+    /// two ends, so the bend follows when the ends move. `None` runs it as
+    /// its style does. An elbowed line ignores it.
+    bend: Option<[f32; 2]>,
 }
 
 /// What a change to a connection sets.
@@ -252,6 +256,7 @@ impl Connection {
             anchor: InkAnchor::Canvas { origin: [0., 0.] },
             group: None,
             locked: false,
+            bend: None,
         })
     }
 
@@ -283,6 +288,7 @@ impl Connection {
             anchor: InkAnchor::Canvas { origin: [0., 0.] },
             group: None,
             locked: false,
+            bend: None,
         }
     }
 
@@ -308,6 +314,7 @@ impl Connection {
             anchor,
             group: None,
             locked: false,
+            bend: None,
         })
     }
 
@@ -368,6 +375,22 @@ impl Connection {
     pub fn with_locked(mut self, locked: bool) -> Connection {
         self.locked = locked;
         self
+    }
+
+    /// Where the line bends through, from the middle of its ends.
+    pub fn bend(&self) -> Option<[f32; 2]> {
+        self.bend
+    }
+
+    /// The same line bent as a stored row says. A bend that isn't finite
+    /// is dropped.
+    pub fn with_bend(mut self, bend: Option<[f32; 2]>) -> Connection {
+        self.set_bend(bend);
+        self
+    }
+
+    pub(crate) fn set_bend(&mut self, bend: Option<[f32; 2]>) {
+        self.bend = bend.filter(|bend| crate::shape::within_reach(bend));
     }
 
     pub(crate) fn set_locked(&mut self, locked: bool) {

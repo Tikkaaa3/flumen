@@ -577,12 +577,13 @@ impl<'d> Tx<'d> {
         &mut self,
         id: ConnectionId,
         anchor: InkAnchor,
-        from: EndAt,
-        to: EndAt,
+        (from, to): (EndAt, EndAt),
+        bend: Option<[f32; 2]>,
     ) {
         self.touch_connection(id);
         if let Some(mut line) = self.doc.take_line(id) {
             line.place(anchor, from, to);
+            line.set_bend(bend);
             self.doc.put_line(line);
         }
     }
@@ -796,7 +797,9 @@ impl<'d> Tx<'d> {
     }
 
     /// Clamps `width` to the range the box may have, which depends on what
-    /// it holds. Ink on an image box's image scales with it.
+    /// it holds. A box already narrower than that range's least, as a short
+    /// one that fits its text is, may stay as narrow. Ink on an image box's
+    /// image scales with it.
     pub(crate) fn resize_box(&mut self, id: BoxId, width: f32) {
         let image = self
             .doc
@@ -809,16 +812,18 @@ impl<'d> Tx<'d> {
             return;
         };
         let from = textbox.width();
-        textbox.resize(width, TextBox::widths(image.is_some()));
+        let widths = TextBox::widths(image.is_some());
+        textbox.resize(width, widths.start().min(from)..=*widths.end());
         let to = textbox.width();
         if let Some(block) = image {
             self.scale_ink(block, from, to);
         }
     }
 
-    /// Sets a shape label's box to `width`, below the narrowest a box may
-    /// be dragged to, so a short label's box fits its text and centres on
-    /// the shape the way its text does.
+    /// Sets a box to `width`, below the narrowest a box may be dragged to:
+    /// a shape label's box, so a short label fits its text and centres on
+    /// the shape the way its text does, and a box being typed in that fits
+    /// its text.
     pub(crate) fn fit_label_box(&mut self, id: BoxId, width: f32) {
         self.touch_box(id);
         if let Some(textbox) = self.doc.box_mut(id) {
@@ -1245,8 +1250,8 @@ impl<'d> Tx<'d> {
                             self.place_line(
                                 lid,
                                 InkAnchor::Canvas { origin },
-                                line.from().at,
-                                line.to().at,
+                                (line.from().at, line.to().at),
+                                line.bend(),
                             );
                         }
                     }
@@ -1257,17 +1262,17 @@ impl<'d> Tx<'d> {
     }
 
     /// A new box at `origin` holding a copy of the text of `source`, at its
-    /// width, with its border and background, above every other box. An
+    /// width, with its border, background, and look of its text, above every other box. An
     /// image box copies its image. Ink on the source stays with the source.
     pub(crate) fn copy_box(&mut self, source: BoxId, origin: [f32; 2]) -> BoxId {
         let width = self
             .doc
             .textbox(source)
             .map_or(TextBox::NEW_WIDTH, TextBox::width);
-        let (border, fill) = self
-            .doc
-            .textbox(source)
-            .map_or((None, None), |textbox| (textbox.border(), textbox.fill()));
+        let (border, fill, text) = self.doc.textbox(source).map_or(
+            (None, None, Default::default()),
+            |textbox| (textbox.border(), textbox.fill(), textbox.text()),
+        );
         let copies: Vec<Copied> = self
             .doc
             .box_blocks(source)
@@ -1279,6 +1284,7 @@ impl<'d> Tx<'d> {
         self.edit_box(id, |textbox| {
             textbox.set_border(border);
             textbox.set_fill(fill);
+            textbox.set_text(text);
         });
         id
     }

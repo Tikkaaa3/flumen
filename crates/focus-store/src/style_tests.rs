@@ -1,12 +1,12 @@
-//! Box backgrounds, gradients, and frames through the real file: saved,
-//! loaded again, and taken away again.
+//! Box backgrounds, gradients, the look of a box's text, and frames
+//! through the real file: saved, loaded again, and taken away again.
 
 use std::time::Duration;
 
 use focus_model::{
-    BoxFill, BoxFillChange, Edit, Fill, Gradient, GradientDir, InkAnchor, InkColor, InsertBy,
-    Layout, Library, Look, LookChange, MarkSet, NewShape, ObjectIds, Selected, ShapeId, ShapeKind,
-    SpaceId, TagColor, Timestamp, Tint,
+    BoxFill, BoxFillChange, BoxLookChange, BoxText, Edit, Fill, Gradient, GradientDir, InkAnchor,
+    InkColor, InsertBy, Layout, Library, Look, LookChange, MarkSet, NewShape, ObjectIds, Selected,
+    ShapeId, ShapeKind, SpaceId, TagColor, TextAlign, TextSize, Timestamp, Tint,
 };
 use rusqlite::Connection;
 
@@ -85,6 +85,17 @@ fn a_background_a_gradient_and_a_frame_come_back_as_they_were_saved() {
         let edit = Edit::SetBoxFill { boxes, change };
         library.edit(space, Selected::Nothing, edit, now).unwrap();
     }
+    for change in [
+        BoxLookChange::TextColor(pink),
+        BoxLookChange::TextSize(TextSize::Huge),
+        BoxLookChange::TextAlign(TextAlign::Right),
+    ] {
+        let edit = Edit::SetBoxLook {
+            boxes: vec![a],
+            change,
+        };
+        library.edit(space, Selected::Nothing, edit, now).unwrap();
+    }
 
     let frame = add_shape(&mut library, space, ShapeKind::Frame, "Plan");
     let rect = add_shape(&mut library, space, ShapeKind::Rectangle, "");
@@ -119,6 +130,15 @@ fn a_background_a_gradient_and_a_frame_come_back_as_they_were_saved() {
         document.textbox(b).unwrap().fill(),
         Some(BoxFill::solid(teal))
     );
+    assert_eq!(
+        document.textbox(a).unwrap().text(),
+        BoxText {
+            color: pink,
+            size: TextSize::Huge,
+            align: TextAlign::Right,
+        }
+    );
+    assert_eq!(document.textbox(b).unwrap().text(), BoxText::default());
     let framed = document.shape(frame).unwrap();
     assert_eq!((framed.kind(), framed.title()), (ShapeKind::Frame, "Plan"));
     let look = document.shape(rect).unwrap().look();

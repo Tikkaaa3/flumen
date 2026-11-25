@@ -30,6 +30,10 @@ pub enum Control {
     /// A code block's label, at its top right, naming its language. It
     /// opens the picker of languages.
     Lang(CodeLang),
+    /// At the top right of the flashcard being written in: it hides the
+    /// words selected in it as the card's next cloze. `ready` once words
+    /// are selected; until then it says to select some.
+    Cloze { ready: bool },
 }
 
 impl Control {
@@ -40,6 +44,7 @@ impl Control {
             Control::Mark(_) => "line-mark",
             Control::Capture => "capture-button",
             Control::Lang(_) => "code-label",
+            Control::Cloze { .. } => "card-cloze",
         }
     }
 }
@@ -217,6 +222,7 @@ impl DocumentEditor {
             Control::Track => self.set_tracked(control.id, true, cx),
             Control::Capture => self.press_capture_button(control, cx),
             Control::Lang(lang) => self.press_code_label(control, lang, window, cx),
+            Control::Cloze { .. } => self.make_cloze(window, cx),
         }
     }
 

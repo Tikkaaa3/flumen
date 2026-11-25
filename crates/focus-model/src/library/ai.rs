@@ -20,7 +20,7 @@ use crate::marks::{MarkSet, Marks};
 use crate::shape::{Dash, Fill, Look, Rough, Shape, ShapeKind, check_box, within_reach};
 use crate::space::{Layout, Space, Title};
 use crate::tag::{Tag, TagName};
-use crate::textbox::TextBox;
+use crate::textbox::{BoxFill, BoxText, TextBox};
 use crate::time::Timestamp;
 
 /// Default allowlist tag for Local AI (MCP) access.
@@ -1502,7 +1502,8 @@ impl<P: Persist> Library<P> {
                                 "edge cannot connect a box or shape to itself".into(),
                             ));
                         }
-                        tx.place_line(upd.id, InkAnchor::Canvas { origin: [0., 0.] }, from, to);
+                        let anchor = InkAnchor::Canvas { origin: [0., 0.] };
+                        tx.place_line(upd.id, anchor, (from, to), current.bend());
                     }
                     if let Some(patch) = upd.look {
                         tx.edit_line(upd.id, |line| line.set_look(patch.apply(line.look())));
@@ -2207,6 +2208,89 @@ impl<P: Persist> Library<P> {
         let at = label_at(&loaded.document, shape, label, measure);
         let mut tx = Tx::new(&mut loaded.document, now);
         place_label(&mut tx, shape, Some(label), None, at, measure);
+        let records = tx.finish();
+        if records.is_empty() {
+            return false;
+        }
+        let mut batch = changes(&loaded.document, &records, tasks, now);
+        notes::touched(spaces, &loaded.document, now, &mut batch);
+        sink.persist(batch);
+        loaded.history.join_latest(records);
+        true
+    }
+
+    /// Sets box `id` to `width`, as wide as the text typed in it needs, so
+    /// the box grows and shrinks with its text as it is written. Unlike a
+    /// drag of its handle, it may go below `TextBox::MIN_WIDTH`. The change
+    /// joins the latest undo step, the typing that changed the text. False
+    /// when the box is not there or nothing changed.
+    pub fn fit_box(&mut self, space: SpaceId, id: BoxId, width: f32, now: Timestamp) -> bool {
+        if !self.is_active(space) || !width.is_finite() {
+            return false;
+        }
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            sink,
+            ..
+        } = self;
+        let Some(loaded) = documents.get_mut(&space) else {
+            return false;
+        };
+        if loaded.document.textbox(id).is_none() {
+            return false;
+        }
+        let mut tx = Tx::new(&mut loaded.document, now);
+        tx.fit_label_box(id, width);
+        let records = tx.finish();
+        if records.is_empty() {
+            return false;
+        }
+        let mut batch = changes(&loaded.document, &records, tasks, now);
+        notes::touched(spaces, &loaded.document, now, &mut batch);
+        sink.persist(batch);
+        loaded.history.join_latest(records);
+        true
+    }
+
+    /// Gives the box `id`, just started by typing, the look the text tool
+    /// was set to before it existed: its text, and a background and border
+    /// when they are set. It joins the step that started the box, as
+    /// `fit_box` does, so one undo removes the box with its look.
+    pub fn style_new_box(
+        &mut self,
+        space: SpaceId,
+        id: BoxId,
+        text: BoxText,
+        fill: Option<BoxFill>,
+        border: Option<Tint>,
+        now: Timestamp,
+    ) -> bool {
+        if !self.is_active(space) {
+            return false;
+        }
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            sink,
+            ..
+        } = self;
+        let Some(loaded) = documents.get_mut(&space) else {
+            return false;
+        };
+        if loaded.document.textbox(id).is_none() {
+            return false;
+        }
+        let mut tx = Tx::new(&mut loaded.document, now);
+        tx.edit_box(id, |textbox| textbox.set_text(text));
+        if fill.is_some() {
+            tx.set_box_fill(id, fill);
+        }
+        if border.is_some() {
+            tx.set_border(id, border);
+        }
         let records = tx.finish();
         if records.is_empty() {
             return false;

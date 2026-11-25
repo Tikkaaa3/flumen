@@ -26,6 +26,11 @@ use crate::theme::Theme;
 pub const HEIGHT: Pixels = px(38.);
 /// How far the floating toolbar sits below the pane's top.
 pub const TOP: Pixels = px(10.);
+
+/// Where the toolbar's pill ends, from the pane's top.
+pub fn bottom() -> Pixels {
+    TOP + HEIGHT
+}
 const BUTTON: Pixels = px(30.);
 /// How narrow a button gets in a narrow pane, where the buttons shrink so
 /// the whole row stays in view.
@@ -198,8 +203,9 @@ pub enum Does {
     Cycle(Cycle),
     Mark(Mark),
     Tool(Tool),
-    /// The selected words become the card's next cloze.
-    Cloze,
+    /// Keeps the tool after a shape or line is drawn, instead of going back
+    /// to Select.
+    KeepTool,
     /// Back to the main row, as `Esc` is.
     Done,
 }
@@ -237,37 +243,50 @@ const fn item(id: &'static str, icon: Icon, tip: &'static str, does: Does) -> It
     }
 }
 
-/// The main row. The hand shows only on a note space.
-const MAIN: &[&[Item]] = &[&[
-    item("bar-hand", Icon::Pan, "Hand (hold Space)", Does::Hand),
-    item("bar-select", Icon::Arrow, "Select", Does::Select),
-    item("bar-text-tool", Icon::Label("A"), "Text", Does::TextRow),
-    item(
-        "bar-new-card",
-        Icon::Card,
-        "Flashcard (click to place one, or type ?? )",
-        Does::Shape(Shape::Card),
-    ),
-    item(
-        "bar-draw",
-        Icon::Glyph("\u{EE56}"),
-        "Draw (Ctrl+D)",
-        Does::Draw,
-    ),
-    item(
-        "bar-image",
-        Icon::Glyph("\u{E91B}"),
-        "Image (paste or drag one in)",
-        Does::Image,
-    ),
-]];
+/// The keep-tool lock, on a note space's draw row.
+const KEEP: Item = item(
+    "bar-keep-tool",
+    Icon::Glyph("\u{E72E}"),
+    "Keep the tool after drawing (Q)",
+    Does::KeepTool,
+);
+
+/// The main row. The hand shows only on a note space. The shapes are in
+/// the draw row.
+const MAIN: &[&[Item]] = &[
+    &[
+        item("bar-hand", Icon::Pan, "Hand (hold Space)", Does::Hand),
+        item("bar-select", Icon::Arrow, "Select (Esc)", Does::Select),
+    ],
+    &[
+        item("bar-text-tool", Icon::Label("T"), "Text", Does::TextRow),
+        item(
+            "bar-new-card",
+            Icon::Card,
+            "Flashcard (click to place one, or type ?? )",
+            Does::Shape(Shape::Card),
+        ),
+        item(
+            "bar-draw",
+            Icon::Glyph("\u{EE56}"),
+            "Draw (Ctrl+D)",
+            Does::Draw,
+        ),
+        item(
+            "bar-image",
+            Icon::Glyph("\u{E91B}"),
+            "Image (paste or drag one in)",
+            Does::Image,
+        ),
+    ],
+];
 
 /// The text row, in groups a separator divides.
 const TEXT: &[&[Item]] = &[
     &[
         item(
             "bar-text",
-            Icon::Label("T"),
+            Icon::Label("\u{00B6}"),
             "Paragraph",
             Does::Shape(Shape::Paragraph),
         ),
@@ -309,18 +328,6 @@ const TEXT: &[&[Item]] = &[
             "Code (type ```)",
             Does::Shape(Shape::Code),
         ),
-        item(
-            "bar-card",
-            Icon::Card,
-            "Flashcard (type ?? )",
-            Does::Shape(Shape::Card),
-        ),
-        item(
-            "bar-cloze",
-            Icon::Word("[\u{2026}]"),
-            "Cloze: hide the selected words (Ctrl+Shift+C)",
-            Does::Cloze,
-        ),
     ],
     &[item(
         "bar-done",
@@ -334,6 +341,7 @@ const TEXT: &[&[Item]] = &[
 /// each draws with is in the settings panel.
 const DRAW: &[&[Item]] = &[
     &[
+        KEEP,
         item(
             "bar-pen",
             Icon::Glyph(crate::platform::GLYPH_PEN),
@@ -416,8 +424,9 @@ pub enum State {
     Text { at: Option<Target> },
     Draw {
         tool: Tool,
-        /// A note space, where the frame tool shows.
+        /// A note space, where the frame tool and the lock show.
         canvas: bool,
+        keep: bool,
     },
 }
 
@@ -476,8 +485,10 @@ impl State {
     fn shows(self, item: &Item) -> bool {
         !matches!(
             (self, item.does),
-            (State::Main { canvas: false, .. }, Does::Hand)
-                | (State::Draw { canvas: false, .. }, Does::Tool(Tool::Frame))
+            (State::Main { canvas: false, .. }, Does::Hand) | (
+                State::Draw { canvas: false, .. },
+                Does::Tool(Tool::Frame) | Does::KeepTool
+            )
         )
     }
 
@@ -492,6 +503,7 @@ impl State {
             (State::Main { hand, .. }, Does::Hand) => hand,
             (State::Main { hand, card, .. }, Does::Select) => !hand && !card,
             (State::Main { card, .. }, Does::Shape(Shape::Card)) => card,
+            (State::Draw { keep, .. }, Does::KeepTool) => keep,
             (State::Text { at: Some(at) }, Does::Shape(shape)) => at.shape == Some(shape),
             (State::Text { at: Some(at) }, Does::Cycle(cycle)) => {
                 at.shape.is_some_and(|shape| cycle.holds(shape))
@@ -509,7 +521,7 @@ impl State {
         match (self, does) {
             (
                 State::Text { at: None },
-                Does::Shape(_) | Does::Cycle(_) | Does::Mark(_) | Does::Cloze,
+                Does::Shape(_) | Does::Cycle(_) | Does::Mark(_),
             ) => Some(NO_CARET),
             (
                 State::Text {
@@ -564,20 +576,22 @@ pub fn bar(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyEl
         .bg(theme.raised)
         .shadow_md()
         .cursor_default()
-        .children(rows.iter().enumerate().map(|(ix, group)| {
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .gap(px(2.))
-                .when(ix > 0, |row| row.child(separator(theme)))
-                .children(
-                    group
-                        .iter()
-                        .filter(|item| state.shows_on(item, pdf))
-                        .map(|item| button(item, state, editor.clone(), theme).into_any_element()),
-                )
-        }));
+        .children(
+            rows.iter()
+                .filter(|group| group.iter().any(|item| state.shows_on(item, pdf)))
+                .enumerate()
+                .map(|(ix, group)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .when(ix > 0, |row| row.child(separator(theme)))
+                        .children(group.iter().filter(|item| state.shows_on(item, pdf)).map(
+                            |item| button(item, state, editor.clone(), theme).into_any_element(),
+                        ))
+                }),
+        );
     // It floats over the note at the top centre, where the 48 px band was.
     div()
         .absolute()
@@ -769,13 +783,38 @@ fn icon(icon: &Icon, color: Hsla, theme: &Theme) -> AnyElement {
         Icon::Lasso => lasso(color),
         Icon::Arrow => arrow(color),
         Icon::Pan => pan(color),
-        Icon::Card => div()
-            .w(px(13.))
-            .h(px(10.))
-            .rounded(px(2.))
-            .border_1()
-            .border_color(color)
-            .into_any_element(),
+        // Two cards, one behind the other, the front one with a line of
+        // writing: a deck, as study apps draw one.
+        Icon::Card => drawn(
+            color,
+            |at, path| {
+                let rounded = |path: &mut gpui::PathBuilder, l: f32, t: f32, r: f32, b: f32| {
+                    let k = 1.6;
+                    path.move_to(at(l + k, t));
+                    path.line_to(at(r - k, t));
+                    path.curve_to(at(r, t + k), at(r, t));
+                    path.line_to(at(r, b - k));
+                    path.curve_to(at(r - k, b), at(r, b));
+                    path.line_to(at(l + k, b));
+                    path.curve_to(at(l, b - k), at(l, b));
+                    path.line_to(at(l, t + k));
+                    path.curve_to(at(l + k, t), at(l, t));
+                };
+                rounded(path, -7., -2.5, 4., 6.5);
+                // The card behind shows only past the front one's corner.
+                path.move_to(at(-4., -2.5));
+                path.line_to(at(-4., -4.));
+                path.curve_to(at(-2.4, -5.5), at(-4., -5.5));
+                path.line_to(at(5.4, -5.5));
+                path.curve_to(at(7., -3.9), at(7., -5.5));
+                path.line_to(at(7., 2.));
+                path.curve_to(at(5.4, 3.5), at(7., 3.5));
+                path.line_to(at(4., 3.5));
+                path.move_to(at(-4.5, 2.));
+                path.line_to(at(1.5, 2.));
+            },
+            false,
+        ),
         Icon::Rectangle => drawn(
             color,
             |at, path| {
@@ -1004,7 +1043,7 @@ mod tests {
             State::Main {
                 canvas: true,
                 hand: false,
-                card: false
+                card: false,
             }
             .shows(hand)
         );
@@ -1012,7 +1051,7 @@ mod tests {
             !State::Main {
                 canvas: false,
                 hand: false,
-                card: false
+                card: false,
             }
             .shows(hand)
         );
@@ -1020,7 +1059,7 @@ mod tests {
             State::Main {
                 canvas: false,
                 hand: false,
-                card: false
+                card: false,
             }
             .lit(Does::Select)
         );
@@ -1028,7 +1067,7 @@ mod tests {
             State::Main {
                 canvas: true,
                 hand: true,
-                card: false
+                card: false,
             }
             .lit(Does::Hand)
         );

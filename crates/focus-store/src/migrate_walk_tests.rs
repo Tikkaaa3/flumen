@@ -1126,6 +1126,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(0),
             vn(),
             vn(),
+            // Migration 35 gives every box Pages' text.
+            vt("text"),
+            vt("m"),
+            vt("left"),
         ]);
         textboxes.push(vec![
             vb(&id(0xd0, 2)),
@@ -1136,6 +1140,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(1),
             vn(),
             vn(),
+            // Migration 35 gives every box Pages' text.
+            vt("text"),
+            vt("m"),
+            vt("left"),
         ]);
     }
     if v >= 11 {
@@ -1148,6 +1156,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(2),
             vn(),
             vn(),
+            // Migration 35 gives every box Pages' text.
+            vt("text"),
+            vt("m"),
+            vt("left"),
         ]);
     }
     tables.insert("textbox", textboxes);

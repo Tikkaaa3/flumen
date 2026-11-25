@@ -789,6 +789,7 @@ fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize)
             to,
             line,
             look: Look::default(),
+            bend: None,
         };
         library.edit(id, Selected::Nothing, Edit::AddLine(new), Timestamp::now());
     }

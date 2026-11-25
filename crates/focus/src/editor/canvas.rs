@@ -74,6 +74,9 @@ pub struct Canvas {
     /// while the pointer stays within reach of those handles, so it can
     /// cross the gap out to one. Another box under the pointer takes over.
     pub near: Option<BoxId>,
+    /// The shape that shows the handles a connection starts from, as
+    /// `near` is for a box. See `shape_link.rs`.
+    pub near_shape: Option<focus_model::ShapeId>,
     /// Saves the view once it has stayed still for `VIEW_SAVE_DELAY`. A new
     /// move replaces it, which cancels the old wait.
     save: Option<Task<()>>,
@@ -109,6 +112,7 @@ impl Canvas {
             pointer: Pointer::Idle,
             hover: Under::Empty,
             near: None,
+            near_shape: None,
             save: None,
             tween: None,
             painted: false,
@@ -280,9 +284,9 @@ impl DocumentEditor {
                 _ => runs.push((reshape.shown(textbox), ix..ix + 1)),
             }
         }
-        let mut rooms = vec![surface::box_room(px(0.)); blocks.len()];
+        let mut rooms = vec![surface::box_room(px(0.), Default::default()); blocks.len()];
         for (shown, run) in &runs {
-            rooms[run.clone()].fill(surface::box_room(px(shown.width)));
+            rooms[run.clone()].fill(shown.room());
         }
         let metrics = blocks
             .iter()

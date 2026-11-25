@@ -20,11 +20,12 @@ use super::drawn::{self, Placed};
 use super::ink;
 use super::picks::PickPreview;
 use super::pointer::{Picked, Pointer};
+use super::shape_link::Node;
 use super::sketch;
 use super::surface::{Frame, InkOn, PagePoint, PageRect};
 use crate::clock::Clock;
 use crate::keys;
-use crate::platform::{CAPTION_FONT, UI_FONT};
+use crate::platform::UI_FONT;
 use crate::replay::probe;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
@@ -40,7 +41,7 @@ const HEAD_LENGTH: f32 = 11.;
 pub const HEAD_GAP: f32 = 2.;
 const HEAD_HALF: f32 = 5.;
 /// How near a press must land to a connection, in screen pixels.
-const HIT_REACH: Pixels = px(6.);
+const HIT_REACH: Pixels = px(8.);
 /// About how wide a label's character is, in canvas units, for its hit area.
 const LABEL_CHAR: f32 = 7.;
 const LABEL_HEIGHT: f32 = 20.;
@@ -49,10 +50,7 @@ const BAR_WIDTH: Pixels = px(372.);
 const BAR_HEIGHT: Pixels = px(36.);
 /// Clears a connection's label.
 pub(super) const BAR_GAP: Pixels = px(20.);
-/// Clears the grip and the top handle of a picked box.
-const BOX_BAR_GAP: Pixels = px(40.);
 const BAR_EDGE: Pixels = px(8.);
-const SWATCH: Pixels = px(18.);
 
 /// The four arrowhead settings, in the order the bar shows them.
 const HEADS: [(Head, Head, &str, &str); 4] = [
@@ -216,6 +214,11 @@ pub struct Drawn {
     /// Where its label sits.
     pub middle: [f32; 2],
     pub bounds: Edges,
+    /// Where its bend handle sits: the point it bends through, or its middle
+    /// while it runs unbent.
+    pub knee: [f32; 2],
+    /// Where the bend handle sits once the line is straightened again.
+    pub rest: [f32; 2],
 }
 
 /// The look a line's path depends on.
@@ -226,6 +229,8 @@ pub struct LineLook {
     pub dash: Dash,
     pub rough: Rough,
     pub seed: u64,
+    /// Where it bends through, from the middle of its ends.
+    pub bend: Option<[f32; 2]>,
 }
 
 /// The way out of the end of a line toward its other end, for a free end,
@@ -269,8 +274,46 @@ fn elbow_points(from: EndSpot, to: EndSpot) -> Vec<[f32; 2]> {
     points
 }
 
-/// The points a line from `from` to `to` runs through in `style`.
-fn route(from: EndSpot, to: EndSpot, style: LineStyle) -> Vec<[f32; 2]> {
+/// The middle of the straight run between two points, which a line's bend
+/// is measured from.
+pub fn chord_middle(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]
+}
+
+/// The point a line from `a` to `b` bent by `bend` runs through.
+pub fn bend_through(a: [f32; 2], b: [f32; 2], bend: [f32; 2]) -> [f32; 2] {
+    let [mx, my] = chord_middle(a, b);
+    [mx + bend[0], my + bend[1]]
+}
+
+/// A smooth curve from `a` to `b` through `through`: the quadratic whose
+/// middle is `through`, so its control point is twice that less the middle
+/// of the ends. Each end leaves toward the control point, which the
+/// arrowheads follow.
+fn bent_points(a: [f32; 2], b: [f32; 2], through: [f32; 2]) -> Vec<[f32; 2]> {
+    let mid = chord_middle(a, b);
+    let c = [2. * through[0] - mid[0], 2. * through[1] - mid[1]];
+    (0..=SEGMENTS)
+        .map(|k| {
+            let t = k as f32 / SEGMENTS as f32;
+            let u = 1. - t;
+            let weigh = |i: usize| u * u * a[i] + 2. * u * t * c[i] + t * t * b[i];
+            [weigh(0), weigh(1)]
+        })
+        .collect()
+}
+
+/// Whether a line in `style` takes a bend: an elbowed one keeps its corners.
+pub fn bends(style: LineStyle) -> bool {
+    style != LineStyle::Elbow
+}
+
+/// The points a line from `from` to `to` runs through in `style`, bent
+/// through the point `bend` puts it when it has one.
+fn route(from: EndSpot, to: EndSpot, style: LineStyle, bend: Option<[f32; 2]>) -> Vec<[f32; 2]> {
+    if let Some(bend) = bend.filter(|_| bends(style)) {
+        return bent_points(from.at, to.at, bend_through(from.at, to.at, bend));
+    }
     match style {
         LineStyle::Straight => vec![from.at, to.at],
         LineStyle::Elbow => elbow_points(from, to),
@@ -313,7 +356,7 @@ impl Drawn {
 
     /// A line from `from` to `to` in `look`, with `heads` at its ends.
     fn line(from: EndSpot, to: EndSpot, heads: (Head, Head), look: LineLook) -> Drawn {
-        let samples = route(from, to, look.line);
+        let samples = route(from, to, look.line, look.bend);
         let full = focus_model::Look {
             width: look.width,
             dash: look.dash,
@@ -338,9 +381,19 @@ impl Drawn {
                 .unwrap_or(0.)
         };
         let pad = head_length(width);
+        let middle = halfway(&samples);
+        let (knee, rest) = match look.bend.filter(|_| bends(look.line)) {
+            Some(bend) => (
+                bend_through(from.at, to.at, bend),
+                halfway(&route(from, to, look.line, None)),
+            ),
+            None => (middle, middle),
+        };
         Drawn {
             path: Rc::new(path),
-            middle: halfway(&samples),
+            middle,
+            knee,
+            rest,
             bounds: [
                 fold(f32::min, 0) - pad,
                 fold(f32::min, 1) - pad,
@@ -399,6 +452,7 @@ pub fn export_lines(frame: &Frame, doc: &Document) -> Vec<ExportLine> {
                 dash: look.dash,
                 rough: look.rough,
                 seed: sketch::seed_of(line.id().to_bytes()),
+                bend: line.bend(),
             };
             let heads = (line.from().head, line.to().head);
             let drawn = Drawn::line(from, to, heads, key);
@@ -464,7 +518,7 @@ pub fn line_routes(frame: &Frame, doc: &Document) -> Vec<Route> {
         .zip(spots)
         .filter_map(|(line, spots)| {
             let [from, to] = spots?;
-            let samples = route(from, to, line.line());
+            let samples = route(from, to, line.line(), line.bend());
             Some(Route {
                 id: line.id(),
                 ends: [on_box(line.from()), on_box(line.to())],
@@ -799,6 +853,9 @@ impl Curves {
                         dash: look.dash,
                         rough: look.rough,
                         seed: sketch::seed_of(connection.id().to_bytes()),
+                        bend: preview.map_or(connection.bend(), |preview| {
+                            preview.line_bend(connection.id(), connection.bend())
+                        }),
                     },
                 };
                 let drawn = match kept.get(&connection.id()) {
@@ -943,17 +1000,21 @@ impl DocumentEditor {
                 picked: picked == Some(line.id),
             })
             .collect();
-        (paints, self.line_preview(frame))
+        (paints, self.line_preview(frame, cx))
     }
 
     /// The curve from a connection's start to where it would land.
-    fn line_preview(&self, frame: &Frame) -> Option<Rc<Drawn>> {
+    fn line_preview(&self, frame: &Frame, cx: &App) -> Option<Rc<Drawn>> {
         let bounds_of = |id: BoxId| {
             frame
                 .boxes()
                 .iter()
                 .find(|column| column.id == id)
                 .map(box_edges)
+        };
+        let end_of = |node: Node, side: BoxSide, head: Head| match node {
+            Node::Box(id) => Some(box_end(bounds_of(id)?, side, head)),
+            Node::Shape(id) => self.shape_side(frame, id, side, cx),
         };
         let (from, out, to, back) = match self.canvas.as_ref()?.pointer {
             Pointer::Connecting {
@@ -962,10 +1023,10 @@ impl DocumentEditor {
                 to,
                 over,
             } => {
-                let start = box_end(bounds_of(from)?, side, Head::None);
+                let start = end_of(from, side, Head::None)?;
                 match over {
                     Some((target, back)) => {
-                        let end = box_end(bounds_of(target)?, back, Head::Arrow);
+                        let end = end_of(target, back, Head::Arrow)?;
                         (start, side, end, back)
                     }
                     None => (start, side, to.coords(), opposite(side)),
@@ -998,6 +1059,7 @@ impl DocumentEditor {
                 dash: Dash::Solid,
                 rough: Rough::None,
                 seed: 0,
+                bend: None,
             },
         )))
     }
@@ -1134,7 +1196,7 @@ impl DocumentEditor {
     }
 
     /// The connection picked now.
-    fn picked_line<'a>(&self, cx: &'a App) -> Option<&'a Connection> {
+    pub(super) fn picked_line<'a>(&self, cx: &'a App) -> Option<&'a Connection> {
         match self.canvas.as_ref()?.pointer {
             Pointer::Line { id } => self.document_connection(id, cx),
             _ => None,
@@ -1358,6 +1420,38 @@ impl DocumentEditor {
             .update(cx, |library, _| library.edit(space, at, change, now));
     }
 
+    /// The field over a connection's label while it is typed, centred on
+    /// the line's middle, where the label paints.
+    fn line_label_field(&self, frame: &Frame, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let edit = self.canvas.as_ref()?.label.as_ref()?;
+        let Labelled::Line(id) = edit.id else {
+            return None;
+        };
+        let field = edit.field.clone();
+        let lines = self.canvas_lines(frame, cx);
+        let middle = lines.iter().find(|line| line.id == id)?.drawn.middle;
+        let spot =
+            self.view.to_window(PagePoint::new(middle[0], middle[1])) - self.view.viewport().origin;
+        let width = px(180.);
+        Some(
+            div()
+                .id("line-label-field")
+                .absolute()
+                .left(spot.x - width / 2.)
+                .top(spot.y - px(15.))
+                .w(width)
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_sm()
+                .occlude()
+                .child(field)
+                .child(probe("line-label-field", 0))
+                .into_any_element(),
+        )
+    }
+
     /// The field over a frame's title while it is renamed, where the title
     /// paints.
     fn frame_title_field(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
@@ -1387,9 +1481,11 @@ impl DocumentEditor {
         )
     }
 
-    /// The bar above a picked connection or box, which holds its colour, its
-    /// arrowheads and label or its border, and delete. It hides while the
-    /// pick moves.
+    /// What floats over a note space's pick: a line's label's field or a
+    /// frame's title's while it is typed, or an image's alt text's. A
+    /// picked box has no bar of its own; the settings panel holds its look,
+    /// and the right-click menu and `Del` delete it. On Pages, the bar
+    /// above a picked image holds its alt text.
     pub(super) fn floating_bar(
         &mut self,
         theme: &Theme,
@@ -1402,121 +1498,18 @@ impl DocumentEditor {
             return Some(field);
         }
         let frame = self.frame.clone()?;
-        if let Some(line) = self.picked_line(cx) {
-            let (id, tint) = (line.id(), line.tint());
-            let heads = (line.from().head, line.to().head);
-            let middle = self
-                .canvas_lines(&frame, cx)
-                .iter()
-                .find(|line| line.id == id)?
-                .drawn
-                .middle;
-            let at = PagePoint::new(middle[0], middle[1]);
-            let swatches: Vec<AnyElement> = Tint::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(ix, each)| {
-                    swatch("line-tint", ix, each, tint == each, theme)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            editor.change_line(id, ConnectionChange::Tint(each), window, cx)
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            let arrows: Vec<AnyElement> = HEADS
-                .into_iter()
-                .enumerate()
-                .map(|(ix, (from, to, glyph, name))| {
-                    text_button("line-heads", ix, glyph, name, heads == (from, to), theme)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            let change = ConnectionChange::Heads { from, to };
-                            editor.change_line(id, change, window, cx)
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            let editing = self.canvas.as_ref().and_then(|c| c.label.as_ref());
-            let label: AnyElement = match editing.filter(|edit| edit.id == Labelled::Line(id)) {
-                Some(edit) => div()
-                    .w(px(120.))
-                    .child(edit.field.clone())
-                    .into_any_element(),
-                None => text_button("line-label", 0, "Label", "Label (Enter)", false, theme)
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |editor, _, window, cx| editor.open_label(id, window, cx)),
-                    )
-                    .into_any_element(),
-            };
-            let delete = text_button("line-delete", 0, "\u{E74D}", "Delete (Del)", false, theme)
-                .font_family(CAPTION_FONT)
-                .cursor_pointer()
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    editor.begin_input();
-                    let edit = Edit::RemoveConnection { id };
-                    editor.commit(Selected::Connection(id), edit, window, cx);
-                }));
-            let row = swatches
-                .into_iter()
-                .chain([divider(theme)])
-                .chain(arrows)
-                .chain([divider(theme), label, delete.into_any_element()]);
-            return Some(self.place_bar(at, BAR_GAP, "Connection settings", row, theme));
+        // A line's colour and arrowheads are in the settings panel; only
+        // its label's field shows, on the line itself.
+        if let Some(field) = self.line_label_field(&frame, theme, cx) {
+            return Some(field);
+        }
+        if self.picked_line(cx).is_some() {
+            return None;
         }
         if self.canvas.is_none() {
             return self.page_image_bar(&frame, theme, cx);
         }
-        let id = self.lone_box()?;
-        let column = frame.boxes().iter().find(|column| column.id == id)?;
-        let [x, top] = side_point(edges(column.bounds), BoxSide::Top);
-        let border = self.document(cx).textbox(id)?.border();
-        let none = text_button(
-            "box-border-none",
-            0,
-            "\u{2205}",
-            "No border",
-            border.is_none(),
-            theme,
-        )
-        .cursor_pointer()
-        .on_click(cx.listener(move |editor, _, window, cx| editor.set_border(id, None, window, cx)))
-        .into_any_element();
-        let swatches: Vec<AnyElement> = Tint::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(ix, each)| {
-                swatch("box-border", ix, each, border == Some(each), theme)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        editor.set_border(id, Some(each), window, cx)
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        let picked = Picked::new([id].into(), Default::default())?;
-        let delete = text_button("box-delete", 0, "\u{E74D}", "Delete (Del)", false, theme)
-            .font_family(CAPTION_FONT)
-            .cursor_pointer()
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                if let Some(canvas) = &mut editor.canvas {
-                    canvas.pointer = Pointer::Selected {
-                        picked: picked.clone(),
-                    };
-                }
-                editor.delete_picked(window, cx);
-            }));
-        let alt = self
-            .picked_image_block(cx)
-            .map(|block| [divider(theme), self.alt_control(block, theme, cx)]);
-        let row = [none]
-            .into_iter()
-            .chain(swatches)
-            .chain(alt.into_iter().flatten())
-            .chain([divider(theme), delete.into_any_element()]);
-        let at = PagePoint::new(x, top);
-        Some(self.place_bar(at, BOX_BAR_GAP, "Box settings", row, theme))
+        self.canvas_alt_field(&frame, theme, cx)
     }
 
     /// The bar centred above `at`, kept inside the view, and below `at` when
@@ -1569,57 +1562,6 @@ pub(super) fn lone(picked: &Picked) -> Option<BoxId> {
     match boxes[..] {
         [id] if picked.only_boxes() => Some(id),
         _ => None,
-    }
-}
-
-fn divider(theme: &Theme) -> AnyElement {
-    div()
-        .flex_none()
-        .w(px(1.))
-        .h(px(18.))
-        .mx(px(3.))
-        .bg(theme.border)
-        .into_any_element()
-}
-
-/// A colour's button. Its name is what a screen reader says.
-fn swatch(
-    probe_name: &'static str,
-    ix: usize,
-    tint: Tint,
-    lit: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let ring = if lit { theme.accent } else { theme.border };
-    keys::tab_stop(
-        keys::keep_keys_on_click(div().id((probe_name, ix))),
-        Role::Button,
-        tint_name(tint),
-        theme,
-    )
-    .relative()
-    .flex_none()
-    .size(SWATCH)
-    .rounded_full()
-    .border_2()
-    .border_color(ring)
-    .bg(theme.tint(tint))
-    .child(probe(probe_name, ix))
-}
-
-fn tint_name(tint: Tint) -> &'static str {
-    match tint {
-        Tint::Text => "Text colour",
-        Tint::Tag(color) => match color {
-            focus_model::TagColor::Red => "Red",
-            focus_model::TagColor::Orange => "Orange",
-            focus_model::TagColor::Yellow => "Yellow",
-            focus_model::TagColor::Green => "Green",
-            focus_model::TagColor::Teal => "Teal",
-            focus_model::TagColor::Blue => "Blue",
-            focus_model::TagColor::Purple => "Purple",
-            focus_model::TagColor::Pink => "Pink",
-        },
     }
 }
 
@@ -1757,6 +1699,44 @@ mod tests {
         assert!((near[1] - from[1]).abs() < 0.1, "and level with the side");
         let back = curve.at(0.99);
         assert!(back[0] < to[0], "it comes in from the left");
+    }
+
+    #[test]
+    fn a_bent_line_runs_through_its_bend_and_an_elbow_ignores_it() {
+        let free = |at| EndSpot { at, side: None };
+        let (from, to) = (free([0., 0.]), free([100., 0.]));
+        let bend = Some([0., 40.]);
+        for style in [LineStyle::Straight, LineStyle::Curve] {
+            let points = route(from, to, style, bend);
+            assert_eq!(points[0], [0., 0.]);
+            assert_eq!(points[points.len() - 1], [100., 0.]);
+            assert_eq!(points[SEGMENTS / 2], [50., 40.], "it runs through the bend");
+            // Each end leaves toward the bend, so an arrowhead points along it.
+            assert!(points[1][1] > 0. && points[points.len() - 2][1] > 0.);
+        }
+        assert_eq!(
+            route(from, to, LineStyle::Elbow, bend),
+            route(from, to, LineStyle::Elbow, None)
+        );
+
+        let look = LineLook {
+            line: LineStyle::Straight,
+            width: InkWidth::Fine,
+            dash: Dash::Solid,
+            rough: Rough::None,
+            seed: 0,
+            bend,
+        };
+        let drawn = Drawn::line(from, to, (Head::None, Head::Arrow), look);
+        assert_eq!(drawn.knee, [50., 40.], "the handle sits on the bend");
+        assert_eq!(drawn.rest, [50., 0.], "and goes back to the middle");
+        assert!(
+            (drawn.middle[1] - 40.).abs() < 0.5,
+            "the label sits on the curve"
+        );
+        let unbent = LineLook { bend: None, ..look };
+        let straight = Drawn::line(from, to, (Head::None, Head::Arrow), unbent);
+        assert_eq!((straight.knee, straight.rest), ([50., 0.], [50., 0.]));
     }
 
     #[test]

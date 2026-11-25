@@ -39,6 +39,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0031_card_details.sql"),
     include_str!("../migrations/0032_folders.sql"),
     include_str!("../migrations/0033_move_sound.sql"),
+    include_str!("../migrations/0034_line_bend.sql"),
+    include_str!("../migrations/0035_box_text.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -279,7 +281,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=33 => {
+            11..=35 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -367,7 +369,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=33 => {
+            11..=35 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -389,7 +391,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=33 => vec![
+            6..=35 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -754,6 +756,11 @@ mod tests {
             // Migration 33 adds the movement reminder's sound, off in every
             // seeded database.
             33 => expected(32),
+            // Migration 34 adds a line's bend, and no seeded note has a line.
+            34 => expected(33),
+            // Migration 35 adds the look of a box's text, and every box
+            // keeps Pages' text.
+            35 => expected(34),
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {

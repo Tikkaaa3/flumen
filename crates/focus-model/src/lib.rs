@@ -130,7 +130,9 @@ pub use shape::{
 pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, NoRepeat, Reminder, Task, TaskError, UNTITLED_TASK};
-pub use textbox::{BoxFill, BoxFillChange, TextBox, TextBoxError};
+pub use textbox::{
+    BoxFill, BoxFillChange, BoxLookChange, BoxText, TextAlign, TextBox, TextBoxError, TextSize,
+};
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};
 pub use ui::{Page, TasksView, UiState};

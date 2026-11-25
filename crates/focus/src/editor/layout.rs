@@ -6,7 +6,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use focus_model::{
-    Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev, Side,
+    Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev,
+    Side, TextAlign, TextSize,
 };
 use gpui::{
     FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, Size, TextRun,
@@ -37,6 +38,9 @@ pub struct BlockStyle {
     pub pad: Pixels,
     /// A page break moves the block whole, as long as it fits on one sheet.
     pub whole: bool,
+    /// What its box's text size multiplied every length above by, which
+    /// a list's marker, a checkbox, and a card's letters follow too.
+    pub scale: f32,
 }
 
 impl BlockStyle {
@@ -51,6 +55,7 @@ impl BlockStyle {
             before: px(8.),
             pad: px(0.),
             whole: false,
+            scale: 1.,
         };
         let heading = |size: f32, line: f32, before: f32, weight| BlockStyle {
             font_size: px(size),
@@ -93,6 +98,21 @@ impl BlockStyle {
                 pad: px(8.),
                 ..text
             },
+        }
+    }
+
+    /// The same style with every length `scale` times as long, for a box's
+    /// text size.
+    pub fn scaled(self, scale: f32) -> BlockStyle {
+        BlockStyle {
+            font_size: self.font_size * scale,
+            line_height: self.line_height * scale,
+            inset: self.inset * scale,
+            right: self.right * scale,
+            before: self.before * scale,
+            pad: self.pad * scale,
+            scale: self.scale * scale,
+            ..self
         }
     }
 }
@@ -153,6 +173,11 @@ pub struct BlockLayout {
     /// On a card's face, each image: the first of its `FACE_IMAGE_ROWS`
     /// rows, and the image.
     pub face_images: Vec<(usize, ImageHash)>,
+    /// How far each row sits right of the text's left edge, for a box's
+    /// text centred or on the right. Its caret stops already include it;
+    /// its ink doesn't, so a painter adds it. Empty when every row is on
+    /// the left.
+    shifts: Vec<Pixels>,
 }
 
 /// A card's text shaped without its image tokens, and each image by the
@@ -189,14 +214,36 @@ pub struct FaceRows {
 
 /// What a block is laid out in: its column's width, and on Pages the
 /// height of a sheet's text, so an image fits one sheet and moves to the
-/// next whole. Only `surface.rs` knows these numbers.
+/// next whole. Only `surface.rs` knows these numbers. On a canvas it also
+/// holds its box's text size and alignment, which an image ignores.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Room {
     pub width: Pixels,
     pub height: Option<Pixels>,
+    pub size: TextSize,
+    pub align: TextAlign,
 }
 
 impl Room {
+    /// How a block of `kind` looks at this room's text size.
+    pub fn style(self, kind: BlockKind) -> BlockStyle {
+        let style = BlockStyle::of(kind);
+        match self.size {
+            TextSize::Medium => style,
+            size => style.scaled(size.scale()),
+        }
+    }
+
+    /// The same room as wide as `width`, its rows on the left, as a box
+    /// that fits its text measures them.
+    pub fn measuring(self, width: Pixels) -> Room {
+        Room {
+            width,
+            align: TextAlign::Left,
+            ..self
+        }
+    }
+
     /// The size an image shows at: its own width kept inside the room on
     /// Pages, or its box's width on a canvas, with its aspect kept.
     pub fn image(self, image: Image, fit: ImageFit) -> Size<Pixels> {
@@ -265,6 +312,7 @@ impl BlockLayout {
             image: None,
             imaged: None,
             face_images: vec![],
+            shifts: vec![],
         }
     }
 
@@ -398,6 +446,7 @@ impl BlockLayout {
                 .into_iter()
                 .map(|(row, hash)| (row + first, hash))
                 .collect(),
+            shifts: vec![],
         }
     }
 
@@ -416,6 +465,18 @@ impl BlockLayout {
             Some(image) => image.size.width,
             None => self.rows[row].stops.last().map_or(px(0.), |(_, x)| *x),
         }
+    }
+
+    /// How far `row`'s text reaches from where it starts, which is its line
+    /// box less the room an alignment leaves on its left.
+    pub fn text_width(&self, row: usize) -> Pixels {
+        self.line_width(row) - self.shift(row)
+    }
+
+    /// How far right of the text's left edge `row` starts: zero unless its
+    /// box's text is centred or on the right.
+    pub fn shift(&self, row: usize) -> Pixels {
+        self.shifts.get(row).copied().unwrap_or_default()
     }
 
     pub fn ink(&self, row: usize) -> &RowInk {
@@ -447,16 +508,16 @@ impl BlockLayout {
     }
 }
 
-/// Shapes a block's text at `width`. A shaping error leaves one empty row,
+/// Shapes a block's text in `room`. A shaping error leaves one empty row,
 /// so the block still takes a line and accepts the caret.
-pub fn shape(block: &Block, width: Pixels, window: &Window) -> BlockLayout {
-    shape_with(block, width, window.text_system())
+pub fn shape(block: &Block, room: Room, window: &Window) -> BlockLayout {
+    shape_with(block, room, window.text_system())
 }
 
-pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> BlockLayout {
-    let mut layout = shape_text(block, width, text_system);
+pub fn shape_with(block: &Block, room: Room, text_system: &WindowTextSystem) -> BlockLayout {
+    let mut layout = shape_text(block, room, text_system);
     if block.kind() == BlockKind::Card && focus_model::has_clozes(block.text()) {
-        let face = |revealed| cloze_face(block, revealed, width, text_system);
+        let face = |revealed| cloze_face(block, revealed, room, text_system);
         layout.cloze = face(false).zip(face(true)).map(|(q, a)| Box::new([q, a]));
     } else if block.kind() == BlockKind::Card
         && let Some(shown) = focus_model::card_display(block.text(), block.marks())
@@ -466,7 +527,7 @@ pub fn shape_with(block: &Block, width: Pixels, text_system: &WindowTextSystem) 
             shown.text,
             shown.marks,
             &shown.source,
-            width,
+            room,
             text_system,
         )
         .map(|face| Box::new((face, shown.images)));
@@ -482,7 +543,7 @@ fn shaped_as(
     text: String,
     marks: focus_model::Marks,
     source: &[u32],
-    width: Pixels,
+    room: Room,
     text_system: &WindowTextSystem,
 ) -> Option<BlockLayout> {
     let shown = Block::from_stored(
@@ -496,7 +557,7 @@ fn shaped_as(
         None,
     )
     .ok()?;
-    let mut layout = shape_text(&shown, width, text_system);
+    let mut layout = shape_text(&shown, room, text_system);
     let source = |at: u32| source.get(at as usize).copied().unwrap_or(at);
     for row in &mut layout.rows {
         row.bytes = source(row.bytes.start)..source(row.bytes.end);
@@ -513,7 +574,7 @@ fn shaped_as(
 fn cloze_face(
     block: &Block,
     revealed: bool,
-    width: Pixels,
+    room: Room,
     text_system: &WindowTextSystem,
 ) -> Option<BlockLayout> {
     let face = focus_model::note_face(block.text(), block.marks(), revealed);
@@ -522,17 +583,17 @@ fn cloze_face(
         face.text,
         face.marks,
         &face.source,
-        width,
+        room,
         text_system,
     )
 }
 
-/// A block's text shaped at `width`, without a cloze card's faces.
-fn shape_text(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> BlockLayout {
-    let style = BlockStyle::of(block.kind());
+/// A block's text shaped in `room`, without a cloze card's faces.
+fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> BlockLayout {
+    let style = room.style(block.kind());
     let text = SharedString::from(block.text().to_owned());
     let runs = text_runs(block, &style);
-    let wrap = wrap_width(&style, width);
+    let wrap = wrap_width(&style, room.width);
     let muted = matches!(block.kind(), BlockKind::Check { done: true });
     let code = code_spans(block);
     let glyph_width = |font| text_system.bounding_box(font, style.font_size).size.width;
@@ -568,6 +629,13 @@ fn shape_text(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> B
         ink.push(RowInk::default());
     }
     let card = (block.kind() == BlockKind::Card).then(|| CardRows::of(block.text(), &rows));
+    // A card and a code block are panels, and their rows stay on the left.
+    let aligns = !matches!(block.kind(), BlockKind::Card | BlockKind::Code(_));
+    let shifts = match room.align {
+        TextAlign::Left => vec![],
+        align if aligns => align_rows(&mut rows, wrap, align),
+        _ => vec![],
+    };
     BlockLayout {
         rows,
         ink,
@@ -579,7 +647,23 @@ fn shape_text(block: &Block, width: Pixels, text_system: &WindowTextSystem) -> B
         cloze: None,
         imaged: None,
         face_images: vec![],
+        shifts,
     }
+}
+
+/// Moves each row right by its share of the room it leaves in `wrap`, its
+/// caret stops with it, and gives how far each one moved.
+fn align_rows(rows: &mut [Row], wrap: Pixels, align: TextAlign) -> Vec<Pixels> {
+    rows.iter_mut()
+        .map(|row| {
+            let width = row.stops.last().map_or(px(0.), |(_, x)| *x);
+            let shift = ((wrap - width) * align.share()).max(px(0.));
+            for (_, x) in &mut row.stops {
+                *x += shift;
+            }
+            shift
+        })
+        .collect()
 }
 
 /// An image block's layout: one row as tall as the image shows, with one
@@ -630,6 +714,7 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
         cloze: None,
         imaged: None,
         face_images: vec![],
+        shifts: vec![],
     }
 }
 
@@ -871,14 +956,23 @@ pub struct Cache {
 struct Shaped {
     rev: Rev,
     width: Pixels,
+    size: TextSize,
+    align: TextAlign,
     layout: Rc<BlockLayout>,
 }
 
 impl Cache {
-    pub fn fresh(&self, id: BlockId, rev: Rev, width: Pixels) -> Option<Rc<BlockLayout>> {
+    /// The block's layout in `room`, when it was shaped there for its text
+    /// as it is: at the room's width, text size, and alignment.
+    pub fn fresh(&self, id: BlockId, rev: Rev, room: Room) -> Option<Rc<BlockLayout>> {
         self.map
             .get(&id)
-            .filter(|shaped| shaped.rev == rev && shaped.width == width)
+            .filter(|shaped| {
+                shaped.rev == rev
+                    && shaped.width == room.width
+                    && shaped.size == room.size
+                    && shaped.align == room.align
+            })
             .map(|shaped| shaped.layout.clone())
     }
 
@@ -901,27 +995,29 @@ impl Cache {
             return layout;
         }
         self.shapes += 1;
-        self.keep(block, rev, room.width, shape(block, room.width, window))
+        self.keep(block, rev, room, shape(block, room, window))
     }
 
     /// An image block's layout, made with no text system, so it doesn't
     /// count as a shape. `None` for text.
     pub fn image(&mut self, block: &Block, rev: Rev, room: Room) -> Option<Rc<BlockLayout>> {
         let layout = image(block, room)?;
-        Some(self.keep(block, rev, room.width, layout))
+        Some(self.keep(block, rev, room, layout))
     }
 
     fn keep(
         &mut self,
         block: &Block,
         rev: Rev,
-        width: Pixels,
+        room: Room,
         layout: BlockLayout,
     ) -> Rc<BlockLayout> {
         let layout = Rc::new(layout);
         let shaped = Shaped {
             rev,
-            width,
+            width: room.width,
+            size: room.size,
+            align: room.align,
             layout: layout.clone(),
         };
         self.map.insert(block.id(), shaped);
@@ -943,11 +1039,11 @@ impl Cache {
 }
 
 /// A guess at a block's rows before it is shaped: an average glyph of half
-/// the font size, wrapped at `width`.
-pub fn estimate(block: &Block, width: Pixels) -> NonZeroUsize {
-    let style = BlockStyle::of(block.kind());
+/// the font size, wrapped at the room's width.
+pub fn estimate(block: &Block, room: Room) -> NonZeroUsize {
+    let style = room.style(block.kind());
     let per_row =
-        (f32::from(wrap_width(&style, width)) / (f32::from(style.font_size) * 0.5)).max(1.);
+        (f32::from(wrap_width(&style, room.width)) / (f32::from(style.font_size) * 0.5)).max(1.);
     let rows: f32 = block
         .text()
         .split('\n')
@@ -982,19 +1078,19 @@ pub(crate) mod tests {
             .unwrap()
         };
         assert_eq!(
-            estimate(&block(BlockKind::Paragraph, &"a".repeat(81)), px(320.)).get(),
+            estimate(&block(BlockKind::Paragraph, &"a".repeat(81)), wide(320.)).get(),
             3,
             "40 glyphs of 8 px per 320 px row, so 81 take 3 rows"
         );
         assert_eq!(
-            estimate(&block(BlockKind::Paragraph, ""), px(320.)).get(),
+            estimate(&block(BlockKind::Paragraph, ""), wide(320.)).get(),
             1,
             "an empty block is one row"
         );
         assert_eq!(
             estimate(
                 &block(BlockKind::Code(focus_model::CodeLang::Plain), "a\n\nb"),
-                px(320.)
+                wide(320.)
             )
             .get(),
             3,
@@ -1031,7 +1127,18 @@ pub(crate) mod tests {
     const PAGES: Room = Room {
         width: px(642.),
         height: Some(px(971.)),
+        size: TextSize::Medium,
+        align: TextAlign::Left,
     };
+
+    /// A box's room as wide as `width`, with Pages' text.
+    fn wide(width: f32) -> Room {
+        Room {
+            width: px(width),
+            height: None,
+            ..PAGES
+        }
+    }
 
     fn shown(block: &Block, room: Room) -> (f32, f32) {
         let layout = image(block, room).unwrap();
@@ -1050,10 +1157,7 @@ pub(crate) mod tests {
         assert_eq!(
             shown(
                 &picture(640, 480, ImageFit::Box),
-                Room {
-                    width: px(500.),
-                    height: None
-                }
+                wide(500.)
             ),
             (500., 375.),
             "a canvas: its box's width, at any height"
@@ -1096,11 +1200,11 @@ pub(crate) mod tests {
         let layout = cache.image(&block, rev, PAGES).unwrap();
         assert_eq!(cache.shapes(), 0, "no text system call");
         assert!(Rc::ptr_eq(
-            &cache.fresh(block.id(), rev, px(642.)).unwrap(),
+            &cache.fresh(block.id(), rev, PAGES).unwrap(),
             &layout
         ));
         assert!(
-            cache.fresh(block.id(), rev, px(300.)).is_none(),
+            cache.fresh(block.id(), rev, wide(300.)).is_none(),
             "another width"
         );
         let text = Block::from_stored(
@@ -1115,6 +1219,59 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(cache.image(&text, rev, PAGES).is_none(), "text is shaped");
+    }
+
+    #[test]
+    fn a_text_size_scales_every_length_of_a_style_and_keeps_the_rest() {
+        let room = |size| Room { size, ..PAGES };
+        let code = BlockKind::Code(focus_model::CodeLang::Plain);
+        assert_eq!(room(TextSize::Medium).style(code), BlockStyle::of(code));
+        let huge = room(TextSize::Huge).style(BlockKind::Card);
+        let card = BlockStyle::of(BlockKind::Card);
+        assert_eq!(huge.font_size, card.font_size * 2.25);
+        assert_eq!(huge.line_height, card.line_height * 2.25);
+        assert_eq!(
+            (huge.inset, huge.right, huge.before, huge.pad),
+            (card.inset * 2.25, card.right * 2.25, card.before * 2.25, card.pad * 2.25)
+        );
+        assert_eq!((huge.scale, huge.whole, huge.weight), (2.25, card.whole, card.weight));
+    }
+
+    #[test]
+    fn aligned_rows_move_their_caret_stops_by_their_share_of_the_room_left() {
+        let rows = || {
+            vec![
+                row(0, &[(0, 0.), (1, 10.), (2, 40.)]),
+                row(1, &[(3, 0.), (4, 100.)]),
+            ]
+        };
+        let mut centred = rows();
+        let shifts = align_rows(&mut centred, px(100.), TextAlign::Centre);
+        assert_eq!(shifts, vec![px(30.), px(0.)], "a full row stays put");
+        assert_eq!(
+            centred[0].stops,
+            vec![(0, px(30.)), (1, px(40.)), (2, px(70.))]
+        );
+        let mut right = rows();
+        assert_eq!(
+            align_rows(&mut right, px(100.), TextAlign::Right)[0],
+            px(60.)
+        );
+        let mut over = rows();
+        assert_eq!(
+            align_rows(&mut over, px(50.), TextAlign::Right)[1],
+            px(0.),
+            "a row past the room moves no further left"
+        );
+        let mut layout = BlockLayout::from_rows(centred, BlockStyle::of(BlockKind::Paragraph));
+        layout.shifts = shifts;
+        assert_eq!(layout.line_width(0), px(70.));
+        assert_eq!(layout.text_width(0), px(40.), "the text's own width");
+        assert_eq!(
+            layout.offset_at(0, px(0.)).0,
+            0,
+            "a click left of a row is its start"
+        );
     }
 
     fn row(line: usize, stops: &[(u32, f32)]) -> Row {

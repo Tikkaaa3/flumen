@@ -61,6 +61,128 @@ impl BoxFillChange {
     }
 }
 
+/// How big a box's text is, against the size Pages show text at. Every
+/// kind of block in the box grows or shrinks by the same factor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+    Huge,
+}
+
+impl TextSize {
+    /// Every size, smallest first, as the settings panel shows them.
+    pub const ALL: [TextSize; 4] = [
+        TextSize::Small,
+        TextSize::Medium,
+        TextSize::Large,
+        TextSize::Huge,
+    ];
+
+    /// What the size multiplies the text's own sizes by.
+    pub fn scale(self) -> f32 {
+        match self {
+            TextSize::Small => 0.75,
+            TextSize::Medium => 1.,
+            TextSize::Large => 1.5,
+            TextSize::Huge => 2.25,
+        }
+    }
+
+    /// The stable name stored in the database.
+    pub fn key(self) -> &'static str {
+        match self {
+            TextSize::Small => "s",
+            TextSize::Medium => "m",
+            TextSize::Large => "l",
+            TextSize::Huge => "xl",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TextSize> {
+        TextSize::ALL.into_iter().find(|size| size.key() == key)
+    }
+}
+
+/// Where a box's rows sit across its width.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
+impl TextAlign {
+    pub const ALL: [TextAlign; 3] = [TextAlign::Left, TextAlign::Centre, TextAlign::Right];
+
+    /// The share of a row's spare room that goes to its left.
+    pub fn share(self) -> f32 {
+        match self {
+            TextAlign::Left => 0.,
+            TextAlign::Centre => 0.5,
+            TextAlign::Right => 1.,
+        }
+    }
+
+    /// The stable name stored in the database.
+    pub fn key(self) -> &'static str {
+        match self {
+            TextAlign::Left => "left",
+            TextAlign::Centre => "centre",
+            TextAlign::Right => "right",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TextAlign> {
+        TextAlign::ALL.into_iter().find(|align| align.key() == key)
+    }
+}
+
+/// How a box's text looks: its colour, its size, and where its rows sit.
+/// A new box has the text's own colour at Pages' size, on the left.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BoxText {
+    pub color: Tint,
+    pub size: TextSize,
+    pub align: TextAlign,
+}
+
+impl Default for BoxText {
+    fn default() -> BoxText {
+        BoxText {
+            color: Tint::Text,
+            size: TextSize::Medium,
+            align: TextAlign::Left,
+        }
+    }
+}
+
+/// One setting of the look of a box, which the settings panel changes for
+/// every picked box at once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoxLookChange {
+    TextColor(Tint),
+    TextSize(TextSize),
+    TextAlign(TextAlign),
+    /// The border's colour, or none.
+    Border(Option<Tint>),
+}
+
+impl BoxLookChange {
+    /// What `text` becomes with this change. A border leaves it as it is.
+    pub fn applied(self, text: BoxText) -> BoxText {
+        match self {
+            BoxLookChange::TextColor(color) => BoxText { color, ..text },
+            BoxLookChange::TextSize(size) => BoxText { size, ..text },
+            BoxLookChange::TextAlign(align) => BoxText { align, ..text },
+            BoxLookChange::Border(_) => text,
+        }
+    }
+}
+
 /// The second colour a new gradient from `from` takes, as a shape's does.
 fn second_tint(from: Tint) -> Tint {
     match crate::shape::second_color(crate::ink::InkColor::Tint(from)) {
@@ -86,6 +208,8 @@ pub struct TextBox {
     border: Option<Tint>,
     /// What paints under its text. A box has none until one is picked.
     fill: Option<BoxFill>,
+    /// Its text's colour, size, and alignment.
+    text: BoxText,
     /// The group it moves and deletes with, if any.
     group: Option<GroupId>,
     /// Whether it is locked in place.
@@ -138,6 +262,7 @@ impl TextBox {
             seq,
             border: None,
             fill: None,
+            text: BoxText::default(),
             group: None,
             locked: false,
         })
@@ -159,6 +284,20 @@ impl TextBox {
 
     pub(crate) fn set_fill(&mut self, fill: Option<BoxFill>) {
         self.fill = fill;
+    }
+
+    /// Its text's colour, size, and alignment.
+    pub fn text(&self) -> BoxText {
+        self.text
+    }
+
+    /// The same box with this look of its text, as it was stored.
+    pub fn with_text(self, text: BoxText) -> TextBox {
+        TextBox { text, ..self }
+    }
+
+    pub(crate) fn set_text(&mut self, text: BoxText) {
+        self.text = text;
     }
 
     pub fn id(&self) -> BoxId {
@@ -234,6 +373,7 @@ impl TextBox {
             seq,
             border: None,
             fill: None,
+            text: BoxText::default(),
             group: None,
             locked: false,
         }

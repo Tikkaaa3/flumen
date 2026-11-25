@@ -37,8 +37,15 @@ const GRIP_REACH: f32 = 7.;
 const GRIP_INSIDE: f32 = 2.;
 /// How far above the pick its turn handle sits, in screen pixels.
 const TURN_GAP: f32 = 22.;
+/// How far above a labelled line's label its bend handle sits, in screen
+/// pixels past the label's top.
+const BEND_ABOVE_LABEL: f32 = 7.;
+
+/// How near a line's straight middle a bend handle dropped straightens the
+/// line, in screen pixels.
+const STRAIGHTEN_REACH: f32 = 6.;
 /// How near an outline or a line a press must land, in screen pixels.
-const HIT_REACH: f32 = 6.;
+const HIT_REACH: f32 = 8.;
 /// The smallest a resize leaves a shape, in page units.
 const SMALLEST: f32 = 4.;
 /// How far a pasted or duplicated copy lands from what it copies.
@@ -84,6 +91,19 @@ impl Xform {
         }
     }
 
+    /// Where a direction goes: a move leaves it, a resize scales it, and a
+    /// turn turns it, as a line's bend follows its ends.
+    pub fn vector(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        match *self {
+            Xform::Move(_) => [x, y],
+            Xform::Scale { sx, sy, .. } => [x * sx, y * sy],
+            Xform::Turn { angle, .. } => {
+                let (sin, cos) = angle.sin_cos();
+                [x * cos - y * sin, x * sin + y * cos]
+            }
+        }
+    }
+
     /// Where a shape goes: its centre follows the transform, a resize scales
     /// its sides, and a turn adds to its angle.
     pub fn placed(&self, shape: Placed) -> Placed {
@@ -113,6 +133,8 @@ pub struct PickPreview {
     xform: Xform,
     /// The end of a line being dragged, and where it is now.
     end: Option<(ConnectionId, bool, [f32; 2])>,
+    /// The line whose bend handle is dragged, and the bend it shows.
+    bend: Option<(ConnectionId, Option<[f32; 2]>)>,
 }
 
 impl PickPreview {
@@ -154,6 +176,16 @@ impl PickPreview {
         }
     }
 
+    /// The bend line `id` shows: the one its handle is dragged to, or its
+    /// own carried round by a turn or a resize of the pick.
+    pub fn line_bend(&self, id: ConnectionId, bend: Option<[f32; 2]>) -> Option<[f32; 2]> {
+        match self.bend {
+            Some((line, dragged)) if line == id => dragged,
+            _ if self.picked.lines().contains(&id) => bend.map(|bend| self.xform.vector(bend)),
+            _ => bend,
+        }
+    }
+
     /// The strokes the drag carries.
     pub fn carries_stroke(&self, id: StrokeId) -> bool {
         self.picked.strokes().contains(&id)
@@ -190,6 +222,23 @@ pub enum Grip {
     Turn,
     /// One end of a lone line, `true` for its start.
     End(ConnectionId, bool),
+    /// The middle of a lone line, which bends it.
+    Bend(BendGrip),
+}
+
+/// A lone line's bend handle, in page units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BendGrip {
+    pub id: ConnectionId,
+    /// The middle of its two ends, which its bend is measured from.
+    pub mid: [f32; 2],
+    /// Where the handle sits: the point the line bends through.
+    pub knee: [f32; 2],
+    /// Where the handle sits once the line is straight again.
+    pub rest: [f32; 2],
+    /// Where the handle shows and takes a press: on the knee, or just above
+    /// the label when the line has one, so it never covers the words.
+    pub at: [f32; 2],
 }
 
 /// The handle of the frame nearest a press, dragged.
@@ -252,7 +301,7 @@ impl PickDrag {
                     },
                 }
             }
-            Grip::End(..) => Xform::Move([0., 0.]),
+            Grip::End(..) | Grip::Bend(_) => Xform::Move([0., 0.]),
         }
     }
 }
@@ -274,6 +323,8 @@ pub struct PickFrame {
     pub turns: bool,
     /// A lone line shows its two ends instead of a frame's handles.
     pub ends: Option<(ConnectionId, [f32; 2], [f32; 2])>,
+    /// And the handle at its middle that bends it, unless it is elbowed.
+    pub bend: Option<BendGrip>,
 }
 
 /// One copied object of the clipboard, placed from the corner of what was
@@ -319,6 +370,7 @@ struct ClipLine {
     to: End,
     line: LineStyle,
     look: Look,
+    bend: Option<[f32; 2]>,
     group: Option<u32>,
 }
 
@@ -389,6 +441,7 @@ impl DocumentEditor {
                 picked: drag.picked.clone(),
                 xform: drag.xform(),
                 end,
+                bend: self.drag_bend(drag),
             });
         }
         let picked = self.pick_now()?;
@@ -401,7 +454,23 @@ impl DocumentEditor {
             picked,
             xform: Xform::Move(by),
             end: None,
+            bend: None,
         })
+    }
+
+    /// The bend a dragged bend handle gives its line: through where the
+    /// handle is now, or none when it is back by the line's straight middle.
+    fn drag_bend(&self, drag: &PickDrag) -> Option<(ConnectionId, Option<[f32; 2]>)> {
+        let Grip::Bend(grip) = drag.grip else {
+            return None;
+        };
+        let [dx, dy] = drag.to.from(drag.from);
+        let through = [grip.knee[0] + dx, grip.knee[1] + dy];
+        let reach = f32::from(self.view.page_length(px(STRAIGHTEN_REACH)));
+        let near = |[x, y]: [f32; 2]| (through[0] - x).hypot(through[1] - y) <= reach;
+        let bend = (!near(grip.mid) && !near(grip.rest))
+            .then(|| [through[0] - grip.mid[0], through[1] - grip.mid[1]]);
+        Some((grip.id, bend))
     }
 
     /// The box around `picked` in `frame`, as the drag carrying it shows it.
@@ -427,16 +496,31 @@ impl DocumentEditor {
             }
             None => rect,
         };
+        // A move places the boxes it carries where they show, so the frame
+        // already has them, and the ink on their text, moved: carried again
+        // they would count twice and stretch the box around the pick.
+        let placed_moved = matches!(
+            self.canvas.as_ref().map(|canvas| &canvas.pointer),
+            Some(Pointer::Moving { .. })
+        );
         for column in frame.boxes() {
             if picked.boxes().contains(&column.id) {
-                add(carried(PageRect::of(column.bounds)));
+                let rect = PageRect::of(column.bounds);
+                add(if placed_moved { rect } else { carried(rect) });
             }
         }
         for id in picked.strokes() {
             if let Some(stroke) = doc.stroke(*id)
                 && let Some(origin) = ink::origin_of(frame, stroke.anchor())
             {
-                add(carried(ink::reach(stroke, origin.at)));
+                let rect = ink::reach(stroke, origin.at);
+                let on_box = matches!(origin.on, InkOn::Box(ix)
+                    if picked.boxes().contains(&frame.boxes()[ix].id));
+                add(if placed_moved && on_box {
+                    rect
+                } else {
+                    carried(rect)
+                });
             }
         }
         for id in picked.shapes() {
@@ -467,20 +551,45 @@ impl DocumentEditor {
         let picked = self.pick_now().filter(|picked| !picked.only_boxes())?;
         let preview = self.pick_preview(cx);
         let rect = self.pick_rect(frame, &picked, preview.as_ref(), cx)?;
-        let ends = picked.lone_line().and_then(|id| {
+        let lone = picked.lone_line().and_then(|id| {
             let lines = self.lines_now(frame, cx);
             let line = lines.iter().find(|line| line.id == id)?;
-            Some((id, line.drawn.start(), line.drawn.end()))
+            Some((id, line.drawn.clone()))
         });
+        let ends = lone
+            .as_ref()
+            .map(|(id, drawn)| (*id, drawn.start(), drawn.end()));
         let doc = self.document(cx);
+        let bend = lone.and_then(|(id, drawn)| {
+            let line = doc.connection(id)?;
+            let lift = match line.label().is_empty() {
+                true => 0.,
+                // The label is in canvas units, the gap above it on screen.
+                false => {
+                    f32::from(super::surface::LINE_LABEL_HEIGHT) / 2.
+                        + f32::from(self.view.page_length(px(BEND_ABOVE_LABEL)))
+                }
+            };
+            super::connect::bends(line.line()).then(|| BendGrip {
+                id,
+                mid: super::connect::chord_middle(drawn.start(), drawn.end()),
+                knee: drawn.knee,
+                rest: drawn.rest,
+                at: [drawn.knee[0], drawn.knee[1] - lift],
+            })
+        });
         let framed = picked
             .shapes()
             .iter()
             .any(|id| doc.shape(*id).is_some_and(|shape| shape.kind().is_frame()));
+        // Everything picked turns: shapes, lines, and ink about the pick's
+        // centre, and a box's text and an image travel round it upright,
+        // as text has no angle.
         Some(PickFrame {
             rect,
-            turns: picked.boxes().is_empty() && !framed,
+            turns: !framed,
             ends,
+            bend,
         })
     }
 
@@ -494,7 +603,7 @@ impl DocumentEditor {
             return match (near(start), near(end)) {
                 (true, _) => Some(Grip::End(id, true)),
                 (_, true) => Some(Grip::End(id, false)),
-                _ => None,
+                _ => shown.bend.filter(|bend| near(bend.at)).map(Grip::Bend),
             };
         }
         let [l, t, r, b] = edges(shown.rect);
@@ -545,6 +654,25 @@ impl DocumentEditor {
         let Some(grip) = self.grip_at(&frame, at, cx) else {
             return false;
         };
+        // A double click on a bent line's middle straightens it. On a line
+        // that runs straight it does what a double click on a line does.
+        if let Grip::Bend(bend) = grip
+            && event.click_count >= 2
+        {
+            let bent = self
+                .document(cx)
+                .connection(bend.id)
+                .is_some_and(|line| line.bend().is_some());
+            if !bent {
+                return false;
+            }
+            let edit = Edit::BendLine {
+                id: bend.id,
+                bend: None,
+            };
+            self.edit_ink(edit, window, cx);
+            return true;
+        }
         let Some(start) = self.pick_rect(&frame, &picked, None, cx) else {
             return false;
         };
@@ -583,7 +711,7 @@ impl DocumentEditor {
             Grip::Corner(_) => [true, true],
             Grip::Side(0 | 2) => [false, true],
             Grip::Side(_) => [true, false],
-            Grip::Turn | Grip::End(..) => [false, false],
+            Grip::Turn | Grip::End(..) | Grip::Bend(_) => [false, false],
         };
         let at = self.snapped_handle(&picked, at, moves, event.modifiers.alt, cx);
         if let Some(drag) = &mut self.pick_drag {
@@ -621,6 +749,13 @@ impl DocumentEditor {
         }
         match drag.grip {
             Grip::End(id, from_end) => self.drop_line_end(id, from_end, drag.to, window, cx),
+            Grip::Bend(_) => {
+                if let Some((id, bend)) = self.drag_bend(&drag)
+                    && self.document(cx).connection(id).map(|line| line.bend()) != Some(bend)
+                {
+                    self.edit_ink(Edit::BendLine { id, bend }, window, cx);
+                }
+            }
             _ => self.commit_xform(&drag.picked, drag.xform(), window, cx),
         }
         true
@@ -660,6 +795,7 @@ impl DocumentEditor {
             anchor,
             from,
             to,
+            bend: line.bend(),
         };
         self.edit_ink(place_lines(vec![placement]), window, cx);
     }
@@ -730,7 +866,22 @@ impl DocumentEditor {
             let Some(textbox) = doc.textbox(*id) else {
                 continue;
             };
-            let [x, y] = xform.point(textbox.origin());
+            // A turn carries a box by its centre, so it stays upright where
+            // its middle lands.
+            let [x, y] = match xform {
+                Xform::Turn { .. } => {
+                    let height = frame
+                        .boxes()
+                        .iter()
+                        .find(|column| column.id == *id)
+                        .map_or(0., |column| f32::from(column.bounds.size.height));
+                    let [ox, oy] = textbox.origin();
+                    let half = [textbox.width() / 2., height / 2.];
+                    let [cx_, cy] = xform.point([ox + half[0], oy + half[1]]);
+                    [cx_ - half[0], cy - half[1]]
+                }
+                _ => xform.point(textbox.origin()),
+            };
             boxes.push(BoxPlacement {
                 id: *id,
                 origin: [x, y],
@@ -830,6 +981,7 @@ impl DocumentEditor {
                 anchor,
                 from: free(from, line.from().at),
                 to: free(to, line.to().at),
+                bend: line.bend().map(|bend| xform.vector(bend)),
             });
         }
         let mut edits = vec![Edit::PlaceObjects {
@@ -1396,6 +1548,7 @@ impl DocumentEditor {
                 dash: look.dash,
                 rough: look.rough,
                 seed: 7,
+                bend: None,
             },
         );
         out.push((
@@ -1478,19 +1631,31 @@ impl DocumentEditor {
                 },
                 line: self.style.line,
                 look,
+                bend: None,
             })
         };
         self.add_and_pick(edit, window, cx);
     }
 
-    /// Applies an edit that adds objects, keeps the tool, and picks them as
-    /// the shape just drawn.
+    /// Applies an edit that adds objects and picks them as the shape just
+    /// drawn. With the toolbar's lock on, the tool stays. Otherwise the
+    /// pointer goes back to Select, as on a whiteboard: on a note space draw
+    /// mode ends with the shape picked, and on a page the lasso holds it.
     fn add_and_pick(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picked) = self.adding(edit, window, cx) else {
             return;
         };
-        if let Some(draw) = &mut self.draw {
-            draw.fresh = Some(picked);
+        // A page's and a PDF page's rows have no shape tools to go back to,
+        // so there the tool stays, as the lock keeps it.
+        if self.keep_tool || self.pdf || self.canvas.is_none() {
+            if let Some(draw) = &mut self.draw {
+                draw.fresh = Some(picked);
+            }
+        } else {
+            self.draw = None;
+            self.drag = None;
+            self.resizing = None;
+            self.hold_pick(picked, cx);
         }
         cx.notify();
     }
@@ -1648,6 +1813,16 @@ impl DocumentEditor {
         true
     }
 
+    /// Copies the box the caret is in, from its right-click menu: the box
+    /// is picked, as `Esc` picks it, and duplicated.
+    pub(super) fn duplicate_caret_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&Pointer::Editing { textbox }) = self.canvas.as_ref().map(|c| &c.pointer) else {
+            return;
+        };
+        self.hold_box(textbox, window, cx);
+        self.duplicate_pick(window, cx);
+    }
+
     /// `Ctrl+C` with something drawn picked. False leaves the key to text.
     pub(super) fn copy_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(picked) = self.pick_now().filter(|picked| picked.has_drawn()) else {
@@ -1767,6 +1942,7 @@ impl DocumentEditor {
                     to: copied(line.to(), shown.drawn.end()),
                     line: line.line(),
                     look: line.look(),
+                    bend: line.bend(),
                     group: group_number(&mut numbers, line.group()),
                 })
             })
@@ -1862,6 +2038,7 @@ impl DocumentEditor {
                             to: moved(line.to),
                             line: line.line,
                             look: line.look,
+                            bend: line.bend,
                         },
                         group: line.group,
                         order: line.order,
@@ -2217,12 +2394,6 @@ impl DocumentEditor {
             self.change_look(LookChange::All(look), window, cx);
         }
     }
-
-    /// Whether a style was copied, for the panel's paste button.
-    pub(super) fn has_copied_style(&self) -> bool {
-        STYLE.with(|style| style.borrow().is_some())
-    }
-
     /// `Tab` in draw mode, or on a note page, picks the next shape or line
     /// in paint order. True when there was one to pick.
     pub(super) fn pick_next_drawn(
@@ -2307,7 +2478,7 @@ fn grip_cursor(grip: Grip) -> CursorStyle {
         Grip::Corner(_) => CursorStyle::ResizeUpRightDownLeft,
         Grip::Side(0 | 2) => CursorStyle::ResizeUpDown,
         Grip::Side(_) => CursorStyle::ResizeLeftRight,
-        Grip::Turn | Grip::End(..) => CursorStyle::Crosshair,
+        Grip::Turn | Grip::End(..) | Grip::Bend(_) => CursorStyle::Crosshair,
     }
 }
 
@@ -2468,6 +2639,23 @@ mod tests {
         let turned = xform.placed(square());
         assert_eq!(turned.at, [0., 0.], "turned about its own centre");
         assert!((turned.angle - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bend_turns_and_scales_with_its_line_and_a_move_keeps_it() {
+        assert_eq!(Xform::Move([30., -5.]).vector([10., 20.]), [10., 20.]);
+        let scale = Xform::Scale {
+            pivot: [50., 50.],
+            sx: 2.,
+            sy: -0.5,
+        };
+        assert_eq!(scale.vector([10., 20.]), [20., -10.]);
+        let turn = Xform::Turn {
+            pivot: [50., 50.],
+            angle: std::f32::consts::FRAC_PI_2,
+        };
+        let [x, y] = turn.vector([10., 0.]);
+        assert!(x.abs() < 1e-5 && (y - 10.).abs() < 1e-5, "{x} {y}");
     }
 
     fn drag(grip: Grip, from: [f32; 2], to: [f32; 2], shift: bool) -> Xform {

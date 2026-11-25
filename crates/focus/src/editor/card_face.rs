@@ -26,7 +26,7 @@ use super::motion::Dir;
 use super::painter::{self, Ink, Place};
 use super::pointer::Pointer;
 use super::surface::{
-    CARD_LETTER_SIZE, CARD_LETTER_X, Frame, Metrics, PANEL_RADIUS, PagePoint, Text, ViewMap, label,
+    CARD_LETTER_X, Frame, Metrics, PANEL_RADIUS, PagePoint, Text, ViewMap, label,
     letter_ink, paint_label,
 };
 use super::{DocumentEditor, connect};
@@ -380,15 +380,12 @@ pub fn paint_face(
         underline: None,
         colors: &[],
     };
-    let letter = label(
-        if answer { "A" } else { "Q" }.into(),
-        CARD_LETTER_SIZE,
-        window,
-    );
+    let letter_size = super::surface::card_letter_size(style);
+    let letter = label(if answer { "A" } else { "Q" }.into(), letter_size, window);
     painter::text(
         &letter_ink(&letter, style),
-        CARD_LETTER_SIZE,
-        place(face.frame.left() + CARD_LETTER_X),
+        letter_size,
+        place(face.frame.left() + CARD_LETTER_X * style.scale),
         &ink,
         window,
     );

@@ -254,6 +254,7 @@ fn every_setting_of_a_drawing_comes_back_as_it_was_saved() {
             rough: Rough::Some,
             ..look
         },
+        bend: Some([12.5, -30.]),
     };
     let Some(Selected::Objects { lines, .. }) =
         library.edit(space, Selected::Nothing, Edit::AddLine(line), now)
@@ -320,6 +321,7 @@ fn every_setting_of_a_drawing_comes_back_as_it_was_saved() {
     assert_eq!(drawn.from().head, Head::Arrow);
     assert_eq!(drawn.to().at, EndAt::Free { at: [100., -5.5] });
     assert_eq!(drawn.line(), LineStyle::Elbow);
+    assert_eq!(drawn.bend(), Some([12.5, -30.]));
     assert_eq!(drawn.look().stroke, custom);
     assert_eq!(drawn.look().rough, Rough::Some);
     assert_eq!(drawn.look().dash, Dash::Dashed);

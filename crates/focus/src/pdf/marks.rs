@@ -413,7 +413,7 @@ pub fn encode(record: Record, document: &Document, page: [f32; 2]) -> Option<Str
         }
         Record::Line(id) => {
             let l = document.connection(id)?;
-            vec![
+            let mut fields = vec![
                 "line".into(),
                 hex(&id.to_bytes()),
                 end(l.from()),
@@ -424,7 +424,11 @@ pub fn encode(record: Record, document: &Document, page: [f32; 2]) -> Option<Str
                 look(l.look()),
                 pair(shifted(l.anchor(), page, -1.)?),
                 group(l.group()),
-            ]
+            ];
+            // A bend is a field more, which only a bent line writes, so the
+            // payload of a line that runs as its style does stays as it was.
+            fields.extend(l.bend().map(pair));
+            fields
         }
         Record::Note(id) => {
             let b = document.textbox(id)?;
@@ -579,7 +583,7 @@ pub fn decode(payloads: &[(u32, String)], space: SpaceId, pages: &Pages) -> Deco
                         out.shapes.push(shape);
                     }
                 }
-                "line" if f.len() == 11 => {
+                "line" if f.len() == 11 || f.len() == 12 => {
                     let line = Connection::from_stored(
                         ConnectionId::from_bytes(&unhex(f[2])?)?,
                         space,
@@ -594,7 +598,8 @@ pub fn decode(payloads: &[(u32, String)], space: SpaceId, pages: &Pages) -> Deco
                         unlook(f[8])?,
                         InkAnchor::Canvas { origin: at(f[9])? },
                         ungroup(f[10])?,
-                    );
+                    )
+                    .with_bend(f.get(11).and_then(|bend| unpair(bend)));
                     if seen.insert(line.id().to_bytes()) {
                         out.lines.push(line);
                     }
@@ -782,7 +787,8 @@ mod tests {
                 origin: at(second, 10., 600.),
             },
             None,
-        );
+        )
+        .with_bend(Some([-12.5, 40.]));
         let textbox = TextBox::from_stored(id(5), space, at(third, 60., 100.), 240., 4).unwrap();
         let text = "Typed\tnote: a b\\c";
         let block = Block::from_stored(
@@ -856,6 +862,7 @@ mod tests {
             (b.from(), b.to(), b.label(), b.line(), b.look(), b.anchor()),
             "the arrow stays attached to its shape, with its head, label, and look"
         );
+        assert_eq!(b.bend(), Some([-12.5, 40.]), "the arrow keeps its bend");
 
         let (a, b) = (doc.textbox(id(5)).unwrap(), back.textbox(id(5)).unwrap());
         assert_eq!(

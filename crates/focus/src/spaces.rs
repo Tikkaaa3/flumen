@@ -179,6 +179,13 @@ pub struct SpacesPage {
     title_shows: Option<SpaceId>,
     /// Whether the rename field shows in place of the name.
     renaming: bool,
+    /// Whether a note space shows its title and tags in full in its
+    /// corner. Folded, the corner holds one small pill with the title and
+    /// how many tags there are, so the canvas stays clear.
+    canvas_head_open: bool,
+    /// The pane's width as it last painted, which tells a note space's
+    /// title how much room it has left of the toolbar. 0 until it paints.
+    pane_width: Rc<std::cell::Cell<f32>>,
     /// The note in the Trash whose permanent Delete was pressed once, and
     /// waits for the second press.
     delete_armed: Option<SpaceId>,
@@ -251,6 +258,9 @@ pub struct SpacesPage {
     /// its popover was open. That press closed it, so its click must not
     /// open it again.
     pressed_open: bool,
+    /// Whether the open note menu, in the bar or under the `...`, shows
+    /// its export formats in place of its items.
+    note_export: bool,
     /// What the line under the bar's top row says.
     notice: Option<Notice>,
     /// What a replayed export step answers the save picker with.
@@ -394,6 +404,8 @@ impl SpacesPage {
             title,
             title_shows: None,
             renaming: false,
+            canvas_head_open: false,
+            pane_width: Rc::default(),
             delete_armed: None,
             empty_trash_armed: false,
             shown: false,
@@ -429,6 +441,7 @@ impl SpacesPage {
             list_scroll: UniformListScrollHandle::new(),
             auto: None,
             pressed_open: false,
+            note_export: false,
             notice: None,
             answered_export: None,
             exporting: false,
@@ -2504,7 +2517,24 @@ impl SpacesPage {
         // Over the whole pane, whose top left is the body's, so the heading
         // places itself from there, as the editor's own floating parts do.
         let heading = heading.map(|heading| {
-            controls(div().absolute().top_0().left_0().size_full(), cx).child(heading)
+            let width = self.pane_width.clone();
+            let measure = gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let now = f32::from(bounds.size.width);
+                    if (width.get() - now).abs() > 0.5 {
+                        width.set(now);
+                        window.refresh();
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full();
+            controls(div().absolute().top_0().left_0().size_full(), cx)
+                .child(measure)
+                .child(heading)
         });
         div()
             .relative()
@@ -2622,6 +2652,7 @@ impl SpacesPage {
                         .flex()
                         .items_center()
                         .h(px(32.))
+                        .min_w_0()
                         .max_w(px(360.))
                         .px(px(8.))
                         .rounded(px(6.))
@@ -2645,18 +2676,55 @@ impl SpacesPage {
                         }))
                         .into_any_element()
                 };
+                let renaming_now = renaming;
+                let (top, room) = self.canvas_head_room();
+                if !self.canvas_head_open && !renaming_now {
+                    return Some(self.folded_canvas_head(space, named, top, room, theme, cx));
+                }
                 let tag_strip = self.heading_tags(space, 1.0, false, theme, cx);
+                let fold = (!renaming_now).then(|| {
+                    let hover = theme.hover;
+                    keys::keep_keys_on_click(div().id("canvas-head-fold"))
+                        .occlude()
+                        .role(Role::Button)
+                        .aria_label("Fold the title and tags")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded(px(6.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(10.))
+                        .text_color(theme.muted)
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .child("\u{E70E}")
+                        .child(probe("canvas-head-fold", self.nth()))
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.canvas_head_open = false;
+                            cx.notify();
+                        }))
+                });
                 return Some(
                     div()
                         .absolute()
-                        .top(px(CORNER_TOP))
+                        .top(px(top))
                         .left(px(12.))
                         .flex()
                         .flex_col()
                         .items_start()
                         .gap(px(5.))
-                        .max_w(px(520.))
-                        .child(title_row)
+                        .w(px(room))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .max_w_full()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(title_row)
+                                .children(fold),
+                        )
                         .children(tag_strip)
                         .into_any_element(),
                 );
@@ -2768,6 +2836,100 @@ impl SpacesPage {
     /// Tag pills strip shown directly below a note page's or note space's
     /// title, with colored dots, click-to-filter in the Notes bar, inline `×`
     /// removal, and a `+` / `+ Tag` button that opens the tag picker right there.
+    /// A note space's corner, folded: one small pill with its title and
+    /// how many tags it has. A press opens the title and tags in full.
+    /// Where a note space's title sits and how wide it may be: in the
+    /// corner, up to the centred toolbar, or under the toolbar when the
+    /// pane leaves too little room beside it.
+    fn canvas_head_room(&self) -> (f32, f32) {
+        // Half the toolbar's width, with a gap to it.
+        const TOOLBAR_HALF: f32 = 150.;
+        const LEFT: f32 = 12.;
+        const WIDEST: f32 = 520.;
+        let pane = self.pane_width.get();
+        if pane <= 0. {
+            return (CORNER_TOP, WIDEST);
+        }
+        let beside = pane / 2. - TOOLBAR_HALF - LEFT;
+        if beside >= 180. {
+            return (CORNER_TOP, beside.min(WIDEST));
+        }
+        let under = f32::from(crate::editor::toolbar_bottom()) + 8.;
+        (under, (pane - 2. * LEFT).clamp(120., WIDEST))
+    }
+
+    fn folded_canvas_head(
+        &self,
+        space: &Space,
+        named: bool,
+        top: f32,
+        room: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title: SharedString = if named {
+            display_title(space)
+        } else {
+            "Untitled".into()
+        };
+        let tags = space.tags().len();
+        let hover = theme.hover;
+        let label = match tags {
+            0 => format!("{title}. Show the title"),
+            1 => format!("{title}, 1 tag. Show the title and tags"),
+            n => format!("{title}, {n} tags. Show the title and tags"),
+        };
+        div()
+            .absolute()
+            .top(px(top))
+            .left(px(12.))
+            .child(
+                keys::keep_keys_on_click(div().id("canvas-head-open"))
+                    .occlude()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .max_w(px(room.min(300.)))
+                    .px(px(9.))
+                    .rounded(px(13.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.raised)
+                    .text_size(px(12.5))
+                    .text_color(theme.muted)
+                    .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
+                    .child(div().min_w_0().truncate().child(title))
+                    .when(tags > 0, |pill| {
+                        pill.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(7.))
+                                .bg(theme.hover)
+                                .text_size(px(11.))
+                                .child(format!("#{tags}")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(9.))
+                            .child(platform::GLYPH_DOWN),
+                    )
+                    .child(probe("canvas-head-open", self.nth()))
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.canvas_head_open = true;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn heading_tags(
         &mut self,
         space: &Space,
@@ -3206,62 +3368,121 @@ impl SpacesPage {
                 (NoteItem::OpenWith, "note-menu-open-with"),
                 (NoteItem::Locate, "note-menu-locate"),
             ];
-            let note_items: &[(NoteItem, &'static str)] = &[
-                (NoteItem::Star, "note-menu-star"),
-                (NoteItem::Rename, "note-menu-rename"),
-                (NoteItem::Link, "note-menu-link"),
-                (NoteItem::Study, "note-menu-study"),
-                (NoteItem::StudyAll, "note-menu-study-all"),
-                (NoteItem::Tags, "note-menu-tags"),
+            let split = self.workspace.read(cx).tabs().is_split();
+            let keep = |item: NoteItem| match item {
+                NoteItem::Study => cards,
+                NoteItem::StudyAll => show_study_all,
+                NoteItem::ImportCards => !pdf,
+                NoteItem::ClosePane => split,
+                // Keep a copy, Open with, and Locate act on the linked file,
+                // which a kept PDF no longer has.
+                NoteItem::KeepCopy | NoteItem::OpenWith | NoteItem::Locate => linked_file,
+                NoteItem::Save => behind,
+                _ => true,
+            };
+            let exports: Vec<(NoteItem, &'static str)> = [
                 (NoteItem::Export, "note-menu-export"),
                 (NoteItem::ExportCanvas, "note-menu-export-canvas"),
                 (NoteItem::ExportSvg, "note-menu-export-svg"),
                 (NoteItem::ExportPng, "note-menu-export-png"),
                 (NoteItem::ExportCards, "note-menu-export-cards"),
-                (NoteItem::ImportCards, "note-menu-import-cards"),
-                (NoteItem::Beside, "note-menu-beside"),
-                (NoteItem::ClosePane, "note-menu-close-pane"),
-                (NoteItem::Trash, "note-menu-trash"),
+            ]
+            .into_iter()
+            .filter(|(item, _)| row_menu::exports(*item, canvas, pdf, cards))
+            .collect();
+            // The items in groups, a rule between two: the note, its cards,
+            // where it shows, and the Trash. Export opens its formats in
+            // place, so the menu stays short.
+            let groups: [&[(NoteItem, &'static str)]; 5] = [
+                if pdf { file_items } else { &[] },
+                &[
+                    (NoteItem::Star, "note-menu-star"),
+                    (NoteItem::Rename, "note-menu-rename"),
+                    (NoteItem::Tags, "note-menu-tags"),
+                    (NoteItem::Link, "note-menu-link"),
+                ],
+                &[
+                    (NoteItem::Study, "note-menu-study"),
+                    (NoteItem::StudyAll, "note-menu-study-all"),
+                    (NoteItem::ImportCards, "note-menu-import-cards"),
+                ],
+                &[
+                    (NoteItem::Beside, "note-menu-beside"),
+                    (NoteItem::ClosePane, "note-menu-close-pane"),
+                ],
+                &[(NoteItem::Trash, "note-menu-trash")],
             ];
-            let split = self.workspace.read(cx).tabs().is_split();
-            let shown = file_items.iter().filter(|_| pdf).chain(note_items);
-            let items: Vec<AnyElement> = shown
-                .copied()
-                .filter(|(item, _)| *item != NoteItem::Study || cards)
-                .filter(|(item, _)| *item != NoteItem::StudyAll || show_study_all)
-                .filter(|(item, _)| *item != NoteItem::ExportCards || cards)
-                .filter(|(item, _)| *item != NoteItem::ImportCards || !pdf)
-                .filter(|(item, _)| {
-                    !matches!(
-                        item,
-                        NoteItem::ExportCanvas | NoteItem::ExportSvg | NoteItem::ExportPng
-                    ) || canvas
-                })
-                .filter(|(item, _)| *item != NoteItem::ClosePane || split)
-                // A PDF has no Markdown to export.
-                .filter(|(item, _)| *item != NoteItem::Export || !pdf)
-                // Keep a copy, Open with, and Locate act on the linked file,
-                // which a kept PDF no longer has.
-                .filter(|(item, _)| {
-                    !matches!(
-                        item,
-                        NoteItem::KeepCopy | NoteItem::OpenWith | NoteItem::Locate
-                    ) || linked_file
-                })
-                .filter(|(item, _)| *item != NoteItem::Save || behind)
-                .enumerate()
-                .map(|(k, (item, probe_name))| {
-                    let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
-                    tags::menu_item(probe_name, item.label(starred), &handle, theme)
-                        .child(probe(probe_name, 0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |page, _, window, cx| {
-                            // The keys go back to the `...`, unless the item
-                            // sends them somewhere itself.
-                            page.close_popover(true, window, cx);
-                            page.pick_note_item(id, item, window, cx);
-                        }))
-                        .into_any_element()
+            let mut rows: Vec<row_menu::MenuLine> = vec![];
+            if self.note_export {
+                rows.push(row_menu::MenuLine::Back);
+                rows.extend(
+                    exports
+                        .iter()
+                        .map(|&(item, probe)| row_menu::MenuLine::Item(item, probe)),
+                );
+            } else {
+                for (g, group) in groups.into_iter().enumerate() {
+                    let mut part: Vec<row_menu::MenuLine> = group
+                        .iter()
+                        .filter(|(item, _)| keep(*item))
+                        .map(|&(item, probe)| row_menu::MenuLine::Item(item, probe))
+                        .collect();
+                    if g == 3 && !exports.is_empty() {
+                        part.insert(0, row_menu::MenuLine::More);
+                    }
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if !rows.is_empty() {
+                        rows.push(row_menu::MenuLine::Rule);
+                    }
+                    rows.extend(part);
+                }
+            }
+            let exporting = self.note_export;
+            let mut k = 0;
+            let items: Vec<AnyElement> = rows
+                .into_iter()
+                .map(|row| match row {
+                    row_menu::MenuLine::Rule => row_menu::menu_rule(theme),
+                    row_menu::MenuLine::More => {
+                        let handle = self.controls.handle(Control::ExportMore, cx);
+                        row_menu::export_more(&handle, theme)
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.note_export = true;
+                                page.controls.focus(Control::NoteMenuItem(0), window, cx);
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
+                    row_menu::MenuLine::Back => {
+                        let handle = self.controls.handle(Control::ExportBack, cx);
+                        row_menu::export_back(&handle, theme)
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.note_export = false;
+                                page.controls.focus(Control::ExportMore, window, cx);
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
+                    row_menu::MenuLine::Item(item, probe_name) => {
+                        let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
+                        k += 1;
+                        let label = match exporting {
+                            true => item.format_label(),
+                            false => item.label(starred),
+                        };
+                        tags::menu_item(probe_name, label, &handle, theme)
+                            .child(probe(probe_name, 0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |page, _, window, cx| {
+                                // The keys go back to the `...`, unless the
+                                // item sends them somewhere itself.
+                                page.close_popover(true, window, cx);
+                                page.pick_note_item(id, item, window, cx);
+                            }))
+                            .into_any_element()
+                    }
                 })
                 .collect();
             div().absolute().top_full().right_0().child(popup_frame(
@@ -3346,6 +3567,7 @@ impl SpacesPage {
                     return;
                 }
                 page.popover = Some(Popover::NoteMenu(id));
+                page.note_export = false;
                 page.controls.focus(Control::NoteMenuItem(0), window, cx);
                 cx.notify();
             }));

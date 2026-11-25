@@ -83,6 +83,9 @@ pub(super) enum Control {
     /// The open note's `...`, and an item of its menu by its place.
     NoteMore,
     NoteMenuItem(usize),
+    /// A note menu's Export, and the Back above its formats.
+    ExportMore,
+    ExportBack,
     Chip(TagId),
     /// Study flashcards across all notes matching the picked `#tag` filter.
     StudyFiltered,
@@ -149,6 +152,8 @@ impl Control {
                 | Control::MenuDelete
                 | Control::MenuItem(_)
                 | Control::NoteMenuItem(_)
+                | Control::ExportMore
+                | Control::ExportBack
                 | Control::Swatch(_)
                 | Control::ManageRename(_)
                 | Control::ManageDelete(_)
@@ -183,6 +188,8 @@ impl Control {
             Control::Study => "study".into(),
             Control::NoteMore => "note-more".into(),
             Control::NoteMenuItem(k) => format!("note-item:{k}"),
+            Control::ExportMore => "export-more".into(),
+            Control::ExportBack => "export-back".into(),
             Control::Chip(id) => format!("tag:{}", tag(id)),
             Control::StudyFiltered => "study-filtered".into(),
             Control::Manage => "manage".into(),

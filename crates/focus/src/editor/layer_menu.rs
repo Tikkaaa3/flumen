@@ -162,6 +162,15 @@ impl DocumentEditor {
                     .keys("Ctrl+A")
                     .rule(),
                 ];
+                // On a note space the box being written in can be copied
+                // whole, as a picked one can.
+                if self.canvas.is_some() && !self.pdf {
+                    rows.push(MenuRow::new(
+                        "menu-duplicate",
+                        "Duplicate box",
+                        |e: &mut Self, w, cx| e.duplicate_caret_box(w, cx),
+                    ));
+                }
                 rows.extend(self.card_rows(card, theme, cx));
                 rows
             }
@@ -185,6 +194,14 @@ impl DocumentEditor {
                         move |e: &mut Self, w, cx| e.open_alt(block, w, cx),
                     ),
                 ];
+                if self.canvas.is_some() {
+                    rows.push(
+                        MenuRow::new("menu-duplicate", "Duplicate", |e: &mut Self, w, cx| {
+                            e.duplicate_pick(w, cx);
+                        })
+                        .keys("Ctrl+D"),
+                    );
+                }
                 if self.canvas.is_some() {
                     rows.extend(layer_rows());
                 }
@@ -222,6 +239,20 @@ impl DocumentEditor {
                     })
                     .keys("Ctrl+D"),
                 ]);
+                // A line's label, which a double click or Enter also opens.
+                if let Some(line) = self.picked_line(cx) {
+                    let id = line.id();
+                    let name = match line.label().is_empty() {
+                        true => "Add label",
+                        false => "Edit label",
+                    };
+                    rows.push(
+                        MenuRow::new("menu-line-label", name, move |e: &mut Self, w, cx| {
+                            e.open_label(id, w, cx)
+                        })
+                        .keys("Enter"),
+                    );
+                }
                 if self.document(cx).layout() == focus_model::Layout::Canvas {
                     rows.push(MenuRow::new(
                         "menu-frame",
