@@ -91,6 +91,9 @@ impl EntityInputHandler for DocumentEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        if !self.loaded(cx) {
+            return None;
+        }
         let (start, end) = (
             self.ime_point(range.start, cx)?,
             self.ime_point(range.end, cx)?,
@@ -106,6 +109,9 @@ impl EntityInputHandler for DocumentEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if !self.loaded(cx) {
+            return None;
+        }
         if self.pending().is_some() {
             return Some(UTF16Selection {
                 range: 0..0,
@@ -122,6 +128,9 @@ impl EntityInputHandler for DocumentEditor {
     }
 
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        if !self.loaded(cx) {
+            return None;
+        }
         let (start, end) = self.marked?;
         Some(self.ime_offset(start, cx)..self.ime_offset(end, cx))
     }
@@ -139,7 +148,7 @@ impl EntityInputHandler for DocumentEditor {
         cx: &mut Context<Self>,
     ) {
         // Letters pick tools while the draw row is open, and text waits.
-        if self.draw.is_some() {
+        if self.draw.is_some() || !self.loaded(cx) {
             return;
         }
         self.begin_input();
@@ -172,7 +181,7 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draw.is_some() {
+        if self.draw.is_some() || !self.loaded(cx) {
             return;
         }
         self.begin_input();
@@ -240,6 +249,9 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if !self.loaded(cx) {
+            return None;
+        }
         if let Some(row) = self.pending_row() {
             return Some(self.view.to_screen(row));
         }
@@ -261,6 +273,9 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
+        if !self.loaded(cx) {
+            return None;
+        }
         let frame = self.fresh_frame(window, cx);
         let (spot, _) = frame.hit(self.view.to_page(point))?;
         if !self.scope(cx)?.contains(&spot.block) {
@@ -279,6 +294,9 @@ impl EntityInputHandler for DocumentEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.loaded(cx) {
+            return;
+        }
         let (Some(anchor), Some(head)) = (
             self.ime_point(range.start, cx),
             self.ime_point(range.end, cx),
@@ -293,6 +311,9 @@ impl EntityInputHandler for DocumentEditor {
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        if !self.loaded(cx) {
+            return None;
+        }
         Some(self.ime_span(cx).map_or(0, |(_, len)| len))
     }
 }

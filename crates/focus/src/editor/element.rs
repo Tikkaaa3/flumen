@@ -357,6 +357,10 @@ impl Element for DocumentElement {
         // a line's button as the real pointer's do.
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble {
                 editor.update(cx, |editor, cx| {
                     editor.track_pointer(Some(event.position), cx)
@@ -365,6 +369,10 @@ impl Element for DocumentElement {
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble {
                 editor.update(cx, |editor, cx| editor.track_pointer(None, cx));
             }
@@ -397,6 +405,10 @@ impl Element for DocumentElement {
             let (editor, pressed) = (self.editor.clone(), line_hitbox.clone());
             let (kind, pressing) = (control.kind, control.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                // The frame on screen outlives a closed note's document.
+                if !editor.read(cx).loaded(cx) {
+                    return;
+                }
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
                     && pressed.is_hovered(window)
@@ -417,6 +429,10 @@ impl DocumentElement {
         let editor = self.editor.clone();
         let down = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
                 && down.is_hovered(window)
@@ -427,6 +443,10 @@ impl DocumentElement {
         let editor = self.editor.clone();
         let right = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Right
                 && right.is_hovered(window)
@@ -437,6 +457,10 @@ impl DocumentElement {
         // While a note page autoscrolls, any press only stops it.
         let editor = self.editor.clone();
         window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Capture && editor.read(cx).autoscrolling() {
                 cx.stop_propagation();
                 editor.update(cx, |editor, cx| editor.stop_autoscroll(cx));
@@ -445,6 +469,10 @@ impl DocumentElement {
         let editor = self.editor.clone();
         let middle = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Middle
                 && middle.is_hovered(window)
@@ -457,6 +485,10 @@ impl DocumentElement {
         let editor = self.editor.clone();
         let wheel = hitbox.clone();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble && wheel.should_handle_scroll(window) {
                 editor.update(cx, |editor, cx| editor.scroll_wheel(event, cx));
             }
@@ -466,6 +498,10 @@ impl DocumentElement {
         let editor = self.editor.clone();
         let pinch = hitbox.clone();
         window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble
                 && (pinch.is_hovered(window) || editor.read(cx).pinching())
             {
@@ -476,12 +512,20 @@ impl DocumentElement {
         // two don't check the hitbox.
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase == DispatchPhase::Bubble {
                 editor.update(cx, |editor, cx| editor.mouse_move(event, window, cx));
             }
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            // The frame on screen outlives a closed note's document.
+            if !editor.read(cx).loaded(cx) {
+                return;
+            }
             if phase != DispatchPhase::Bubble {
                 return;
             }

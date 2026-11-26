@@ -628,7 +628,7 @@ impl DocumentEditor {
         let pdf = document.layout() == Layout::Pdf;
         crate::report::LIVE_EDITORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _activation = cx.observe_window_activation(window, |editor, window, cx| {
-            if !window.is_window_active() {
+            if !window.is_window_active() && editor.loaded(cx) {
                 editor.end_space_pan(cx);
             }
         });
@@ -853,7 +853,9 @@ impl DocumentEditor {
             if window.window_handle() != home {
                 return;
             }
-            if let Some(editor) = editor.upgrade() {
+            if let Some(editor) = editor.upgrade()
+                && editor.read(cx).loaded(cx)
+            {
                 // The hex field's keys are its own. Any of them would drop
                 // the pick, and the field with it.
                 if editor.read(cx).typing_hex(window, cx) {
@@ -965,6 +967,15 @@ impl DocumentEditor {
             .read(cx)
             .shown(self.space)
             .expect("the editor's document stays loaded")
+    }
+
+    /// Whether the note is still in memory. An empty scratch note closed in
+    /// its tab is removed at once, while the window still holds its editor
+    /// as the text input handler until the next frame, and the keystroke
+    /// watcher lives as long as the editor does. Those calls from the
+    /// platform find nothing to do instead of reading a document that left.
+    pub(super) fn loaded(&self, cx: &App) -> bool {
+        self.library.read(cx).shown(self.space).is_some()
     }
 
     /// The blocks the caret moves and selects in: every block on Pages,
