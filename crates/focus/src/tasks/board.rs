@@ -4,7 +4,8 @@
 
 use focus_model::{Column, ColumnId, DeletedColumn, LabelId, TagColor};
 use gpui::{
-    Div, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, point,
+    Div, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, anchored,
+    deferred, point,
 };
 
 use super::card_detail::{COVER_SWATCHES, CardDetail, label_pill};
@@ -19,7 +20,7 @@ const BOARD_CARD: &str = "BoardCard";
 /// How wide a column is.
 const COLUMN_WIDTH: f32 = 272.;
 /// The gap between columns.
-const COLUMN_GAP: f32 = 12.;
+const COLUMN_GAP: f32 = 20.;
 /// How close to the board's left or right edge a drag scrolls it.
 const EDGE: f32 = 56.;
 /// How far one drag move near an edge scrolls the board.
@@ -34,6 +35,9 @@ const DAY_MS: i64 = 86_400_000;
 const GLYPH_DESCRIPTION: &str = "\u{E8E4}";
 const GLYPH_SINCE: &str = "\u{E823}";
 const GLYPH_FILTER: &str = "\u{E71C}";
+/// The list and board switch's icons: lines, and a box of columns.
+const GLYPH_LIST: &str = "\u{E8FD}";
+const GLYPH_BOARD: &str = "\u{E8C0}";
 
 actions!(board, [CardLeft, CardRight, CardUp, CardDown, DeleteCard]);
 
@@ -75,7 +79,7 @@ impl Render for Ghost {
             .px(px(12.))
             .py(px(9.))
             .rounded(px(8.))
-            .bg(theme.lane_card)
+            .bg(theme.surface)
             .border_1()
             .border_color(theme.accent)
             .text_size(px(13.5))
@@ -147,6 +151,13 @@ impl DueFilter {
     }
 }
 
+/// Which of the filter's dropdowns is open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FilterMenu {
+    Labels,
+    Due,
+}
+
 /// What the board's filter keeps: words, labels, and a due day.
 pub(super) struct BoardFilter {
     field: Entity<TextField>,
@@ -213,6 +224,11 @@ pub(super) struct BoardState {
     pub(super) deleted: Option<(BoardUndo, u64)>,
     /// The filter over the board, made when the board first shows.
     filter: Option<BoardFilter>,
+    /// The filter's dropdown that is open.
+    filter_menu: Option<FilterMenu>,
+    /// Where the press that last closed a dropdown from outside it was, so
+    /// a press on its own button closes it rather than opening it again.
+    filter_closed_at: Option<Point<Pixels>>,
     /// Each column's cards as shown, so a drop among filtered cards lands
     /// between the right two.
     shown_cards: HashMap<ColumnId, Vec<TaskId>>,
@@ -342,6 +358,7 @@ impl TasksPage {
         self.end_board_field(false, cx);
         self.board.menu = None;
         self.board.card_menu = None;
+        self.board.filter_menu = None;
         self.board.deleting = None;
         self.leave_view(cx);
         self.change(cx, |library, now| library.set_tasks_board(on, now));
@@ -352,6 +369,7 @@ impl TasksPage {
     pub(super) fn board_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         if self.board.menu.take().is_some()
             || self.board.card_menu.take().is_some()
+            || self.board.filter_menu.take().is_some()
             || self.board.deleting.take().is_some()
         {
             cx.notify();
@@ -742,49 +760,73 @@ impl TasksPage {
     }
 
     /// The switch between the list and the board, at the top of the page.
+    /// A small pair of icons, each named in its tooltip.
     pub(super) fn mode_switch(&self, board: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let options = [("List", false), ("Board", true)];
-        let buttons = options.into_iter().enumerate().map(|(k, (label, on))| {
-            let selected = on == board;
-            let hover = theme.hover;
-            keys::tab_stop(
-                div().id(SharedString::from(format!("tasks-mode-{label}"))),
-                Role::Tab,
-                label,
-                theme,
-            )
-            .aria_selected(selected)
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(28.))
-            .px(px(14.))
-            .rounded(px(7.))
-            .text_size(px(13.))
-            .when(selected, |tab| {
-                tab.bg(theme.selected)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-            })
-            .when(!selected, |tab| {
-                tab.text_color(theme.muted).hover(move |s| s.bg(hover))
-            })
-            .child(probe("tasks-mode", k))
-            .child(label)
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, _, _, cx| {
-                if page.library.read(cx).ui().tasks_board() != on {
-                    page.set_board(on, cx);
-                }
-            }))
-        });
+        let options = [("List", false, GLYPH_LIST), ("Board", true, GLYPH_BOARD)];
+        let buttons = options
+            .into_iter()
+            .enumerate()
+            .map(|(k, (label, on, glyph))| {
+                let selected = on == board;
+                let text = theme.text;
+                keys::tab_stop(
+                    div().id(SharedString::from(format!("tasks-mode-{label}"))),
+                    Role::Tab,
+                    label,
+                    theme,
+                )
+                .aria_selected(selected)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(30.))
+                .h(px(26.))
+                .rounded(px(6.))
+                .font_family(CAPTION_FONT)
+                .text_size(px(13.))
+                .when(selected, |tab| {
+                    tab.bg(theme.surface).text_color(theme.text).shadow_xs()
+                })
+                .when(!selected, |tab| {
+                    tab.text_color(theme.faint)
+                        .hover(move |s| s.text_color(text))
+                })
+                .child(probe("tasks-mode", k))
+                .child(glyph)
+                .tooltip(move |_, cx| cx.new(|_| TaskTip(label)).into())
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    if page.library.read(cx).ui().tasks_board() != on {
+                        page.set_board(on, cx);
+                    }
+                }))
+            });
         div()
             .flex()
+            .flex_none()
             .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(theme.desk)
             .children(buttons)
+    }
+
+    /// The quiet line under the board's name: how many cards and columns.
+    pub(super) fn board_subtitle(&self, cx: &App) -> String {
+        let library = self.library.read(cx);
+        let columns = library.board_columns();
+        let cards: usize = columns
+            .iter()
+            .map(|c| library.column_cards(c.id()).len())
+            .sum();
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        format!(
+            "{} \u{b7} {}",
+            plural(cards, "card", "cards"),
+            plural(columns.len(), "column", "columns")
+        )
     }
 
     fn card_facts(
@@ -1279,7 +1321,7 @@ impl TasksPage {
             .px(px(4.))
             .py(px(2.))
             .rounded(px(5.))
-            .text_size(px(14.))
+            .text_size(px(13.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .truncate()
             .hover(move |s| s.bg(hover))
@@ -1306,6 +1348,7 @@ impl TasksPage {
             "Column actions",
             theme,
         )
+        .text_color(theme.faint)
         .child(probe("board-column-menu", ix))
         .on_mouse_down(
             MouseButton::Left,
@@ -1331,9 +1374,11 @@ impl TasksPage {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .h(px(40.))
-            .pl(px(8.))
-            .pr(px(6.))
+            .h(px(32.))
+            .pl(px(0.))
+            .pr(px(0.))
+            .border_b_1()
+            .border_color(theme.sheet_border)
             .cursor_grab()
             .child(name)
             .children(done_mark)
@@ -1397,14 +1442,14 @@ impl TasksPage {
                 .flex_col()
                 .flex_none()
                 .gap(px(5.))
-                .mx(px(6.))
+                .mt(px(8.))
                 .child(
                     div()
                         .relative()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(8.))
-                        .bg(theme.lane_card)
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(9.))
+                        .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border)
                         .child(field)
@@ -1422,13 +1467,12 @@ impl TasksPage {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
-            .mx(px(6.))
+            .gap(px(6.))
             .h(px(32.))
-            .px(px(8.))
+            .px(px(6.))
             .rounded(px(7.))
-            .text_size(px(13.))
-            .text_color(theme.muted)
+            .text_size(px(12.5))
+            .text_color(theme.faint)
             .hover(move |s| s.bg(hover))
             .child(probe("board-add-card", ix))
             .child(
@@ -1452,7 +1496,6 @@ impl TasksPage {
             .relative()
             .flex_none()
             .min_h(px(if shown == 0 { 48. } else { 14. }))
-            .mx(px(6.))
             .when(dropping == Some(shown), |end| {
                 end.child(
                     div()
@@ -1499,11 +1542,6 @@ impl TasksPage {
             .flex_none()
             .w(px(COLUMN_WIDTH))
             .max_h_full()
-            .pb(px(6.))
-            .rounded(px(10.))
-            .bg(theme.lane)
-            .border_1()
-            .border_color(theme.sheet_border)
             .child(probe("board-column", ix))
             .when(column_gap == Some(ix), |c| c.child(line(true)))
             .when(column_gap == Some(ix + 1) && ix + 1 == count, |c| {
@@ -1518,8 +1556,8 @@ impl TasksPage {
                     .flex_col()
                     .flex_shrink(1.)
                     .min_h_0()
-                    .gap(px(6.))
-                    .px(px(6.))
+                    .gap(px(8.))
+                    .pt(px(8.))
                     .overflow_y_scroll()
                     .when_some(cards_scroll.clone(), |list, handle| {
                         list.track_scroll(&handle)
@@ -1616,7 +1654,7 @@ impl TasksPage {
             None => div()
                 .text_size(px(13.5))
                 .line_height(px(19.))
-                .when(done, |t| t.line_through().text_color(theme.muted))
+                .when(done, |t| t.line_through().text_color(theme.faint))
                 .child(title.clone())
                 .into_any_element(),
         };
@@ -1632,32 +1670,29 @@ impl TasksPage {
         }
         let mut facts_row: Vec<AnyElement> = vec![];
         let labels = (!facts.labels.is_empty()).then(|| {
-            div().flex().flex_wrap().gap(px(4.)).children(
-                facts
-                    .labels
-                    .iter()
-                    .map(|(name, color)| label_pill(name.clone(), *color, theme)),
-            )
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(10.))
+                .gap_y(px(2.))
+                .children(
+                    facts
+                        .labels
+                        .iter()
+                        .map(|(name, color)| label_pill(name.clone(), *color, theme)),
+                )
         });
         if let Some((day, overdue)) = &facts.due {
             facts_row.push(
                 div()
                     .flex_none()
-                    .h(px(20.))
-                    .px(px(7.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if *overdue {
-                        theme.warning
-                    } else {
-                        theme.border
-                    })
-                    .when(*overdue, |chip| {
-                        chip.bg(theme.warning).text_color(theme.warning_text)
-                    })
                     .text_size(px(11.5))
+                    .text_color(if *overdue {
+                        theme.warning_text
+                    } else {
+                        theme.faint
+                    })
+                    .when(*overdue, |due| due.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(day.clone())
                     .into_any_element(),
             );
@@ -1666,7 +1701,7 @@ impl TasksPage {
             div()
                 .flex_none()
                 .font_family(CAPTION_FONT)
-                .text_size(px(10.5))
+                .text_size(px(11.))
                 .text_color(color)
                 .child(glyph)
                 .into_any_element()
@@ -1692,13 +1727,13 @@ impl TasksPage {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(3.))
+                .gap(px(4.))
                 .text_size(px(11.5))
                 .text_color(color)
                 .child(
                     div()
                         .font_family(CAPTION_FONT)
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .child(glyph),
                 )
                 .child(text)
@@ -1750,23 +1785,17 @@ impl TasksPage {
             );
         }
         let focus_button = (hovered && !done && self.inspector.is_none()).then(|| {
-            icon_button(
-                format!("card-focus-{id}"),
-                GLYPH_PLAY,
-                "Focus on this card",
-                theme,
-            )
-            .absolute()
-            .top(px(6.))
-            .right(px(6.))
-            .size(px(24.))
-            .bg(theme.lane_card)
-            .child(probe("board-card-focus", nth))
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, _, _, cx| {
-                cx.stop_propagation();
-                page.focus_on(id, cx);
-            }))
+            play_button(format!("card-focus-{id}"), "Focus on this card", theme)
+                .absolute()
+                .right(px(8.))
+                .bottom(px(8.))
+                .size(px(24.))
+                .child(probe("board-card-focus", nth))
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    page.focus_on(id, cx);
+                }))
         });
         let drag = CardDrag {
             id,
@@ -1784,34 +1813,31 @@ impl TasksPage {
         if let Some(keys) = self.board.card_keys.get(&id) {
             card = card.track_focus(keys);
         }
-        // A card's colour runs down its left edge, as a note's card shows.
+        // A card's colour, as a small square in its top-right corner.
         let cover = facts.cover.map(|color| {
             div()
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(px(4.))
-                .rounded_tl(px(7.))
-                .rounded_bl(px(7.))
-                .bg(theme.tag(color).1)
+                .top(px(10.))
+                .right(px(10.))
+                .size(px(8.))
+                .rounded(px(2.))
+                .bg(theme.tag_dot(color))
         });
         card.relative()
             .flex()
             .flex_none()
-            .gap(px(8.))
-            .pl(px(if cover.is_some() { 13. } else { 10. }))
-            .pr(px(10.))
-            .py(px(9.))
-            .rounded(px(8.))
-            .bg(theme.lane_card)
+            .gap(px(10.))
+            .pl(px(12.))
+            .pr(px(if cover.is_some() { 24. } else { 12. }))
+            .py(px(10.))
+            .rounded(px(9.))
+            .bg(theme.surface)
             .border_1()
             .border_color(if inspected {
                 theme.accent
             } else {
                 theme.border
             })
-            .shadow_xs()
             .when(highlighted, |card| card.bg(theme.selection))
             .when(!highlighted && !inspected, |card| {
                 card.hover(move |s| s.border_color(edge_hover))
@@ -1843,15 +1869,15 @@ impl TasksPage {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(5.))
-                    .children(labels)
+                    .gap(px(6.))
                     .child(name)
+                    .children(labels)
                     .when(!facts_row.is_empty(), |body| {
                         body.child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(px(10.))
                                 .overflow_hidden()
                                 .children(facts_row),
                         )
@@ -2044,11 +2070,10 @@ impl TasksPage {
             .flex_col()
             .flex_none()
             .gap(px(2.))
-            .mx(px(6.))
-            .mb(px(8.))
+            .mt(px(8.))
             .p(px(8.))
-            .rounded(px(8.))
-            .bg(theme.lane_card)
+            .rounded(px(9.))
+            .bg(theme.surface)
             .border_1()
             .border_color(theme.warning)
             .cursor_pointer()
@@ -2223,7 +2248,7 @@ impl TasksPage {
             Swatch::new(
                 key,
                 color.label(),
-                Some(theme.tag(color).1),
+                Some(theme.tag_dot(color)),
                 now == Some(color),
                 pick(Some(color)),
             )
@@ -2278,51 +2303,60 @@ impl TasksPage {
             return div().into_any_element();
         };
         let hover = theme.hover;
-        let chip = |key: String, on: bool, k: usize, probe_name: &'static str| {
-            keys::tab_stop(
-                div().id(SharedString::from(key.clone())),
-                Role::Button,
-                key,
-                theme,
-            )
-            .aria_selected(on)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .h(px(26.))
-            .px(px(9.))
-            .rounded(px(13.))
-            .border_1()
-            .border_color(if on { theme.accent } else { theme.border })
-            .when(on, |c| c.bg(theme.accent_soft))
-            .when(!on, |c| c.hover(move |s| s.bg(hover)))
-            .text_size(px(12.))
-            .child(probe(probe_name, k))
+        let open = self.board.filter_menu;
+        // One choice in a filter's dropdown, with a tick when it is on.
+        let item = |key: String, role: Role, on: bool, k: usize, probe_name: &'static str| {
+            keys::tab_stop(div().id(SharedString::from(key.clone())), role, key, theme)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .hover(move |s| s.bg(hover))
+                .child(probe(probe_name, k))
         };
-        let labels: Vec<AnyElement> = self
+        let tick = |on: bool| {
+            div()
+                .flex_none()
+                .w(px(14.))
+                .font_family(CAPTION_FONT)
+                .text_size(px(11.))
+                .text_color(theme.accent)
+                .when(on, |t| t.child(GLYPH_CHECK))
+        };
+        let board_labels: Vec<(LabelId, SharedString, TagColor)> = self
             .library
             .read(cx)
             .board_labels()
             .iter()
+            .map(|l| (l.id(), l.title().to_owned().into(), l.color()))
+            .collect();
+        let labels: Vec<AnyElement> = board_labels
+            .iter()
             .enumerate()
-            .map(|(k, label)| {
-                let id = label.id();
+            .map(|(k, (id, title, color))| {
+                let id = *id;
                 let on = filter.labels.contains(&id);
-                chip(
-                    format!("Label {}", label.title()),
+                item(
+                    format!("Label {title}"),
+                    Role::MenuItemCheckBox,
                     on,
                     k,
                     "board-filter-label",
                 )
+                .child(tick(on))
                 .child(
                     div()
-                        .size(px(8.))
+                        .flex_none()
+                        .size(px(7.))
                         .rounded_full()
-                        .bg(theme.tag(label.color()).1),
+                        .bg(theme.tag_dot(*color)),
                 )
-                .child(label.title().to_owned())
+                .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     cx.stop_propagation();
@@ -2337,9 +2371,19 @@ impl TasksPage {
                 .into_any_element()
             })
             .collect();
-        let dues = DueFilter::ALL.into_iter().enumerate().map(|(k, due)| {
-            let on = filter.due == Some(due);
-            chip(due.label().to_owned(), on, k, "board-filter-due")
+        let dues: Vec<AnyElement> = DueFilter::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(k, due)| {
+                let on = filter.due == Some(due);
+                item(
+                    due.label().to_owned(),
+                    Role::MenuItemRadio,
+                    on,
+                    k,
+                    "board-filter-due",
+                )
+                .child(tick(on))
                 .child(due.label())
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
@@ -2352,23 +2396,25 @@ impl TasksPage {
                             Some(due)
                         };
                     }
+                    page.board.filter_menu = None;
                     cx.notify();
                 }))
-        });
+                .into_any_element()
+            })
+            .collect();
         let search = div()
             .id("board-filter")
             .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .w(px(200.))
-            .h(px(28.))
-            .px(px(9.))
-            .rounded(px(7.))
+            .gap(px(8.))
+            .w(px(220.))
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(8.))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.surface)
             .text_size(px(12.5))
             .cursor_pointer()
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -2382,6 +2428,32 @@ impl TasksPage {
             )
             .child(div().flex_1().min_w_0().child(filter.field.clone()))
             .child(probe("board-filter", 0));
+        let labels_on = filter.labels.len();
+        let labels_menu = (!board_labels.is_empty()).then(|| {
+            let text = match labels_on {
+                0 => "Labels".to_owned(),
+                n => format!("Labels \u{b7} {n}"),
+            };
+            self.filter_dropdown(
+                FilterMenu::Labels,
+                text,
+                labels_on > 0,
+                open == Some(FilterMenu::Labels),
+                labels,
+                theme,
+                cx,
+            )
+        });
+        let due_text = filter.due.map_or("Due", DueFilter::label).to_owned();
+        let due_menu = self.filter_dropdown(
+            FilterMenu::Due,
+            due_text,
+            filter.due.is_some(),
+            open == Some(FilterMenu::Due),
+            dues,
+            theme,
+            cx,
+        );
         let clear = filtering.then(|| {
             div()
                 .flex()
@@ -2413,16 +2485,128 @@ impl TasksPage {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .px(px(24.))
-            .pb(px(6.))
+            .pt(px(16.))
+            .pb(px(2.))
             .child(search)
-            .children(labels)
-            .when(!self.library.read(cx).board_labels().is_empty(), |bar| {
-                bar.child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(theme.border))
-            })
-            .children(dues)
+            .children(labels_menu)
+            .child(due_menu)
             .children(clear)
+            .into_any_element()
+    }
+
+    /// A filter's button with its choices in a small list under it, which
+    /// stays open while labels are picked and closes on a press outside it.
+    #[expect(clippy::too_many_arguments, reason = "one dropdown's parts")]
+    fn filter_dropdown(
+        &self,
+        which: FilterMenu,
+        text: String,
+        on: bool,
+        open: bool,
+        items: Vec<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (key, probe_name, name) = match which {
+            FilterMenu::Labels => (
+                "board-filter-labels",
+                "board-filter-labels",
+                "Filter by label",
+            ),
+            FilterMenu::Due => (
+                "board-filter-dues",
+                "board-filter-dues",
+                "Filter by due date",
+            ),
+        };
+        let hover = theme.hover;
+        let button = keys::tab_stop(div().id(key), Role::Button, name, theme)
+            .aria_expanded(open)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if on || open {
+                theme.tab_stroke
+            } else {
+                theme.border
+            })
+            .text_size(px(12.5))
+            .text_color(if on { theme.text } else { theme.muted })
+            .hover(move |s| s.bg(hover))
+            .child(probe(probe_name, 0))
+            .child(text)
+            .child(
+                div()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(9.))
+                    .text_color(theme.faint)
+                    .child(GLYPH_DOWN),
+            )
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                // The press that closed this list from outside it was on
+                // this button, so it stays closed.
+                let closed_here = match event {
+                    ClickEvent::Mouse(click) => {
+                        page.board.filter_closed_at == Some(click.down.position)
+                    }
+                    _ => false,
+                };
+                page.board.filter_closed_at = None;
+                page.board.filter_menu = match page.board.filter_menu {
+                    Some(now) if now == which => None,
+                    _ if closed_here => None,
+                    _ => Some(which),
+                };
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let body = div()
+                .id(SharedString::from(format!("{key}-menu")))
+                .role(Role::Menu)
+                .aria_label(name)
+                .key_context(keys::ITEMS)
+                .occlude()
+                .flex()
+                .flex_col()
+                .min_w(px(200.))
+                .max_w(px(280.))
+                .p(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.raised)
+                .text_color(theme.text)
+                .shadow_md()
+                .cursor_pointer()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|page, event: &MouseDownEvent, _, cx| {
+                    page.board.filter_menu = None;
+                    page.board.filter_closed_at = Some(event.position);
+                    cx.notify();
+                }))
+                .children(items);
+            div().absolute().top(px(34.)).left_0().child(
+                deferred(anchored().snap_to_window_with_margin(px(8.)).child(
+                    crate::motion::popover_enter(body, "board-filter-enter", -4.),
+                ))
+                .with_priority(1),
+            )
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .children(list)
             .into_any_element()
     }
 
@@ -2443,13 +2627,13 @@ impl TasksPage {
                 .child(
                     div()
                         .relative()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(10.))
-                        .bg(theme.lane)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(14.))
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .border_b_1()
+                        .border_color(theme.tab_stroke)
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(field)
                         .child(probe("board-add-column-field", 0)),
                 )
@@ -2465,14 +2649,13 @@ impl TasksPage {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(40.))
-            .px(px(12.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
+            .h(px(32.))
+            .px(px(4.))
+            .border_b_1()
+            .border_color(theme.tab_stroke)
             .border_dashed()
             .text_size(px(13.))
-            .text_color(theme.muted)
+            .text_color(theme.faint)
             .hover(move |s| s.bg(hover))
             .child(probe("board-add-column", 0))
             .child(
@@ -2492,7 +2675,7 @@ impl TasksPage {
         div()
             .id("board-add-slot")
             .flex_none()
-            .w(px(COLUMN_WIDTH))
+            .w(px(200.))
             .child(body)
             // A column dropped here lands at the right end.
             .on_drag_move(

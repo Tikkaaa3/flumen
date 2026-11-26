@@ -831,6 +831,7 @@ impl SpacesPage {
                 self.list(ids, empty, &theme, cx),
             )
         };
+        let starred = self.starred_row(&theme, cx);
         let foot = self.bar_foot(trashed_count, &theme, cx);
         div()
             .id("notes-bar")
@@ -871,6 +872,7 @@ impl SpacesPage {
             .children(active_strip)
             .children(panel)
             .child(list_head)
+            .child(starred)
             .children(notice)
             .child(list)
             .children(trash_rule)
@@ -4063,8 +4065,8 @@ impl Render for TrashTip {
     }
 }
 
-/// A notes-bar row's rich hover tooltip: its full title, kind/star metadata,
-/// and colored tag pills matching Focus's tag palette.
+/// A notes-bar row's hover tooltip: its full title, kind/star metadata,
+/// and its tags as plain text, each with its colour's dot.
 #[derive(Clone)]
 struct RowTip {
     title: SharedString,
@@ -4077,7 +4079,7 @@ impl Render for RowTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let sub = if self.star {
-            format!("{} \u{b7} \u{2605} Favorite", self.kind)
+            format!("{} \u{b7} \u{2605} Starred", self.kind)
         } else {
             self.kind.to_owned()
         };
@@ -4107,7 +4109,7 @@ impl Render for RowTip {
             )
             .when(!self.tags.is_empty(), |tip| {
                 tip.child(
-                    // Rows of three pills of a fixed height, not a wrapping
+                    // Rows of three tags of a fixed height, not a wrapping
                     // row: a tooltip is measured at its narrowest, where a
                     // wrapping row puts each tag on a line of its own and
                     // then stretches the one line it draws to that height.
@@ -4122,7 +4124,6 @@ impl Render for RowTip {
                                 .flex()
                                 .gap(px(4.))
                                 .children(line.iter().map(|(name, color)| {
-                                    let (fill_bg, fg) = theme.tag(*color);
                                     let dot = theme.tag_dot(*color);
                                     div()
                                         .flex()
@@ -4130,12 +4131,9 @@ impl Render for RowTip {
                                         .items_center()
                                         .gap(px(4.))
                                         .h(px(18.))
-                                        .px(px(7.))
-                                        .rounded(px(9.))
-                                        .bg(fill_bg)
+                                        .pr(px(6.))
                                         .text_size(px(10.5))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(fg)
+                                        .text_color(theme.muted)
                                         .child(div().size(px(6.)).rounded(px(3.)).bg(dot))
                                         .child(format!("#{name}"))
                                 }))

@@ -20,9 +20,7 @@ use gpui::{
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{
-    CAPTION_FONT, GLYPH_CLOSE, GLYPH_DOWN, GLYPH_MORE, GLYPH_STAR, GLYPH_STAR_FILLED,
-};
+use crate::platform::{CAPTION_FONT, GLYPH_CLOSE, GLYPH_DOWN, GLYPH_MORE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -957,10 +955,9 @@ impl SpacesPage {
             .bg(theme.selected)
             .children(seg_buttons);
 
-        // 3. What else to show: Favorites (toggle 2), Scratch (toggle 3),
-        // Trash (toggle 4).
-        let flag_items: [(usize, &'static str, bool); 3] = [
-            (2, "Favorites", self.filter.favorites),
+        // 3. What else to show: Scratch (toggle 3), Trash (toggle 4).
+        // Favorites (toggle 2) is the Starred row at the top of the tree.
+        let flag_items: [(usize, &'static str, bool); 2] = [
             (3, "Scratch", self.filter.scratch),
             (4, "Trash", self.filter.trash),
         ];
@@ -992,20 +989,10 @@ impl SpacesPage {
                     .cursor_pointer()
                     .when(!picked, |b| b.hover(move |s| s.bg(hover).text_color(theme.text)))
                     .focus_visible(move |s| s.border_color(accent))
-                    .when(k == 2, |b| {
-                        b.child(
-                            div()
-                                .flex_none()
-                                .font_family(CAPTION_FONT)
-                                .text_size(px(10.))
-                                .child(if picked { GLYPH_STAR_FILLED } else { GLYPH_STAR }),
-                        )
-                    })
                     .child(probe("filter-toggle", k))
                     .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |page, _, _, cx| {
                         match k {
-                            2 => page.filter.favorites = !page.filter.favorites,
                             3 => page.filter.scratch = !page.filter.scratch,
                             _ => page.filter.trash = !page.filter.trash,
                         }
@@ -1314,7 +1301,6 @@ impl SpacesPage {
         let handle = self.controls.handle(Control::Chip(tag), cx);
         let picked = self.filter.tags.contains(&tag);
         let accent = theme.accent;
-        let (fill, text) = theme.tag(color);
         let dot = theme.tag_dot(color);
         let dim = self.filter.tag_match == TagMatch::All
             && !self.filter.tags.is_empty()
@@ -1356,30 +1342,33 @@ impl SpacesPage {
                     .key_context(CHIP)
                     .group(FILTER_CHIP)
                     .h(px(24.))
-                    .pl(px(8.))
+                    .pl(px(7.))
                     .pr(px(3.))
                     .gap(px(5.))
-                    .text_size(px(11.))
+                    .rounded(px(6.))
+                    .border_color(gpui::transparent_black())
+                    .text_size(px(11.5))
                     .when(picked, |chip| {
-                        chip.bg(fill)
-                            .text_color(text)
-                            .border_color(dot)
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                        chip.bg(theme.selected)
+                            .text_color(theme.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .when(!picked, |chip| {
-                        chip.text_color(theme.text).hover(move |s| s.bg(hover))
+                        chip.text_color(theme.muted)
+                            .hover(move |s| s.bg(hover).text_color(theme.text))
                     })
                     .when(dim, |chip| chip.opacity(0.4))
                     .focus_visible(move |s| s.border_color(accent))
                     .cursor_pointer()
-                    .child(div().flex_none().size(px(7.)).rounded(px(4.)).bg(dot))
+                    .child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(dot))
                     .child(probe("filter-tag", k))
                     .child(div().min_w_0().max_w(px(132.)).truncate().child(format!("#{name}")))
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(10.))
-                            .text_color(if picked { text } else { theme.faint })
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(theme.faint)
                             .child(live_count.to_string()),
                     )
                     .child(

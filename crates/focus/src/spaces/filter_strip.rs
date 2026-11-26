@@ -46,8 +46,9 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let tags: Vec<TagId> = self.filter.tags.iter().copied().collect();
+        // Starred shows on its own row at the top of the list, which
+        // clears it as it sets it, so it needs no chip here.
         let has_any = self.filter.kind.is_some()
-            || self.filter.favorites
             || self.filter.scratch
             || !tags.is_empty();
         if self.filter.trash || !has_any {
@@ -76,27 +77,6 @@ impl SpacesPage {
                     .child(format!("{label} \u{00d7}"))
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.filter.kind = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if self.filter.favorites {
-            chips.push(
-                div()
-                    .id("active-chip-fav")
-                    .flex()
-                    .items_center()
-                    .h(px(20.))
-                    .px(px(7.))
-                    .rounded(px(10.))
-                    .bg(theme.accent_soft)
-                    .text_size(px(10.5))
-                    .text_color(theme.accent)
-                    .cursor_pointer()
-                    .child("\u{2605} Favorites \u{00d7}")
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.filter.favorites = false;
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -131,7 +111,8 @@ impl SpacesPage {
                 .collect()
         };
         for (id, name, color) in picked_tags {
-            let (fill, text) = theme.tag(color);
+            // Neutral, with the tag's colour only in its dot.
+            let dot = theme.tag_dot(color);
             chips.push(
                 div()
                     .id(SharedString::from(format!("active-chip-{id}")))
@@ -141,10 +122,11 @@ impl SpacesPage {
                     .h(px(20.))
                     .px(px(7.))
                     .rounded(px(10.))
-                    .bg(fill)
+                    .bg(theme.selected)
                     .text_size(px(10.5))
-                    .text_color(text)
+                    .text_color(theme.text)
                     .cursor_pointer()
+                    .child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(dot))
                     .child(format!("#{name} \u{00d7}"))
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.filter.tags.remove(&id);

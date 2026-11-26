@@ -205,7 +205,7 @@ fn choice(id: SharedString, label: &'static str, on: bool, theme: &Theme) -> Sta
             choice.bg(theme.accent).text_color(theme.on_accent)
         })
         .when(!on, |choice| {
-            choice.bg(theme.desk).hover(|s| s.bg(theme.hover))
+            choice.bg(theme.surface).hover(|s| s.bg(theme.hover))
         })
         .child(label)
 }
@@ -232,7 +232,7 @@ fn quick_pill(id: &'static str, label: impl Into<SharedString>, on: bool, theme:
                 .font_weight(gpui::FontWeight::SEMIBOLD)
         })
         .when(!on, |btn| {
-            btn.bg(theme.desk)
+            btn.bg(theme.surface)
                 .text_color(theme.text)
                 .hover(move |s| s.bg(hover))
         })
@@ -256,7 +256,7 @@ fn step_button(
         .rounded(px(7.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.desk)
+        .bg(theme.surface)
         .hover(|s| s.bg(theme.hover))
         .child(probe(name, 0))
         .child(glyph)
@@ -292,6 +292,27 @@ fn subtle_link(id: &'static str, label: &'static str, accent: bool, theme: &Them
         .text_color(if accent { theme.accent } else { theme.muted })
         .hover(move |s| s.bg(hover))
         .child(probe(id, 0))
+        .child(label)
+}
+
+/// A property's name in the task panel: a faint glyph and word in a column
+/// of their own, so the values line up beside them.
+pub(super) fn prop_key(glyph: &'static str, label: &'static str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .w(px(92.))
+        .text_size(px(13.))
+        .text_color(theme.faint)
+        .child(
+            div()
+                .flex_none()
+                .font_family(CAPTION_FONT)
+                .text_size(px(12.))
+                .child(glyph),
+        )
         .child(label)
 }
 
@@ -873,10 +894,8 @@ impl TasksPage {
         .items_center()
         .gap(px(6.))
         .h(px(28.))
-        .px(px(11.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(theme.accent)
+        .px(px(10.))
+        .rounded(px(6.))
         .bg(theme.accent_soft)
         .text_color(theme.accent)
         .text_size(px(12.5))
@@ -911,9 +930,8 @@ impl TasksPage {
             .items_center()
             .justify_between()
             .px(px(16.))
-            .py(px(11.))
-            .border_b_1()
-            .border_color(theme.edge)
+            .pt(px(14.))
+            .pb(px(6.))
             .child(focus_cta)
             .child(close_btn);
 
@@ -921,15 +939,14 @@ impl TasksPage {
         let title_block = div()
             .flex()
             .items_start()
-            .px(px(18.))
-            .py(px(14.))
-            .border_b_1()
-            .border_color(theme.edge)
+            .px(px(20.))
+            .pt(px(8.))
+            .pb(px(14.))
             .child(if read_only {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(15.5))
+                    .text_size(px(16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.muted)
                     .child(task.display_title().trim().to_owned())
@@ -939,7 +956,7 @@ impl TasksPage {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(15.5))
+                    .text_size(px(16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(insp.title.clone())
                     .child(probe("inspector-title", 0))
@@ -948,7 +965,13 @@ impl TasksPage {
 
         // Accordion property rows.
         let due_value: SharedString = due
-            .map(|d| format!("{}, {}", dates::chip(d, today), dates::short(d)))
+            // Near days read "Today, Thu 26 Nov"; the rest are already a date,
+            // so the chip's "22 Nov" isn't repeated before "Sun 22 Nov".
+            .map(|d| match d.days() - today.days() {
+                -1..=6 => format!("{}, {}", dates::chip(d, today), dates::short(d)),
+                _ if d.civil().0 == today.civil().0 => dates::short(d),
+                _ => dates::chip(d, today),
+            })
             .unwrap_or_else(|| "None".into())
             .into();
         let rem_value: SharedString = reminder_summary(reminder, due, today).into();
@@ -971,6 +994,7 @@ impl TasksPage {
                         cx: &mut Context<Self>| {
             let open = insp.open == Some(prop);
             let hover = theme.hover;
+            let group: SharedString = format!("{row_id}-group").into();
             keys::tab_stop(
                 div().id(row_id),
                 Role::Button,
@@ -978,62 +1002,44 @@ impl TasksPage {
                 theme,
             )
             .aria_expanded(open)
+            .group(group.clone())
             .relative()
             .flex()
             .items_center()
-            .justify_between()
             .gap(px(10.))
             .w_full()
-            .px(px(18.))
-            .py(px(11.))
-            .when(open, |r| r.bg(theme.hover))
+            .h(px(40.))
+            .px(px(4.))
+            .rounded(px(6.))
             .hover(move |s| s.bg(hover))
             .child(probe(row_id, 0))
+            .child(prop_key(glyph, label, theme))
             .child(
                 div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(9.))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .child(
-                        div()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(13.))
-                            .child(glyph),
-                    )
-                    .child(label),
+                    .when(has_value, |v| {
+                        v.text_color(if accent_value {
+                            theme.accent
+                        } else {
+                            theme.text
+                        })
+                    })
+                    .when(!has_value, |v| v.text_color(theme.faint))
+                    .child(value),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .when(has_value, |v| {
-                                v.font_weight(gpui::FontWeight::MEDIUM).text_color(
-                                    if accent_value {
-                                        theme.accent
-                                    } else {
-                                        theme.text
-                                    },
-                                )
-                            })
-                            .when(!has_value, |v| v.text_color(theme.faint))
-                            .child(value),
-                    )
-                    .child(
-                        div()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(9.))
-                            .text_color(if open { theme.text } else { theme.faint })
-                            .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
-                    ),
+                    .flex_none()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(9.))
+                    .text_color(theme.faint)
+                    .when(!open, |chevron| {
+                        chevron.opacity(0.).group_hover(group, |s| s.opacity(1.))
+                    })
+                    .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
             )
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
@@ -1048,7 +1054,7 @@ impl TasksPage {
         };
         let due_section = div()
             .border_b_1()
-            .border_color(theme.edge)
+            .border_color(theme.sheet_border)
             .child(prop_row(
                 InspectorProp::Due,
                 "inspector-prop-due",
@@ -1073,7 +1079,7 @@ impl TasksPage {
 
         let reminder_section = div()
             .border_b_1()
-            .border_color(theme.edge)
+            .border_color(theme.sheet_border)
             .child(prop_row(
                 InspectorProp::Reminder,
                 "inspector-prop-reminder",
@@ -1081,7 +1087,7 @@ impl TasksPage {
                 "Reminder",
                 rem_value,
                 reminder.is_some(),
-                reminder.is_some(),
+                false,
                 cx,
             ))
             .when(insp.open == Some(InspectorProp::Reminder), |s| {
@@ -1090,7 +1096,7 @@ impl TasksPage {
 
         let repeat_section = div()
             .border_b_1()
-            .border_color(theme.edge)
+            .border_color(theme.sheet_border)
             .child(prop_row(
                 InspectorProp::Repeat,
                 "inspector-prop-repeat",
@@ -1107,7 +1113,7 @@ impl TasksPage {
 
         let estimate_section = div()
             .border_b_1()
-            .border_color(theme.edge)
+            .border_color(theme.sheet_border)
             .child(prop_row(
                 InspectorProp::Estimate,
                 "inspector-prop-estimate",
@@ -1130,14 +1136,14 @@ impl TasksPage {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .h(px(28.))
+                .h(px(24.))
                 .pl(px(9.))
-                .pr(px(5.))
-                .rounded(px(7.))
+                .pr(px(4.))
+                .rounded(px(6.))
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
-                .text_size(px(12.5))
+                .text_size(px(12.))
                 .child(
                     keys::tab_stop(
                         div().id(SharedString::from(format!("insp-note-open-{sid}"))),
@@ -1198,14 +1204,15 @@ impl TasksPage {
         .flex()
         .items_center()
         .gap(px(5.))
-        .h(px(28.))
-        .px(px(10.))
-        .rounded(px(7.))
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(6.))
         .border_1()
+        .border_dashed()
         .border_color(if insp.open == Some(InspectorProp::Notes) {
             theme.accent
         } else {
-            theme.border
+            theme.tab_stroke
         })
         .text_size(px(12.))
         .text_color(theme.muted)
@@ -1229,8 +1236,10 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .px(px(18.))
-            .py(px(13.))
+            .px(px(4.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(theme.sheet_border)
             .when(insp.note_picker.is_some(), |sec| {
                 sec.on_mouse_down_out(cx.listener(|page, _, window, cx| {
                     page.close_note_picker(window, cx);
@@ -1243,25 +1252,19 @@ impl TasksPage {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
+                    .items_start()
+                    .gap(px(10.))
+                    .child(prop_key(GLYPH_LINK, "Notes", theme).h(px(24.)))
                     .child(
                         div()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(13.))
-                            .child(GLYPH_LINK),
-                    )
-                    .child("Linked notes"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .children(note_pills)
-                    .child(add_note),
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .children(note_pills)
+                            .child(add_note),
+                    ),
             )
             .when_some(insp.note_picker.clone(), |sec, picker| {
                 sec.child(
@@ -1296,7 +1299,7 @@ impl TasksPage {
         .py(px(4.))
         .rounded(px(6.))
         .text_size(px(12.))
-        .text_color(theme.muted)
+        .text_color(theme.faint)
         .hover(|s| s.bg(theme.accent_soft).text_color(theme.accent))
         .child(probe("inspector-delete", 0))
         .child(
@@ -1317,10 +1320,10 @@ impl TasksPage {
             .flex_none()
             .items_center()
             .justify_between()
-            .px(px(18.))
+            .px(px(20.))
             .py(px(10.))
             .border_t_1()
-            .border_color(theme.edge)
+            .border_color(theme.sheet_border)
             .text_size(px(12.))
             .text_color(theme.faint)
             .child(worked_text)
@@ -1338,7 +1341,7 @@ impl TasksPage {
                 .h_full()
                 .bg(theme.desk)
                 .border_l_1()
-                .border_color(theme.edge)
+                .border_color(theme.sheet_border)
                 .child(top_bar)
                 .child(
                     div()
@@ -1349,12 +1352,20 @@ impl TasksPage {
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(title_block)
-                        .children(card_sections)
-                        .child(due_section)
-                        .child(reminder_section)
-                        .child(repeat_section)
-                        .child(estimate_section)
-                        .child(notes_section),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .px(px(16.))
+                                .pb(px(12.))
+                                .children(card_sections)
+                                .child(due_section)
+                                .child(reminder_section)
+                                .child(repeat_section)
+                                .child(estimate_section)
+                                .child(notes_section),
+                        ),
                 )
                 .child(footer)
                 .into_any_element(),
@@ -1470,12 +1481,9 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .px(px(18.))
-            .pt(px(8.))
+            .px(px(4.))
+            .pt(px(2.))
             .pb(px(14.))
-            .bg(theme.surface)
-            .border_t_1()
-            .border_color(theme.edge)
             .child(quick)
             .child(
                 div()
@@ -1647,7 +1655,7 @@ impl TasksPage {
                     .justify_between()
                     .pt(px(4.))
                     .border_t_1()
-                    .border_color(theme.edge)
+                    .border_color(theme.sheet_border)
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -1784,12 +1792,9 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(9.))
-            .px(px(18.))
-            .pt(px(8.))
+            .px(px(4.))
+            .pt(px(2.))
             .pb(px(14.))
-            .bg(theme.surface)
-            .border_t_1()
-            .border_color(theme.edge)
             .child(header)
             .child(quick)
             .child(when_row)
@@ -1826,11 +1831,8 @@ impl TasksPage {
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .px(px(18.))
-                .py(px(12.))
-                .bg(theme.surface)
-                .border_t_1()
-                .border_color(theme.edge)
+                .px(px(4.))
+                .pb(px(12.))
                 .child(
                     div()
                         .text_size(px(12.))
@@ -1844,6 +1846,8 @@ impl TasksPage {
         let due = record.due().unwrap_or(today);
         let repeat = record.repeat();
         let from = repeat.map_or(RepeatFrom::Due, Repeat::from);
+        // The ready-made repeats as small pills, lined up with the values.
+        let hover = theme.hover;
         let items = presets(due).into_iter().enumerate().filter_map(|(k, (label, rule))| {
             let rule = rule?;
             let picked = repeat.is_some_and(|r| r.rule() == rule);
@@ -1851,62 +1855,71 @@ impl TasksPage {
             Some(
                 menu_item_id(name, label.clone(), theme)
                     .aria_selected(picked)
-                    .justify_between()
+                    .flex_none()
+                    .h(px(24.))
+                    .px(px(9.))
+                    .text_size(px(12.))
+                    .border_1()
                     .when(picked, |item| {
                         item.bg(theme.accent_soft)
+                            .border_color(gpui::transparent_black())
                             .text_color(theme.accent)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
+                    .when(!picked, |item| item.bg(theme.surface).border_color(theme.border))
                     .child(probe("repeat-preset", k))
                     .child(label)
-                    .when(picked, |item| {
-                        item.child(
-                            div()
-                                .font_family(CAPTION_FONT)
-                                .text_size(px(11.))
-                                .text_color(theme.accent)
-                                .child(GLYPH_CHECK),
-                        )
-                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.set_inspector_repeat(task, rule, from, today, cx);
                     })),
             )
         });
+        let custom_on = insp.repeat_custom;
+        let custom = keys::tab_stop(
+            div().id("repeat-custom"),
+            Role::Button,
+            if custom_on {
+                "Hide custom rule"
+            } else {
+                "Custom repeat\u{2026}"
+            },
+            theme,
+        )
+        .aria_expanded(custom_on)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if custom_on { theme.accent } else { theme.border })
+        .bg(theme.surface)
+        .text_size(px(12.))
+        .text_color(if custom_on { theme.accent } else { theme.text })
+        .hover(move |s| s.bg(hover))
+        .child(probe("repeat-custom", 0))
+        .child("Custom\u{2026}")
+        .cursor_pointer()
+        .on_click(cx.listener(|page, _, _, cx| {
+            if let Some(insp) = &mut page.inspector {
+                insp.repeat_custom = !insp.repeat_custom;
+            }
+            cx.notify();
+        }));
 
         let controls = div()
             .flex()
             .items_center()
-            .justify_between()
-            .pt(px(4.))
-            .border_t_1()
-            .border_color(theme.edge)
-            .child(
-                subtle_link(
-                    "repeat-custom",
-                    if insp.repeat_custom {
-                        "Hide custom rule"
-                    } else {
-                        "Custom repeat\u{2026}"
-                    },
-                    true,
-                    theme,
-                )
-                .cursor_pointer()
-                .on_click(cx.listener(|page, _, _, cx| {
-                    if let Some(insp) = &mut page.inspector {
-                        insp.repeat_custom = !insp.repeat_custom;
-                    }
-                    cx.notify();
-                })),
-            )
+            .pl(px(102.))
             .when(repeat.is_some(), |row| {
                 row.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(10.))
                         .child(
                             subtle_link("task-menu-skip", "Skip next", false, theme).cursor_pointer().on_click(
                                 cx.listener(move |page, _, _, cx| {
@@ -1931,22 +1944,28 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .px(px(18.))
-            .pt(px(8.))
+            .px(px(4.))
+            .pt(px(2.))
             .pb(px(14.))
-            .bg(theme.surface)
-            .border_t_1()
-            .border_color(theme.edge)
             .when(undated, |ed| {
                 ed.child(
                     div()
+                        .pl(px(102.))
                         .pb(px(2.))
                         .text_size(px(11.5))
                         .text_color(theme.faint)
                         .child("Picking a schedule sets the first due date automatically."),
                 )
             })
-            .children(items)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .pl(px(102.))
+                    .children(items)
+                    .child(custom),
+            )
             .child(controls)
             .when(insp.repeat_custom, |ed| {
                 ed.child(self.custom_repeat(task, insp.repeat_draft, due, today, theme, cx))
@@ -2187,12 +2206,9 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(9.))
-            .px(px(18.))
-            .pt(px(8.))
+            .px(px(4.))
+            .pt(px(2.))
             .pb(px(14.))
-            .bg(theme.surface)
-            .border_t_1()
-            .border_color(theme.edge)
             .child(
                 div()
                     .flex()

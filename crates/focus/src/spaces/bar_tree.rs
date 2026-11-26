@@ -7,17 +7,17 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use focus_model::{FolderId, Layout, Page, SpaceId, TagColor};
+use focus_model::{FolderId, Layout, NoteFilter, Page, SpaceId};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
-    MouseButton, Role, SharedString, Window, div, prelude::*, px, uniform_list,
+    MouseButton, Role, SharedString, Toggled, Window, div, prelude::*, px, uniform_list,
 };
 
 use super::tags::{self, Control, Popover};
 use super::tree::{self, Row};
 use super::{Notice, RowTip, SpacesPage, layout_glyph, layout_label};
 use crate::picker::popup_frame;
-use crate::platform::{CAPTION_FONT, GLYPH_DOWN, GLYPH_RIGHT};
+use crate::platform::{CAPTION_FONT, GLYPH_DOWN, GLYPH_RIGHT, GLYPH_STAR_FILLED};
 use crate::replay::probe;
 use crate::tabs::{NoteDrag, Tab};
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -641,6 +641,91 @@ impl SpacesPage {
             .into_any_element()
     }
 
+    /// The Starred row at the top of the bar's list: how many listed notes
+    /// are starred, and a click that shows only those, or all again. It is
+    /// the filter's Favorites toggle (toggle 2), moved out of the panel.
+    pub(super) fn starred_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.filter.favorites;
+        let count = {
+            let filter = NoteFilter {
+                favorites: true,
+                ..self.filter.clone()
+            };
+            self.library.read(cx).notes(&filter).len()
+        };
+        let handle = self.controls.handle(Control::Toggle(2), cx);
+        let (hover, accent) = (theme.hover, theme.accent);
+        let tip = if on {
+            "Show all notes"
+        } else {
+            "Show only starred notes"
+        };
+        let line = div()
+            .id("filter-favorites")
+            .track_focus(&handle)
+            .role(Role::CheckBox)
+            .aria_label("Starred")
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .h(px(TREE_ROW - 2.))
+            .pl(px(8.))
+            .pr(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .text_size(px(12.5))
+            .text_color(theme.text)
+            .cursor_pointer()
+            .when(on, |line| {
+                line.bg(theme.selected)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .when(!on, |line| line.hover(move |s| s.bg(hover)))
+            .focus_visible(move |s| s.border_color(accent))
+            .tooltip(move |_, cx| cx.new(|_| IconTip(tip)).into())
+            .child(probe("filter-toggle", 2))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(14.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(GLYPH_STAR_FILLED),
+            )
+            .child(div().flex_1().min_w_0().truncate().child("Starred"))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_color(theme.faint)
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.filter.favorites = !page.filter.favorites;
+                page.notice = None;
+                page.popover = None;
+                cx.notify();
+            }));
+        let row = div().flex_none().px(px(6.)).pt(px(4.)).child(line).child(
+            div()
+                .h(px(1.))
+                .mx(px(6.))
+                .mt(px(4.))
+                .bg(theme.edge),
+        );
+        if self.shows_tree() {
+            self.drops_to_top(row.id("tree-starred"), cx)
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+
     /// Makes `element` take a dragged note or folder to the top level. The
     /// tree's head and its list do, so a drop anywhere but on a folder or
     /// a note inside one moves it out of every folder. A row's own drop
@@ -926,13 +1011,10 @@ impl SpacesPage {
         let row = super::RowData::read(space, library, &self.filter.tags);
         let folder = library.space_folder(id);
         // Its tags, past the ones the filter picked, which every row has.
-        let rest: Vec<(SharedString, TagColor)> = tags::tag_names(library, space, &BTreeSet::new())
+        let rest: Vec<SharedString> = tags::tag_names(library, space, &BTreeSet::new())
             .into_iter()
             .filter(|(tag, _)| !self.filter.tags.contains(tag))
-            .map(|(tag, name)| {
-                let color = library.tag(tag).map_or(TagColor::Blue, |t| t.color());
-                (name, color)
-            })
+            .map(|(_, name)| name)
             .collect();
         let most = tree_chips(depth);
         let more = rest.len().saturating_sub(most);
@@ -960,20 +1042,25 @@ impl SpacesPage {
                 .child(row.title)
                 .into_any_element(),
         };
-        let chips = rest.into_iter().take(most).map(|(name, color)| {
-            let (fill, text) = theme.tag(color);
+        // Its tags as faint plain text, `#ai #plan +1`: colour lives only
+        // in the filter panel.
+        let tag_text = (!rest.is_empty()).then(|| {
+            let mut text = rest
+                .iter()
+                .take(most)
+                .map(|name| format!("#{name}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if more > 0 {
+                text.push_str(&format!(" +{more}"));
+            }
             div()
-                .flex_none()
-                .max_w(px(64.))
-                .h(px(15.))
-                .px(px(5.))
-                .rounded(px(7.))
-                .bg(fill)
-                .text_size(px(9.))
-                .line_height(px(15.))
-                .text_color(text)
+                .min_w(px(24.))
+                .max_w(px(104.))
                 .truncate()
-                .child(format!("#{name}"))
+                .text_size(px(10.5))
+                .text_color(theme.faint)
+                .child(text)
         });
         let (hover, accent, accent_soft) = (theme.hover, theme.accent, theme.accent_soft);
         let line = self
@@ -1012,16 +1099,7 @@ impl SpacesPage {
                     .child(layout_glyph(row.layout)),
             )
             .child(title)
-            .children(chips)
-            .when(more > 0, |line| {
-                line.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(9.))
-                        .text_color(theme.faint)
-                        .child(format!("+{more}")),
-                )
-            })
+            .children(tag_text)
             .child(self.row_more(ix, id, star, theme, window, cx))
             // A drop on a note lands beside it, in its folder; on one at
             // the top level, at the top level, so only a note in a folder

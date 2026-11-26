@@ -18,7 +18,10 @@ use super::clients::{
     disconnect_client,
 };
 use super::{McpBridge, NotesAccess, mcp_command};
-use crate::focus_page::secondary;
+use crate::settings::{
+    button_frame, detail_text, detail_tip, group_heading, group_rule, nested, segment, segments,
+    setting_row,
+};
 use crate::keys;
 use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
@@ -266,65 +269,38 @@ impl LocalAiSettings {
     }
 }
 
+/// A row with its line under the name, dimmed while `dim`.
 fn row(
     title: &'static str,
-    detail: impl Into<SharedString>,
+    detail: AnyElement,
     control: impl IntoElement,
-    theme: &Theme,
+    dim: bool,
 ) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(16.))
-        .min_h(px(64.))
-        .py(px(8.))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(px(14.)).child(title))
-                .child(
-                    div()
-                        .mt(px(2.))
-                        .text_size(px(12.5))
-                        .text_color(theme.faint)
-                        .child(detail.into()),
-                ),
-        )
-        .child(control)
+    setting_row(title, Some(detail), control)
+        .when(dim, |row| row.opacity(0.45))
         .into_any_element()
 }
 
-/// Calm neutral button matching Focus's native Settings controls.
+/// Settings' one button, here at one width so a column of them lines up.
 fn row_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
     muted: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.hover;
-    let text = theme.text;
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .min_w(px(88.))
-        .h(px(28.))
-        .px(px(12.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .text_size(px(12.))
-        .text_color(if muted { theme.muted } else { theme.text })
-        .hover(move |s| s.bg(hover).text_color(text))
-        .child(label)
+    let (hover, text) = (theme.hover, theme.text);
+    // A muted one brightens on hover; its frame's own hover would only
+    // change the fill.
+    button_frame(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        !muted,
+        theme,
+    )
+    .min_w(px(88.))
+    .when(muted, |button| {
+        button.hover(move |s| s.bg(hover).text_color(text))
+    })
+    .child(label)
 }
 
 fn icon_button(
@@ -333,24 +309,34 @@ fn icon_button(
     label: &'static str,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.hover;
-    let text = theme.text;
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(28.))
+    let (hover, text) = (theme.hover, theme.text);
+    button_frame(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        false,
+        theme,
+    )
+    .w(px(30.))
+    .px_0()
+    .font_family(CAPTION_FONT)
+    .text_size(px(12.))
+    .hover(move |s| s.bg(hover).text_color(text))
+    .child(glyph)
+}
+
+/// A line under the rows: a problem, or what the last connect did.
+fn message(text: impl Into<SharedString>, problem: bool, theme: &Theme) -> AnyElement {
+    div()
+        .mt(px(10.))
+        .px(px(8.))
+        .py(px(6.))
         .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .font_family(CAPTION_FONT)
         .text_size(px(12.))
-        .text_color(theme.muted)
-        .hover(move |s| s.bg(hover).text_color(text))
-        .child(glyph)
+        .map(|line| match problem {
+            true => line.bg(theme.warning).text_color(theme.warning_text),
+            false => line.bg(theme.selected).text_color(theme.text),
+        })
+        .child(text.into())
+        .into_any_element()
 }
 
 impl Render for LocalAiSettings {
@@ -366,7 +352,6 @@ impl Render for LocalAiSettings {
         };
         let enabled = settings.enabled;
         let tag = settings.allowlist_tag.clone();
-        let hover = theme.hover;
 
         // 1. Master switch.
         let master_switch = keys::tab_stop(
@@ -398,45 +383,27 @@ impl Render for LocalAiSettings {
         // 2. Notes access radio group (Off / Read only / Read & Edit/Create).
         let note_modes = NotesAccess::ALL.into_iter().enumerate().map(|(k, each)| {
             let on = each == settings.notes_access;
-            keys::disabled(
-                keys::tab_stop(
-                    div().id(("settings-mcp-notes", k)),
-                    Role::RadioButton,
-                    each.label(),
-                    &theme,
+            segment(
+                keys::disabled(
+                    keys::tab_stop(
+                        div().id(("settings-mcp-notes", k)),
+                        Role::RadioButton,
+                        each.label(),
+                        &theme,
+                    ),
+                    !enabled,
                 ),
-                !enabled,
+                on,
+                enabled,
+                &theme,
             )
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .px(px(10.))
-            .rounded(px(6.))
-            .text_size(px(12.))
-            .when(on && enabled, |el| el.bg(theme.selected))
-            .when(!on || !enabled, |el| el.text_color(theme.muted))
-            .when(enabled && !on, |el| el.hover(move |s| s.bg(hover)))
             .child(probe("settings-mcp-notes", k))
             .child(each.label())
             .when(enabled, |el| {
                 el.on_click(cx.listener(move |this, _, _, cx| this.set_notes_access(each, cx)))
             })
         });
-        let notes_group = div()
-            .id("settings-mcp-notes")
-            .role(Role::RadioGroup)
-            .aria_label("AI note access")
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
-            .when(!enabled, |el| el.opacity(0.5))
-            .children(note_modes);
+        let notes_group = segments("settings-mcp-notes", "AI note access", &theme).children(note_modes);
 
         // 2b. Trash switch: only with Read & Edit/Create.
         let can_trash = enabled && settings.notes_access.can_write();
@@ -457,7 +424,6 @@ impl Render for LocalAiSettings {
         })
         .relative()
         .flex_none()
-        .when(!can_trash, |el| el.opacity(0.45))
         .child(probe("settings-mcp-trash", 0))
         .child(crate::focus_page::switch(trash_on, &theme))
         .when(can_trash, |el| {
@@ -465,11 +431,16 @@ impl Render for LocalAiSettings {
         });
 
         // 3. Allowlist tag field + Save button.
-        let apply_btn = keys::disabled(
-            secondary("settings-mcp-tag-apply", "Save", &theme),
-            !enabled,
+        let apply_btn = button_frame(
+            keys::disabled(
+                keys::tab_stop(div().id("settings-mcp-tag-apply"), Role::Button, "Save", &theme),
+                !enabled,
+            ),
+            enabled,
+            &theme,
         )
-        .flex_none()
+        .child(probe("settings-mcp-tag-apply", 0))
+        .child("Save")
         .when(enabled, |el| {
             el.on_click(cx.listener(|this, _, _, cx| this.apply_tag(cx)))
         });
@@ -500,7 +471,6 @@ impl Render for LocalAiSettings {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .when(!enabled, |el| el.opacity(0.5))
             .child(div().text_size(px(13.)).text_color(theme.muted).child("#"))
             .child(tag_box)
             .child(apply_btn);
@@ -522,7 +492,6 @@ impl Render for LocalAiSettings {
         })
         .relative()
         .flex_none()
-        .when(!enabled, |el| el.opacity(0.45))
         .child(probe("settings-mcp-tasks", 0))
         .child(crate::focus_page::switch(
             enabled && settings.allow_tasks,
@@ -549,7 +518,6 @@ impl Render for LocalAiSettings {
         })
         .relative()
         .flex_none()
-        .when(!enabled, |el| el.opacity(0.45))
         .child(probe("settings-mcp-timer", 0))
         .child(crate::focus_page::switch(
             enabled && settings.allow_timer,
@@ -559,7 +527,7 @@ impl Render for LocalAiSettings {
             el.on_click(cx.listener(|this, _, _, cx| this.toggle_timer(cx)))
         });
 
-        // 6. Connected AI apps — flat native section matching Settings rows.
+        // 6. Connected AI apps, a group whose heading carries its actions.
         let pending_count = self
             .clients
             .iter()
@@ -591,12 +559,8 @@ impl Render for LocalAiSettings {
         );
 
         let apps_header = div()
-            .mt(px(22.))
-            .pb(px(12.))
-            .border_b_1()
-            .border_color(theme.border)
             .flex()
-            .items_center()
+            .items_end()
             .gap(px(16.))
             .child(
                 div()
@@ -604,19 +568,13 @@ impl Render for LocalAiSettings {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Connected AI apps"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(12.5))
-                            .text_color(theme.faint)
-                            .child("Detected on this PC. One click registers Focus safely without touching other servers."),
-                    ),
+                    .child(group_heading("Connected AI apps", &theme))
+                    .child(detail_tip(
+                        "settings-mcp-apps-detail",
+                        "Detected on this PC. One click adds Focus, other servers untouched.",
+                        "Detected on this PC. One click registers Focus safely without touching other servers.",
+                        &theme,
+                    )),
             )
             .child(header_actions);
 
@@ -667,71 +625,50 @@ impl Render for LocalAiSettings {
                         .items_center()
                         .justify_center()
                         .min_w(px(88.))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(6.))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(7.))
                         .bg(theme.warning)
-                        .text_size(px(12.))
+                        .text_size(px(12.5))
                         .text_color(theme.warning_text)
                         .child("Fix config")
                         .into_any_element(),
                 };
 
-                let mut title_line = div()
+                let title_line = div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_size(px(13.5)).child(kind.name()));
-                if connected {
-                    title_line = title_line.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_size(px(11.5))
-                            .text_color(theme.muted)
-                            .child(div().size(px(6.)).rounded(px(999.)).bg(theme.accent))
-                            .child("Connected"),
-                    );
-                }
-
-                div()
+                    .child(kind.name())
+                    .when(connected, |line| {
+                        line.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(11.5))
+                                .text_color(theme.muted)
+                                .child(div().size(px(6.)).rounded(px(999.)).bg(theme.accent))
+                                .child("Connected"),
+                        )
+                    });
+                let lines = div()
                     .flex()
-                    .items_center()
-                    .gap(px(16.))
-                    .min_h(px(56.))
-                    .py(px(8.))
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .flex_col()
+                    .child(
+                        detail_text(detail, &theme)
+                            .max_w_full()
+                            .truncate()
+                            .when(problem, |line| line.text_color(theme.warning_text)),
+                    )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(title_line)
-                            .child(
-                                div()
-                                    .mt(px(2.))
-                                    .text_size(px(12.))
-                                    .truncate()
-                                    .text_color(if problem {
-                                        theme.warning_text
-                                    } else {
-                                        theme.faint
-                                    })
-                                    .child(detail),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(1.))
-                                    .text_size(px(11.))
-                                    .truncate()
-                                    .text_color(theme.faint)
-                                    .child(client.files()),
-                            ),
-                    )
-                    .child(action_el)
+                            .text_size(px(11.))
+                            .truncate()
+                            .text_color(theme.faint)
+                            .child(client.files()),
+                    );
+                setting_row(title_line, Some(lines.into_any_element()), action_el)
                     .into_any_element()
             })
             .collect();
@@ -741,91 +678,110 @@ impl Render for LocalAiSettings {
             .flex()
             .flex_col()
             .w_full()
+            .child(group_heading("Connection", &theme))
             .child(row(
                 "Enable Local AI (MCP)",
-                master_detail,
+                if enabled {
+                    detail_text(master_detail, &theme).into_any_element()
+                } else {
+                    detail_tip(
+                        "settings-mcp-enabled-detail",
+                        "Lets local AI apps talk to Focus. Off by default.",
+                        master_detail,
+                        &theme,
+                    )
+                },
                 master_switch,
-                &theme,
-            ))
+                false,
+            ));
+
+        if let Some(err) = error {
+            container = container.child(message(err, true, &theme));
+        }
+
+        container = container
+            .child(group_rule(&theme))
+            .child(group_heading("Notes", &theme))
             .child(row(
                 "Tagged notes",
-                format!(
-                    "Only notes carrying #{tag} are visible. Permanent delete is never allowed."
-                ),
+                detail_text(
+                    format!(
+                        "Only notes carrying #{tag} are visible. Permanent delete is never allowed."
+                    ),
+                    &theme,
+                )
+                .into_any_element(),
                 notes_group,
-                &theme,
+                !enabled,
             ))
-            .child(row(
-                "Move to Trash",
-                format!(
-                    "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create."
+            .child(nested(
+                setting_row(
+                    "Move to Trash",
+                    Some(detail_tip(
+                        "settings-mcp-trash-detail",
+                        format!("Move #{tag} notes to the Trash and back. Needs Read & Edit/Create."),
+                        format!(
+                            "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create."
+                        ),
+                        &theme,
+                    )),
+                    trash_switch,
                 ),
-                trash_switch,
+                !can_trash,
+                false,
                 &theme,
             ))
             .child(row(
                 "Allowlist tag",
-                format!(
-                    "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately."
+                detail_tip(
+                    "settings-mcp-tag-detail",
+                    format!("Notes without #{tag} stay hidden, even by ID. Removing it revokes access."),
+                    format!(
+                        "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately."
+                    ),
+                    &theme,
                 ),
                 tag_control,
-                &theme,
+                !enabled,
             ));
 
         if let Some(msg) = self.tag_error {
-            container = container.child(
-                div()
-                    .mt(px(6.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .bg(theme.warning)
-                    .text_color(theme.warning_text)
-                    .text_size(px(12.))
-                    .child(msg),
-            );
+            container = container.child(message(msg, true, &theme));
         }
 
         container = container
+            .child(group_rule(&theme))
+            .child(group_heading("Other tools", &theme))
             .child(row(
                 "Tasks",
-                "Allow listing, creating, and updating Focus tasks.",
+                detail_text("Allow listing, creating, and updating Focus tasks.", &theme)
+                    .into_any_element(),
                 tasks_switch,
-                &theme,
+                !enabled,
             ))
             .child(row(
                 "Focus timer",
-                "Allow reading timer status and starting, pausing, or stopping sessions.",
+                detail_text(
+                    "Allow reading timer status and starting, pausing, or stopping sessions.",
+                    &theme,
+                )
+                .into_any_element(),
                 timer_switch,
-                &theme,
-            ));
-
-        if let Some(err) = error {
-            container = container.child(
-                div()
-                    .mt(px(10.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .bg(theme.warning)
-                    .text_color(theme.warning_text)
-                    .text_size(px(12.5))
-                    .child(err),
-            );
-        }
-
-        container = container.child(apps_header);
+                !enabled,
+            ))
+            .child(group_rule(&theme))
+            .child(apps_header);
 
         if client_rows.is_empty() {
             container = container.child(
                 div()
                     .py(px(12.))
-                    .text_size(px(12.5))
+                    .text_size(px(12.))
                     .text_color(theme.faint)
                     .child("No supported AI apps detected yet (Claude Code, Codex, Antigravity, OpenCode, Pi, Claude Desktop, Cursor, Windsurf)."),
             );
         } else {
-            container = container.children(client_rows);
+            container = container.child(div().h(px(6.))).children(client_rows);
         }
 
         if !enabled {
@@ -841,31 +797,11 @@ impl Render for LocalAiSettings {
         }
 
         if let Some(notice) = &self.client_notice {
-            container = container.child(
-                div()
-                    .mt(px(10.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .bg(theme.selected)
-                    .text_size(px(12.))
-                    .text_color(theme.text)
-                    .child(notice.clone()),
-            );
+            container = container.child(message(notice.clone(), false, &theme));
         }
 
         if let Some(err) = &self.client_error {
-            container = container.child(
-                div()
-                    .mt(px(10.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .bg(theme.warning)
-                    .text_size(px(12.))
-                    .text_color(theme.warning_text)
-                    .child(err.clone()),
-            );
+            container = container.child(message(err.clone(), true, &theme));
         }
 
         container

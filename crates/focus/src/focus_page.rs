@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use focus_model::{
-    Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, State, TaskId,
-    Timestamp, Weekday,
+    Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, TaskId, Timestamp,
+    Weekday,
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -22,7 +22,9 @@ use crate::clock::Clock;
 use crate::keys;
 use crate::motion::{self, Tween};
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{self, CAPTION_FONT, GLYPH_CLOCK, GLYPH_CLOSE, GLYPH_LINK, LocalTime};
+use crate::platform::{
+    self, CAPTION_FONT, GLYPH_ADD, GLYPH_CLOCK, GLYPH_CLOSE, GLYPH_LINK, LocalTime,
+};
 use crate::replay::{self, probe};
 use crate::report::{
     FaceSnapshot, FocusLayout, FocusReport, HistoryDayLine, HistoryRowLine, HistorySnapshot,
@@ -50,6 +52,8 @@ const HISTORY_PAGE: usize = 100;
 const HISTORY_LINE_H: f32 = 52.;
 /// A task's glyph in Segoe Fluent Icons, as the rail's Tasks has.
 const GLYPH_TASK: &str = "\u{E9D5}";
+/// Studying's glyph in Segoe Fluent Icons, as the notes list's Study has.
+const GLYPH_STUDY: &str = "\u{E7BE}";
 
 enum Popup {
     Settings,
@@ -210,9 +214,6 @@ pub struct FocusPage {
     /// Smoothly blends the timer status highlight between idle/paused (`0.0`)
     /// and running/waiting (`1.0`).
     active_tween: Tween,
-    /// Smoothly blends the timer card border between default (`0.0`) and
-    /// running (`1.0`).
-    border_tween: Tween,
     /// Set on mount and when returning to `Page::Focus` so the initial frame
     /// snaps to the live timer state instead of sweeping from an old value.
     snap_tweens: bool,
@@ -342,7 +343,6 @@ pub fn minutes(ms: i64) -> String {
 
 /// A day's line in the history: its focused time and how many sessions,
 /// such as `1 h 20 min in 3 sessions`.
-#[cfg_attr(not(test), allow(dead_code))]
 fn day_total(ms: i64, sessions: usize) -> String {
     let noun = if sessions == 1 { "session" } else { "sessions" };
     format!("{} in {sessions} {noun}", minutes(ms))
@@ -450,6 +450,16 @@ fn today_summary(today: Option<(i64, usize)>) -> String {
     match today {
         Some((ms, sessions)) if sessions > 0 => format!("Today: {}", day_total(ms, sessions)),
         _ => "Today: no sessions yet".into(),
+    }
+}
+
+/// Today at a glance on the History line, such as `Today 1 h 20 min · 3
+/// sessions`.
+fn today_glance(stats: &HistoryStats) -> String {
+    match stats.today_sessions {
+        0 => "Today \u{b7} no sessions yet".into(),
+        1 => format!("Today {} \u{b7} 1 session", minutes(stats.today_ms)),
+        n => format!("Today {} \u{b7} {n} sessions", minutes(stats.today_ms)),
     }
 }
 
@@ -596,7 +606,6 @@ impl FocusPage {
             focused: None,
             progress_tween: Tween::still(0.),
             active_tween: Tween::still(0.),
-            border_tween: Tween::still(0.),
             snap_tweens: true,
         }
     }
@@ -838,16 +847,23 @@ impl FocusPage {
                 .relative()
                 .flex()
                 .items_center()
-                .h(px(30.))
+                .h(px(28.))
                 .px(px(16.))
                 .rounded(px(7.))
                 .text_size(px(13.))
-                // The timer mode you're in is in the accent colour, as your
-                // page on the rail and the tab you work in are.
+                // The timer mode you're in is a raised segment of the
+                // switch's soft track.
                 .when(selected, |tab| {
-                    tab.bg(theme.accent_soft)
-                        .text_color(theme.accent)
+                    tab.bg(theme.surface)
+                        .text_color(theme.text)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::black().opacity(0.08),
+                            offset: gpui::point(px(0.), px(1.)),
+                            blur_radius: px(2.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
                 })
                 .when(!selected, |tab| tab.text_color(theme.muted))
                 .when(!selected && idle, |tab| tab.hover(move |s| s.bg(hover)))
@@ -879,8 +895,7 @@ impl FocusPage {
                     .gap(px(2.))
                     .p(px(3.))
                     .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
+                    .bg(theme.desk)
                     .children(modes),
             )
             .into_any_element()
@@ -957,24 +972,28 @@ impl FocusPage {
         let (less, more) = steppers.unzip();
         let buttons: Vec<AnyElement> = timer_controls(&face)
             .iter()
-            .map(|control| {
+            .enumerate()
+            .map(|(k, control)| {
                 let verb = control.verb;
-                let button = match (control.primary, verb) {
-                    (true, _) => primary(verb.probe(), control.label, theme),
+                // The first button is the state's main action (Start, Pause,
+                // Resume, the next interval, or End session), filled in the
+                // accent colour.
+                let main = k == 0;
+                let button = match (main, verb) {
+                    (true, _) => filled(verb.probe(), control.label, theme),
                     (false, Verb::Reset) => quiet(verb.probe(), control.label, theme),
                     (false, _) => secondary(verb.probe(), control.label, theme),
                 };
                 button
-                    .h(px(50.))
+                    .h(px(44.))
                     .items_center()
                     .px(px(22.))
-                    .rounded(px(14.))
-                    .text_size(px(15.))
-                    .when(control.primary, |button| {
+                    .rounded(px(12.))
+                    .text_size(px(14.5))
+                    .when(main, |button| {
                         button
-                            .min_w(px(150.))
-                            .px(px(28.))
-                            .text_size(px(18.))
+                            .min_w(px(140.))
+                            .text_size(px(16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .cursor_pointer()
@@ -988,11 +1007,23 @@ impl FocusPage {
             })
             .collect();
         let status_color = motion::lerp_hsla(theme.faint, theme.accent, active_blend);
+        // A running timer shows a small dot before its status.
+        let dot = (face.state == FaceState::Running).then(|| {
+            div()
+                .flex_none()
+                .size(px(7.))
+                .rounded(px(3.5))
+                .bg(theme.accent)
+        });
         let mut parts = vec![
             div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .text_size(px(12.))
-                .font_weight(gpui::FontWeight::BOLD)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(status_color)
+                .children(dot)
                 .child(status)
                 .into_any_element(),
             div()
@@ -1013,9 +1044,9 @@ impl FocusPage {
         if let Some(done) = progress {
             parts.push(
                 div()
-                    .w(px(520.))
+                    .w(px(440.))
                     .max_w_full()
-                    .h(px(4.))
+                    .h(px(3.))
                     .rounded(px(2.))
                     .bg(theme.border)
                     .overflow_hidden()
@@ -1055,18 +1086,19 @@ impl FocusPage {
             .items_center()
             .gap(px(7.))
             .h(px(30.))
-            .pl(px(12.))
+            .pl(px(11.))
             .pr(px(6.))
             .rounded(px(15.))
             .border_1()
             .border_color(theme.border)
-            .text_size(px(13.5))
+            .bg(theme.surface)
+            .text_size(px(13.))
             .child(probe("focus-task-chip", ix))
             .child(
                 div()
                     .font_family(CAPTION_FONT)
                     .text_size(px(12.))
-                    .text_color(theme.faint)
+                    .text_color(theme.muted)
                     .child(GLYPH_TASK),
             )
             .child(
@@ -1135,6 +1167,7 @@ impl FocusPage {
             .rounded(px(15.))
             .border_1()
             .border_color(theme.border)
+            .bg(theme.surface)
             .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
                 let mods = event.keystroke.modifiers;
                 if !mods.control
@@ -1223,12 +1256,34 @@ impl FocusPage {
             true => "Choose a task",
             false => "Add a task",
         };
-        let task_button = text_button("focus-task", label, theme)
-            .h(px(30.))
-            .text_size(px(13.5))
-            .text_color(theme.link)
-            .child(probe("focus-task", 0))
-            .cursor_pointer()
+        let hover = theme.hover;
+        // A text action in the link blue, with a glyph before its word, as
+        // `+ Task` and `Note` are on the Working on line.
+        let glyph_action =
+            |id: &'static str, glyph: &'static str, word: &'static str, name: &'static str| {
+                keys::tab_stop(div().id(id), Role::Button, name, theme)
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(7.))
+                    .text_size(px(13.))
+                    .text_color(theme.link)
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        div()
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(11.))
+                            .child(glyph),
+                    )
+                    .child(word)
+                    .child(probe(id, 0))
+                    .cursor_pointer()
+            };
+        let task_button = glyph_action("focus-task", GLYPH_ADD, "Task", label)
             .on_click(cx.listener(|page, _, window, cx| page.open_task_picker(window, cx)));
         let task_chips: Vec<AnyElement> = tasks
             .into_iter()
@@ -1240,65 +1295,90 @@ impl FocusPage {
             .enumerate()
             .map(|(k, chip)| self.space_pick_chip(k, chip, theme, cx))
             .collect();
+        // A quieter link on the line under the chips.
+        let small_link = |id: &'static str, name: &'static str| {
+            keys::tab_stop(div().id(id), Role::Button, name, theme)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(4.))
+                .rounded(px(6.))
+                .text_size(px(12.5))
+                .text_color(theme.link)
+                .hover(move |s| s.bg(hover))
+                .child(probe(id, 0))
+                .cursor_pointer()
+        };
         let study_button = (!study_spaces.is_empty()).then(|| {
             let spaces = study_spaces;
-            let hover = theme.hover;
-            keys::tab_stop(
-                div().id("focus-study-cards"),
-                Role::Button,
-                "Study cards in linked notes",
-                theme,
-            )
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(30.))
-            .px(px(12.))
-            .rounded(px(15.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .text_size(px(12.5))
-            .text_color(theme.text)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child("Study cards")
-            .child(probe("focus-study-cards", 0))
-            .on_click(move |_, window, cx| {
-                window.dispatch_action(
-                    crate::shell::StudySpaces {
-                        title: "Focus session".to_owned(),
-                        spaces: spaces.clone(),
-                    }
-                    .boxed_clone(),
-                    cx,
-                );
-            })
+            small_link("focus-study-cards", "Study cards in linked notes")
+                .child(
+                    div()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(12.))
+                        .child(GLYPH_STUDY),
+                )
+                .child("Study cards")
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(
+                        crate::shell::StudySpaces {
+                            title: "Focus session".to_owned(),
+                            spaces: spaces.clone(),
+                        }
+                        .boxed_clone(),
+                        cx,
+                    );
+                })
         });
-        let due_button = text_button("focus-study-due", "Study due cards", theme)
-            .h(px(30.))
-            .text_size(px(12.5))
-            .text_color(theme.link)
-            .child(probe("focus-study-due", 0))
-            .cursor_pointer()
+        let due_button = small_link("focus-study-due", "Study due cards")
+            .child("Study due cards")
             .on_click(|_, window, cx| {
                 window.dispatch_action(crate::shell::StudyDue.boxed_clone(), cx);
             });
         let task_popup = self.popup_from(Place::Task, theme, cx);
         let spaces_open = matches!(self.popup, Some(Popup::Spaces(_)));
         let spaces_popup = self.popup_from(Place::Spaces, theme, cx);
+        let note_button = glyph_action("focus-spaces", GLYPH_LINK, "Note", "Add a note")
+            .aria_expanded(spaces_open)
+            .when(spaces_open, |button| button.bg(theme.selected))
+            .on_click(cx.listener(|page, _, window, cx| page.open_space_picker(window, cx)));
+        // The chips, then `+ Task`. The button comes first in the tree, so
+        // `Tab` reaches it before the chips, as it always has, and the row
+        // runs in reverse to draw it after them.
+        let picks = div()
+            .flex()
+            .flex_row_reverse()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .child(task_button)
+                    .children(task_popup),
+            )
+            .when(!task_chips.is_empty() || !chips.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(task_chips)
+                        .children(chips),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.))
-            .mt(px(8.))
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(theme.faint)
-                    .child("Working on"),
-            )
+            .gap(px(10.))
+            .mt(px(10.))
             .child(
                 div()
                     .flex()
@@ -1306,41 +1386,37 @@ impl FocusPage {
                     .justify_center()
                     .items_center()
                     .gap(px(6.))
-                    .max_w(px(560.))
+                    .max_w(px(640.))
                     .child(
                         div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .child(task_button)
-                            .children(task_popup),
+                            .mr(px(4.))
+                            .text_size(px(12.5))
+                            .text_color(theme.faint)
+                            .child("Working on"),
                     )
-                    .children(task_chips)
-                    .children(chips)
-                    .children(study_button)
-                    .child(due_button)
+                    .child(picks)
                     .child(
                         div()
                             .relative()
                             .flex()
                             .items_center()
-                            .child(
-                                icon_button("focus-spaces", GLYPH_LINK, "Add a note", theme)
-                                    .size(px(30.))
-                                    .pt(px(2.))
-                                    .text_color(theme.link)
-                                    .aria_expanded(spaces_open)
-                                    .when(spaces_open, |button| button.bg(theme.selected))
-                                    .child(probe("focus-spaces", 0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|page, _, window, cx| {
-                                        page.open_space_picker(window, cx)
-                                    })),
-                            )
+                            .child(note_button)
                             .children(spaces_popup),
                     ),
             )
-            .children(next)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(14.))
+                    .text_size(px(12.5))
+                    .text_color(theme.faint)
+                    .children(study_button)
+                    .child(due_button)
+                    .children(next),
+            )
     }
 
     /// Reads the history out of the library into day cards + stats, and reports it.
@@ -1535,6 +1611,63 @@ impl FocusPage {
         if let Some(day_ix) = day_ix {
             self.scroll.scroll_to_item(day_ix + 2);
         }
+    }
+
+    /// The History line's small chart of the last 7 days' focused time,
+    /// today last and in full colour, each day's total in its tooltip.
+    fn week_bars(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let stats = &self.history_stats;
+        if stats.total_sessions == 0 {
+            return None;
+        }
+        let today = Clock::today(cx);
+        let peak = stats
+            .last_7_days
+            .iter()
+            .map(|(_, ms, _)| *ms)
+            .max()
+            .unwrap_or(0);
+        let bars = stats
+            .last_7_days
+            .iter()
+            .enumerate()
+            .map(|(k, &(day, ms, count))| {
+                let height = match ms > 0 && peak > 0 {
+                    true => 4. + 14. * (ms as f32 / peak as f32).clamp(0., 1.),
+                    false => 3.,
+                };
+                let color = match (ms > 0, day == today) {
+                    (false, _) => theme.border,
+                    (true, true) => theme.accent,
+                    (true, false) => theme.accent.opacity(0.42),
+                };
+                let heading = dates::past_heading(day, today);
+                let tip: SharedString = match count {
+                    0 => format!("{heading}: no sessions"),
+                    n => format!("{heading}: {}", day_total(ms, n)),
+                }
+                .into();
+                div()
+                    .id(("focus-history-day", k))
+                    .relative()
+                    .flex()
+                    .items_end()
+                    .justify_center()
+                    .w(px(8.))
+                    .h(px(18.))
+                    .child(probe("focus-history-day", k))
+                    .child(div().w(px(5.)).h(px(height)).rounded(px(1.5)).bg(color))
+                    .tooltip(move |_, cx| cx.new(|_| FocusTip(tip.clone())).into())
+            });
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_end()
+                .h(px(18.))
+                .children(bars)
+                .into_any_element(),
+        )
     }
 
     /// Top of the History section: title, mode filter tabs, and (when sessions
@@ -2139,7 +2272,7 @@ fn inline_chips(chips: &[Chip]) -> usize {
 }
 
 /// The next event of the shown calendars, such as "Meeting in 25 min",
-/// under Working on in the timer's card.
+/// on the line under Working on, after the study links.
 fn next_event(now: Timestamp, theme: &Theme, cx: &mut App) -> Option<AnyElement> {
     let calendars = crate::calendars::get(cx)?;
     let today = Clock::today(cx);
@@ -2163,7 +2296,7 @@ fn next_event(now: Timestamp, theme: &Theme, cx: &mut App) -> Option<AnyElement>
             .flex()
             .items_center()
             .gap(px(6.))
-            .mt(px(6.))
+            .h(px(24.))
             .text_size(px(12.5))
             .text_color(theme.faint)
             .child(probe("focus-next-event", 0))
@@ -2357,25 +2490,43 @@ pub fn switch(on: bool, theme: &Theme) -> impl IntoElement {
         .child(div().size(px(14.)).rounded(px(7.)).bg(theme.surface))
 }
 
-/// The button of a page's main action, outlined in the accent colour as
-/// the sketch's **Start** is, with a probe named `id`.
-pub fn primary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    let soft = theme.accent_soft;
+/// The timer's main button, filled in the accent colour, with a probe
+/// named `id`.
+fn filled(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
     keys::tab_stop(div().id(id), Role::Button, label, theme)
         .relative()
         .flex()
         .justify_center()
-        .min_w(px(96.))
         .px(px(18.))
         .py(px(7.))
         .rounded(px(6.))
-        .border_2()
+        .border_1()
         .border_color(theme.accent)
-        .text_color(theme.accent)
+        .bg(theme.accent)
+        .text_color(theme.on_accent)
         .text_size(px(14.))
-        .hover(move |s| s.bg(soft))
+        .hover(|s| s.opacity(0.9))
         .child(probe(id, 0))
         .child(label)
+}
+
+/// A tooltip on the Focus page: a line of detail.
+struct FocusTip(SharedString);
+
+impl Render for FocusTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
 }
 
 /// A button with no frame, for an action that undoes the others, such as
@@ -2502,7 +2653,6 @@ impl Render for FocusPage {
         let timer = library.timer();
         let face = Face::of_library(library, now);
         let mode = timer.picked_mode();
-        let running = matches!(timer.state(), State::Running { .. });
         let progress = progress(
             timer.mode(),
             face.state,
@@ -2513,15 +2663,11 @@ impl Render for FocusPage {
         let lit = matches!(face.state, FaceState::Running | FaceState::Waiting);
         let snap = std::mem::take(&mut self.snap_tweens);
         let active_target = if lit { 1. } else { 0. };
-        let border_target = if running { 1. } else { 0. };
         if snap {
             self.active_tween.snap(active_target);
-            self.border_tween.snap(border_target);
         } else {
             self.active_tween
                 .retarget(active_target, motion::TIMER_STATE, now_inst);
-            self.border_tween
-                .retarget(border_target, motion::TIMER_STATE, now_inst);
         }
         let shown_progress = match progress {
             Some(target) => {
@@ -2539,15 +2685,11 @@ impl Render for FocusPage {
             }
         };
         let active_blend = self.active_tween.value(now_inst).clamp(0., 1.);
-        let border_blend = self.border_tween.value(now_inst).clamp(0., 1.);
         if motion::enabled()
-            && (self.progress_tween.moving(now_inst)
-                || self.active_tween.moving(now_inst)
-                || self.border_tween.moving(now_inst))
+            && (self.progress_tween.moving(now_inst) || self.active_tween.moving(now_inst))
         {
             window.request_animation_frame();
         }
-        let card_border = motion::lerp_hsla(theme.border, theme.accent, border_blend);
         FocusReport::observe_face(
             cx,
             FaceSnapshot {
@@ -2575,10 +2717,10 @@ impl Render for FocusPage {
             .items_center()
             .mx(px(16.))
             .mt(px(12.))
-            .rounded(px(12.))
+            // No frame and no fill: the timer sits on the page. The clear
+            // 1 px border keeps the card's measure as it was.
             .border_1()
-            .border_color(card_border)
-            .bg(theme.surface)
+            .border_color(gpui::transparent_black())
             .when(reporting, |card| {
                 card.child(note_bounds(&self.placed, |placed, at| {
                     placed.card = Some(at)
@@ -2620,9 +2762,12 @@ impl Render for FocusPage {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(10.))
+        .gap(px(14.))
         .h(px(HISTORY_LINE_H))
         .px(px(28.))
+        .border_t_1()
+        .border_color(theme.edge)
+        .text_color(theme.muted)
         .hover(move |s| s.bg(hover))
         .when(reporting, |line| {
             line.child(note_bounds(&self.placed, |placed, at| {
@@ -2639,11 +2784,18 @@ impl Render for FocusPage {
         )
         .child(
             div()
-                .text_size(px(14.5))
+                .text_size(px(14.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text)
                 .child("History"),
         )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .child(today_glance(&self.history_stats)),
+        )
         .child(div().flex_1())
+        .children(self.week_bars(&theme, cx))
         .child(
             div()
                 .font_family(CAPTION_FONT)
@@ -2964,6 +3116,20 @@ mod tests {
         );
         assert_eq!(today_summary(None), "Today: no sessions yet");
         assert_eq!(day_total(600_000, 2), "10 min in 2 sessions");
+        let today = |today_ms, today_sessions| HistoryStats {
+            today_ms,
+            today_sessions,
+            ..HistoryStats::default()
+        };
+        assert_eq!(
+            today_glance(&today(4_800_000, 3)),
+            "Today 1 h 20 min \u{b7} 3 sessions"
+        );
+        assert_eq!(
+            today_glance(&today(1_500_000, 1)),
+            "Today 25 min \u{b7} 1 session"
+        );
+        assert_eq!(today_glance(&today(0, 0)), "Today \u{b7} no sessions yet");
     }
 
     #[test]

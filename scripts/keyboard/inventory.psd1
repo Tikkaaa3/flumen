@@ -266,10 +266,11 @@
                     Keys = 'escape', 'shift-tab', 'enter', 'wait:note-menu-star', 'enter'
                     Expect = '^spaces-row ix=0 title="Seeded Space 1" kind=page star=true ' }
                 @{ Page = 'Notes bar'; Action = 'Pick a filter tag'; Pointer = 'notes-filter', 'filter-tag'
-                    Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'enter', 'wait:filter-toggle#5', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'enter', 'wait:filter-toggle#5', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^spaces-tag ix=0 name="Work" picked=true ' }
+                # Favorites is the Starred row at the top of the tree, after the tree's New folder and Sort.
                 @{ Page = 'Notes bar'; Action = 'Show the Favorites'; Pointer = 'filter-toggle'
-                    Keys = 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ view=spaces .* favorites=true ' }
                 @{ Page = 'Notes bar'; Action = 'Rename a tag from the tag list'; Pointer = 'filter-manage', 'manage-rename', 'tag-rename-field'
                     Keys = 'enter', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'

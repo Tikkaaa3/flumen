@@ -569,24 +569,33 @@ impl TasksPage {
             .label_menu
             .filter(|(label, _)| all.iter().any(|(l, _, _)| l == label))
             .map(|(label, at)| self.label_menu(label, at, theme, cx));
-        let labels = section("Labels", "\u{E8EC}", theme)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(pills)
-                    .child(pick),
-            )
-            .children(picker)
-            .children(label_menu);
+        let labels = inline_section(
+            "Labels",
+            "\u{E8EC}",
+            theme,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(10.))
+                        .gap_y(px(4.))
+                        .children(pills)
+                        .child(pick),
+                )
+                .children(picker),
+        )
+        .children(label_menu);
 
         // Colour: the strip down the card's left edge.
         let now_cover = task.cover();
         let dot = |key: String, name: &'static str, color: Option<TagColor>, k: usize| {
             let on = now_cover == color;
-            let fill = color.map(|c| theme.tag(c).1);
+            let fill = color.map(|c| theme.tag_dot(c));
             keys::tab_stop(
                 div().id(SharedString::from(key)),
                 Role::RadioButton,
@@ -606,7 +615,7 @@ impl TasksPage {
             .child(probe("card-cover", k))
             .child(
                 div()
-                    .size(px(16.))
+                    .size(px(14.))
                     .rounded_full()
                     .border_1()
                     .border_color(fill.unwrap_or(theme.muted))
@@ -622,12 +631,15 @@ impl TasksPage {
         dots.extend(COVER_SWATCHES.iter().enumerate().map(|(k, (key, color))| {
             dot((*key).to_owned(), color.label(), Some(*color), k + 1).into_any_element()
         }));
-        let colour = section("Colour", "\u{E790}", theme).child(
+        let colour = inline_section(
+            "Colour",
+            "\u{E790}",
+            theme,
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(2.))
                 .children(dots),
         );
 
@@ -820,7 +832,7 @@ impl TasksPage {
                 Swatch::new(
                     key,
                     color.label(),
-                    Some(theme.tag(color).1),
+                    Some(theme.tag_dot(color)),
                     now == Some(color),
                     move |page: &mut Self, _, cx| {
                         page.change(cx, |library, now| {
@@ -882,50 +894,57 @@ impl TasksPage {
     }
 }
 
-/// A card's label as its face and the panel show it: its name on its
-/// colour's tint.
+/// A card's label as its face and the panel show it: a dot of its colour
+/// and its name in quiet type.
 pub(super) fn label_pill(name: SharedString, color: TagColor, theme: &Theme) -> Div {
-    let (fill, text) = theme.tag(color);
     div()
         .flex()
         .flex_none()
         .items_center()
+        .gap(px(5.))
         .max_w(px(180.))
-        .h(px(20.))
-        .px(px(8.))
-        .rounded(px(10.))
-        .bg(fill)
-        .text_color(text)
+        .h(px(18.))
+        .text_color(theme.muted)
         .text_size(px(11.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(theme.tag_dot(color)),
+        )
         .child(div().truncate().child(name))
 }
 
-/// A part of the card's panel: its name with a glyph, then what it holds.
+/// A part of the card's panel: its name with a glyph, then what it holds
+/// under it.
 fn section(name: &'static str, glyph: &'static str, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .px(px(18.))
-        .py(px(13.))
+        .px(px(4.))
+        .pt(px(12.))
+        .pb(px(12.))
         .border_b_1()
-        .border_color(theme.edge)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .child(
-                    div()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(13.))
-                        .child(glyph),
-                )
-                .child(name),
-        )
+        .border_color(theme.sheet_border)
+        .child(super::plan::prop_key(glyph, name, theme))
+}
+
+/// A short part of the card's panel: its name in the panel's column of
+/// names and what it holds beside it, as the other properties show.
+fn inline_section(name: &'static str, glyph: &'static str, theme: &Theme, value: Div) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .px(px(4.))
+        .py(px(8.))
+        .min_h(px(40.))
+        .border_b_1()
+        .border_color(theme.sheet_border)
+        .child(super::plan::prop_key(glyph, name, theme).h(px(24.)))
+        .child(div().flex_1().min_w_0().pt(px(2.)).child(value))
 }
 
 /// A quiet line that says what a field's keys do.

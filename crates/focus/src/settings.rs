@@ -26,7 +26,6 @@ use crate::calendars::settings::CalendarSettings;
 use crate::clock::Clock;
 use crate::float::{Float, HotkeyStatus};
 use crate::images::Images;
-use crate::focus_page::{primary, secondary};
 use crate::keys;
 use crate::mcp::LocalAiSettings;
 use crate::picker::Dismissed;
@@ -859,6 +858,22 @@ impl SettingsPage {
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.show(each, cx)))
         });
+        // Your data and Storage, which look after the data rather than set
+        // how Focus behaves, sit apart under a line.
+        let mut entries: Vec<AnyElement> = entries.map(|e| e.into_any_element()).collect();
+        let apart = Section::ALL
+            .iter()
+            .position(|each| *each == Section::Backup)
+            .unwrap_or(entries.len());
+        entries.insert(
+            apart,
+            div()
+                .h(px(1.))
+                .mx(px(10.))
+                .my(px(8.))
+                .bg(theme.border)
+                .into_any_element(),
+        );
         div()
             .id("settings-nav")
             .role(Role::TabList)
@@ -876,10 +891,9 @@ impl SettingsPage {
             .child(
                 div()
                     .px(px(10.))
-                    .pb(px(10.))
-                    .text_size(px(12.5))
+                    .pb(px(14.))
+                    .text_size(px(18.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
                     .child("Settings"),
             )
             .children(entries)
@@ -896,82 +910,42 @@ impl SettingsPage {
         };
         let chosen = theme::appearance();
         let modes = Appearance::ALL.into_iter().enumerate().map(|(k, each)| {
-            let on = each == chosen;
-            let hover = theme.hover;
-            keys::tab_stop(
-                div().id(("settings-appearance", k)),
-                Role::RadioButton,
-                each.label(),
+            segment(
+                keys::tab_stop(
+                    div().id(("settings-appearance", k)),
+                    Role::RadioButton,
+                    each.label(),
+                    theme,
+                ),
+                each == chosen,
+                true,
                 theme,
             )
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .px(px(12.))
-            .rounded(px(6.))
-            .text_size(px(12.5))
-            .when(on, |mode| mode.bg(theme.selected))
-            .when(!on, |mode| {
-                mode.text_color(theme.muted).hover(move |s| s.bg(hover))
-            })
             .child(probe("settings-appearance", k))
             .child(each.label())
             .cursor_pointer()
             .on_click(move |_, _, cx| theme::set_appearance(each, cx))
         });
-        let appearance = div()
-            .id("settings-appearance")
-            .role(Role::RadioGroup)
-            .aria_label("Appearance")
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
-            .children(modes);
+        let appearance = segments("settings-appearance", "Appearance", theme).children(modes);
         let style = theme::toolbar_style();
         let styles = ToolbarStyle::ALL.into_iter().enumerate().map(|(k, each)| {
-            let on = each == style;
-            let hover = theme.hover;
-            keys::tab_stop(
-                div().id(("settings-toolbar", k)),
-                Role::RadioButton,
-                each.label(),
+            segment(
+                keys::tab_stop(
+                    div().id(("settings-toolbar", k)),
+                    Role::RadioButton,
+                    each.label(),
+                    theme,
+                ),
+                each == style,
+                true,
                 theme,
             )
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .px(px(12.))
-            .rounded(px(6.))
-            .text_size(px(12.5))
-            .when(on, |mode| mode.bg(theme.selected))
-            .when(!on, |mode| {
-                mode.text_color(theme.muted).hover(move |s| s.bg(hover))
-            })
             .child(probe("settings-toolbar", k))
             .child(each.label())
             .cursor_pointer()
             .on_click(move |_, _, cx| theme::set_toolbar_style(each, cx))
         });
-        let toolbar = div()
-            .id("settings-toolbar")
-            .role(Role::RadioGroup)
-            .aria_label("Toolbar")
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
-            .children(styles);
+        let toolbar = segments("settings-toolbar", "Toolbar", theme).children(styles);
         let companion_switch = keys::tab_stop(
             div().id("settings-companion"),
             Role::Switch,
@@ -990,6 +964,7 @@ impl SettingsPage {
         .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.toggle_companion(cx)));
         let icon_shown = companion.icon_shown();
+        // Off with the companion, when its row dims.
         let icon_switch = keys::disabled(
             keys::tab_stop(
                 div().id("settings-companion-icon"),
@@ -1006,73 +981,48 @@ impl SettingsPage {
         })
         .relative()
         .flex_none()
-        .when(!enabled, |sw| sw.opacity(0.45))
         .child(probe("settings-companion-icon", 0))
         .child(crate::focus_page::switch(enabled && icon_shown, theme))
         .when(enabled, |sw| {
             sw.on_click(cx.listener(|page, _, _, cx| page.toggle_companion_icon(cx)))
         });
-        let hover = theme.hover;
-        let change = keys::disabled(
-            keys::tab_stop(
-                div().id("settings-hotkey"),
-                Role::Button,
-                format!("Shortcut, {hotkey}"),
-                theme,
+        let change = button_frame(
+            keys::disabled(
+                keys::tab_stop(
+                    div().id("settings-hotkey"),
+                    Role::Button,
+                    format!("Shortcut, {hotkey}"),
+                    theme,
+                ),
+                !enabled,
             ),
-            !enabled,
+            enabled,
+            theme,
         )
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(30.))
-        .px(px(12.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(if listening {
-            theme.accent
-        } else {
-            theme.border
-        })
-        .text_size(px(13.))
+        .when(listening, |button| button.border_color(theme.accent))
         .child(probe("settings-hotkey", 0))
         .child(if listening { "Cancel" } else { "Change" })
-        .map(|button| match enabled {
-            true => button
-                .hover(move |s| s.bg(hover))
+        .when(enabled, |button| {
+            button
                 .cursor_pointer()
-                .on_click(cx.listener(|page, _, _, cx| page.toggle_recording(cx))),
-            false => button.text_color(theme.muted),
+                .on_click(cx.listener(|page, _, _, cx| page.toggle_recording(cx)))
         });
         let shortcut = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .px(px(10.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if listening {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
-                    .text_size(px(12.5))
-                    .when(!enabled, |key| key.text_color(theme.muted))
-                    .child(hotkey),
-            )
+            .gap(px(10.))
+            .child(match listening {
+                // Waiting for the keys: one cap that says so.
+                true => key_caps("Press keys", true, false, theme),
+                false => key_caps(&hotkey, false, false, theme),
+            })
             .child(change);
         let status = self.status(enabled, cx);
         let detail: AnyElement = match status {
             Some((text, Some(name))) => div()
                 .relative()
-                .mt(px(4.))
+                .mt(px(2.))
                 .px(px(6.))
                 .py(px(3.))
                 .rounded(px(4.))
@@ -1085,25 +1035,26 @@ impl SettingsPage {
             Some((text, None)) => detail_text(text, theme).into_any_element(),
             None => detail_text("Opens capture from any app.", theme).into_any_element(),
         };
-        vec![
+        let look = [
             setting_row(
                 "Appearance",
                 Some(detail_text("System follows Windows.", theme).into_any_element()),
                 appearance,
-                theme,
-            ),
+            )
+            .into_any_element(),
             setting_row(
                 "Toolbar",
-                Some(
-                    detail_text(
-                        "Dock: one bar at the bottom, and settings beside what you work on. Ribbon: lines under the tabs, and nothing over the note.",
-                        theme,
-                    )
-                    .into_any_element(),
-                ),
+                Some(detail_tip(
+                    "settings-toolbar-detail",
+                    "Dock: one bar at the bottom of the note. Ribbon: lines under the tabs, nothing over the note.",
+                    "Dock: one bar at the bottom, and settings beside what you work on. Ribbon: lines under the tabs, and nothing over the note.",
+                    theme,
+                )),
                 toolbar,
-                theme,
-            ),
+            )
+            .into_any_element(),
+        ];
+        let companion_rows = [
             setting_row(
                 "Floating companion",
                 Some(
@@ -1114,31 +1065,45 @@ impl SettingsPage {
                     .into_any_element(),
                 ),
                 companion_switch,
-                theme,
-            ),
-            setting_row(
-                "Show floating icon",
-                Some(
-                    detail_text(
+            )
+            .into_any_element(),
+            nested(
+                setting_row(
+                    "Show floating icon",
+                    Some(detail_tip(
+                        "settings-companion-icon-detail",
+                        "Hide the button, keep the shortcut and tray icon.",
                         "Hide the floating button while keeping the capture shortcut and tray icon active.",
                         theme,
-                    )
-                    .into_any_element(),
+                    )),
+                    icon_switch,
                 ),
-                icon_switch,
+                !enabled,
+                true,
                 theme,
             ),
-            setting_row("Capture shortcut", Some(detail), shortcut, theme),
+            nested(
+                setting_row("Capture shortcut", Some(detail), shortcut),
+                !enabled,
+                false,
+                theme,
+            ),
+        ];
+        let reminders = [
             self.reminder_mode_row(theme, cx),
             self.hold_reminders_row(theme, cx),
             self.move_reminder_row(theme, cx),
-            self.move_sound_row(theme, cx),
-        ]
+            nested(self.move_sound_row(theme, cx), false, false, theme),
+        ];
+        let mut rows = group("Look", look, false, theme);
+        rows.extend(group("Companion", companion_rows, false, theme));
+        rows.extend(group("Reminders", reminders, true, theme));
+        rows
     }
 
     /// Whether the reminder to move chimes, which only means something
     /// while the reminder is on.
-    fn move_sound_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn move_sound_row(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let prefs = self.library.read(cx).prefs();
         let (on, every) = (prefs.move_sound(), prefs.move_every_min());
         let switch = keys::tab_stop(
@@ -1153,140 +1118,98 @@ impl SettingsPage {
         .child(probe("settings-move-sound", 0))
         .child(crate::focus_page::switch(on, theme))
         .on_click(cx.listener(|page, _, _, cx| page.toggle_move_sound(cx)));
-        let detail = if every == 0 {
-            "Play the reminder chime with the toast. Pick how often above to turn the reminder on."
+        let (detail, full) = if every == 0 {
+            (
+                "Chimes with the toast. Pick how often above to turn it on.",
+                "Play the reminder chime with the toast. Pick how often above to turn the reminder on.",
+            )
         } else {
-            "Play the reminder chime with the toast, so you notice it away from the screen."
+            (
+                "Chimes with the toast.",
+                "Play the reminder chime with the toast, so you notice it away from the screen.",
+            )
         };
         setting_row(
             "Movement reminder sound",
-            Some(detail_text(detail, theme).into_any_element()),
+            Some(detail_tip("settings-move-sound-detail", detail, full, theme)),
             switch,
-            theme,
         )
     }
 
     fn move_reminder_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.library.read(cx).prefs().move_every_min();
-        let hover = theme.hover;
         let options = Prefs::MOVE_EVERY.into_iter().enumerate().map(|(k, each)| {
-            let on = each == chosen;
             let label: SharedString = match each {
                 0 => "Off".into(),
                 n => format!("{n} min").into(),
             };
-            keys::tab_stop(
-                div().id(("settings-move-every", k)),
-                Role::RadioButton,
-                label.clone(),
+            segment(
+                keys::tab_stop(
+                    div().id(("settings-move-every", k)),
+                    Role::RadioButton,
+                    label.clone(),
+                    theme,
+                ),
+                each == chosen,
+                true,
                 theme,
             )
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .px(px(10.))
-            .rounded(px(6.))
-            .text_size(px(12.5))
-            .when(on, |opt| opt.bg(theme.selected))
-            .when(!on, |opt| {
-                opt.text_color(theme.muted).hover(move |s| s.bg(hover))
-            })
             .child(probe("settings-move-every", k))
             .child(label)
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.set_move_every(each, cx)))
         });
-        let group = div()
-            .id("settings-move-every")
-            .role(Role::RadioGroup)
-            .aria_label("Movement reminder")
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
-            .children(options);
+        let group = segments("settings-move-every", "Movement reminder", theme).children(options);
         setting_row(
             "Movement reminder",
-            Some(
-                detail_text(
-                    "A toast to stand up after this long at your desk. Five minutes away, or a Focus break, starts the count again.",
-                    theme,
-                )
-                .into_any_element(),
-            ),
+            Some(detail_tip(
+                "settings-move-every-detail",
+                "A toast to stand up. Time away or a Focus break restarts it.",
+                "A toast to stand up after this long at your desk. Five minutes away, or a Focus break, starts the count again.",
+                theme,
+            )),
             group,
-            theme,
         )
+        .into_any_element()
     }
 
     fn reminder_mode_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.library.read(cx).prefs().reminder_mode();
-        let hover = theme.hover;
         let label_of = |mode: ReminderMode| match mode {
             ReminderMode::ToastOnly => "Toast only",
             ReminderMode::Chime => "Chime",
             ReminderMode::Voice => "Voice",
         };
         let options = ReminderMode::ALL.into_iter().enumerate().map(|(k, each)| {
-            let on = each == chosen;
             let label = label_of(each);
-            keys::tab_stop(
-                div().id(("settings-reminder-mode", k)),
-                Role::RadioButton,
-                label,
+            segment(
+                keys::tab_stop(
+                    div().id(("settings-reminder-mode", k)),
+                    Role::RadioButton,
+                    label,
+                    theme,
+                ),
+                each == chosen,
+                true,
                 theme,
             )
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .px(px(10.))
-            .rounded(px(6.))
-            .text_size(px(12.5))
-            .when(on, |opt| opt.bg(theme.selected))
-            .when(!on, |opt| {
-                opt.text_color(theme.muted).hover(move |s| s.bg(hover))
-            })
             .child(probe("settings-reminder-mode", k))
             .child(label)
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.set_reminder_mode(each, cx)))
         });
-        let group = div()
-            .id("settings-reminder-mode")
-            .role(Role::RadioGroup)
-            .aria_label("Task reminder delivery")
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
-            .children(options);
-        let test = keys::tab_stop(
-            div().id("settings-reminder-test"),
-            Role::Button,
-            "Test task reminder",
+        let group =
+            segments("settings-reminder-mode", "Task reminder delivery", theme).children(options);
+        let test = button_frame(
+            keys::tab_stop(
+                div().id("settings-reminder-test"),
+                Role::Button,
+                "Test task reminder",
+                theme,
+            ),
+            true,
             theme,
         )
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(30.))
-        .px(px(10.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
-        .text_size(px(12.5))
-        .hover(move |s| s.bg(hover))
         .child(probe("settings-reminder-test", 0))
         .child("Test")
         .cursor_pointer()
@@ -1300,16 +1223,15 @@ impl SettingsPage {
             .child(test);
         setting_row(
             "Task reminders",
-            Some(
-                detail_text(
-                    "Calm text toast by default. Voice uses offline Windows speech on a background thread.",
-                    theme,
-                )
-                .into_any_element(),
-            ),
+            Some(detail_tip(
+                "settings-reminder-mode-detail",
+                "Calm toast by default. Voice uses offline Windows speech.",
+                "Calm text toast by default. Voice uses offline Windows speech on a background thread.",
+                theme,
+            )),
             control,
-            theme,
         )
+        .into_any_element()
     }
 
     fn hold_reminders_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1329,16 +1251,15 @@ impl SettingsPage {
         .on_click(cx.listener(|page, _, _, cx| page.toggle_hold_reminders_in_focus(cx)));
         setting_row(
             "Hold reminders during Focus",
-            Some(
-                detail_text(
-                    "Quietly hold task reminders while a Focus interval is running, then deliver them when you pause or finish.",
-                    theme,
-                )
-                .into_any_element(),
-            ),
+            Some(detail_tip(
+                "settings-reminder-hold-detail",
+                "Held while a Focus interval runs, delivered when you pause or finish.",
+                "Quietly hold task reminders while a Focus interval is running, then deliver them when you pause or finish.",
+                theme,
+            )),
             switch,
-            theme,
         )
+        .into_any_element()
     }
 
     fn backup(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1356,7 +1277,7 @@ impl SettingsPage {
                     .px(px(8.))
                     .py(px(6.))
                     .rounded(px(6.))
-                    .text_size(px(13.))
+                    .text_size(px(12.5))
                     .map(|line| match notice.problem {
                         true => line.bg(theme.warning).text_color(theme.warning_text),
                         false => line.text_color(theme.muted),
@@ -1368,9 +1289,16 @@ impl SettingsPage {
             (busy, busy_text, notice)
         };
         let job_button = |id: &'static str, label: &'static str| {
-            keys::disabled(secondary(id, label, theme), busy)
-                .flex_none()
-                .when(busy, |button| button.text_color(theme.muted))
+            button_frame(
+                keys::disabled(
+                    keys::tab_stop(div().id(id), Role::Button, label, theme),
+                    busy,
+                ),
+                !busy,
+                theme,
+            )
+            .child(probe(id, 0))
+            .child(label)
         };
         let backup = job_button("settings-backup", "Back up now\u{2026}").when(!busy, |button| {
             button.on_click(
@@ -1392,19 +1320,18 @@ impl SettingsPage {
                         .update(cx, |jobs, cx| jobs.export_all_now(owner, library, cx))
                 }))
             });
-        let mut rows = vec![
+        let backups = [
             setting_row(
                 "Back up now",
-                Some(
-                    detail_text(
-                        "Everything in one file, ink, card schedules, and tasks included, for bringing back into Focus.",
-                        theme,
-                    )
-                    .into_any_element(),
-                ),
+                Some(detail_tip(
+                    "settings-backup-detail",
+                    "Everything in one file, for bringing back into Focus.",
+                    "Everything in one file, ink, card schedules, and tasks included, for bringing back into Focus.",
+                    theme,
+                )),
                 backup,
-                theme,
-            ),
+            )
+            .into_any_element(),
             setting_row(
                 "Restore from backup",
                 Some(
@@ -1415,26 +1342,27 @@ impl SettingsPage {
                     .into_any_element(),
                 ),
                 restore,
-                theme,
-            ),
-            setting_row(
-                "Export all notes",
-                Some(
-                    detail_text(
-                        "Readable files in a folder you pick, for other apps and for keeping. The Inbox, ink, card schedules, and tasks stay in the backup only.",
-                        theme,
-                    )
-                    .into_any_element(),
-                ),
-                export_all,
-                theme,
-            ),
+            )
+            .into_any_element(),
         ];
+        let export = [setting_row(
+            "Export all notes",
+            Some(detail_tip(
+                "settings-export-all-detail",
+                "Readable files in a folder you pick. Inbox, ink, card schedules, and tasks stay in the backup.",
+                "Readable files in a folder you pick, for other apps and for keeping. The Inbox, ink, card schedules, and tasks stay in the backup only.",
+                theme,
+            )),
+            export_all,
+        )
+        .into_any_element()];
+        let mut rows = group("Backup", backups, false, theme);
+        rows.extend(group("Export", export, true, theme));
         rows.extend(busy_text.map(|text| {
             div()
                 .relative()
                 .mt(px(10.))
-                .text_size(px(13.))
+                .text_size(px(12.5))
                 .text_color(theme.muted)
                 .child(probe("settings-busy", 0))
                 .child(text)
@@ -1454,6 +1382,26 @@ impl SettingsPage {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Focus".into());
+        let soft = theme.accent_soft;
+        let restart = button_frame(
+            keys::tab_stop(
+                div().id("settings-restore-yes"),
+                Role::Button,
+                "Restore and restart",
+                theme,
+            ),
+            // Its own hover, in the accent's fill; a frame takes only one.
+            false,
+            theme,
+        )
+        .border_color(theme.accent)
+        .text_color(theme.accent)
+        .hover(move |s| s.bg(soft))
+        .child(probe("settings-restore-yes", 0))
+        .child("Restore and restart")
+        .on_click(cx.listener(|page, _, _, cx| {
+            page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
+        }));
         div()
             .id("settings-confirm")
             .role(Role::AlertDialog)
@@ -1462,14 +1410,19 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .mt(px(8.))
+            .mt(px(20.))
             .p(px(16.))
-            .rounded(px(12.))
+            .rounded(px(10.))
             .border_1()
             .border_color(theme.border)
             .relative()
             .child(probe("settings-restore-confirm", 0))
-            .child(div().text_size(px(14.)).child("Restore this backup?"))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Restore this backup?"),
+            )
             .child(
                 div()
                     .text_size(px(12.5))
@@ -1482,6 +1435,7 @@ impl SettingsPage {
             .child(
                 div()
                     .text_size(px(12.5))
+                    .line_height(gpui::relative(1.4))
                     .text_color(theme.muted)
                     .child(format!(
                         "Your current data is kept on this PC in a folder beside Focus's data \
@@ -1494,60 +1448,294 @@ impl SettingsPage {
                     .flex()
                     .justify_end()
                     .gap(px(6.))
+                    .mt(px(4.))
                     .child(
-                        secondary("settings-restore-cancel", "Cancel", theme).cursor_pointer().on_click(
-                            cx.listener(|page, _, _, cx| {
+                        button("settings-restore-cancel", "Cancel", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
-                            }),
-                        ),
+                            })),
                     )
-                    .child(
-                        primary("settings-restore-yes", "Restore and restart", theme).on_click(
-                            cx.listener(|page, _, _, cx| {
-                                page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
-                            }),
-                        ),
-                    ),
+                    .child(restart),
             )
             .into_any_element()
     }
 }
 
+// ---- The page's rows ------------------------------------------------------
+//
+// Every section draws with these, so the page reads as one: small group
+// headings, a thin rule after each group, rows with no frame, the rows that
+// hang off another indented under it on a tree line, one segmented
+// control, one button, and the shortcut as key caps.
+
 /// A setting's row on the page: its name and what it does on the left, and
 /// its control on the right.
-fn setting_row(
-    title: &'static str,
+pub(crate) fn setting_row(
+    title: impl IntoElement,
     detail: Option<AnyElement>,
     control: impl IntoElement,
-    theme: &Theme,
-) -> AnyElement {
+) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(16.))
-        .min_h(px(64.))
-        .py(px(8.))
-        .border_b_1()
-        .border_color(theme.border)
+        .gap(px(20.))
+        .min_h(px(50.))
+        .py(px(5.))
         .child(
             div()
                 .flex()
                 .flex_col()
+                .gap(px(2.))
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(px(14.)).child(title))
+                .child(div().text_size(px(13.5)).child(title))
                 .children(detail),
         )
         .child(control)
+}
+
+/// The line under a setting's name.
+pub(crate) fn detail_text(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    div()
+        .max_w(px(400.))
+        .text_size(px(12.))
+        .line_height(gpui::relative(1.4))
+        .text_color(theme.faint)
+        .child(text.into())
+}
+
+/// A shortened line under a setting's name, whose whole text shows on
+/// hover.
+pub(crate) fn detail_tip(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+    full: impl Into<SharedString>,
+    theme: &Theme,
+) -> AnyElement {
+    let full = full.into();
+    detail_text(text, theme)
+        .id(id)
+        .tooltip(move |_, cx| {
+            let full = full.clone();
+            cx.new(|_| SettingTip(full)).into()
+        })
         .into_any_element()
 }
 
-fn detail_text(text: &'static str, theme: &Theme) -> gpui::Div {
+/// The tooltip that holds a setting's whole description.
+pub(crate) struct SettingTip(SharedString);
+
+impl Render for SettingTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .max_w(px(340.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .line_height(gpui::relative(1.4))
+            .child(self.0.clone())
+    }
+}
+
+/// The small heading over a group of rows, such as LOOK.
+pub(crate) fn group_heading(title: &'static str, theme: &Theme) -> gpui::Div {
     div()
-        .mt(px(2.))
-        .text_size(px(12.5))
+        .pt(px(20.))
+        .pb(px(4.))
+        .text_size(px(11.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.faint)
-        .child(text)
+        .child(title.to_uppercase())
+}
+
+/// The thin line that ends a group.
+pub(crate) fn group_rule(theme: &Theme) -> AnyElement {
+    div()
+        .h(px(1.))
+        .mt(px(12.))
+        .bg(theme.border)
+        .into_any_element()
+}
+
+/// A group of rows under its heading, with a rule after it unless it is
+/// the section's last.
+pub(crate) fn group(
+    title: &'static str,
+    rows: impl IntoIterator<Item = AnyElement>,
+    last: bool,
+    theme: &Theme,
+) -> Vec<AnyElement> {
+    let mut out = vec![group_heading(title, theme).into_any_element()];
+    out.extend(rows);
+    if !last {
+        out.push(group_rule(theme));
+    }
+    out
+}
+
+/// A row that hangs off the one above it, indented on a thin tree line,
+/// and dimmed while the row it hangs off leaves it disabled. `more` carries
+/// the line on down to the next such row.
+pub(crate) fn nested(
+    row: impl IntoElement,
+    dim: bool,
+    more: bool,
+    theme: &Theme,
+) -> AnyElement {
+    let line = theme.border;
+    div()
+        .relative()
+        .pl(px(18.))
+        .child(
+            div()
+                .absolute()
+                .left(px(4.))
+                .top(px(-2.))
+                .bottom(gpui::relative(0.5))
+                .w(px(8.))
+                .border_l_1()
+                .border_b_1()
+                .border_color(line)
+                .rounded_bl(px(5.)),
+        )
+        .when(more, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .top(gpui::relative(0.5))
+                    .bottom_0()
+                    .w(px(1.))
+                    .bg(line),
+            )
+        })
+        .child(
+            div()
+                .when(dim, |row| row.opacity(0.45))
+                .child(row),
+        )
+        .into_any_element()
+}
+
+/// The frame of a segmented control's options.
+pub(crate) fn segments(
+    id: &'static str,
+    name: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label(name)
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+}
+
+/// One option of a segmented control, picked or not. `live` is false
+/// while the control is disabled, so it takes no hover.
+pub(crate) fn segment(
+    option: gpui::Stateful<gpui::Div>,
+    on: bool,
+    live: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.hover;
+    option
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .px(px(11.))
+        .rounded(px(6.))
+        .text_size(px(12.5))
+        .when(on, |option| {
+            option
+                .bg(theme.selected)
+                .text_color(theme.text)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+        })
+        .when(!on, |option| option.text_color(theme.muted))
+        .when(!on && live, |option| option.hover(move |s| s.bg(hover)))
+}
+
+/// The frame every button on the page shares. `live` is false while it is
+/// disabled, so it is muted and takes no hover.
+pub(crate) fn button_frame(
+    button: gpui::Stateful<gpui::Div>,
+    live: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.hover;
+    button
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .text_size(px(12.5))
+        .map(|button| match live {
+            true => button.hover(move |s| s.bg(hover)),
+            false => button.text_color(theme.muted),
+        })
+}
+
+/// A button on the page, a tab stop with a probe named `id`.
+pub(crate) fn button(
+    id: &'static str,
+    label: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    button_frame(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        true,
+        theme,
+    )
+    .child(probe(id, 0))
+    .child(label)
+}
+
+/// A shortcut such as `Ctrl+Alt+N` as one key cap per key.
+fn key_caps(keys_text: &str, lit: bool, muted: bool, theme: &Theme) -> gpui::Div {
+    let caps = keys_text.split('+').map(|key| {
+        div()
+            .flex()
+            .items_center()
+            .h(px(22.))
+            .px(px(7.))
+            .rounded(px(5.))
+            .border_1()
+            .border_b_2()
+            .border_color(if lit { theme.accent } else { theme.border })
+            .bg(theme.surface)
+            .text_size(px(12.))
+            .when(muted, |cap| cap.text_color(theme.muted))
+            .child(key.to_owned())
+    });
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.))
+        .children(caps)
 }
 
 fn bytes_text(bytes: u64) -> String {
@@ -1635,7 +1823,7 @@ impl SettingsPage {
     /// Storage: what imported images and kept PDFs take, each kept copy with
     /// its size, when it was last opened, and a button that removes it after
     /// a second press. A copy no note has used in 90 days says so.
-    fn storage_section(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn storage_section(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let library = self.library.read(cx);
         let now = Clock::now(cx);
         let copies = library.kept_copies();
@@ -1668,93 +1856,79 @@ impl SettingsPage {
             let unused = offered.contains(&copy.hash);
             let armed = self.storage.armed == Some(copy.hash);
             let hash = copy.hash;
-            let hover = theme.hover;
             let detail = format!(
                 "{}, {opened}{}",
                 bytes_text(copy.size),
                 if unused { ", unused for 90 days" } else { "" }
             );
-            let remove = keys::tab_stop(
-                div().id(("storage-remove", ix)),
-                Role::Button,
-                if armed {
-                    "Remove this copy now"
-                } else {
-                    "Remove copy"
-                },
+            let remove = button_frame(
+                keys::tab_stop(
+                    div().id(("storage-remove", ix)),
+                    Role::Button,
+                    if armed {
+                        "Remove this copy now"
+                    } else {
+                        "Remove copy"
+                    },
+                    theme,
+                ),
+                true,
                 theme,
             )
-            .relative()
-            .flex_none()
-            .px(px(6.))
-            .py(px(2.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(if armed { theme.accent } else { theme.border })
-            .hover(move |s| s.bg(hover))
+            .when(armed, |button| {
+                button.border_color(theme.accent).text_color(theme.accent)
+            })
             .child(if armed { "Remove?" } else { "Remove" })
             .child(probe("storage-remove", ix))
             .cursor_pointer()
             .on_click(cx.listener(move |panel, _, _, cx| panel.remove_copy(hash, cx)));
             rows.push(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(2.))
-                    .text_size(px(12.))
-                    .child(probe("storage-copy", ix))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(name))
-                            .child(div().text_color(theme.muted).child(detail)),
-                    )
-                    .child(remove)
-                    .into_any_element(),
+                setting_row(
+                    SharedString::from(name),
+                    Some(detail_text(detail, theme).into_any_element()),
+                    remove,
+                )
+                .relative()
+                .child(probe("storage-copy", ix))
+                .into_any_element(),
             );
         }
         let offer = (!offered.is_empty()).then(|| {
-            div()
-                .px(px(8.))
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .child(format!(
+            detail_text(
+                format!(
                     "{} {} no note has used in 90 days. Remove them below if you like.",
                     offered.len(),
                     if offered.len() == 1 { "copy" } else { "copies" }
-                ))
+                ),
+                theme,
+            )
+            .into_any_element()
         });
-        div()
-            .relative()
+        let summary_row = div()
             .flex()
             .flex_col()
             .gap(px(2.))
+            .py(px(5.))
             .child(
                 div()
                     .relative()
-                    .py(px(4.))
                     .text_size(px(13.5))
-                    .text_color(theme.muted)
                     .child(probe("storage-summary", 0))
                     .child(summary),
             )
             .children(offer)
-            .child(
-                div()
-                    .id("storage-copies")
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .mt(px(8.))
-                    .children(rows),
-            )
-            .into_any_element()
+            .into_any_element();
+        let copies_list = div()
+            .id("storage-copies")
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element();
+        let mut out = group("Space used", [summary_row], copies.is_empty(), theme);
+        if !copies.is_empty() {
+            out.extend(group("Kept PDF copies", [copies_list], true, theme));
+        }
+        out
     }
 
     /// The first press arms **Remove**, and the second removes the copy:
@@ -1829,14 +2003,41 @@ impl Render for SettingsPage {
                         "The same settings as the gear on the Focus page. Lengths apply from the next interval.",
                         &theme,
                     )
-                    .mb(px(4.))
+                    .max_w_full()
                     .into_any_element(),
                 ];
-                rows.extend(crate::focus_page::timer_settings(
-                    &self.library,
+                // The gear's own rows, without frames, like the rest of
+                // the page.
+                let mut timer =
+                    crate::focus_page::timer_settings(&self.library, false, &theme, cx);
+                // The lengths, then the sound and the notification at an
+                // interval's end, which come last. The gear's line between
+                // them ends the first group.
+                let ends = timer.split_off(timer.len().saturating_sub(2));
+                // Those rows pad their own sides; line their names up with
+                // the page's.
+                let flush = |row: AnyElement| {
+                    div()
+                        .mx(px(-8.))
+                        .py(px(4.))
+                        .text_size(px(13.5))
+                        .child(row)
+                        .into_any_element()
+                };
+                // The gear's line is the last of the lengths' rows, and is
+                // already as wide as the page's own.
+                let line = timer.pop();
+                rows.extend(group(
+                    "Lengths",
+                    timer.into_iter().map(flush).chain(line),
                     true,
                     &theme,
-                    cx,
+                ));
+                rows.extend(group(
+                    "When an interval ends",
+                    ends.into_iter().map(flush),
+                    true,
+                    &theme,
                 ));
                 rows
             }
@@ -1846,7 +2047,7 @@ impl Render for SettingsPage {
                         "Events show above each day's tasks on the Tasks page.",
                         &theme,
                     )
-                    .mb(px(10.))
+                    .max_w_full()
                     .into_any_element(),
                 ];
                 rows.extend(
@@ -1862,7 +2063,7 @@ impl Render for SettingsPage {
                 .map(|ai| vec![ai.into_any_element()])
                 .unwrap_or_default(),
             (Section::Backup, None) => self.backup(&theme, cx),
-            (Section::Storage, None) => vec![self.storage_section(&theme, cx)],
+            (Section::Storage, None) => self.storage_section(&theme, cx),
         };
         div()
             .id("settings")
@@ -1887,13 +2088,13 @@ impl Render for SettingsPage {
                         div()
                             .flex()
                             .flex_col()
-                            .max_w(px(680.))
+                            .max_w(px(728.))
                             .px(px(44.))
-                            .pt(px(22.))
+                            .pt(px(24.))
                             .pb(px(40.))
                             .child(
                                 div()
-                                    .mb(px(8.))
+                                    .mb(px(4.))
                                     .text_size(px(20.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(section.label()),

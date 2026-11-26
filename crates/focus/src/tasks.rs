@@ -1144,31 +1144,37 @@ impl TasksPage {
         strip::by_day(calendars, &found, from, to)
     }
 
+    /// The page's top: the view's name in large type with a quiet line
+    /// under it, then on the right the view's tabs, the list and board
+    /// switch, and search. The list adds the quiet row that adds a task.
     fn header(
         &self,
         view: TasksView,
         board: bool,
+        subtitle: String,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tabs = TasksView::ALL.into_iter().enumerate().map(|(k, each)| {
             let selected = each == view;
-            let hover = theme.hover;
+            let text = theme.text;
             keys::tab_stop(div().id(each.key()), Role::Tab, view_label(each), theme)
                 .aria_selected(selected)
                 .relative()
                 .flex()
                 .items_center()
-                .h(px(28.))
-                .px(px(14.))
-                .rounded(px(7.))
+                .h(px(30.))
+                .px(px(1.))
                 .text_size(px(13.))
+                .border_b_2()
                 .when(selected, |tab| {
-                    tab.bg(theme.selected)
+                    tab.border_color(theme.text)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .when(!selected, |tab| {
-                    tab.text_color(theme.muted).hover(move |s| s.bg(hover))
+                    tab.border_color(gpui::transparent_black())
+                        .text_color(theme.muted)
+                        .hover(move |s| s.text_color(text))
                 })
                 .child(probe("tasks-view", k))
                 .child(view_label(each))
@@ -1182,37 +1188,36 @@ impl TasksPage {
             "Find a task (Ctrl+K)",
             theme,
         )
-        .size(px(32.))
+        .size(px(30.))
         .rounded(px(8.))
         .text_size(px(14.))
         .child(probe("tasks-search", 0))
+        .tooltip(|_, cx| cx.new(|_| TaskTip("Find a task (Ctrl+K)")).into())
         .cursor_pointer()
         .on_click(|_, window, cx| window.dispatch_action(ToggleSearch.boxed_clone(), cx));
-        // The field where a task is typed, at the top of the list.
+        // The quiet row where a task is typed, at the top of the list.
         let add = div()
             .relative()
             .flex()
             .items_center()
             .gap(px(10.))
-            .h(px(42.))
-            .mt(px(14.))
-            .pl(px(12.))
-            .pr(px(10.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.raised)
+            .h(px(40.))
+            .mt(px(16.))
+            .px(px(10.))
+            .border_b_1()
+            .border_color(theme.sheet_border)
+            .text_size(px(13.5))
             .child(
                 div()
                     .font_family(CAPTION_FONT)
-                    .text_size(px(13.))
+                    .text_size(px(12.))
                     .text_color(theme.faint)
                     .child(GLYPH_ADD),
             )
             .child(div().flex_1().min_w_0().child(self.add.clone()))
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(11.))
                     .text_color(theme.faint)
                     .child("Enter"),
             )
@@ -1220,34 +1225,49 @@ impl TasksPage {
         let pad_x = match (board, self.inspector.is_some()) {
             (true, _) => 24.,
             (false, true) => 24.,
-            (false, false) => 40.,
+            (false, false) => 32.,
         };
-        let tabs = (!board).then(|| {
-            div()
-                .flex()
-                .gap(px(2.))
-                .p(px(3.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .children(tabs)
-        });
+        let tabs = (!board).then(|| div().flex().gap(px(18.)).children(tabs));
+        let title = if board { "Board" } else { view_label(view) };
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
             .px(px(pad_x))
-            .pt(px(18.))
-            .pb(px(6.))
+            .pt(px(22.))
+            .pb(px(if board { 0. } else { 6. }))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .child(self.mode_switch(board, theme, cx))
-                    .children(tabs)
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_initial()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(22.))
+                                    .line_height(px(28.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.faint)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    )
                     .child(div().flex_1())
+                    .children(tabs)
+                    .child(self.mode_switch(board, theme, cx))
                     .child(search),
             )
             .when(!board, |header| header.child(add))
@@ -1311,7 +1331,7 @@ impl TasksPage {
             .flex_initial()
             .min_w_0()
             .py(px(2.))
-            .text_size(px(14.))
+            .text_size(px(13.5))
             .truncate()
             .when(row.done, |title| {
                 title.line_through().text_color(theme.muted)
@@ -1338,9 +1358,8 @@ impl TasksPage {
             Some(due) => {
                 let overdue = row.overdue(today);
                 Some(
-                    chip_frame(
+                    meta_frame(
                         format!("due-{id}"),
-                        Role::Button,
                         format!(
                             "Due {}{}{}",
                             dates::chip(due, today),
@@ -1352,9 +1371,8 @@ impl TasksPage {
                         theme,
                     )
                     .when(overdue, |chip| {
-                        chip.bg(theme.warning)
-                            .border_color(theme.warning)
-                            .text_color(theme.warning_text)
+                        chip.text_color(theme.warning_text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .child(probe("task-due", ix))
                     .child(dates::chip(due, today))
@@ -1392,15 +1410,8 @@ impl TasksPage {
         });
 
         let estimate = row.estimate.as_ref().map(|text| {
-            chip_frame(
-                format!("estimate-{id}"),
-                Role::Button,
-                format!("Estimate, {text}"),
-                theme,
-            )
-            .border_color(gpui::transparent_black())
-            .text_color(theme.faint)
-            .child(probe("task-estimate", ix))
+            meta_frame(format!("estimate-{id}"), format!("Estimate, {text}"), theme)
+                .child(probe("task-estimate", ix))
             .child(text.clone())
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
@@ -1443,12 +1454,7 @@ impl TasksPage {
                 (false, Reminder::At(_)) => "",
             };
             let aria = format!("Reminder, {label}{suffix}");
-            chip_frame(format!("reminder-{id}"), Role::Button, aria, theme)
-                .text_color(if row.reminded {
-                    theme.faint
-                } else {
-                    theme.muted
-                })
+            meta_frame(format!("reminder-{id}"), aria, theme)
                 .child(probe("task-reminder", ix))
                 .child(
                     div()
@@ -1496,16 +1502,8 @@ impl TasksPage {
                 .when(!hovered, |actions| actions.opacity(0.))
                 .when(renaming.is_none() && !row.done, |actions| {
                     actions.child(
-                        icon_button(
-                            format!("focus-{id}"),
-                            GLYPH_PLAY,
-                            "Focus on this task",
-                            theme,
-                        )
-                        .size(px(26.))
-                        .rounded(px(6.))
-                        .text_size(px(12.))
-                        .when(hovered, |button| button.child(probe("task-focus", ix)))
+                        play_button(format!("focus-{id}"), "Focus on this task", theme)
+                            .when(hovered, |button| button.child(probe("task-focus", ix)))
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             cx.stop_propagation();
@@ -1534,7 +1532,7 @@ impl TasksPage {
             .flex()
             .items_center()
             .gap(px(10.))
-            .min_h(px(44.))
+            .min_h(px(40.))
             .px(px(10.))
             .rounded(px(8.))
             .when(selected, |row| row.bg(theme.selected))
@@ -1548,18 +1546,6 @@ impl TasksPage {
             }))
             // A key press under a still pointer must not end the hover.
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-            .when(inspected, |r| {
-                r.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(2.5))
-                        .rounded(px(2.))
-                        .bg(theme.accent),
-                )
-            })
             .child(probe("task-row", ix))
             .child(check)
             .child(title)
@@ -1580,7 +1566,7 @@ impl TasksPage {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .children(restore_space)
                     .children(repeat)
                     .children(estimate)
@@ -1624,14 +1610,14 @@ impl TasksPage {
             .items_center()
             .gap(px(10.))
             .min_h(px(40.))
-            .px(px(12.))
+            .px(px(10.))
             .child(probe("completion-row", ix))
             .child(check)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(14.))
+                    .text_size(px(13.5))
                     .truncate()
                     .line_through()
                     .text_color(theme.muted)
@@ -1667,7 +1653,7 @@ impl TasksPage {
             .items_center()
             .gap(px(10.))
             .min_h(px(32.))
-            .px(px(12.))
+            .px(px(10.))
             .opacity(0.55)
             .role(Role::ListItem)
             .aria_label(format!(
@@ -1692,7 +1678,7 @@ impl TasksPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(14.))
+                    .text_size(px(13.5))
                     .truncate()
                     .child(row.title.clone()),
             )
@@ -1884,6 +1870,38 @@ pub fn chip_frame(
         .hover(move |s| s.bg(hover))
 }
 
+/// A row's quiet fact that opens its editor: faint text with no frame,
+/// which only a hover marks as a button.
+fn meta_frame(id: String, name: impl Into<SharedString>, theme: &Theme) -> Stateful<gpui::Div> {
+    chip_frame(id, Role::Button, name, theme)
+        .border_color(gpui::transparent_black())
+        .px(px(4.))
+        .rounded(px(5.))
+        .text_color(theme.faint)
+}
+
+/// The quiet Play button that starts focus on a row or a card, shown on
+/// hover: the accent glyph in a small bordered square.
+fn play_button(id: String, name: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    let stroke = theme.tab_stroke;
+    keys::tab_stop(div().id(SharedString::from(id)), Role::Button, name, theme)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .font_family(CAPTION_FONT)
+        .text_size(px(11.))
+        .text_color(theme.accent)
+        .hover(move |s| s.border_color(stroke))
+        .child(GLYPH_PLAY)
+}
+
 fn icon_button(
     id: String,
     glyph: &'static str,
@@ -1904,6 +1922,25 @@ fn icon_button(
         .text_color(theme.muted)
         .hover(move |s| s.bg(hover))
         .child(glyph)
+}
+
+/// The small note a quiet control shows under the pointer.
+struct TaskTip(&'static str);
+
+impl Render for TaskTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.0)
+    }
 }
 
 fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
@@ -1971,6 +2008,7 @@ impl Render for TasksPage {
             faded,
         } = self.listing(today, cx);
         let done_count = done.len() + completions.len();
+        let open_count = rows.iter().filter(|row| !row.done).count();
         let shown_done = if self.done_open { done } else { vec![] };
         let shown_completions = if self.done_open { completions } else { vec![] };
         let ids: HashSet<TaskId> = rows.iter().chain(&shown_done).map(|row| row.id).collect();
@@ -2047,23 +2085,37 @@ impl Render for TasksPage {
                 TasksView::All => "No tasks yet. Add one above.",
             };
             div()
-                .px(px(20.))
-                .py(px(8.))
+                .px(px(10.))
+                .pt(px(16.))
+                .pb(px(8.))
                 .text_size(px(13.))
-                .text_color(theme.muted)
+                .text_color(theme.faint)
                 .child(note)
         });
         let mut list: Vec<AnyElement> = vec![];
         // The list's child that holds the task to scroll to.
         let mut reveal = None;
-        let day_heading = |heading: &String, first: bool| {
+        // A day's name, with its date beside it in faint type when the name
+        // is a near one such as Today.
+        let day_heading = |heading: &String, day: Option<Day>, first: bool| {
+            let near = matches!(heading.as_str(), "Today" | "Tomorrow" | "Yesterday");
             div()
-                .px(px(8.))
-                .pt(px(if first { 10. } else { 24. }))
+                .flex()
+                .items_baseline()
+                .gap(px(8.))
+                .px(px(10.))
+                .pt(px(if first { 16. } else { 22. }))
                 .pb(px(6.))
-                .text_size(px(15.))
+                .text_size(px(13.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(heading.clone())
+                .children(day.filter(|_| near).map(|day| {
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .text_color(theme.faint)
+                        .child(dates::short(day))
+                }))
                 .into_any_element()
         };
         // Each day's events, in a strip under its heading. A day with events
@@ -2097,7 +2149,7 @@ impl Render for TasksPage {
                              day_strip: &mut DayStrip| {
             while let Some(day) = lone.next_if(|day| before.is_none_or(|before| *day < before)) {
                 if !shown.contains(&day) {
-                    list.push(day_heading(&dates::heading(day, today), list.is_empty()));
+                    list.push(day_heading(&dates::heading(day, today), Some(day), list.is_empty()));
                     day_strip(day, list, shown);
                 }
             }
@@ -2108,7 +2160,7 @@ impl Render for TasksPage {
             while let Some((k, time)) = later.next_if(|(_, time)| Some(time.day) < row.due) {
                 if let Some(heading) = &time.heading {
                     lone_days(Some(time.day), &mut list, &mut shown_days, &mut day_strip);
-                    list.push(day_heading(heading, list.is_empty()));
+                    list.push(day_heading(heading, Some(time.day), list.is_empty()));
                     day_strip(time.day, &mut list, &mut shown_days);
                 }
                 list.push(Self::faded_row(k, time, today, &theme));
@@ -2117,7 +2169,7 @@ impl Render for TasksPage {
                 if let Some(due) = row.due {
                     lone_days(Some(due), &mut list, &mut shown_days, &mut day_strip);
                 }
-                list.push(day_heading(heading, list.is_empty()));
+                list.push(day_heading(heading, row.due, list.is_empty()));
                 if let Some(due) = row.due {
                     day_strip(due, &mut list, &mut shown_days);
                 }
@@ -2130,7 +2182,7 @@ impl Render for TasksPage {
         for (k, time) in later {
             if let Some(heading) = &time.heading {
                 lone_days(Some(time.day), &mut list, &mut shown_days, &mut day_strip);
-                list.push(day_heading(heading, list.is_empty()));
+                list.push(day_heading(heading, Some(time.day), list.is_empty()));
                 day_strip(time.day, &mut list, &mut shown_days);
             }
             list.push(Self::faded_row(k, time, today, &theme));
@@ -2162,11 +2214,11 @@ impl Render for TasksPage {
             .flex()
             .items_center()
             .gap(px(6.))
-            .mt(px(22.))
-            .px(px(8.))
+            .mt(px(18.))
+            .px(px(10.))
             .h(px(30.))
             .rounded(px(7.))
-            .text_size(px(13.))
+            .text_size(px(12.5))
             .text_color(theme.muted)
             .hover(move |s| s.bg(hover))
             .child(probe("tasks-done", 0))
@@ -2176,7 +2228,8 @@ impl Render for TasksPage {
                     .text_size(px(9.))
                     .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
             )
-            .child(format!("Done \u{00b7} {count}"))
+            .child("Done")
+            .child(div().text_color(theme.faint).child(count.to_string()))
             .cursor_pointer()
             .on_click(cx.listener(|page, _, _, cx| {
                 page.done_open = !page.done_open;
@@ -2218,7 +2271,11 @@ impl Render for TasksPage {
         }
         let status = self.status(false, &theme, cx);
         let inspector = self.inspector_panel(today, &theme, cx);
-        let pad_x = if inspector.is_some() { 24. } else { 40. };
+        let pad_x = if inspector.is_some() { 24. } else { 32. };
+        let subtitle = format!(
+            "{} \u{b7} {open_count} open",
+            dates::heading(today, today)
+        );
 
         self.page_root(cx)
             .child(
@@ -2236,7 +2293,7 @@ impl Render for TasksPage {
                             page.close_inspector(window, cx);
                         }
                     }))
-                    .child(self.header(view, false, &theme, cx))
+                    .child(self.header(view, false, subtitle, &theme, cx))
                     .child(
                         crate::autoscroll::list(
                             div()
@@ -2335,6 +2392,7 @@ impl TasksPage {
         let board = self.board_view(today, theme, window, cx);
         let status = self.status(true, theme, cx);
         let inspector = self.inspector_panel(today, theme, cx);
+        let subtitle = self.board_subtitle(cx);
         self.page_root(cx)
             .child(
                 div()
@@ -2354,7 +2412,7 @@ impl TasksPage {
                             page.end_board_field(true, cx);
                         }
                     }))
-                    .child(self.header(view, true, theme, cx))
+                    .child(self.header(view, true, subtitle, theme, cx))
                     .child(board)
                     .children(status),
             )
