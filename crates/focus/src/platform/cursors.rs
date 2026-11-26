@@ -4,8 +4,11 @@
 //! for its black one, each with a soft shadow.
 //!
 //! GPUI picks one of Windows' standard cursors for whatever is under the
-//! pointer and sets it on `WM_SETCURSOR`. A subclass on each Focus window
-//! lets GPUI do that, then swaps the standard cursor for ours. The cursors
+//! pointer, posts it to each window, and sets it on `WM_SETCURSOR`. A
+//! subclass on each Focus window reads the posted cursor and answers
+//! `WM_SETCURSOR` itself with ours, so Windows' cursor never shows in
+//! between: set on every mouse move, it flashed before ours and made the
+//! pointer lag. The cursors
 //! GPUI can't name on Windows (the open and closed hands, move, the pen, and
 //! the highlighter) are asked for with [`want_cursor`], which also sets one
 //! at once while a button is down, when the window holds the mouse and
@@ -29,8 +32,9 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetCursor, HCURSOR, HTBORDER, HTLEFT, ICONINFO, IDC_ARROW, IDC_CROSS,
     IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-    LoadCursorW, SetCursor, WM_NCDESTROY, WM_SETCURSOR, WM_SETTINGCHANGE,
+    LoadCursorW, SetCursor, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WM_SETTINGCHANGE, WM_USER,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::core::PCWSTR;
 
 use super::desk::Hwnd;
@@ -233,15 +237,25 @@ fn load(id: PCWSTR) -> Option<HCURSOR> {
     unsafe { LoadCursorW(None, id) }.ok()
 }
 
-/// Ours for the standard cursor on screen, if it is one GPUI sets.
-fn standard(on_screen: HCURSOR) -> Option<Cursor> {
-    if on_screen.is_invalid() {
+thread_local! {
+    /// Windows' handles for the standard cursors, loaded once.
+    static HANDLES: Vec<(isize, Cursor)> = STANDARD
+        .iter()
+        .filter_map(|&(id, cursor)| Some((load(id)?.0 as isize, cursor)))
+        .collect();
+}
+
+/// Ours for a standard cursor, if it is one GPUI sets.
+fn standard(cursor: HCURSOR) -> Option<Cursor> {
+    if cursor.is_invalid() {
         return None;
     }
-    STANDARD
-        .iter()
-        .find(|(id, _)| load(*id).is_some_and(|c| c.0 == on_screen.0))
-        .map(|&(_, cursor)| cursor)
+    HANDLES.with(|handles| {
+        handles
+            .iter()
+            .find(|(raw, _)| *raw == cursor.0 as isize)
+            .map(|&(_, ours)| ours)
+    })
 }
 
 /// Whether `wanted` may stand in for the standard cursor GPUI set: the
@@ -260,8 +274,9 @@ fn fits(wanted: Cursor, standard: Option<Cursor>) -> bool {
 struct State {
     /// What the code asked for over the standard cursor, and who asked.
     wanted: Option<(u64, Cursor)>,
-    /// The last standard cursor GPUI set, to go back to.
-    standard: Option<Cursor>,
+    /// The cursor GPUI last posted, `Some(0)` for none; `None` until it
+    /// posts one, while it shows the arrow.
+    gpui: Option<isize>,
     /// Whether Focus draws its own cursors, and in which colour, read once
     /// per settings change.
     ours: Option<Option<Ink>>,
@@ -347,23 +362,95 @@ fn show(cursor: Cursor, dpi: u32) {
 /// factor.
 pub fn want_cursor(owner: u64, cursor: Option<Cursor>, scale: f32) {
     let dpi = (96. * scale.max(0.5)).round() as u32;
-    let next = STATE.with(|state| {
+    let changed = STATE.with(|state| {
         let mut state = state.borrow_mut();
         match cursor {
             Some(cursor) if state.wanted != Some((owner, cursor)) => {
                 state.wanted = Some((owner, cursor));
-                Some(cursor)
+                Some(Some(cursor))
             }
             None if state.wanted.is_some_and(|(by, _)| by == owner) => {
                 state.wanted = None;
-                Some(state.standard.unwrap_or(Cursor::Arrow))
+                Some(None)
             }
             _ => None,
         }
     });
-    if let Some(next) = next {
-        show(next, dpi);
+    match changed {
+        Some(Some(cursor)) => show(cursor, dpi),
+        // Back to what GPUI shows.
+        Some(None) => {
+            let next = target(dpi);
+            // SAFETY: SetCursor only swaps the shape, to a live cursor.
+            unsafe {
+                if GetCursor().0 != next.map_or(std::ptr::null_mut(), |c| c.0) {
+                    SetCursor(next);
+                }
+            }
+        }
+        None => {}
     }
+}
+
+/// The message GPUI posts to each of its windows with the cursor it
+/// picked, `WM_GPUI_CURSOR_STYLE_CHANGED` in `gpui_windows`.
+const GPUI_CURSOR: u32 = WM_USER + 1;
+
+/// What the pointer shows over a Focus window: what the code asked for
+/// where it fits, else ours for GPUI's standard cursor, else GPUI's own.
+/// `None` while GPUI hides it.
+fn target(dpi: u32) -> Option<HCURSOR> {
+    let (gpui, wanted) = STATE.with(|state| {
+        let state = state.borrow();
+        (state.gpui, state.wanted.map(|(_, cursor)| cursor))
+    });
+    let gpui = match gpui {
+        Some(0) => return None,
+        Some(raw) => HCURSOR(raw as _),
+        None => load(IDC_ARROW)?,
+    };
+    let standard = standard(gpui);
+    match wanted.filter(|&c| fits(c, standard)).or(standard) {
+        Some(cursor) => handle(cursor, dpi),
+        None => Some(gpui),
+    }
+}
+
+/// Sets [`target`] over `hwnd`, unless it already shows.
+///
+/// # Safety
+/// `hwnd` is a live window of this thread.
+unsafe fn set_target(hwnd: HWND) {
+    // SAFETY: the window is live; these only read its DPI and the cursor,
+    // and swap the cursor's shape.
+    unsafe {
+        let next = target(GetDpiForWindow(hwnd));
+        if GetCursor().0 != next.map_or(std::ptr::null_mut(), |c| c.0) {
+            SetCursor(next);
+        }
+    }
+}
+
+/// Whether Windows' standard cursor shows while Focus draws its own:
+/// GPUI set it outside `WM_SETCURSOR`, as it does to show the cursor again
+/// after hiding it while you type.
+fn shows_standard() -> bool {
+    // SAFETY: only reads the cursor's handle.
+    let shown = unsafe { GetCursor() };
+    standard(shown).is_some()
+        && STATE.with(|state| {
+            state
+                .borrow_mut()
+                .ours
+                .get_or_insert_with(read_ours)
+                .is_some()
+        })
+}
+
+/// Whether a `WM_SETCURSOR` is over the window's edge, where Windows'
+/// resize cursors show.
+fn edge(lparam: LPARAM) -> bool {
+    (HTLEFT..=HTBORDER).contains(&((lparam.0 & 0xFFFF) as u32))
 }
 
 /// Lets Focus's cursors show in `hwnd`. A second call for the same window
@@ -378,29 +465,31 @@ pub fn adopt_cursors(hwnd: Hwnd) {
         id: usize,
         _: usize,
     ) -> LRESULT {
-        // SAFETY: GPUI's window procedure handles the message first; the
-        // calls after only read the cursor on screen and swap its shape.
+        // SAFETY: the window is live and this thread's. GPUI's window
+        // procedure gets every message but `WM_SETCURSOR` over a shown
+        // cursor, and the calls around it only read the cursor and swap
+        // its shape.
         unsafe {
-            let done = DefSubclassProc(hwnd, message, wparam, lparam);
             match message {
                 // Over the whole window, the tab strip that drags it
-                // included; only its edges keep Windows' resize cursors.
-                WM_SETCURSOR if !(HTLEFT..=HTBORDER).contains(&((lparam.0 & 0xFFFF) as u32)) => {
-                    let standard = standard(GetCursor());
-                    let wanted = STATE.with(|state| {
-                        let mut state = state.borrow_mut();
-                        if standard.is_some() {
-                            state.standard = standard;
-                        }
-                        state
-                            .wanted
-                            .map(|(_, cursor)| cursor)
-                            .filter(|&c| fits(c, standard))
-                    });
-                    if let Some(cursor) = wanted.or(standard) {
-                        show(cursor, GetDpiForWindow(hwnd));
-                    }
+                // included; only its edges keep Windows' resize cursors,
+                // and a disabled window its class cursor. With no cursor
+                // shown, as while GPUI hides it as you type, GPUI decides.
+                WM_SETCURSOR
+                    if IsWindowEnabled(hwnd).as_bool() && !edge(lparam) && !GetCursor().is_invalid() =>
+                {
+                    set_target(hwnd);
+                    return LRESULT(1);
                 }
+                GPUI_CURSOR => STATE.with(|state| state.borrow_mut().gpui = Some(lparam.0)),
+                _ => {}
+            }
+            let hidden = GetCursor().is_invalid();
+            let done = DefSubclassProc(hwnd, message, wparam, lparam);
+            match message {
+                // GPUI showed its standard cursor again after hiding it.
+                WM_SETCURSOR if hidden && !edge(lparam) && shows_standard() => set_target(hwnd),
+                WM_MOUSEMOVE | GPUI_CURSOR if hidden && shows_standard() => set_target(hwnd),
                 // The pointer's colour, size, or high contrast may have
                 // changed.
                 WM_SETTINGCHANGE => STATE.with(|state| {
