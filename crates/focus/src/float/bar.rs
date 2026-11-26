@@ -1,8 +1,8 @@
 //! The companion's bar: one slim line at the top centre of the screen that
 //! captures a thought, flashcards, a task, a checklist, a list, or code,
 //! swaps to the timer, and shrinks into a short confirmation once it has
-//! saved. It opens fresh each time, and `Enter`, `Esc`, or a click
-//! elsewhere saves what it holds.
+//! saved. It opens fresh each time. `Enter` or a click elsewhere saves
+//! what it holds, and `Esc` throws it away.
 //!
 //! The window is a fixed size and never resizes. What shows of it is its
 //! region, which the bar sets from its own layout each time that changes,
@@ -464,6 +464,49 @@ impl Bar {
         self.keep(Save::Close, cx)
     }
 
+    /// `Esc`: what the bar holds is thrown away, and only the report hears
+    /// of it. A card run's earlier cards are already in, so the bar still
+    /// confirms them, and then it returns true.
+    pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Bar>) -> bool {
+        if self.view.get() == PopupView::Confirm {
+            return false;
+        }
+        let texts = match self.kind {
+            Kind::Card => vec![self.text(Field::Question, cx), self.text(Field::Answer, cx)],
+            _ => vec![self.text(Field::Main, cx)],
+        };
+        let blank = texts.iter().all(|text| text.trim().is_empty());
+        let outcome = if blank { "blank" } else { "discarded" };
+        FloatReport::capture(cx, outcome, &texts.join(" ?? "));
+        self.confirm = self.run_saved(cx);
+        self.empty(cx);
+        let confirm = self.confirm.is_some();
+        if confirm {
+            self.view.set(PopupView::Confirm);
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+        confirm
+    }
+
+    /// The confirmation for the cards a run already saved, if it saved any.
+    fn run_saved(&self, cx: &App) -> Option<Confirm> {
+        if self.run == 0 {
+            return None;
+        }
+        let id = match self.card_target() {
+            Dest::Note(id) => id,
+            Dest::New => SpaceId::INBOX,
+        };
+        let n = self.run;
+        let s = if n == 1 { "" } else { "s" };
+        Some(Confirm {
+            head: format!("Saved {n} card{s}").into(),
+            line: self.name_of(id, cx).into(),
+            landed: Landed::Note(id),
+        })
+    }
+
     fn notify_shape(&mut self, cx: &mut Context<Bar>) {
         cx.notify();
     }
@@ -776,21 +819,7 @@ impl Bar {
                             landed: Landed::Note(id),
                         })
                     }
-                    // A card run's earlier cards are already in.
-                    None if self.run > 0 => {
-                        let id = match self.card_target() {
-                            Dest::Note(id) => id,
-                            Dest::New => SpaceId::INBOX,
-                        };
-                        let n = self.run;
-                        let s = if n == 1 { "" } else { "s" };
-                        Some(Confirm {
-                            head: format!("Saved {n} card{s}").into(),
-                            line: self.name_of(id, cx).into(),
-                            landed: Landed::Note(id),
-                        })
-                    }
-                    None => None,
+                    None => self.run_saved(cx),
                 }
             }
         };
@@ -1091,7 +1120,8 @@ impl Bar {
                         n => format!("{n} lines"),
                     }
                 ),
-                "Esc keeps all of it as a note".into(),
+                "a click away keeps all of it as a note".into(),
+                "Esc discard".into(),
             ],
             (Kind::Note, Some(p)) => vec![
                 format!(
@@ -1100,7 +1130,7 @@ impl Bar {
                     self.dest_label(cx)
                 ),
                 "one card per line: question ?? answer".into(),
-                "Esc close".into(),
+                "Esc discard".into(),
             ],
             (Kind::Note, None) => vec![
                 match self.note_to {
@@ -1110,17 +1140,17 @@ impl Bar {
                 "Ctrl+O or /to choose the note".into(),
                 "Shift+\u{21b5} new line".into(),
                 "Tab timer".into(),
-                "Esc close".into(),
+                "Esc discard".into(),
             ],
             (Kind::Card, _) => vec![
                 "\u{21b5} question \u{2192} answer".into(),
                 "\u{21b5} on the answer saves, and the next card starts".into(),
-                "Esc done".into(),
+                "Esc done, dropping the card being typed".into(),
             ],
             (Kind::Task, _) => vec![
                 "\u{21b5} add to Tasks".into(),
                 "click the date to change it".into(),
-                "Esc close".into(),
+                "Esc discard".into(),
             ],
             (Kind::Checklist | Kind::List, _) => vec![
                 "\u{21b5} new item".into(),
@@ -1131,7 +1161,7 @@ impl Bar {
             (Kind::Code, _) => vec![
                 "\u{21b5} new line".into(),
                 "Ctrl+\u{21b5} save".into(),
-                "Esc save and close".into(),
+                "Esc discard".into(),
             ],
         };
         if self.kind == Kind::Note && self.pasted(cx).is_none() && self.hints_seen {

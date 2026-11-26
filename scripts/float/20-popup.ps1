@@ -1,7 +1,7 @@
-# The bar (the "popup" window): a scratch note saved by Esc, by Enter,
-# which shows the confirmation and closes, by a click away, and by the
-# icon, a new line, an empty bar, the hotkey with the icon hidden, a kill
-# right after Esc, quitting with the bar open, the timer in the bar against
+# The bar (the "popup" window): Esc throwing the text away, a scratch
+# note saved by Enter, which shows the confirmation and closes, by a
+# click away, and by the icon, a new line, an empty bar, the hotkey with
+# the icon hidden, a kill right after Enter, quitting with the bar open, the timer in the bar against
 # the Focus page, Open Focus from a hidden main window, the bar's place and
 # size on a monitor at another scale, a click beside the field, Ctrl+2 in
 # the bar and the icon, four lines in the field, the tray's Quick capture,
@@ -63,7 +63,7 @@ function Invoke-Popup([string]$dir, [string]$name, [object[]]$steps, [string[]]$
 function Ran($report, [int]$count) { $report.Exited -and $report.ExitCode -eq 0 -and $report.Steps.Count -eq $count -and -not $report.Stderr }
 function Show-Run($report) { "exit $($report.ExitCode), $($report.Steps.Count) steps$(if ($report.Stderr) { ": $($report.Stderr)" })" }
 
-# A click on the icon, typing, and Esc: a new scratch note.
+# A click on the icon, typing, and Esc: the text is thrown away.
 $capture = New-Data 'popup-capture'
 $steps = @(@{ wait = 'note-name' }, @{ pause = 300 }) + (OpenPopup) + @(@{ pause = 300 }, (PopupText 'buy milk'), (PopupKey 'escape'), (GonePopup), @{ pause = 400 }, (QuitStep))
 $run = Start-Float $capture 'escape' $steps
@@ -76,9 +76,9 @@ $popup = $tools | Where-Object { $_.Rect[2] -ne $_.Rect[3] } | Select-Object -Fi
 $bars = Get-Bars $report
 $first = $bars | Where-Object View -eq 'capture' | Select-Object -Last 1
 Check (Ran $report 7) "click the icon, type, Esc runs to the end ($(Show-Run $report))"
-Check ($captures.Count -eq 1 -and $captures[0] -ceq 'buy milk') "Esc saves the bar's text as a scratch note ($($captures -join ' | '))"
-Check ((Get-Kept $report) -join '|' -ceq 'saved buy milk') "the report says saved ($((Get-Kept $report) -join '|'))"
-Check ((Last-Popup $report) -eq 'closed' -and $report.Events -contains 'dismiss-escape' -and @($report.States.Popup) -contains 'confirm' -and $report.Events -contains 'dismiss-done') "after Esc the bar shows the confirmation, then closes by itself (popup $(@($report.States.Popup) -join ' -> '))"
+Check ($captures.Count -eq 0) "Esc saves nothing ($($captures -join ' | '))"
+Check ((Get-Kept $report) -join '|' -ceq 'discarded buy milk') "the report says discarded ($((Get-Kept $report) -join '|'))"
+Check ((Last-Popup $report) -eq 'closed' -and $report.Events -contains 'dismiss-escape' -and @($report.States.Popup) -notcontains 'confirm') "after Esc the bar closes at once, with no confirmation (popup $(@($report.States.Popup) -join ' -> '))"
 Check ((Get-Returns $report) -join '|' -eq 'none ok=-') "under --no-activate no foreground was recorded, so none is given back ($((Get-Returns $report) -join '|'))"
 if ($opened -and $icon -and $popup) {
     $want = Bar-Rect $primaryMon
@@ -129,22 +129,22 @@ Check ((Get-Returns $report) -join '|' -eq 'left ok=-' -and $report.Events -cont
 
 # A click on the icon closes an open bar and keeps its text. The hotkey
 # with the bar on its timer goes back to the capture view with the caret in
-# it.
+# it, and Esc there throws the second text away.
 $toggle = New-Data 'popup-toggle'
 $report = Invoke-Popup $toggle 'toggle' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'first'), @{ click = 'float-icon'; window = 'icon' }, (GonePopup)) + (OpenPopup) + @((PopupClick 'float-time'), (PopupWait 'float-start'), @{ os = 'hotkey' }, (PopupWait 'float-field'), (PopupText 'second'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $toggle)
-Check ((Ran $report 16) -and ($captures -join ' | ') -ceq 'first | second') "a click on the icon closes the bar and saves, and the hotkey brings back the capture view with the caret in the field ($($captures -join ' | '), $(Show-Run $report))"
+Check ((Ran $report 16) -and ($captures -join ' | ') -ceq 'first') "a click on the icon closes the bar and saves, the hotkey brings back the capture view with the caret in the field, and Esc saves nothing ($($captures -join ' | '), $(Show-Run $report))"
 Check (($report.Events -join ' ') -like '*icon-click icon-click dismiss-done icon-click hotkey dismiss-escape*' -and (Get-Returns $report) -join '|' -eq 'none ok=-|none ok=-') "the second click on the icon closed the bar as a toggle, which gives the foreground back like Esc; the controller handled: $($report.Events -join ' ')"
 
 # The icon hidden, the hotkey opens the bar at the top centre of a monitor.
 $hotkey = New-Data 'popup-hotkey'
-$steps = @((WaitIcon), @{ os = 'tray-click' }, @{ gone = 'icon' }, @{ os = 'hotkey' }, (PopupWait 'float-field'), @{ pause = 300 }, (PopupText 'by hotkey'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep))
+$steps = @((WaitIcon), @{ os = 'tray-click' }, @{ gone = 'icon' }, @{ os = 'hotkey' }, (PopupWait 'float-field'), @{ pause = 300 }, (PopupText 'by hotkey'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep))
 $run = Start-Float $hotkey 'hotkey' $steps
 $opened = Wait-Step $run 4
 $tools = Get-ToolWindows $run
 $report = Complete-Float $run
 $captures = Read-Captures (Get-Dump $hotkey)
-Check ((Ran $report 9) -and $captures.Count -eq 1 -and $captures[0] -ceq 'by hotkey') "with the icon hidden, the hotkey opens the bar and Esc saves ($($captures -join ' | '), $(Show-Run $report))"
+Check ((Ran $report 9) -and $captures.Count -eq 1 -and $captures[0] -ceq 'by hotkey') "with the icon hidden, the hotkey opens the bar and Enter saves ($($captures -join ' | '), $(Show-Run $report))"
 $popup = $tools | Select-Object -First 1
 if ($opened -and $tools.Count -eq 1) {
     $mon = [FocusWin]::Monitors() | Where-Object Device -eq $popup.Monitor.Device
@@ -154,8 +154,8 @@ if ($opened -and $tools.Count -eq 1) {
     Check $false "with the icon hidden the bar is the one shown tool window ($($tools.Count) found)"
 }
 
-# A capture across a kill aimed at the Esc step's line, 20 times.
-$steps = @((WaitIcon)) + (OpenPopup) + @((PopupText 'caught before the kill'), @{ pause = 300 }, (PopupKey 'escape'), @{ pause = 60000 }, @{ key = 'shift' })
+# A capture across a kill aimed at the Enter step's line, 20 times.
+$steps = @((WaitIcon)) + (OpenPopup) + @((PopupText 'caught before the kill'), @{ pause = 300 }, (PopupKey 'enter'), @{ pause = 60000 }, @{ key = 'shift' })
 $kills = [Collections.Generic.List[object]]::new()
 foreach ($n in 1..20) {
     $dir = New-Data "popup-kill-$n"
@@ -167,12 +167,12 @@ foreach ($n in 1..20) {
     $gap = if ($line -match 'unix-ms=(\d+)$') { $killedAt - [long]$Matches[1] } else { 99999 }
     $captures = Read-Captures (Get-Dump $dir)
     $kept = $captures.Count -eq 1 -and $captures[0] -ceq 'caught before the kill'
-    "  kill ${n}: $gap ms after Esc, capture $(if ($kept) { 'kept' } else { 'lost' })"
+    "  kill ${n}: $gap ms after Enter, capture $(if ($kept) { 'kept' } else { 'lost' })"
     $kills.Add([pscustomobject]@{ Gap = $gap; Kept = $kept })
 }
 $inWindow = @($kills | Where-Object { $_.Gap -lt 100 })
 $keptInWindow = @($inWindow | Where-Object Kept)
-Check ($inWindow.Count -ge 18 -and $keptInWindow.Count -ge 18) "killed within 100 ms of Esc, the popup's capture is in the file at least 18 of 20 times ($($keptInWindow.Count) kept of $($inWindow.Count) kills under 100 ms)"
+Check ($inWindow.Count -ge 18 -and $keptInWindow.Count -ge 18) "killed within 100 ms of Enter, the popup's capture is in the file at least 18 of 20 times ($($keptInWindow.Count) kept of $($inWindow.Count) kills under 100 ms)"
 
 # Quitting with the popup open keeps its text.
 $quitting = New-Data 'popup-quit'
@@ -240,7 +240,7 @@ $report = Invoke-Popup $byKeys 'keys-only' (@((WaitIcon)) + (OpenPopup) + @(
         (PopupKey 'shift-tab'), (PopupKey 'enter'), (PopupRelease 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $byKeys)
 Check ((Ran $report 18) -and (Get-Faces $report).State -contains 'running' -and (Get-Faces $report | Select-Object -Last 1).State -eq 'running') "Tab swaps to the bar's timer and Enter starts it, and Esc closes it after Start gave way to Pause (faces $((Get-Faces $report).State -join ' '), $(Show-Run $report))"
-Check (($captures -join ' | ') -ceq 'by keys' -and ($report.Events -join ' ') -like '*dismiss-escape*open-main*') "Esc kept the text, and Shift+Tab then Enter pressed Open Focus ($($captures -join ' | '); $($report.Events -join ' '))"
+Check ($captures.Count -eq 0 -and ($report.Events -join ' ') -like '*dismiss-escape*open-main*') "Esc from the timer threw the text away, and Shift+Tab then Enter pressed Open Focus ($($captures -join ' | '); $($report.Events -join ' '))"
 
 # On a monitor at another scale the bar opens at the top centre of the
 # icon's monitor, at that scale.
@@ -306,9 +306,9 @@ Check ((Ran $report 13) -and ($captures -join ' | ') -ceq 'kept') "Ctrl+2 typed 
 
 # The tray's Quick capture opens the bar.
 $trayCapture = New-Data 'popup-tray-capture'
-$report = Invoke-Popup $trayCapture 'tray-capture' @((WaitIcon), @{ os = 'tray-menu'; item = 'capture' }, (PopupWait 'float-field'), (PopupText 'from the menu'), (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, (QuitStep))
+$report = Invoke-Popup $trayCapture 'tray-capture' @((WaitIcon), @{ os = 'tray-menu'; item = 'capture' }, (PopupWait 'float-field'), (PopupText 'from the menu'), (PopupKey 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep))
 $captures = Read-Captures (Get-Dump $trayCapture)
-Check ((Ran $report 7) -and ($captures -join ' | ') -ceq 'from the menu' -and $report.Events -contains 'tray-menu-capture') "the tray's Quick capture opens the bar, and Esc saves ($($captures -join ' | '); $($report.Events -join ' '))"
+Check ((Ran $report 7) -and ($captures -join ' | ') -ceq 'from the menu' -and $report.Events -contains 'tray-menu-capture') "the tray's Quick capture opens the bar, and Enter saves ($($captures -join ' | '); $($report.Events -join ' '))"
 
 # A bar holding text closed from outside keeps it, once: by the tray's
 # Open, by a real second launch, and by the companion switch.

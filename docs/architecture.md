@@ -842,8 +842,8 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 
 - The hotkey, the tray's "Quick capture", and a click on the icon open it in the capture view. While it is open, the hotkey and "Quick capture" switch it back to the capture view, and a click on the icon closes it.
 - Two tabs switch the views. The capture view is a multi-line `TextField` two rows tall, and longer text scrolls inside it. A click anywhere in the capture view that is not on a button leaves the keyboard in the field. The timer view shows the time, the state, and the buttons `timer_controls` gives the Focus page, without Reset, and they run the same verbs on the one timer. "Open Focus" brings the main window back.
-- `Enter` saves and closes. `Shift+Enter` starts a new line. `Escape` saves and closes, from the field or from the timer view. Losing the foreground saves and closes, but only once the popup has had it.
-- The popup's own `Enter`, `Escape`, and loss of the foreground are handled through `cx.defer` as soon as GPUI has dispatched them, not a turn later through the channel. So a kill right after `Escape` still finds the text saved. Their effects still go to the receiver task.
+- `Enter` saves and closes. `Shift+Enter` starts a new line. `Escape` closes without saving, from the field or from the timer view; cards already saved in a run stay. Losing the foreground saves and closes, but only once the popup has had it.
+- The popup's own `Enter`, `Escape`, and loss of the foreground are handled through `cx.defer` as soon as GPUI has dispatched them, not a turn later through the channel. So a kill right after `Enter` or a click away still finds the text saved. Their effects still go to the receiver task.
 - At quit, `Float::before_quit` keeps the text with `capture::keep_now`, which cannot wait for a load.
 
 **Text is never dropped.** Every way the popup closes goes through `Float::close_popup`, which takes the field's text and calls `capture::keep`. The popup closes at once, whatever keeping the text takes.

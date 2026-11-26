@@ -2599,7 +2599,8 @@ impl FloatReport {
         }
     }
 
-    /// `outcome` is `saved`, `blank`, or `kept-as-draft`.
+    /// `outcome` is `saved`, `blank`, `discarded` (`Esc` threw it away),
+    /// or `kept-as-draft`.
     pub fn capture(cx: &mut App, outcome: &'static str, text: &str) {
         if cx.has_global::<FloatReport>() {
             cx.global_mut::<FloatReport>()

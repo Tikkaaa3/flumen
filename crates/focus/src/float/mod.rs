@@ -940,9 +940,9 @@ impl Float {
         );
         // The bar's own ways of closing are handled as soon as the key or
         // the activation change that asked has been dispatched, not a turn
-        // later through the channel, so a crash right after Esc still finds
-        // the text saved. Deferred, because the bar's window is borrowed
-        // while it dispatches. The effects still go to the task that
+        // later through the channel, so a crash right after a click away
+        // still finds the text saved. Deferred, because the bar's window
+        // is borrowed while it dispatches. The effects still go to the task that
         // applies them.
         let float = cx.weak_entity();
         let dismiss: bar::Dismisser = Rc::new(move |how, cx: &mut App| {
@@ -995,10 +995,11 @@ impl Float {
 
     /// Every way the bar closes: `Dismiss(..)` from its own keys or a click
     /// elsewhere, a click on the icon (`Toggle`), opening the main window
-    /// (`OpenMain`), and the companion turning off (`Off`). What it holds
-    /// is saved on every one. A save the person made shows the
-    /// confirmation for under two seconds while the foreground goes back,
-    /// and an empty bar closes at once.
+    /// (`OpenMain`), and the companion turning off (`Off`). `Esc` throws
+    /// away what the bar holds, but a card run's saved cards stay and
+    /// are confirmed; every other close saves it. A save the
+    /// person made shows the confirmation for under two seconds while the
+    /// foreground goes back, and an empty bar closes at once.
     fn close_popup(&mut self, how: Dismiss, out: &mut Effects, cx: &mut Context<Float>) {
         let Some(view) = self.popup() else {
             return;
@@ -1017,7 +1018,25 @@ impl Float {
             Dismiss::Escape | Dismiss::Toggle | Dismiss::Away if view == PopupView::Confirm => {
                 self.remove_popup(cx)
             }
-            Dismiss::Escape | Dismiss::Toggle | Dismiss::Away => {
+            Dismiss::Escape => {
+                let confirm = self
+                    .popup
+                    .as_ref()
+                    .and_then(|popup| {
+                        popup
+                            .handle
+                            .update(cx, |bar, window, cx| bar.discard(window, cx))
+                            .ok()
+                    })
+                    .unwrap_or(false);
+                self.give_back(how, out, cx);
+                if confirm {
+                    self.confirm_then_close(cx);
+                } else {
+                    self.remove_popup(cx);
+                }
+            }
+            Dismiss::Toggle | Dismiss::Away => {
                 let kept = self
                     .popup
                     .as_ref()

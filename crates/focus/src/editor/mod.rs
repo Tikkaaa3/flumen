@@ -56,7 +56,7 @@ use focus_model::{
     Stroke, StrokeId, StrokePlacement,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
+    AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
     Focusable, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription,
     Window, actions, div, point, prelude::*, px,
@@ -709,7 +709,7 @@ impl DocumentEditor {
             wheeled: None,
             wheel_frame: None,
             wants_next_frame: false,
-            _keys: Self::watch_keys(cx),
+            _keys: Self::watch_keys(window.window_handle(), cx),
             _activation,
             pdf,
             pane_mark: None,
@@ -845,9 +845,14 @@ impl DocumentEditor {
         self.text_row
     }
 
-    fn watch_keys(cx: &mut Context<Self>) -> Subscription {
+    /// Only the keys of the editor's own window: what is typed in the
+    /// companion's bar is never the editor's.
+    fn watch_keys(home: AnyWindowHandle, cx: &mut Context<Self>) -> Subscription {
         let editor = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != home {
+                return;
+            }
             if let Some(editor) = editor.upgrade() {
                 // The hex field's keys are its own. Any of them would drop
                 // the pick, and the field with it.

@@ -82,10 +82,10 @@ Check ($review -and $review.Space -eq 'Anatomy' -and $review.Total -eq 14) "the 
 $confirmed = @($report.Lines | Where-Object { $_ -like 'float-bar * view=confirm *' })
 Check ($confirmed.Count -ge 2) "each run of cards ended in the confirmation ($($confirmed.Count))"
 
-# Esc on a paste with lines that aren't cards was never a "make cards"
-# press: the whole paste is kept as a note, exactly as pasted.
+# A click away from a paste with lines that aren't cards was never a
+# "make cards" press: the whole paste is kept as a note, exactly as pasted.
 $mixed = New-Data 'bar-mixed'
-$steps = @((BarWaitIcon)) + (BarOpen) + @((BarKey 'ctrl-v'), (BarWait 'float-cards'), @{ pause = 300 }, (BarKey 'escape'), (BarGone), @{ pause = 300 }, @{ quit = $true })
+$steps = @((BarWaitIcon)) + (BarOpen) + @((BarKey 'ctrl-v'), (BarWait 'float-cards'), @{ pause = 300 }, @{ os = 'click-away' }, (BarGone), @{ pause = 300 }, @{ quit = $true })
 $userClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
 try {
     Set-Clipboard -Value $lecture
@@ -96,7 +96,7 @@ try {
 $notes = Read-Blocks (Get-Dump $mixed)
 $kept = @($notes.Values | ForEach-Object { $_ })
 $lines = @($lecture -split "`r`n")
-Check ((BarRan $report $steps) -and $kept.Count -eq 5 -and (($kept | ForEach-Object { $_ -replace '^p ', '' }) -join '|') -ceq ($lines -join '|') -and -not ($kept -like 'card *')) "Esc on a paste with a line that isn't a card kept all five lines as a note, no card made ($($kept.Count) blocks; $(BarShow $report))"
+Check ((BarRan $report $steps) -and $kept.Count -eq 5 -and (($kept | ForEach-Object { $_ -replace '^p ', '' }) -join '|') -ceq ($lines -join '|') -and -not ($kept -like 'card *')) "a click away from a paste with a line that isn't a card kept all five lines as a note, no card made ($($kept.Count) blocks; $(BarShow $report))"
 
 # A task for today and one for tomorrow, a checklist, a list at the end of
 # a picked note, and code, each where the bar said.
@@ -130,11 +130,11 @@ Check ($menus.Count -ge 1 -and (Get-Bars $report | Where-Object { $_.Kind -eq 't
 # opens the same list.
 $back = New-Data 'bar-back'
 $steps = @((BarWaitIcon)) + (BarOpen) + @((BarText '- '), (BarWait 'float-kind'), (BarKey 'backspace'), @{ pause = 200 }, (BarText '[ ] '), (BarClick 'float-kind'), (BarWait 'float-type-code'),
-    (BarClick 'float-type-code'), (BarText 'x'), (BarKey 'escape'), (BarGone), @{ pause = 300 }, @{ quit = $true })
+    (BarClick 'float-type-code'), (BarText 'x'), (BarKey 'ctrl-enter'), (BarGone), @{ pause = 300 }, @{ quit = $true })
 $report = Complete-Float (Start-Float $back 'back' $steps)
 $kindsSeen = @(Get-Bars $report | ForEach-Object Kind | Select-Object -Unique)
 $notes = Read-Blocks (Get-Dump $back)
-Check ((BarRan $report $steps) -and ($kindsSeen -join ',') -eq 'note,list,checklist,code' -and (@($notes['x']) -join '|') -ceq 'code:plain x') "Backspace on an empty list went back to a note, the checklist's chip opened the list, Code was picked from it, and Esc saved the code ($($kindsSeen -join ','); $(BarShow $report))"
+Check ((BarRan $report $steps) -and ($kindsSeen -join ',') -eq 'note,list,checklist,code' -and (@($notes['x']) -join '|') -ceq 'code:plain x') "Backspace on an empty list went back to a note, the checklist's chip opened the list, Code was picked from it, and Ctrl+Enter saved the code ($($kindsSeen -join ','); $(BarShow $report))"
 
 # Every size the bar drew is a multiple of 4, and its window's shape is that
 # size at the monitor's scale.

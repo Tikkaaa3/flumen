@@ -398,8 +398,8 @@ pub enum Save {
     /// `Enter` or `Ctrl+Enter`: the person asked for what the bar shows,
     /// such as "4 cards".
     Enter,
-    /// `Esc`, a click away, quitting, and every other close, which never
-    /// asked to leave anything out.
+    /// A click away, quitting, and every other close that keeps the text,
+    /// which never asked to leave anything out. `Esc` keeps nothing.
     Close,
 }
 
@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(
             quick_of(Kind::Note, mixed, "", "", Save::Close),
             Some(Quick::Note(mixed.to_owned())),
-            "Esc or a click away keeps the whole paste as a note"
+            "a click away keeps the whole paste as a note"
         );
         assert_eq!(
             quick_of(Kind::Note, mixed, "", "", Save::Enter),

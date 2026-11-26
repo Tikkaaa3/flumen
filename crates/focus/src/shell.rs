@@ -555,12 +555,18 @@ impl Shell {
         let closing_reminders = reminders.clone();
         let asked = float.clone();
         window.on_window_should_close(cx, move |_, cx| {
+            // Hidden to the tray, the window keeps its tabs and their
+            // editors, so an empty scratch note in one goes only when the
+            // app quits. Gone sooner, its editor had no note to show.
+            let closes = asked.read(cx).main_may_close(cx);
             closing.update(cx, |workspace, cx| {
-                workspace.discard_empty_scratches(cx);
+                if closes {
+                    workspace.discard_empty_scratches(cx);
+                }
                 workspace.before_quit(cx);
             });
             closing_reminders.update(cx, |scheduler, cx| scheduler.before_quit(cx));
-            asked.read(cx).main_may_close(cx)
+            closes
         });
         cx.spawn(async move |shell, cx| {
             while let Some(event) = writer.next_event().await {
