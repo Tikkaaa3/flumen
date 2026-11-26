@@ -1617,24 +1617,26 @@ impl Workspace {
         let hover = theme.hover;
         let behind = self.behind_dot(tab, ix, theme, cx);
         let has_dot = behind.is_some();
-        // The `x` shows on the tab you're in and on hover, so names get
-        // the room. A PDF behind its file shows its dot there instead, which
-        // turns into the `x` on hover.
+        // Every tab keeps room for its `x`, so hovering shows it without the
+        // tab growing. The `x` shows on the tab you're in and on hover. A PDF
+        // behind its file shows its dot in that room instead, which turns
+        // into the `x` on hover.
         let shows_close = hovered || (keyed && !has_dot);
-        let close = shows_close.then(|| {
-            div()
-                .id(SharedString::from(format!("{id}-close")))
+        let slot = div()
+            .id(SharedString::from(format!("{id}-close")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(19.))
+            .rounded(px(5.));
+        let slot = match (shows_close, behind) {
+            (true, _) => slot
                 .role(Role::Button)
                 .aria_label(format!("Close {name}"))
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(19.))
-                .rounded(px(5.))
                 .font_family(CAPTION_FONT)
-                .text_size(px(8.))
+                .text_size(px(6.5))
                 .text_color(theme.muted)
                 .hover(move |s| s.bg(hover))
                 .child(GLYPH_CLOSE)
@@ -1643,44 +1645,44 @@ impl Workspace {
                 .on_click(cx.listener(move |workspace, _, window, cx| {
                     cx.stop_propagation();
                     workspace.close(ix, window, cx);
-                }))
-        });
-        let dot = behind.filter(|_| !hovered).map(|dot| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .mx(px(6.))
-                .child(dot)
-        });
+                })),
+            (false, Some(dot)) => slot.child(dot),
+            (false, None) => slot,
+        };
+        // A new tab has no glyph; a note's says its layout.
         let glyph = match tab {
-            Tab::Note(note) => self
-                .library
-                .read(cx)
-                .space(note)
-                .map_or(GLYPH_ADD, |space| {
-                    crate::spaces::layout_glyph(space.layout())
-                }),
-            Tab::New => GLYPH_ADD,
+            Tab::Note(note) => Some(
+                self.library
+                    .read(cx)
+                    .space(note)
+                    .map_or(GLYPH_ADD, |space| {
+                        crate::spaces::layout_glyph(space.layout())
+                    }),
+            ),
+            Tab::New => None,
         };
         // While split, a shown tab's icon says its pane, in the accent for
         // the pane you work in, as each pane's corner repeats it.
         let icon = match self.pane_mark(tab, cx) {
-            Some(pane) => pane_icon(
-                pane,
-                if keyed { theme.accent } else { theme.muted },
-                TAB_ICON,
-            )
-            .child(probe("pane-mark", ix))
-            .into_any_element(),
-            None => div()
-                .flex_none()
-                .font_family(CAPTION_FONT)
-                .text_size(px(12.))
-                .font_weight(gpui::FontWeight::NORMAL)
-                .text_color(if keyed { theme.accent } else { theme.faint })
-                .child(glyph)
+            Some(pane) => Some(
+                pane_icon(
+                    pane,
+                    if keyed { theme.accent } else { theme.muted },
+                    TAB_ICON,
+                )
+                .child(probe("pane-mark", ix))
                 .into_any_element(),
+            ),
+            None => glyph.map(|glyph| {
+                div()
+                    .flex_none()
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_color(if keyed { theme.accent } else { theme.faint })
+                    .child(glyph)
+                    .into_any_element()
+            }),
         };
         let label = self.label(tab, cx);
         let shape = canvas(
@@ -1742,7 +1744,7 @@ impl Workspace {
                     .px(px(2.))
                     .gap(px(6.))
                     .items_center()
-                    .child(icon)
+                    .children(icon)
                     .child(
                         div()
                             .relative()
@@ -1755,8 +1757,7 @@ impl Workspace {
                                 name.child(probe("tab-shown", 0))
                             }),
                     )
-                    .children(dot)
-                    .children(close),
+                    .child(slot),
             )
             .children(line)
             .child(probe("tab", ix))
