@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::tags::{self, Control, Popover};
+use super::text_hits::HitRow;
 use super::tree::{self, Row};
 use super::{Notice, RowTip, SpacesPage, layout_glyph, layout_label};
 use crate::picker::popup_frame;
@@ -27,6 +28,13 @@ use crate::theme::Theme;
 const TREE_ROW: f32 = 30.;
 /// How far each level steps in.
 const INDENT: f32 = 14.;
+
+/// A row of the bar's list: the tree's, then the search's text hits.
+#[derive(Clone, Copy)]
+enum Line {
+    Tree(Row),
+    Hit(HitRow),
+}
 /// How long a note or folder that just moved stays lit.
 const FLASH_FOR: Duration = Duration::from_millis(2400);
 /// How long the line that offers Undo stays.
@@ -785,36 +793,50 @@ impl SpacesPage {
             folders.len()
         };
         let head = self.tree_head(ids.len(), shown_folders, filtered, theme, cx);
-        if empty.is_some() && (filtered || folders.is_empty()) {
+        let hits = self.text_hits(ids, self.library.read(cx));
+        if empty.is_some() && (filtered || folders.is_empty()) && hits.is_empty() {
             return (head, self.list(Rc::from([]), empty, theme, cx));
         }
+        // The search's text hits follow the tree, so its rows keep their
+        // places in the list.
+        let lines: Rc<[Line]> = rows
+            .iter()
+            .copied()
+            .map(Line::Tree)
+            .chain(
+                HitRow::rows(hits.len(), self.text_capped(), ids.is_empty())
+                    .into_iter()
+                    .map(Line::Hit),
+            )
+            .collect();
         let list = uniform_list(
             "notes-tree",
-            rows.len(),
+            lines.len(),
             cx.processor(move |page, range: std::ops::Range<usize>, window, cx| {
                 let theme = *cx.global::<Theme>();
                 let first = range.start;
-                let shown = rows.get(range).unwrap_or_default().to_vec();
+                let shown = lines.get(range).unwrap_or_default().to_vec();
                 page.drawn = shown
                     .iter()
-                    .filter_map(|row| match row {
-                        Row::Note { id, .. } => Some(*id),
-                        Row::Folder { .. } => None,
+                    .filter_map(|line| match line {
+                        Line::Tree(Row::Note { id, .. }) => Some(*id),
+                        Line::Tree(Row::Folder { .. }) | Line::Hit(_) => None,
                     })
                     .collect();
                 shown
                     .into_iter()
                     .enumerate()
-                    .map(|(k, row)| match row {
-                        Row::Folder {
+                    .map(|(k, line)| match line {
+                        Line::Tree(Row::Folder {
                             id,
                             depth,
                             open,
                             count,
-                        } => page.folder_row(first + k, id, depth, open, count, &theme, cx),
-                        Row::Note { id, depth } => {
+                        }) => page.folder_row(first + k, id, depth, open, count, &theme, cx),
+                        Line::Tree(Row::Note { id, depth }) => {
                             page.tree_note(first + k, id, depth, &theme, window, cx)
                         }
+                        Line::Hit(row) => page.hit_row(row, &hits, TREE_ROW, &theme, cx),
                     })
                     .collect()
             }),

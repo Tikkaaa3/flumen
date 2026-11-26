@@ -52,6 +52,7 @@ mod review_card;
 mod row_menu;
 pub(crate) mod saved;
 mod tags;
+mod text_hits;
 pub(crate) mod tree;
 
 pub use saved::SavedFilter;
@@ -226,6 +227,8 @@ pub struct SpacesPage {
     search: Entity<TextField>,
     /// Whether the bar shows its Filter & Saved Views card.
     filter_open: bool,
+    /// The search's "In notes" section: the text of notes it found.
+    text: text_hits::TextSearch,
     tree_scroll: UniformListScrollHandle,
     /// The note or folder the tree just moved, lit for a moment, and the
     /// moment's token.
@@ -397,7 +400,7 @@ impl SpacesPage {
                 && !page.filter.trash
             {
                 page.open_note(first, window, cx);
-            } else {
+            } else if first.is_some() || page.filter.trash || !page.open_first_hit(window, cx) {
                 window.focus(&page.list_focus, cx);
             }
         })
@@ -427,6 +430,7 @@ impl SpacesPage {
             filter: NoteFilter::default(),
             search,
             filter_open: false,
+            text: text_hits::TextSearch::default(),
             tree_scroll: UniformListScrollHandle::new(),
             flash: HashSet::new(),
             flash_folder: None,
@@ -774,6 +778,8 @@ impl SpacesPage {
             .tags
             .retain(|tag| carried.on(*tag, trash) || library.tag(*tag).is_some());
         let ids = listed(&self.filter, library);
+        self.sync_text_search(&ids, cx);
+        let library = self.library.read(cx);
         let drawn = &self.drawn;
         self.row_keys
             .retain(|id, keys| drawn.contains(id) || keys.is_focused(window));

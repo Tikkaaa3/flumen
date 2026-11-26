@@ -14,7 +14,9 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
 use crate::open::checkpoint;
 use crate::rows::{apply, load_document};
-use crate::search::{Hit, More, Query, SearchError, is_corrupt, rebuild, search};
+use crate::search::{
+    Hit, More, Query, SearchError, TextHit, is_corrupt, rebuild, search, search_text,
+};
 use crate::versions::{self, VersionId, VersionInfo};
 use crate::{AUTOSAVE_WINDOW, Batches, LoadError, StoreEvent};
 
@@ -50,6 +52,14 @@ pub(crate) enum Msg {
         limit: usize,
         more: More,
         reply: async_channel::Sender<Result<Vec<Hit>, SearchError>>,
+    },
+    /// `Search` for the notes bar: the text of notes past `skip`, without
+    /// titles or tasks.
+    SearchText {
+        query: Query,
+        limit: usize,
+        skip: HashSet<SpaceId>,
+        reply: async_channel::Sender<Result<Vec<TextHit>, SearchError>>,
     },
     /// Commit what is pending, then copy the database to `dest` and read the
     /// manifest counts.
@@ -527,6 +537,26 @@ impl Storage {
                 let mut hits = search(&self.conn, &query, limit, more);
                 if hits.as_ref().is_err_and(is_corrupt) && rebuild(&self.conn).is_ok() {
                     hits = search(&self.conn, &query, limit, more);
+                }
+                let _ = reply.try_send(hits.unwrap_or_else(|error| {
+                    Err(SearchError::Failed {
+                        reason: error.to_string(),
+                    })
+                }));
+            }
+            Msg::SearchText { reply, .. } if reply.is_closed() => {}
+            Msg::SearchText {
+                query,
+                limit,
+                skip,
+                reply,
+            } => {
+                if matches!(self.health, Health::Saving) {
+                    let _ = self.commit();
+                }
+                let mut hits = search_text(&self.conn, &query, limit, &skip);
+                if hits.as_ref().is_err_and(is_corrupt) && rebuild(&self.conn).is_ok() {
+                    hits = search_text(&self.conn, &query, limit, &skip);
                 }
                 let _ = reply.try_send(hits.unwrap_or_else(|error| {
                     Err(SearchError::Failed {

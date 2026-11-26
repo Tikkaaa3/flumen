@@ -30,6 +30,7 @@ mod versions;
 mod versions_tests;
 mod writer;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -54,7 +55,8 @@ pub use images::{
 };
 pub use pdfs::{PdfStore, folder_size, hash_bytes};
 pub use search::{
-    Hit, HitAt, More, Run, SearchError, Snippet, TypingTag, query_words, tag_term, typing_tag,
+    Hit, HitAt, More, Run, SearchError, Snippet, TextHit, TypingTag, query_words, tag_term,
+    typing_tag,
 };
 use search::{Parsed, Query};
 pub use versions::{HISTORY_CAP, VersionId, VersionInfo};
@@ -295,6 +297,42 @@ impl Writer {
                     query,
                     limit,
                     more,
+                    reply,
+                })
+                .map(|()| Some(result))
+                .map_err(|_| SearchError::Stopped)
+            }
+        };
+        async move {
+            match asked? {
+                None => Ok(vec![]),
+                Some(result) => result.recv().await.unwrap_or(Err(SearchError::Stopped)),
+            }
+        }
+    }
+
+    /// The active notes, past `skip`, with a block or PDF page that holds
+    /// every typed word, as `search` reads words and `#tags`, each at its
+    /// best block or page with how many more hold the words, best first, at
+    /// most `limit`. Titles and tasks are left out, and tags alone find
+    /// nothing. Runs on the storage thread like `search` and never blocks
+    /// the caller.
+    pub fn search_text(
+        &self,
+        query: &str,
+        limit: usize,
+        skip: HashSet<SpaceId>,
+    ) -> impl Future<Output = Result<Vec<TextHit>, SearchError>> + 'static {
+        let asked = match Query::parse(query) {
+            _ if limit == 0 => Ok(None),
+            Parsed::Nothing => Ok(None),
+            Parsed::NoSuchTag(name) => Err(SearchError::UnknownTag { name }),
+            Parsed::Query(query) => {
+                let (reply, result) = async_channel::bounded(1);
+                self.send(Msg::SearchText {
+                    query,
+                    limit,
+                    skip,
                     reply,
                 })
                 .map(|()| Some(result))

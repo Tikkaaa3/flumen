@@ -33,6 +33,18 @@ pub enum Hit {
     },
 }
 
+/// A note whose text holds every typed word in one of its blocks or PDF
+/// pages, as `Writer::search_text` finds it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TextHit {
+    pub space: SpaceId,
+    /// Its best block or page: never its title.
+    pub at: HitAt,
+    pub snippet: Snippet,
+    /// How many more of its blocks and pages hold every word.
+    pub more: usize,
+}
+
 /// Where in a Space the words matched.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HitAt {
@@ -421,6 +433,244 @@ pub(crate) fn search(
             }
         }
     }))
+}
+
+/// The active notes, past `skip`, with a block or PDF page that holds every
+/// word of `query`, at most `limit`: those with the most such blocks and
+/// pages first, then by their best's bm25, each at that best. Titles and
+/// tasks are not looked at, and tags alone find nothing: the notes bar
+/// lists names and tags itself, and asks this for the text.
+/// `Ok(Err(UnknownTag))` when a tag of the query names no tag.
+///
+/// A common word is in thousands of blocks, and ranking each costs a bm25.
+/// So the blocks are first found and counted by rowid alone, and bm25 runs
+/// only on the blocks of the notes that make the cut.
+pub(crate) fn search_text(
+    conn: &Connection,
+    query: &Query,
+    limit: usize,
+    skip: &HashSet<SpaceId>,
+) -> rusqlite::Result<Result<Vec<TextHit>, SearchError>> {
+    let (words, carried) = match query {
+        Query::Words(words) => (words, None),
+        Query::Tagged {
+            words: Some(words),
+            tags,
+        } => match carrying(conn, tags)? {
+            Ok(carried) => (words, Some(carried)),
+            Err(name) => return Ok(Err(SearchError::UnknownTag { name })),
+        },
+        Query::Tagged { words: None, .. } => return Ok(Ok(vec![])),
+    };
+    let of = words.words.len();
+    let tags = carried.as_ref().map(|carried| carried.0.as_str());
+    let every = words.every();
+    // Each note's blocks and pages that hold every word, by rowid. Notes
+    // are told apart from the trashed or untagged ones here rather than by
+    // a join per matched row, which a common word makes thousands of.
+    let left_out: HashSet<SpaceId> = conn
+        .prepare_cached("SELECT id FROM space WHERE trashed_at IS NOT NULL")?
+        .query_map([], |row| id(row, 0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let carriers: Option<HashSet<SpaceId>> = match tags {
+        None => None,
+        Some(_) => Some(
+            conn.prepare_cached(&format!(
+                "SELECT id FROM space WHERE {}",
+                carries("space.id", "?1")
+            ))?
+            .query_map([tags], |row| id(row, 0))?
+            .collect::<rusqlite::Result<_>>()?,
+        ),
+    };
+    let mut held: HashMap<SpaceId, (Vec<i64>, Vec<i64>)> = HashMap::new();
+    for (sql, page) in [
+        (
+            "SELECT block.space, block_fts.rowid FROM block_fts
+             JOIN block ON block.rowid = block_fts.rowid
+             WHERE block_fts MATCH ?1",
+            false,
+        ),
+        (
+            "SELECT pdf_page.space, pdf_fts.rowid FROM pdf_fts
+             JOIN pdf_page ON pdf_page.rowid = pdf_fts.rowid
+             WHERE pdf_fts MATCH ?1",
+            true,
+        ),
+    ] {
+        let mut found = conn.prepare_cached(sql)?;
+        let mut rows = found.query([&every])?;
+        while let Some(row) = rows.next()? {
+            let space: SpaceId = id(row, 0)?;
+            if skip.contains(&space)
+                || left_out.contains(&space)
+                || carriers.as_ref().is_some_and(|c| !c.contains(&space))
+            {
+                continue;
+            }
+            let (blocks, pages) = held.entry(space).or_default();
+            match page {
+                true => pages.push(row.get(1)?),
+                false => blocks.push(row.get(1)?),
+            }
+        }
+    }
+    // The most held first. Notes tied at the cut keep the lowest rowids,
+    // the oldest text, so the same query always makes the same cut.
+    let mut held: Vec<(SpaceId, Vec<i64>, Vec<i64>)> = held
+        .into_iter()
+        .map(|(space, (blocks, pages))| (space, blocks, pages))
+        .collect();
+    let first = |blocks: &[i64], pages: &[i64]| {
+        (
+            blocks.iter().min().copied().unwrap_or(i64::MAX),
+            pages.iter().min().copied().unwrap_or(i64::MAX),
+        )
+    };
+    held.sort_by_cached_key(|(_, blocks, pages)| {
+        (
+            std::cmp::Reverse(blocks.len() + pages.len()),
+            first(blocks, pages),
+        )
+    });
+    held.truncate(limit);
+
+    // bm25 for the kept notes' rows only. `+rowid` keeps the list out of
+    // FTS5, which would run the whole query again for each rowid.
+    let scores = |index: &str, rowids: Vec<String>| -> rusqlite::Result<HashMap<i64, f64>> {
+        if rowids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        conn.prepare_cached(&format!(
+            "SELECT rowid, bm25({index}) FROM {index}
+             WHERE {index} MATCH ?1 AND +rowid IN (SELECT value FROM json_each(?2))"
+        ))?
+        .query_map(params![every, format!("[{}]", rowids.join(","))], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect()
+    };
+    let block_scores = scores(
+        "block_fts",
+        held.iter()
+            .flat_map(|(_, b, _)| b)
+            .map(i64::to_string)
+            .collect(),
+    )?;
+    let page_scores = scores(
+        "pdf_fts",
+        held.iter()
+            .flat_map(|(_, _, p)| p)
+            .map(i64::to_string)
+            .collect(),
+    )?;
+    let mut best: Vec<(Candidate, usize)> = held
+        .into_iter()
+        .filter_map(|(space, blocks, pages)| {
+            let count = blocks.len() + pages.len();
+            let blocks = blocks
+                .into_iter()
+                .map(|rowid| (Source::Block(space), rowid));
+            let pages = pages
+                .into_iter()
+                .map(|rowid| (Source::PdfPage(space), rowid));
+            blocks
+                .chain(pages)
+                .filter_map(|(source, rowid)| {
+                    let score = match source {
+                        Source::PdfPage(_) => page_scores.get(&rowid),
+                        _ => block_scores.get(&rowid),
+                    };
+                    Some(Candidate {
+                        source,
+                        rowid,
+                        words: of,
+                        score: *score?,
+                    })
+                })
+                .min_by(|a, b| a.before(b, of))
+                .map(|best| (best, count))
+        })
+        .collect();
+    best.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.before(&b.0, of)));
+    // One pass per index makes every snippet, where one query each would
+    // run the words' match again for each.
+    let wanted = |page: bool| {
+        best.iter()
+            .filter(|(c, _)| matches!(c.source, Source::PdfPage(_)) == page)
+            .map(|(c, _)| c.rowid)
+            .collect::<Vec<_>>()
+    };
+    let block_snippets = snippets(conn, words, "block_fts", &wanted(false))?;
+    let page_snippets = snippets(conn, words, "pdf_fts", &wanted(true))?;
+    let mut block_id = conn.prepare_cached("SELECT id FROM block WHERE rowid = ?1")?;
+    let mut page_of = conn.prepare_cached("SELECT page FROM pdf_page WHERE rowid = ?1")?;
+    best.into_iter()
+        .map(|(c, count)| {
+            let (space, at, snippet) = match c.source {
+                Source::Block(space) => (
+                    space,
+                    HitAt::Block(block_id.query_row([c.rowid], |row| id(row, 0))?),
+                    block_snippets.get(&c.rowid),
+                ),
+                Source::PdfPage(space) => (
+                    space,
+                    HitAt::Page(page_of.query_row([c.rowid], |row| row.get(0))?),
+                    page_snippets.get(&c.rowid),
+                ),
+                Source::SpaceTitle(_) | Source::Task(_) => {
+                    unreachable!("only blocks and pages are read")
+                }
+            };
+            Ok(TextHit {
+                space,
+                at,
+                snippet: snippet.cloned().unwrap_or(Snippet { runs: vec![] }),
+                more: count - 1,
+            })
+        })
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map(Ok)
+}
+
+/// `snippet` for each of `rowids` in `index`, a block or PDF page index,
+/// from one pass over the words' matches.
+fn snippets(
+    conn: &Connection,
+    query: &Words,
+    index: &str,
+    rowids: &[i64],
+) -> rusqlite::Result<HashMap<i64, Snippet>> {
+    if rowids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let listed = format!(
+        "[{}]",
+        rowids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    conn.prepare_cached(&format!(
+        "SELECT rowid, snippet({index}, 0, ?3, ?4, '…', ?5), text FROM {index}
+         WHERE {index} MATCH ?1 AND +rowid IN (SELECT value FROM json_each(?2))"
+    ))?
+    .query_map(
+        params![
+            query.any(),
+            listed,
+            OPEN.to_string(),
+            CLOSE.to_string(),
+            SNIPPET_TOKENS
+        ],
+        |row| {
+            let marked: String = row.get(1)?;
+            let text: Option<String> = row.get(2)?;
+            Ok((row.get(0)?, runs(&marked, text.as_deref().unwrap_or(""))))
+        },
+    )?
+    .collect()
 }
 
 /// `hits`, each of the first `more.spaces` Spaces found at its title or a

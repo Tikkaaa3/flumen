@@ -1430,3 +1430,69 @@ fn a_renamed_tag_is_found_by_its_new_key_without_regard_to_case() {
         "the old name is gone"
     );
 }
+
+/// Each note `search_text` finds: where, and how many more blocks hold it.
+fn text_seen(
+    writer: &Writer,
+    query: &str,
+    skip: &[SpaceId],
+) -> Result<Vec<(SpaceId, HitAt, usize)>, SearchError> {
+    block_on(writer.search_text(query, 20, skip.iter().copied().collect()))
+        .map(|hits| hits.into_iter().map(|h| (h.space, h.at, h.more)).collect())
+}
+
+#[test]
+fn text_search_finds_blocks_not_titles_or_tasks_and_counts_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, mut library) = open(&dir.path().join("focus.db"));
+    let plan = titled(&mut library, "Budget plan");
+    let first = append(&mut library, plan, BlockKind::Paragraph, "budget for March");
+    append(&mut library, plan, BlockKind::Paragraph, "a second budget line");
+    append(&mut library, plan, BlockKind::Paragraph, "nothing here");
+    let ideas = titled(&mut library, "Ideas");
+    let idea = append(&mut library, ideas, BlockKind::Bulleted, "budgeting app");
+    titled(&mut library, "Budget only in the name");
+    library.add_task("Budget review", None, t(1000)).unwrap();
+
+    let mut found = text_seen(&writer, "budget", &[]).unwrap();
+    found.sort_by_key(|(space, ..)| *space);
+    let mut want = vec![
+        (plan, HitAt::Block(first), 1),
+        (ideas, HitAt::Block(idea), 0),
+    ];
+    want.sort_by_key(|(space, ..)| *space);
+    assert_eq!(found, want);
+
+    assert_eq!(
+        text_seen(&writer, "budget", &[plan]).unwrap(),
+        vec![(ideas, HitAt::Block(idea), 0)],
+        "a note the bar lists by name is skipped"
+    );
+    assert_eq!(text_seen(&writer, "  ", &[]).unwrap(), vec![]);
+
+    library.trash_space(ideas, t(1400));
+    assert_eq!(text_seen(&writer, "budgeting", &[]).unwrap(), vec![]);
+}
+
+#[test]
+fn text_search_wants_every_word_in_one_block_and_takes_tags() {
+    let tagged = tagged();
+    let writer = &tagged.writer;
+    // Home holds "quarter" and "forecast" in two blocks, so only the note
+    // that holds both in one is found.
+    let found = text_seen(writer, "forecast quarter", &[]).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, tagged.plain);
+
+    assert_eq!(
+        text_seen(writer, "#work forecast", &[]).unwrap(),
+        vec![(tagged.work, HitAt::Block(tagged.work_block), 0)]
+    );
+    assert_eq!(text_seen(writer, "#work", &[]).unwrap(), vec![]);
+    assert_eq!(
+        text_seen(writer, "#nosuch forecast", &[]),
+        Err(SearchError::UnknownTag {
+            name: "nosuch".into()
+        })
+    );
+}
