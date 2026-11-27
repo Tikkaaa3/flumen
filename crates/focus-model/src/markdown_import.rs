@@ -16,6 +16,7 @@ use crate::document::{BlockKind, HeadingLevel};
 use crate::document::MAX_DEPTH;
 use crate::id::SpaceId;
 use crate::marks::{LinkSpan, LinkTarget, Mark, MarkSpan, Marks, WebUrl};
+use crate::tag::TagColor;
 
 /// One parsed Focus block ready to insert into a `Document` via `Tx`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -32,12 +33,15 @@ pub struct ParsedBlock {
     /// whole of it, brackets included. It stays that text until
     /// [`link_note_titles`] makes the ones a note has the title of links.
     pub note_titles: Vec<Range<u32>>,
+    /// The colour of a card's edge strip; `None` for every other kind.
+    pub color: Option<TagColor>,
 }
 
 impl ParsedBlock {
     pub fn plain(kind: BlockKind, text: String) -> ParsedBlock {
         let marks = Marks::plain(text.len() as u32);
         ParsedBlock {
+            color: None,
             kind,
             text,
             marks,
@@ -48,6 +52,12 @@ impl ParsedBlock {
     }
 
     /// The same block `depth` levels in, which only a list line keeps.
+    /// The block with a card's colour. Only a card keeps one.
+    pub fn with_color(mut self, color: Option<TagColor>) -> ParsedBlock {
+        self.color = color.filter(|_| self.kind == BlockKind::Card);
+        self
+    }
+
     pub fn with_depth(mut self, depth: u8) -> ParsedBlock {
         self.depth = match self.kind.is_list() {
             true => depth.min(MAX_DEPTH),
@@ -62,6 +72,7 @@ impl ParsedBlock {
             .or_else(|| crate::ImageWidth::clamped(crate::ImageWidth::MIN as f32))
             .expect("the smallest width");
         ParsedBlock {
+            color: None,
             kind: BlockKind::Image {
                 image,
                 fit: crate::ImageFit::Own(width),
@@ -81,6 +92,7 @@ impl ParsedBlock {
             marks
         };
         ParsedBlock {
+            color: None,
             kind,
             text,
             marks,
@@ -455,6 +467,7 @@ fn parse_markdown_inner(
             }
             blocks.extend(parsed.into_iter().map(|block| match block.kind {
                 BlockKind::Paragraph => ParsedBlock {
+                    color: None,
                     kind: BlockKind::Quote,
                     ..block
                 },

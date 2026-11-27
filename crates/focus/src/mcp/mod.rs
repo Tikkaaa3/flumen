@@ -20,7 +20,7 @@ mod tools;
 mod validate;
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use focus_store::Writer;
@@ -60,6 +60,8 @@ pub struct McpBridge {
     pump: Option<Task<()>>,
     save_error: Option<String>,
     pipe_error: Option<String>,
+    /// The model each AI app said it runs, for note history.
+    memory: Arc<tools::ModelMemory>,
     /// What the last publish into the connected apps reported.
     report: publish::Report,
     /// What the apps hold now: the snapshot and settings last published.
@@ -97,6 +99,7 @@ impl McpBridge {
         {
             let _ = settings.save(&data_dir);
         }
+        let memory = Arc::new(tools::ModelMemory::in_folder(&data_dir));
         let entity = cx.new(|cx| {
             // A change to the notes may change Preferences or `Skills/`.
             let watch = start_server.then(|| {
@@ -119,6 +122,7 @@ impl McpBridge {
                 pump: None,
                 save_error: None,
                 pipe_error: None,
+                memory,
                 report: publish::Report::default(),
                 published: None,
                 publishing: None,
@@ -383,6 +387,8 @@ impl McpBridge {
                 self.pipe_error = None;
                 let library = self.library.clone();
                 let store = self.store.clone();
+                let data_dir = self.data_dir.clone();
+                let memory = self.memory.clone();
                 let task = cx.spawn(async move |bridge, cx| {
                     while let Ok(incoming) = rx.recv().await {
                         let settings = match bridge.update(cx, |b, _| b.settings.clone()) {
@@ -409,6 +415,8 @@ impl McpBridge {
                                     library.clone(),
                                     store.clone(),
                                     settings,
+                                    data_dir.clone(),
+                                    memory.clone(),
                                     cx,
                                 )
                                 .await

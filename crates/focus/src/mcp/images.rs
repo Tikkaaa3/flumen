@@ -18,10 +18,10 @@ use crate::editor::{canvas_image_width, page_image_width, upright_image};
 pub const SEND_SIDE: u32 = 1568;
 /// The longest side a call may ask for.
 pub const MAX_SEND_SIDE: u32 = 2048;
-/// The longest side `read_note` attaches pictures at unless the call asks
-/// otherwise: a smaller payload for several images at once.
+/// The longest side `read` attaches pictures at: a smaller payload for
+/// several images at once.
 pub const READ_SIDE: u32 = 768;
-/// The most images `read_note` attaches, and the most bytes they take.
+/// The most images `read` attaches, and the most bytes they take.
 pub const ATTACH_MAX: usize = 6;
 pub const ATTACH_BYTES: usize = 4 * 1024 * 1024;
 /// The largest file a model may add.
@@ -121,33 +121,8 @@ pub fn image_meta(store: &ImageStore, doc: &Document, each: &NoteImage) -> Value
     out
 }
 
-/// Fills in what the tools know only from the store: each image's format
-/// and file size, beside the ids `document_to_canvas_value` and
-/// `block_summary` give.
-pub fn annotate(value: &mut Value, store: &ImageStore) {
-    match value {
-        Value::Object(map) => {
-            if let Some(hash) = map
-                .get("image_hash")
-                .and_then(Value::as_str)
-                .and_then(ImageHash::parse)
-            {
-                if let Some(format) = store.sniff_ext(hash) {
-                    map.insert("format".into(), json!(format));
-                }
-                if let Ok(meta) = std::fs::metadata(store.path(hash)) {
-                    map.insert("bytes".into(), json!(meta.len()));
-                }
-            }
-            map.values_mut().for_each(|v| annotate(v, store));
-        }
-        Value::Array(items) => items.iter_mut().for_each(|v| annotate(v, store)),
-        _ => {}
-    }
-}
-
 /// A Pages export's links to image files it never wrote, pointed at
-/// `focus-image:<hash>` instead, which `read_image` takes.
+/// `focus-image:<hash>` instead, which `view` takes as its `image`.
 pub fn link_images(markdown: String, assets: &[Asset]) -> String {
     let mut out = markdown;
     for asset in assets {
@@ -662,9 +637,9 @@ mod tests {
         assert!(err.starts_with("canvas.nodes[0].image "), "{err}");
         let mut web = json!([{ "text": "x" }, { "image": "https://x.test/a.png" }]);
         let err =
-            resolve_canvas_images(Some(&mut web), &store, "canvas_ops.add_nodes").unwrap_err();
+            resolve_canvas_images(Some(&mut web), &store, "add_nodes").unwrap_err();
         assert!(err.contains("doesn't download"), "{err}");
-        assert!(err.starts_with("canvas_ops.add_nodes[1].image "), "{err}");
+        assert!(err.starts_with("add_nodes[1].image "), "{err}");
     }
 
     #[test]

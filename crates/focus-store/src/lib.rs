@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use std::future::Future;
 
-use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId, Timestamp};
+use focus_model::{Change, Document, Layout, Persist, Snapshot, SpaceId, Timestamp, VersionCard};
 
 pub use backup::{
     BackupError, BackupSummary, RestoreError, RestoreInfo, cancel_restore, default_backup_name,
@@ -484,6 +484,19 @@ impl Writer {
         version: VersionId,
         layout: Layout,
     ) -> impl Future<Output = Result<Document, String>> + 'static {
+        let read = self.read_version_card(space, version, layout);
+        async move { read.await.map(|(document, _)| document) }
+    }
+
+    /// Version `version` of `space` as `read_version` reads it, with the
+    /// note's name, folder, and tags it holds, `None` for a version kept
+    /// before versions held them.
+    pub fn read_version_card(
+        &self,
+        space: SpaceId,
+        version: VersionId,
+        layout: Layout,
+    ) -> impl Future<Output = Result<(Document, Option<VersionCard>), String>> + 'static {
         let (reply, result) = async_channel::bounded(1);
         let sent = self
             .send(Msg::ReadVersion {

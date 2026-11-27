@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt;
 
-use super::note_links::{NoteNames, link_title};
+use super::note_links::{NoteNames, link_title, path_key};
 use super::{AddedCards, CanvasOps, CanvasSpec, PageEdits, PageOp, UpdatedCanvas, touch};
 use super::{AiNoteError, Change, CreatedCanvas, Library, MeasureBox, Persist, Refused};
 use crate::document::{BlockKind, Document};
@@ -31,6 +31,8 @@ use crate::time::Timestamp;
 pub const PREFERENCES_FOLDER: &str = "Preferences";
 /// The folder of the user's own skills, by this name at the top level.
 pub const SKILLS_FOLDER: &str = "Skills";
+/// The folder setup keeps project folders in, by this name at any depth.
+pub const PROJECTS_FOLDER: &str = "Projects";
 /// The title of a folder's rules for agents.
 pub const INDEX_TITLE: &str = "Index";
 /// The most Always preferences an agent gets.
@@ -41,6 +43,8 @@ pub const INDEX_LINE_MAX: usize = 120;
 pub const PROJECT_INDEX_MAX: usize = 4_000;
 /// The most folders deep a path an agent gives may go.
 pub const AI_PATH_DEPTH_MAX: usize = 16;
+/// The most characters of a path an error repeats.
+const PATH_SHOWN_MAX: usize = 200;
 
 /// What one AI connection may see.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -175,6 +179,10 @@ impl std::error::Error for PathError {}
 pub struct AiContext {
     /// A visible top-level page titled `Index` exists.
     pub setup_done: bool,
+    /// That page as Markdown, cut at [`PROJECT_INDEX_MAX`] characters: the
+    /// answers setup wrote. `None` until setup has run, and under `strict`,
+    /// since it sits outside the project.
+    pub root_index: Option<String>,
     /// The list items or lines of `Preferences/Index`, at most
     /// [`ALWAYS_MAX`].
     pub always: Vec<String>,
@@ -205,21 +213,6 @@ struct Sight {
 pub(super) enum AiGate<'a> {
     Tag(&'a str),
     Scope(&'a AiScope),
-}
-
-/// A path as it is compared: its parts trimmed, inner spaces made one,
-/// empty parts dropped, lower case.
-fn path_key(path: &str) -> String {
-    path.split('/')
-        .map(|part| {
-            part.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase()
-        })
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// `text` cut to at most `max` characters.
@@ -480,6 +473,41 @@ impl<P: Persist> Library<P> {
         Some(self.note_path(note))
     }
 
+    /// The folders from the top down to `folder`; empty at the top level.
+    fn folder_chain(&self, folder: Option<FolderId>) -> Vec<FolderId> {
+        let mut chain = Vec::new();
+        let mut at = folder.filter(|id| self.folder(*id).is_some());
+        while let Some(id) = at {
+            // A stored loop stops where it comes round again.
+            if chain.contains(&id) {
+                break;
+            }
+            chain.push(id);
+            at = self.folder(id).and_then(|f| f.parent());
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The notes `scope` sees, as a `[[Title]]` in a note an AI app writes
+    /// in `here` names them: a title the one nearest to `here`, and a
+    /// `Folder/Title` path from `here` or from the top. Nothing it can't
+    /// see is among them.
+    pub(super) fn ai_note_names(&self, scope: &AiScope, here: Option<FolderId>) -> NoteNames {
+        let here_path = here
+            .filter(|id| self.folder(*id).is_some())
+            .map(|id| path_key(&self.folder_path(id)))
+            .unwrap_or_default();
+        NoteNames::near(
+            self.ai_visible_notes(scope).into_iter().map(|note| {
+                let folders = self.folder_chain(self.space_folder(note.id()));
+                (note, folders, path_key(&self.note_path(note)))
+            }),
+            self.folder_chain(here),
+            here_path,
+        )
+    }
+
     fn note_path(&self, note: &Space) -> String {
         let title = link_title(note);
         match self.space_folder(note.id()) {
@@ -498,25 +526,29 @@ impl<P: Persist> Library<P> {
         trash: bool,
     ) -> Option<(String, usize)> {
         let sight = self.sight(scope);
-        let parts: Vec<&str> = key.split('/').filter(|p| !p.is_empty()).collect();
-        let by_key: Vec<(String, FolderId)> = shown
+        // Each shown folder is tried against the path once, so a path of
+        // any length costs no more than the folders there are.
+        let starts = |folder: &str| {
+            !folder.is_empty()
+                && key
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let (_, id) = shown
             .iter()
             .map(|id| (path_key(&self.folder_path(*id)), *id))
-            .collect();
-        (1..=parts.len()).rev().find_map(|n| {
-            let prefix = parts[..n].join("/");
-            let (_, id) = by_key.iter().find(|(k, _)| *k == prefix)?;
-            let notes = self
-                .spaces
-                .values()
-                .filter(|note| {
-                    note.is_active() != trash
-                        && self.sees(note, &sight)
-                        && self.space_folder(note.id()) == Some(*id)
-                })
-                .count();
-            Some((self.folder_path(*id), notes))
-        })
+            .filter(|(folder, _)| starts(folder))
+            .max_by_key(|(folder, id)| (folder.len(), *id))?;
+        let notes = self
+            .spaces
+            .values()
+            .filter(|note| {
+                note.is_active() != trash
+                    && self.sees(note, &sight)
+                    && self.space_folder(note.id()) == Some(id)
+            })
+            .count();
+        Some((self.folder_path(id), notes))
     }
 
     fn resolve_in(
@@ -545,13 +577,13 @@ impl<P: Persist> Library<P> {
         match found.len() {
             1 => Ok(found[0].id()),
             0 => Err(PathError::NoNote {
-                path: wanted.to_owned(),
+                path: cut(wanted, PATH_SHOWN_MAX),
                 folder: self.deepest_shown(&key, &self.shown_folders(scope, trash), scope, trash),
             }),
             _ => {
                 found.sort_by_key(|note| (note.created_at(), note.id()));
                 Err(PathError::Several {
-                    path: wanted.to_owned(),
+                    path: cut(wanted, PATH_SHOWN_MAX),
                     ids: found.iter().map(|note| note.id()).collect(),
                 })
             }
@@ -587,7 +619,7 @@ impl<P: Persist> Library<P> {
             Ok(())
         } else {
             Err(PathError::OutsideProject {
-                path: path.trim().to_owned(),
+                path: cut(path.trim(), PATH_SHOWN_MAX),
                 project: project_path,
             })
         }
@@ -611,7 +643,7 @@ impl<P: Persist> Library<P> {
             .find(|id| path_key(&self.folder_path(**id)) == key)
             .map(|id| Some(*id))
             .ok_or_else(|| PathError::NoFolder {
-                path: path.trim().to_owned(),
+                path: cut(path.trim(), PATH_SHOWN_MAX),
                 folder: self.deepest_shown(&key, &shown, scope, false),
             })
     }
@@ -634,7 +666,7 @@ impl<P: Persist> Library<P> {
             .collect();
         if parts.len() > AI_PATH_DEPTH_MAX {
             return Err(PathError::TooDeep {
-                path: cut(path.trim(), 200),
+                path: cut(path.trim(), PATH_SHOWN_MAX),
             });
         }
         let key = path_key(&parts.join("/"));
@@ -735,7 +767,7 @@ impl<P: Persist> Library<P> {
             return Err(AiNoteError::NotFound);
         }
         let mut blocks = blocks;
-        let names = NoteNames::of(self.ai_visible_notes(scope).into_iter());
+        let names = self.ai_note_names(scope, folder);
         link_note_titles(&mut blocks, &|title| names.find(title));
         let (id, block_ids, mut batch) = self.build_page(title, blocks, now);
         self.place_ai_note(id, folder, scope, extra_tags, now, &mut batch)?;
@@ -857,10 +889,12 @@ impl<P: Persist> Library<P> {
     }
 
     /// The notes whose documents `ai_context` reads, to load before calling
-    /// it: `Preferences/Index` and the project's `Index`.
+    /// it: the top-level `Index`, `Preferences/Index`, and the project's
+    /// `Index`.
     pub fn ai_context_notes(&self, scope: &AiScope) -> Vec<SpaceId> {
         let open = scope.open();
         let mut notes = vec![];
+        notes.extend(self.ai_folder_index(None, &open));
         if let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open)
             && let Some(index) = self.ai_folder_index(Some(prefs), &open)
         {
@@ -880,8 +914,14 @@ impl<P: Persist> Library<P> {
     /// they are the user's instructions, while the topics don't.
     pub fn ai_context(&self, scope: &AiScope) -> AiContext {
         let open = scope.open();
+        let root = self.ai_folder_index(None, &open);
         let mut context = AiContext {
-            setup_done: self.ai_folder_index(None, &open).is_some(),
+            setup_done: root.is_some(),
+            // A strict connection sees nothing outside its project but the
+            // Always lines and the project's own `Index`.
+            root_index: root
+                .filter(|_| !scope.strict)
+                .and_then(|id| self.index_markdown(id)),
             strict: scope.strict,
             ..AiContext::default()
         };
@@ -910,25 +950,40 @@ impl<P: Persist> Library<P> {
         if let Some(project) = self.ai_project(scope) {
             context.project = Some(self.folder_path(project));
             let index = self.ai_folder_index(Some(project), &open);
-            if let Some(doc) = index.and_then(|id| self.documents.get(&id)) {
-                let (markdown, _) = crate::export::markdown_with(
-                    &doc.document,
-                    INDEX_TITLE,
-                    vec![],
-                    |_| None::<&str>,
-                    crate::export::Cards::Shorthand,
-                );
-                context.project_index = Some(cut(markdown.trim_end(), PROJECT_INDEX_MAX));
-            }
+            context.project_index = index.and_then(|id| self.index_markdown(id));
         }
         context
+    }
+
+    /// An `Index` note as Markdown, cut at [`PROJECT_INDEX_MAX`]
+    /// characters. `None` while its document isn't in memory. The caller
+    /// has checked that its scope sees the note.
+    fn index_markdown(&self, index: SpaceId) -> Option<String> {
+        let doc = &self.documents.get(&index)?.document;
+        let (markdown, _) = crate::export::markdown_with(
+            doc,
+            INDEX_TITLE,
+            vec![],
+            |_| None::<&str>,
+            crate::export::Cards::Shorthand,
+        );
+        Some(cut(markdown.trim_end(), PROJECT_INDEX_MAX))
+    }
+
+    /// The Markdown of the `Index` of `folder`, or of the top level, among
+    /// the notes `scope` sees, cut at [`PROJECT_INDEX_MAX`] characters.
+    /// `None` when there is none or its document isn't in memory.
+    pub fn ai_index_markdown(&self, folder: Option<FolderId>, scope: &AiScope) -> Option<String> {
+        self.ai_folder_index(folder, scope)
+            .and_then(|id| self.index_markdown(id))
     }
 
     /// The project folder for an app working in a folder named
     /// `repo_folder_name`: the folder of that name, ignoring case, that
     /// shows to `scope` and sits directly in a top-level folder, as
-    /// `Projects/Focus`. `None` when there is none or several, so Settings
-    /// picks.
+    /// `Projects/Focus`, or in a folder named `Projects` at any depth, as
+    /// `AI/Projects/Focus` when setup keeps agents' notes under `AI/`.
+    /// `None` when there is none or several, so Settings picks.
     pub fn project_for_cwd(&self, repo_folder_name: &str, scope: &AiScope) -> Option<FolderId> {
         let name = folder_name(repo_folder_name)?.to_lowercase();
         let open = scope.open();
@@ -939,7 +994,9 @@ impl<P: Persist> Library<P> {
                 && folder
                     .parent()
                     .and_then(|p| self.folder(p))
-                    .is_some_and(|p| p.parent().is_none())
+                    .is_some_and(|p| {
+                        p.parent().is_none() || p.name().eq_ignore_ascii_case(PROJECTS_FOLDER)
+                    })
         });
         let first = found.next()?;
         found.next().is_none().then_some(first.id())

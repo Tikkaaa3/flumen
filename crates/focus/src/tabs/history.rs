@@ -2,7 +2,7 @@
 //! first, and the one picked shown read-only in the note's place, with
 //! **Restore this version** and **Back to now** above it.
 
-use focus_model::{Day, Space, SpaceId, Timestamp};
+use focus_model::{Day, Space, SpaceId, Timestamp, VersionCard};
 use focus_store::{VersionId, VersionInfo};
 use gpui::{
     AnyElement, ClickEvent, Context, Role, ScrollHandle, SharedString, Window, div, prelude::*, px,
@@ -27,6 +27,9 @@ pub(super) struct History {
     versions: Option<Result<Vec<VersionInfo>, String>>,
     /// The version shown in the note's place. `None` shows the note now.
     picked: Option<VersionId>,
+    /// The name, folder, and tags the picked version holds, which a restore
+    /// puts back too. `None` for a version kept before versions held them.
+    card: Option<VersionCard>,
     /// The version being read, so a read a later pick replaced is dropped.
     reading: Option<VersionId>,
     /// Why the last version picked could not be shown.
@@ -52,6 +55,7 @@ impl Workspace {
             note,
             versions: None,
             picked: None,
+            card: None,
             reading: None,
             failed: None,
             scroll: ScrollHandle::new(),
@@ -101,13 +105,14 @@ impl Workspace {
         history.reading = version;
         let Some(version) = version else {
             history.picked = None;
+            history.card = None;
             self.show_preview(note, None, cx);
             return;
         };
         let Some(layout) = self.library.read(cx).space(note).map(Space::layout) else {
             return;
         };
-        let read = self.store.read_version(note, version, layout);
+        let read = self.store.read_version_card(note, version, layout);
         cx.spawn(async move |workspace, cx| {
             let read = read.await;
             let _ = workspace.update(cx, |workspace, cx| {
@@ -118,8 +123,9 @@ impl Workspace {
                     return;
                 }
                 match read {
-                    Ok(document) => {
+                    Ok((document, card)) => {
                         history.picked = Some(version);
+                        history.card = card;
                         workspace.show_preview(note, Some(document), cx);
                     }
                     Err(reason) => {
@@ -170,6 +176,7 @@ impl Workspace {
         if history.picked.is_none() {
             return;
         }
+        let card = history.card.clone();
         let library = self.library.read(cx);
         let Some(version) = library
             .previewing(note)
@@ -179,8 +186,17 @@ impl Workspace {
             return;
         };
         let now = Clock::now(cx);
+        // What shares a note with AI apps, which a restore never puts back
+        // on a note they can't see now.
+        let ai_tag = crate::mcp::get(cx)
+            .map(|bridge| bridge.read(cx).settings().allowlist_tag.clone())
+            .unwrap_or_else(|| focus_model::DEFAULT_AI_TAG.to_owned());
         self.library.update(cx, |library, cx| {
-            library.restore_version(note, &version, now);
+            if library.restore_version(note, &version, now)
+                && let Some(card) = &card
+            {
+                library.restore_card(note, card, &ai_tag, now);
+            }
             cx.notify();
         });
         // The restore ended the preview, so the editor starts over on the

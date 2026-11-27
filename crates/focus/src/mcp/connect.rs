@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::publish::{Snapshot, UserSkill};
 use super::settings::McpSettings;
+use super::tools::Client;
 use crate::loads;
 use crate::shell::AppLibrary;
 
@@ -289,28 +290,6 @@ pub async fn gather_snapshot(
 // The bridge's `instructions`
 // ---------------------------------------------------------------------------
 
-/// The scope of the app a request's `client` names: its project from
-/// Settings, else the folder named like the one it works in, and Strict
-/// from Settings. A project that doesn't resolve is none, so a strict
-/// connection then sees nothing.
-pub fn scope_for_client(lib: &AppLibrary, settings: &McpSettings, client: &Value) -> AiScope {
-    let app = client
-        .get("app")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let connection = settings.connections.get(app).cloned().unwrap_or_default();
-    let open = AiScope::new(settings.allowlist_tag.clone());
-    let project = match &connection.project {
-        Some(path) => lib.ai_resolve_folder(path, &open).ok().flatten(),
-        None => client
-            .get("cwd")
-            .and_then(Value::as_str)
-            .and_then(|cwd| Path::new(cwd).file_name()?.to_str().map(str::to_owned))
-            .and_then(|name| lib.project_for_cwd(&name, &open)),
-    };
-    open.with_project(project, connection.strict)
-}
-
 /// Answers the bridge's `instructions` request: what its instructions
 /// carry of the user, for the app the request's `client` names.
 pub async fn instructions_reply(
@@ -326,10 +305,11 @@ pub async fn instructions_reply(
     if !settings.notes_access.can_read() {
         return json!({ "ok": true, "result": { "setup_done": true, "notes": "off" } });
     }
-    let client = req.get("client").cloned().unwrap_or(Value::Null);
+    // The same scope a tool call from this app gets.
+    let client = Client::from_request(req.get("client"));
     let (scope, ids) = cx.update(|cx| {
         let lib = library.read(cx);
-        let scope = scope_for_client(lib, settings, &client);
+        let scope = client.scope(lib, settings);
         let ids = lib.ai_context_notes(&scope);
         (scope, ids)
     });

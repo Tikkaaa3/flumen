@@ -205,6 +205,12 @@ impl Copied {
     }
 
     /// The same copy `depth` levels in, which only a list line keeps.
+    /// The copy with a card's colour. Only a card keeps one.
+    pub(crate) fn with_color(mut self, color: Option<TagColor>) -> Copied {
+        self.color = color.filter(|_| self.kind == BlockKind::Card);
+        self
+    }
+
     pub(crate) fn with_depth(mut self, depth: u8) -> Copied {
         self.depth = match self.kind.is_list() {
             true => depth.min(crate::document::MAX_DEPTH),

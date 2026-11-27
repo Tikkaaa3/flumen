@@ -6,6 +6,11 @@
 //! blob. Reading one back fills an in-memory copy of those tables and runs
 //! the same `load_document` over it, so a version comes back exactly as the
 //! note would load, and a column a later migration adds takes its default.
+//!
+//! The blob holds the note's card too (its name, folder, and tags, see
+//! [`CARD_TABLES`]), so a rename, a move, or a tag change is a change a
+//! version keeps, and restoring the version before it undoes it. A version
+//! kept before Focus kept cards has none, and restores the document only.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
@@ -13,7 +18,9 @@ use std::io::{Read, Write};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use focus_model::{AiAuthor, Document, Layout, SpaceId, Timestamp};
+use focus_model::{
+    AiAuthor, Document, FolderId, Layout, Space, SpaceId, TagId, Timestamp, VersionCard,
+};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -129,6 +136,60 @@ const TABLES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The note's card, read like a table: its name, folder, and the names of
+/// its tags, each in a fixed order. They are no document tables, so reading
+/// a version back never fills them; [`card_of`] reads them instead. Tags go
+/// by name, since a tag that no note carries any more is removed.
+const CARD_TABLES: &[(&str, &str)] = &[
+    (
+        "note",
+        "SELECT title, auto_title, folder FROM space WHERE id = ?1",
+    ),
+    (
+        "note_tag",
+        "SELECT tag.name FROM space_tag JOIN tag ON tag.id = space_tag.tag
+         WHERE space_tag.space = ?1 ORDER BY tag.name, tag.id",
+    ),
+];
+
+/// What of a note's card a version keeps, to tell when a change to the
+/// note's row changed it: its name, whether that follows the first line,
+/// its folder, and its tags.
+pub(crate) type CardKey = (Option<String>, bool, Option<FolderId>, BTreeSet<TagId>);
+
+pub(crate) fn card_key(space: &Space) -> CardKey {
+    (
+        space.title().map(|title| title.as_str().to_owned()),
+        space.auto_title(),
+        space.folder(),
+        space.tags().clone(),
+    )
+}
+
+/// `space`'s card as the file holds it, `None` when it holds no such note.
+pub(crate) fn stored_card_key(
+    conn: &Connection,
+    space: SpaceId,
+) -> rusqlite::Result<Option<CardKey>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT title, auto_title, folder FROM space WHERE id = ?1")?;
+    let mut rows = stmt.query(params![space.to_bytes()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let title: Option<String> = row.get(0)?;
+    let auto_title: bool = row.get(1)?;
+    let folder = row
+        .get::<_, Option<Vec<u8>>>(2)?
+        .and_then(|id| FolderId::from_bytes(&id));
+    let mut stmt = conn.prepare_cached("SELECT tag FROM space_tag WHERE space = ?1")?;
+    let tags = stmt
+        .query_map(params![space.to_bytes()], |row| row.get::<_, Vec<u8>>(0))?
+        .filter_map(|id| id.ok().and_then(|id| TagId::from_bytes(&id)))
+        .collect();
+    Ok(Some((title, auto_title, folder, tags)))
+}
+
 /// `load_document` reads a canvas's view too. A version holds none, so its
 /// copy of the table stays empty.
 const EMPTY_TABLES: &[&str] = &["canvas_view"];
@@ -147,13 +208,13 @@ impl Dump {
     }
 }
 
-/// Reads `space`'s document rows from the file.
+/// Reads `space`'s document rows and card from the file.
 pub(crate) fn dump(conn: &Connection, space: SpaceId) -> rusqlite::Result<Dump> {
     let mut bytes = MAGIC.to_vec();
     let mut rows = 0;
     let mut images = BTreeSet::new();
-    put_u32(&mut bytes, TABLES.len() as u32);
-    for (table, sql) in TABLES {
+    put_u32(&mut bytes, (TABLES.len() + CARD_TABLES.len()) as u32);
+    for (table, sql) in TABLES.iter().chain(CARD_TABLES) {
         let mut stmt = conn.prepare_cached(sql)?;
         let names: Vec<String> = stmt.column_names().iter().map(|n| n.to_string()).collect();
         put_str(&mut bytes, table);
@@ -187,7 +248,10 @@ pub(crate) fn dump(conn: &Connection, space: SpaceId) -> rusqlite::Result<Dump> 
         }
         put_u32(&mut bytes, count);
         bytes.extend(body);
-        rows += count as usize;
+        // A note with no document rows holds nothing a version keeps.
+        if TABLES.iter().any(|(known, _)| known == table) {
+            rows += count as usize;
+        }
     }
     let hash = Sha256::digest(&bytes).into();
     Ok(Dump {
@@ -369,7 +433,8 @@ pub(crate) fn changed_by_ai(conn: &Connection) -> rusqlite::Result<Vec<SpaceId>>
     Ok(spaces)
 }
 
-/// Reads version `id` of `space` back as a document built for `layout`.
+/// Reads version `id` of `space` back as a document built for `layout`,
+/// with the card it holds, `None` for a version kept before cards were.
 /// `scratch` holds the in-memory copy of the document tables between reads.
 pub(crate) fn read(
     conn: &Connection,
@@ -377,7 +442,7 @@ pub(crate) fn read(
     space: SpaceId,
     id: VersionId,
     layout: Layout,
-) -> Result<Document, String> {
+) -> Result<(Document, Option<VersionCard>), String> {
     let sql = |e: rusqlite::Error| format!("note_version: {e}");
     let (of, schema, body): (Vec<u8>, u32, Vec<u8>) = conn
         .query_row(
@@ -405,7 +470,53 @@ pub(crate) fn read(
     }
     let mem = scratch.as_mut().expect("made above");
     fill(mem, &tables).map_err(|e| format!("version {}: {e}", id.0))?;
-    load_document(mem, space, layout)
+    let card =
+        card_of(&tables).ok_or_else(|| format!("version {}: its card does not parse", id.0))?;
+    Ok((load_document(mem, space, layout)?, card))
+}
+
+/// The card the decoded `tables` hold: `Some(None)` when they hold none,
+/// `None` when it doesn't parse.
+fn card_of(tables: &[Table]) -> Option<Option<VersionCard>> {
+    let rows = |name: &str| {
+        tables
+            .iter()
+            .find(|(table, _, _)| table == name)
+            .map(|(_, _, rows)| rows)
+    };
+    let Some(note) = rows("note") else {
+        return Some(None);
+    };
+    let [title, auto_title, folder] = note.first()?.as_slice() else {
+        return None;
+    };
+    let title = match title {
+        Value::Null => None,
+        Value::Text(title) => Some(title.clone()),
+        _ => return None,
+    };
+    let auto_title = match auto_title {
+        Value::Integer(flag) => *flag != 0,
+        _ => return None,
+    };
+    let folder = match folder {
+        Value::Null => None,
+        Value::Blob(id) => Some(FolderId::from_bytes(id)?),
+        _ => return None,
+    };
+    let mut tags = vec![];
+    for row in rows("note_tag").into_iter().flatten() {
+        match row.as_slice() {
+            [Value::Text(name)] => tags.push(name.clone()),
+            _ => return None,
+        }
+    }
+    Some(Some(VersionCard {
+        title,
+        auto_title,
+        folder,
+        tags,
+    }))
 }
 
 /// An in-memory database with the document tables, as the file defines them
@@ -653,6 +764,44 @@ mod tests {
     fn sorted(mut ids: Vec<i64>) -> Vec<i64> {
         ids.sort();
         ids
+    }
+
+    #[test]
+    fn a_version_from_before_cards_reads_with_none_and_a_broken_card_fails() {
+        let doc = ("block".to_owned(), vec!["id".to_owned()], vec![]);
+        assert_eq!(card_of(std::slice::from_ref(&doc)), Some(None));
+        let note = |row: Vec<Value>| {
+            (
+                "note".to_owned(),
+                vec!["title".into(), "auto_title".into(), "folder".into()],
+                vec![row],
+            )
+        };
+        let tags = (
+            "note_tag".to_owned(),
+            vec!["name".to_owned()],
+            vec![vec![Value::Text("plan".into())]],
+        );
+        let card = card_of(&[
+            doc.clone(),
+            note(vec![
+                Value::Text("Roadmap".into()),
+                Value::Integer(0),
+                Value::Null,
+            ]),
+            tags,
+        ]);
+        assert_eq!(
+            card,
+            Some(Some(VersionCard {
+                title: Some("Roadmap".into()),
+                auto_title: false,
+                folder: None,
+                tags: vec!["plan".into()],
+            }))
+        );
+        let broken = note(vec![Value::Integer(3), Value::Integer(0), Value::Null]);
+        assert_eq!(card_of(&[doc, broken]), None);
     }
 
     #[test]

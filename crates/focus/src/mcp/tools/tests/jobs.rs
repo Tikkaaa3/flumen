@@ -1,0 +1,481 @@
+//! The task tools (`note`, `log`, `decide`, `tick`) and `context`'s places,
+//! through the same handler the pipe calls.
+
+use focus_model::SpaceId;
+use serde_json::{Value, json};
+
+use super::Bench;
+use crate::mcp::NotesAccess;
+
+fn id_of(reply: &Value) -> SpaceId {
+    SpaceId::parse_str(reply["id"].as_str().unwrap()).unwrap()
+}
+
+fn markdown(bench: &mut Bench, note: &str) -> String {
+    bench.ok("read", json!({ "note": note }))["markdown"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Setup's `## Places` section, as the setup rulebook writes it.
+const PLACES: &str = "- Projects: Projects\n- Topics: Topics\n- Archive: Archive\n- Quick notes: scratch\n- In a project: Index, Roadmap, Architecture, Log\n- Plans: Plans\n- Decisions: Decisions, named D-0001 Title\n- Research: Research\n- Diagrams: Diagrams";
+
+/// The top-level `Index`, with plain sentences above its Places section
+/// and another section after it.
+fn setup_index(bench: &mut Bench, places: &str) -> SpaceId {
+    let text = format!(
+        "How I keep notes.\n\n- Projects: one folder per project in Projects, e.g. Projects/Focus.\n\n## Places\n\n{places}\n\n## After\n\n- Decisions: Elsewhere, named X-1 Title"
+    );
+    bench.page("Index", &text, None, true, &[])
+}
+
+/// A bench whose connection works in `Projects/Focus`.
+fn in_focus() -> Bench {
+    let mut bench = Bench::new();
+    bench.connect(Some("Projects/Focus"), false);
+    bench
+}
+
+#[test]
+fn context_gives_every_place_and_the_next_decision() {
+    let mut bench = in_focus();
+    // Before setup: the defaults.
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["next_decision"], "0001");
+    assert_eq!(
+        context["places"],
+        json!({
+            "projects": "Projects", "topics": "Topics", "archive": "Archive",
+            "plans": "Projects/Focus/Plans", "decisions": "Projects/Focus/Decisions",
+            "research": "Projects/Focus/Research", "diagrams": "Projects/Focus/Diagrams",
+            "roadmap": "Projects/Focus/Roadmap", "log": "Projects/Focus/Log",
+            "quick": "scratch notes at the top level"
+        })
+    );
+    // Setup's section, with a renamed folder; the section after it and the
+    // sentences above it don't count.
+    setup_index(&mut bench, &PLACES.replace("Topics: Topics", "Topics: Notes"));
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["next_decision"], "D-0001");
+    assert_eq!(context["places"]["topics"], "Notes");
+    assert_eq!(context["places"]["decisions"], "Projects/Focus/Decisions");
+    // The project's own Index wins inside the project.
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Focus", "markdown": "Focus: the notes app.\n\n## Places\n\n- Decisions: ADR, named ADR-001 Title\n- Log: Changes\n- Topics: Not here" }),
+    );
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["next_decision"], "ADR-001");
+    assert_eq!(context["places"]["decisions"], "Projects/Focus/ADR");
+    assert_eq!(context["places"]["log"], "Projects/Focus/Changes");
+    assert_eq!(context["places"]["topics"], "Notes");
+    // With no project: the top-level places only.
+    bench.settings.connections.clear();
+    let context = bench.ok("context", json!({}));
+    assert!(context.get("next_decision").is_none());
+    assert_eq!(
+        context["places"],
+        json!({ "projects": "Projects", "topics": "Notes", "archive": "Archive", "quick": "scratch notes at the top level" })
+    );
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn decide_continues_the_series_and_ignores_pages_that_dont_fit() {
+    let mut bench = in_focus();
+    setup_index(&mut bench, PLACES);
+    let now = bench.host.now;
+    let decisions = bench
+        .host
+        .library()
+        .create_folder("Decisions", Some(bench.world.focus), now)
+        .unwrap();
+    for title in ["D-0002 Old", "D-0007 Later", "Notes about decisions", "0009 Old style", "D-12 Short"] {
+        bench.page(title, "Text.", Some(decisions), false, &[]);
+    }
+    let made = bench.ok(
+        "decide",
+        json!({ "title": "Store versions in SQLite", "markdown": "Status: accepted\n\n## Context\n\nRestores must be atomic." }),
+    );
+    assert_eq!(made["path"], "Projects/Focus/Decisions/D-0008 Store versions in SQLite");
+    assert_eq!(made["number"], "D-0008");
+    let note = id_of(&made);
+    assert!(markdown(&mut bench, &note.to_string()).contains("Restores must be atomic."));
+    let versions = bench.versions(note);
+    assert!(versions.iter().any(|v| v.ai_app.as_deref() == Some("Claude Code")));
+    // The next one follows it.
+    let next = bench.ok("decide", json!({ "title": "Keep a log", "markdown": "Yes." }));
+    assert_eq!(next["number"], "D-0009");
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "D-0010");
+    // A title that carries a number is used as given, and the reply says so.
+    let given = bench.ok("decide", json!({ "title": "0001 Use files", "markdown": "No." }));
+    assert_eq!(given["path"], "Projects/Focus/Decisions/0001 Use files");
+    assert!(given["numbered"].as_str().unwrap().contains("used as given"));
+    assert!(given.get("number").is_none());
+}
+
+#[test]
+fn decide_makes_the_folder_with_the_default_naming_and_every_example_numbers() {
+    for (example, first, second) in [
+        ("", "0001 Pick SQLite", "0002 Pick SQLite"),
+        ("D-0001 Title", "D-0001 Pick SQLite", "D-0002 Pick SQLite"),
+        ("0001 Title", "0001 Pick SQLite", "0002 Pick SQLite"),
+        ("ADR-001 Title", "ADR-001 Pick SQLite", "ADR-002 Pick SQLite"),
+        ("D1 Title", "D1 Pick SQLite", "D2 Pick SQLite"),
+    ] {
+        let mut bench = in_focus();
+        if !example.is_empty() {
+            setup_index(&mut bench, &format!("- Decisions: Decisions, named {example}"));
+        }
+        let made = bench.ok("decide", json!({ "title": "Pick SQLite", "markdown": "Because." }));
+        assert_eq!(made["path"], format!("Projects/Focus/Decisions/{first}"), "{example}");
+        let again = bench.ok("decide", json!({ "title": "Pick SQLite", "markdown": "Again." }));
+        assert_eq!(again["path"], format!("Projects/Focus/Decisions/{second}"), "{example}");
+    }
+}
+
+#[test]
+fn log_makes_the_log_then_adds_at_the_end_or_at_the_top() {
+    let mut bench = in_focus();
+    let made = bench.ok("log", json!({ "text": "2026-11-26: Saved the sync plan. (Claude Code)" }));
+    assert_eq!(made["path"], "Projects/Focus/Log");
+    assert_eq!(made["made"], true);
+    assert_eq!(made["entry"], "2026-11-26: Saved the sync plan. (Claude Code)");
+    let log = id_of(&made);
+    let added = bench.ok("log", json!({ "text": "- 2026-11-27: Finished the sync prototype." }));
+    assert_eq!(added["id"], made["id"]);
+    assert_eq!(added["at"], "end");
+    assert_eq!(added["entry"], "2026-11-27: Finished the sync prototype.");
+    let md = markdown(&mut bench, &log.to_string());
+    assert_eq!(
+        md.trim_end(),
+        "# Log\n\n- 2026-11-26: Saved the sync plan. (Claude Code)\n- 2026-11-27: Finished the sync prototype.",
+    );
+    // Both writes are one version by the app: a burst folds into one.
+    let kept = bench.versions(log);
+    assert!(kept.iter().all(|v| v.ai_app.as_deref() == Some("Claude Code")), "{kept:?}");
+    let lines = bench.version_lines(log, &kept[0]);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+
+    // A Log whose entries run newest first gets the new one at the top,
+    // in the project the call names.
+    let mut bench = Bench::new();
+    let newest = bench.page(
+        "Log",
+        "# Log\n\n- 26 Nov 2026: Second.\n- 20 Nov 2026: First.\n\nKept at the end.",
+        Some(bench.world.focus),
+        false,
+        &[],
+    );
+    let top = bench.ok("log", json!({ "text": "27 Nov 2026: Third.", "project": "Focus" }));
+    assert_eq!((top["id"].as_str(), top["at"].as_str()), (Some(newest.to_string().as_str()), Some("top")));
+    let md = markdown(&mut bench, &newest.to_string());
+    assert!(
+        md.contains("- 27 Nov 2026: Third.\n- 26 Nov 2026: Second.\n- 20 Nov 2026: First.\n\nKept at the end."),
+        "{md}"
+    );
+    // Oldest first, with text after the list: after the last entry.
+    let plans = bench
+        .host
+        .library()
+        .space_folder(bench.world.sync_plan)
+        .unwrap();
+    let oldest = bench.page(
+        "Log",
+        "- 2026-11-20: First.\n- 2026-11-26: Second.\n\nKept at the end.",
+        Some(plans),
+        false,
+        &[],
+    );
+    let end = bench.ok("log", json!({ "text": "2026-11-27: Third.", "project": "Projects/Focus/Plans" }));
+    assert_eq!((end["at"].as_str(), end.get("made")), (Some("end"), None));
+    let md = markdown(&mut bench, &oldest.to_string());
+    assert!(
+        md.contains("- 2026-11-26: Second.\n- 2026-11-27: Third.\n\nKept at the end."),
+        "{md}"
+    );
+}
+
+#[test]
+fn tick_finds_the_step_and_adds_beside_it_as_one_undo_step() {
+    let mut bench = in_focus();
+    let roadmap = bench.world.roadmap.to_string();
+    // Exact text, with its marks taken off.
+    let ticked = bench.ok("tick", json!({ "step": "- [ ] M1 Notes" }));
+    assert_eq!(ticked["path"], "Projects/Focus/Roadmap");
+    assert_eq!(ticked["item"], json!({ "text": "M1 Notes", "done": true, "was_done": false }));
+    // Ignoring case, then a unique part, with steps added after and before.
+    let both = bench.ok(
+        "tick",
+        json!({ "step": "sync", "add_after": "M3 Search", "add_before": "- [ ] M1.5 Import" }),
+    );
+    assert_eq!(both["item"]["text"], "M2 Sync");
+    assert_eq!(
+        both["added"],
+        json!([
+            { "text": "M3 Search", "done": false, "at": "after" },
+            { "text": "M1.5 Import", "done": false, "at": "before" }
+        ])
+    );
+    assert_eq!(
+        markdown(&mut bench, &roadmap).trim_end(),
+        "- [x] M1 Notes\n- [ ] M1.5 Import\n- [x] M2 Sync\n- [ ] M3 Search"
+    );
+    // One call, one undo.
+    let now = bench.host.now;
+    bench.host.library().undo(bench.world.roadmap, now);
+    assert_eq!(
+        markdown(&mut bench, &roadmap).trim_end(),
+        "- [x] M1 Notes\n- [ ] M2 Sync"
+    );
+    // done: false unticks; m1 matches by case.
+    let unticked = bench.ok("tick", json!({ "step": "m1 notes", "done": false }));
+    assert_eq!(unticked["item"], json!({ "text": "M1 Notes", "done": false, "was_done": true }));
+    // Several matches and none are errors that list the items.
+    let several = bench.err("tick", json!({ "step": "M" }));
+    assert!(several.starts_with("step: 2 checklist items") && several.contains("\"M2 Sync\""), "{several}");
+    let none = bench.err("tick", json!({ "step": "Ship it" }));
+    assert!(none.starts_with("step: no checklist item") && none.contains("\"M1 Notes\", \"M2 Sync\""), "{none}");
+    // Another page by path; a page with no checklist; a bad new step.
+    let plan = bench.ok("tick", json!({ "step": "Upload changes", "note": "Projects/Focus/Plans/Sync plan" }));
+    assert_eq!(plan["item"]["done"], true);
+    let flat = bench.err("tick", json!({ "step": "x", "note": "Loose note" }));
+    assert!(flat.contains("has no checklist items"), "{flat}");
+    let bad = bench.err("tick", json!({ "step": "M2 Sync", "add_after": "one\ntwo" }));
+    assert!(bad.starts_with("add_after:"), "{bad}");
+    assert!(bench.versions(bench.world.roadmap).len() >= 2);
+    // A project without a Roadmap says so and names note.
+    bench.connect(Some("Projects/Focus/Plans"), false);
+    let missing = bench.err("tick", json!({ "step": "M2 Sync" }));
+    assert!(missing.contains("no Roadmap page") && missing.contains("give note"), "{missing}");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn note_is_a_scratch_note_or_goes_where_places_say() {
+    let mut bench = in_focus();
+    let made = bench.ok("note", json!({ "text": "Buy milk\n\nAnd eggs.", "tags": ["home"] }));
+    assert_eq!(made["path"], "Buy milk");
+    assert_eq!(made["tags"], json!(["home", "scratch"]));
+    let titled = bench.ok("note", json!({ "text": "A thought.", "title": "Idea" }));
+    assert_eq!(titled["path"], "Idea");
+    setup_index(&mut bench, "- Quick notes: Inbox");
+    let filed = bench.ok("note", json!({ "text": "Call the bank." }));
+    assert_eq!(filed["path"], "Inbox/Call the bank.");
+    assert_eq!(filed["tags"], json!([]));
+    // A strict connection keeps them in its project.
+    bench.connect(Some("Projects/Focus"), true);
+    let strict = bench.ok("note", json!({ "text": "Strict thought." }));
+    assert_eq!(strict["path"], "Projects/Focus/Strict thought.");
+    let context = bench.ok("context", json!({}));
+    assert!(context["places"].get("topics").is_none());
+    assert_eq!(context["places"]["quick"], "Projects/Focus");
+    let empty = bench.err("note", json!({ "text": "  " }));
+    assert!(empty.starts_with("text: it is empty"), "{empty}");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn the_task_tools_need_a_project_and_edit_access() {
+    let mut bench = Bench::new();
+    for (tool, args) in [
+        ("log", json!({ "text": "2026-11-27: x" })),
+        ("decide", json!({ "title": "x", "markdown": "y" })),
+        ("tick", json!({ "step": "M1 Notes" })),
+    ] {
+        let err = bench.err(tool, args);
+        assert!(err.starts_with("project: this connection has no project folder; give project"), "{tool}: {err}");
+    }
+    // By name in the projects folder, by path, and not at all.
+    assert_eq!(bench.ok("tick", json!({ "step": "M1 Notes", "project": "focus" }))["item"]["done"], true);
+    assert_eq!(bench.ok("tick", json!({ "step": "M2 Sync", "project": "Projects/Focus" }))["item"]["done"], true);
+    let nope = bench.err("log", json!({ "text": "x", "project": "Orbit" }));
+    assert!(nope.starts_with("project: "), "{nope}");
+    let top = bench.err("log", json!({ "text": "x", "project": "/" }));
+    assert!(top.contains("not the top level"), "{top}");
+    // Read-only access lists none of them and refuses each.
+    bench.settings.notes_access = NotesAccess::ReadOnly;
+    for (tool, args) in [
+        ("note", json!({ "text": "x" })),
+        ("log", json!({ "text": "x", "project": "Focus" })),
+        ("decide", json!({ "title": "x", "markdown": "y", "project": "Focus" })),
+        ("tick", json!({ "step": "M1 Notes", "project": "Focus" })),
+    ] {
+        let err = bench.err(tool, args);
+        assert!(err.contains("may only read notes"), "{tool}: {err}");
+    }
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn a_private_folder_or_page_of_the_same_name_is_never_used() {
+    let mut bench = Bench::new();
+    let now = bench.host.now;
+    // Projects/Orbit shows only through its tagged Index; its Decisions
+    // folder, Log, and Roadmap are private.
+    let (orbit, decisions) = {
+        let lib = bench.host.library();
+        let projects = lib
+            .folders()
+            .find(|f| f.name() == "Projects")
+            .unwrap()
+            .id();
+        let orbit = lib.create_folder("Orbit", Some(projects), now).unwrap();
+        let decisions = lib.create_folder("Decisions", Some(orbit), now).unwrap();
+        (orbit, decisions)
+    };
+    bench.page("Index", "Orbit: the code.", Some(orbit), true, &[]);
+    bench.page("Hidden choice", "xylophone", Some(decisions), false, &[]);
+    let private_log = bench.page("Log", "- Hidden plan xylophone", Some(orbit), false, &[]);
+    bench.page("Roadmap", "- [ ] Hidden step xylophone", Some(orbit), false, &[]);
+    bench.connect(Some("Projects/Orbit"), false);
+    let err = bench.err("decide", json!({ "title": "Use SQLite", "markdown": "Yes." }));
+    assert!(err.contains("You have a private folder named \"Projects/Orbit/Decisions\""), "{err}");
+    // The private Log stays as it was, and a Log the app may see is made.
+    let made = bench.ok("log", json!({ "text": "2026-11-27: Started." }));
+    assert_eq!(made["made"], true);
+    assert_ne!(id_of(&made), private_log);
+    assert!(bench.versions(private_log).is_empty(), "the private Log is untouched");
+    let roadmap = bench.err("tick", json!({ "step": "Hidden step" }));
+    assert!(roadmap.contains("no Roadmap page"), "{roadmap}");
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "0001");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn strict_reads_only_its_projects_places_and_two_logs_or_an_empty_step_are_errors() {
+    let mut bench = in_focus();
+    setup_index(&mut bench, PLACES);
+    bench.connect(Some("Projects/Focus"), true);
+    // The top-level Index is outside a strict project, so its naming isn't used.
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "0001");
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Focus", "markdown": "Focus.
+
+## Places
+
+- Decisions: Decisions, named F-01 Title" }),
+    );
+    let made = bench.ok("decide", json!({ "title": "Pick SQLite", "markdown": "Yes." }));
+    assert_eq!(made["path"], "Projects/Focus/Decisions/F-01 Pick SQLite");
+    // Two visible Logs: the error lists them, and no third is made.
+    bench.connect(Some("Projects/Focus"), false);
+    let focus = bench.world.focus;
+    bench.page("Log", "- One.", Some(focus), false, &[]);
+    bench.page("log", "- Two.", Some(focus), false, &[]);
+    let two = bench.err("log", json!({ "text": "2026-11-27: Three." }));
+    assert!(two.starts_with("project: "), "{two}");
+    let logs = bench.ok("search", json!({ "query": "Three" }));
+    assert_eq!(logs["total"], 0);
+    let empty = bench.err("tick", json!({ "step": "- [ ] " }));
+    assert!(empty.starts_with("step: "), "{empty}");
+    let marks = bench.err("tick", json!({ "step": "**" }));
+    assert!(marks.contains("only Markdown marks"), "{marks}");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn decide_takes_the_naming_from_the_decision_pages_when_no_index_it_reads_gives_it() {
+    // Strict: setup's Index names D-0001, which a strict call can't read;
+    // the decision already there shows the naming, and its number goes on.
+    let mut bench = in_focus();
+    setup_index(&mut bench, PLACES);
+    let first = bench.ok("decide", json!({ "title": "Store versions in SQLite", "markdown": "Yes." }));
+    assert_eq!(first["number"], "D-0001");
+    bench.connect(Some("Projects/Focus"), true);
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "D-0002");
+    let strict = bench.ok("decide", json!({ "title": "Sync over HTTPS", "markdown": "It passes firewalls." }));
+    assert_eq!(strict["path"], "Projects/Focus/Decisions/D-0002 Sync over HTTPS");
+    assert_eq!(strict["number"], "D-0002");
+    bench.assert_nothing_private();
+
+    // Normal, with no Index: the form most pages there share, past pages
+    // in other forms and pages that aren't numbered.
+    let mut bench = in_focus();
+    let now = bench.host.now;
+    let decisions = bench
+        .host
+        .library()
+        .create_folder("Decisions", Some(bench.world.focus), now)
+        .unwrap();
+    for title in ["ADR-003 Use Rust", "adr-001 Use GPUI", "0007 Odd one", "Decision notes", "3D printing", "Q3 plan"] {
+        bench.page(title, "Text.", Some(decisions), false, &[]);
+    }
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "ADR-004");
+    let made = bench.ok("decide", json!({ "title": "Keep a log", "markdown": "Yes." }));
+    assert_eq!(made["path"], "Projects/Focus/Decisions/ADR-004 Keep a log");
+    // An Index that names it still wins.
+    setup_index(&mut bench, PLACES);
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "D-0001");
+    // No numbered page: the default.
+    let mut bench = in_focus();
+    let now = bench.host.now;
+    let decisions = bench
+        .host
+        .library()
+        .create_folder("Decisions", Some(bench.world.focus), now)
+        .unwrap();
+    bench.page("Decision notes", "Text.", Some(decisions), false, &[]);
+    assert_eq!(bench.ok("context", json!({}))["next_decision"], "0001");
+    bench.assert_nothing_private();
+}
+
+/// The block ids an error lists, as `(block <id>)`.
+fn listed_ids(err: &str) -> Vec<String> {
+    err.split("(block ")
+        .skip(1)
+        .filter_map(|part| part.split(')').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn tick_refuses_its_own_step_as_a_new_one_and_ticks_a_twin_by_its_block_id() {
+    let mut bench = in_focus();
+    let roadmap = bench.world.roadmap.to_string();
+    // Round 3's call: the step itself as add_after made a copy of it.
+    for field in ["add_after", "add_before"] {
+        let same = bench.err("tick", json!({ "step": "M2 Sync", field: "- [ ] m2 sync" }));
+        assert!(
+            same.starts_with(&format!("{field}: it is the ticked step's own text")) && same.contains("the text of a new step"),
+            "{same}"
+        );
+    }
+    assert_eq!(markdown(&mut bench, &roadmap).trim_end(), "- [ ] M1 Notes\n- [ ] M2 Sync");
+    // Two items with the same text: the error lists their ids, and tick
+    // takes one.
+    let plan = bench.page(
+        "Plan",
+        "## M1\n\n- [x] Write tests\n\n## M2\n\n- [ ] Write tests",
+        Some(bench.world.focus),
+        true,
+        &[],
+    );
+    let note = plan.to_string();
+    let twins = bench.err("tick", json!({ "step": "Write tests", "note": note }));
+    assert!(twins.contains("give block, the id of the one to tick"), "{twins}");
+    let ids = listed_ids(&twins);
+    assert_eq!(ids.len(), 2, "{twins}");
+    let ticked = bench.ok("tick", json!({ "block": ids[1], "note": note, "add_after": "Ship it" }));
+    assert_eq!(ticked["item"], json!({ "text": "Write tests", "done": true, "was_done": false }));
+    assert_eq!(ticked["added"]["text"], "Ship it");
+    assert!(
+        markdown(&mut bench, &note).contains("## M2\n\n- [x] Write tests\n- [ ] Ship it"),
+        "{}",
+        markdown(&mut bench, &note)
+    );
+    // Both, a wrong id, and a heading's id are errors.
+    let both = bench.err("tick", json!({ "step": "Write tests", "block": ids[0], "note": note }));
+    assert!(both.contains("not both"), "{both}");
+    let wrong = bench.err("tick", json!({ "block": "nope", "note": note }));
+    assert!(wrong.starts_with("block: no checklist item"), "{wrong}");
+    let blocks = bench.ok("read", json!({ "note": note, "blocks": true }))["blocks"].clone();
+    let heading = blocks[0]["id"].as_str().unwrap().to_owned();
+    let not_item = bench.err("tick", json!({ "block": heading, "note": note }));
+    assert!(not_item.starts_with("block: no checklist item"), "{not_item}");
+    let neither = bench.err("tick", json!({ "note": note }));
+    assert!(neither.starts_with("step: it is empty"), "{neither}");
+    bench.assert_nothing_private();
+}

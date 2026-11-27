@@ -218,9 +218,32 @@ where
 {
     let style = Style {
         cards,
-        titles: None,
+        titles: LinkNames::Text,
     };
     markdown_in(doc, &files_dir_name(stem), drawings, ext_of, style)
+}
+
+/// A visible note's title and the path the Local AI tools name it by, or
+/// `None` for a note the caller may not name.
+pub type NotePaths<'a> = &'a dyn Fn(SpaceId) -> Option<(String, String)>;
+
+/// `markdown_with` in the Local AI form, each note link whose text isn't
+/// its note's title as `[[Folder/Title|text]]`, which links again when
+/// copied into another note.
+pub fn ai_markdown<'a, E>(
+    doc: &Document,
+    stem: &str,
+    paths: NotePaths<'_>,
+    ext_of: impl FnMut(ImageHash) -> E,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let style = Style {
+        cards: Cards::Shorthand,
+        titles: LinkNames::Paths(paths),
+    };
+    markdown_in(doc, &files_dir_name(stem), vec![], ext_of, style)
 }
 
 /// The title each note a link goes to has now, or `None` for a note Focus
@@ -242,7 +265,7 @@ where
 {
     let style = Style {
         cards: Cards::Labelled,
-        titles: Some(titles),
+        titles: LinkNames::Titles(titles),
     };
     markdown_in(doc, files_dir, vec![], ext_of, style)
 }
@@ -252,7 +275,18 @@ where
 #[derive(Clone, Copy)]
 struct Style<'t> {
     cards: Cards,
-    titles: Option<NoteTitles<'t>>,
+    titles: LinkNames<'t>,
+}
+
+/// What a note link names besides its text.
+#[derive(Clone, Copy)]
+enum LinkNames<'t> {
+    /// Only its text.
+    Text,
+    /// Its note's title, when that isn't its text.
+    Titles(NoteTitles<'t>),
+    /// Its note's path, when its title isn't its text.
+    Paths(NotePaths<'t>),
 }
 
 fn markdown_in<'a, E>(
@@ -382,7 +416,7 @@ where
 {
     let style = Style {
         cards: Cards::Labelled,
-        titles: None,
+        titles: LinkNames::Text,
     };
     canvas_in(doc, &canvas_files_dir_name(stem), ext_of, style)
 }
@@ -401,7 +435,7 @@ where
 {
     let style = Style {
         cards: Cards::Labelled,
-        titles: Some(titles),
+        titles: LinkNames::Titles(titles),
     };
     canvas_in(doc, files_dir, ext_of, style)
 }
@@ -675,7 +709,7 @@ pub fn box_markdown(doc: &Document, id: BoxId) -> String {
         &mut ext_of,
         Style {
             cards: Cards::Shorthand,
-            titles: None,
+            titles: LinkNames::Text,
         },
     )
 }
@@ -1058,7 +1092,7 @@ fn format_inline(
     text: &str,
     marks: &Marks,
     slice: Range<u32>,
-    titles: Option<NoteTitles<'_>>,
+    titles: LinkNames<'_>,
 ) -> String {
     format_inline_at(text, marks, slice, true, titles)
 }
@@ -1073,7 +1107,7 @@ fn format_inline_at(
     marks: &Marks,
     slice: Range<u32>,
     line_start: bool,
-    titles: Option<NoteTitles<'_>>,
+    titles: LinkNames<'_>,
 ) -> String {
     let mut out = String::new();
     let mut at = slice.start;
@@ -1115,11 +1149,13 @@ fn format_inline_at(
             }
             None => {
                 out.push_str("[[");
-                let title = link
-                    .target
-                    .note()
-                    .zip(titles)
-                    .and_then(|(note, titles)| titles(note));
+                let title = match (link.target.note(), titles) {
+                    (Some(note), LinkNames::Titles(titles)) => titles(note),
+                    (Some(note), LinkNames::Paths(paths)) => paths(note)
+                        .filter(|(title, _)| title != words)
+                        .map(|(_, path)| path),
+                    _ => None,
+                };
                 if let Some(title) = title
                     .filter(|title| title != words && !title.contains(['[', ']', '|', '\n']))
                 {

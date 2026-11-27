@@ -44,8 +44,8 @@ impl Path<'_> {
         }
     }
 
-    /// How a message names it as a place fields sit in: `update_note`,
-    /// `canvas_ops.add_nodes[0]`.
+    /// How a message names it as a place fields sit in: `edit_canvas`,
+    /// `add_nodes[0]`.
     fn place(&self) -> String {
         match self {
             Path::Root(tool) => (*tool).to_owned(),
@@ -303,16 +303,16 @@ fn show_num(n: f64) -> String {
     }
 }
 
-/// Whether `option` takes something away, as `remove_block` does.
+/// Whether `option` takes something away, as `remove` does.
 fn destructive(option: &str) -> bool {
     ["remove", "delete", "trash"]
         .iter()
         .any(|word| option.starts_with(word))
 }
 
-/// The `update_*` option among `options` for `got` when it is a word for
-/// changing something: `move_nodes` gives `update_nodes`, `edit_block`
-/// `update_block`. Without one for the same items, `update_block`.
+/// The option among `options` for `got` when it is a word for changing
+/// something: `move_nodes` gives `update_nodes`, and among a page's ops
+/// `update_block` gives `change`.
 fn changing<'a>(got: &str, options: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let got = got.to_ascii_lowercase();
     // Whole words, so "remove" isn't read as "move".
@@ -325,7 +325,10 @@ fn changing<'a>(got: &str, options: impl Iterator<Item = &'a str>) -> Option<&'a
     if !changes {
         return None;
     }
-    let updates: Vec<&str> = options
+    let all: Vec<&str> = options.collect();
+    let updates: Vec<&str> = all
+        .iter()
+        .copied()
         .filter(|option| option.starts_with("update_"))
         .collect();
     let items = |name: &str| -> String {
@@ -338,7 +341,7 @@ fn changing<'a>(got: &str, options: impl Iterator<Item = &'a str>) -> Option<&'a
     updates
         .iter()
         .find(|option| !wanted.is_empty() && items(option) == wanted)
-        .or_else(|| updates.iter().find(|option| **option == "update_block"))
+        .or_else(|| all.iter().find(|option| **option == "change"))
         .copied()
 }
 
@@ -351,11 +354,11 @@ fn aside(got: &str, near: &str) -> &'static str {
             .any(|w| w == word)
     };
     if has("rename") {
-        " (to rename the note, set title)"
+        " (organize renames a note)"
     } else if has("move") && matches!(near, "update_nodes" | "update_shapes") {
         " (give the item's id with its new x and y)"
-    } else if has("move") && near == "update_block" {
-        " (a block doesn't move: remove_block it, then insert_after where it should go)"
+    } else if has("move") && near == "change" {
+        " (a block doesn't move: remove it, then insert it where it should go)"
     } else {
         ""
     }
@@ -397,20 +400,20 @@ mod tests {
     fn schema() -> Value {
         json!({
             "type": "object",
-            "required": ["note_id"],
+            "required": ["note"],
             "properties": {
-                "note_id": { "type": "string" },
+                "note": { "type": "string" },
                 "tags": { "type": "array", "items": { "type": "string" } },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                 "alt": { "type": ["string", "null"] },
                 "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
-                "operations": {
+                "ops": {
                     "type": "array",
                     "items": {
                         "type": "object",
                         "required": ["op"],
                         "properties": {
-                            "op": { "type": "string", "enum": ["append_markdown", "update_block", "remove_block"] },
+                            "op": { "type": "string", "enum": ["append", "change", "remove"] },
                             "color": { "type": "string" },
                             "done": { "type": "boolean" }
                         }
@@ -421,16 +424,16 @@ mod tests {
     }
 
     fn err(args: Value) -> String {
-        check_args("update_note", &schema(), &args).unwrap_err()
+        check_args("edit_page", &schema(), &args).unwrap_err()
     }
 
     #[test]
     fn good_arguments_pass() {
         let args = json!({
-            "note_id": "x", "tags": ["a"], "limit": 5, "alt": null, "point": [1, 2.5],
-            "operations": [{ "op": "update_block", "done": true }]
+            "note": "x", "tags": ["a"], "limit": 5, "alt": null, "point": [1, 2.5],
+            "ops": [{ "op": "change", "done": true }]
         });
-        assert_eq!(check_args("update_note", &schema(), &args), Ok(()));
+        assert_eq!(check_args("edit_page", &schema(), &args), Ok(()));
         assert!(
             check_args(
                 "t",
@@ -444,48 +447,48 @@ mod tests {
     #[test]
     fn each_mistake_says_where_what_and_the_fix() {
         assert_eq!(
-            err(json!({ "note_id": "x", "tags": "atlas" })),
+            err(json!({ "note": "x", "tags": "atlas" })),
             "tags must be an array of strings, got a string; use [\"atlas\"]"
         );
         assert_eq!(
-            err(json!({ "note_id": 12345 })),
-            "note_id must be a string, got a number"
+            err(json!({ "note": 12345 })),
+            "note must be a string, got a number"
         );
         assert_eq!(
             err(json!({})),
-            "missing required field \"note_id\" in update_note"
+            "missing required field \"note\" in edit_page"
         );
         assert_eq!(
-            err(json!({ "note_idd": "x" })),
-            "unknown field \"note_idd\" in update_note; did you mean \"note_id\"?"
+            err(json!({ "notee": "x" })),
+            "unknown field \"notee\" in edit_page; did you mean \"note\"?"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "archived": true })),
-            "unknown field \"archived\" in update_note; known fields: note_id, tags, limit, alt, point, operations"
+            err(json!({ "note": "x", "archived": true })),
+            "unknown field \"archived\" in edit_page; known fields: note, tags, limit, alt, point, ops"
         );
         assert_eq!(
             err(
-                json!({ "note_id": "x", "operations": [{ "op": "update_block", "colour": "red" }] })
+                json!({ "note": "x", "ops": [{ "op": "change", "colour": "red" }] })
             ),
-            "unknown field \"colour\" in operations[0]; did you mean \"color\"?"
+            "unknown field \"colour\" in ops[0]; did you mean \"color\"?"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "operations": [{ "op": "update_blok" }] })),
-            "operations[0].op must be one of: \"append_markdown\", \"update_block\", \"remove_block\"; got \"update_blok\"; did you mean \"update_block\"?"
+            err(json!({ "note": "x", "ops": [{ "op": "chnge" }] })),
+            "ops[0].op must be one of: \"append\", \"change\", \"remove\"; got \"chnge\"; did you mean \"change\"?"
         );
         // A near miss is never steered to an op that takes things away.
         assert_eq!(
-            err(json!({ "note_id": "x", "operations": [{ "op": "rename_block" }] })),
-            "operations[0].op must be one of: \"append_markdown\", \"update_block\", \"remove_block\"; got \"rename_block\"; did you mean \"update_block\"? (to rename the note, set title)"
+            err(json!({ "note": "x", "ops": [{ "op": "rename_block" }] })),
+            "ops[0].op must be one of: \"append\", \"change\", \"remove\"; got \"rename_block\"; did you mean \"change\"? (organize renames a note)"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "operations": [{ "op": "remove_blok" }] })),
-            "operations[0].op must be one of: \"append_markdown\", \"update_block\", \"remove_block\"; got \"remove_blok\""
+            err(json!({ "note": "x", "ops": [{ "op": "remove_blok" }] })),
+            "ops[0].op must be one of: \"append\", \"change\", \"remove\"; got \"remove_blok\""
         );
         // Page blocks have no x and y, so a page move gets page advice.
         assert_eq!(
-            err(json!({ "note_id": "x", "operations": [{ "op": "move_block" }] })),
-            "operations[0].op must be one of: \"append_markdown\", \"update_block\", \"remove_block\"; got \"move_block\"; did you mean \"update_block\"? (a block doesn't move: remove_block it, then insert_after where it should go)"
+            err(json!({ "note": "x", "ops": [{ "op": "move_block" }] })),
+            "ops[0].op must be one of: \"append\", \"change\", \"remove\"; got \"move_block\"; did you mean \"change\"? (a block doesn't move: remove it, then insert it where it should go)"
         );
         // A field the call means to move or change something with points at
         // the update, never at the field that removes it.
@@ -498,51 +501,51 @@ mod tests {
             }
         });
         assert_eq!(
-            check_args("canvas_ops", &canvas, &json!({ "move_nodes": [] })).unwrap_err(),
-            "unknown field \"move_nodes\" in canvas_ops; did you mean \"update_nodes\"? (give the item's id with its new x and y)"
+            check_args("edit_canvas", &canvas, &json!({ "move_nodes": [] })).unwrap_err(),
+            "unknown field \"move_nodes\" in edit_canvas; did you mean \"update_nodes\"? (give the item's id with its new x and y)"
         );
         assert_eq!(
-            check_args("canvas_ops", &canvas, &json!({ "remove_node": [] })).unwrap_err(),
-            "unknown field \"remove_node\" in canvas_ops; known fields: update_nodes, remove_nodes, add_nodes"
+            check_args("edit_canvas", &canvas, &json!({ "remove_node": [] })).unwrap_err(),
+            "unknown field \"remove_node\" in edit_canvas; known fields: update_nodes, remove_nodes, add_nodes"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "operations": [{}] })),
-            "missing required field \"op\" in operations[0]"
+            err(json!({ "note": "x", "ops": [{}] })),
+            "missing required field \"op\" in ops[0]"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "limit": 500 })),
+            err(json!({ "note": "x", "limit": 500 })),
             "limit must be at most 100, got 500"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "limit": "5" })),
+            err(json!({ "note": "x", "limit": "5" })),
             "limit must be a whole number, got a string; send the number without quotes: 5"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "limit": 2.5 })),
+            err(json!({ "note": "x", "limit": 2.5 })),
             "limit must be a whole number, got a fraction"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "point": [1] })),
+            err(json!({ "note": "x", "point": [1] })),
             "point needs at least 2 items, got 1"
         );
         assert_eq!(
             err(
-                json!({ "note_id": "x", "operations": [{ "op": "update_block", "done": "true" }] })
+                json!({ "note": "x", "ops": [{ "op": "change", "done": "true" }] })
             ),
-            "operations[0].done must be true or false, got a string; send true without quotes"
+            "ops[0].done must be true or false, got a string; send true without quotes"
         );
         assert_eq!(
-            err(json!({ "note_id": "x", "alt": 3 })),
+            err(json!({ "note": "x", "alt": 3 })),
             "alt must be a string or null, got a number"
         );
         assert_eq!(
             check_args(
-                "list_ai_tags",
+                "context",
                 &json!({"type": "object", "properties": {}}),
                 &json!({"x": 1})
             )
             .unwrap_err(),
-            "unknown field \"x\" in list_ai_tags; it takes no fields"
+            "unknown field \"x\" in context; it takes no fields"
         );
     }
 }

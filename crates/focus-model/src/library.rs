@@ -1095,6 +1095,7 @@ mod tags;
 mod tasks;
 mod vault;
 mod versions;
+pub use versions::VersionCard;
 
 pub(crate) use ai::label_room;
 pub use ai_scope::{

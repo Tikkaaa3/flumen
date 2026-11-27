@@ -81,7 +81,8 @@ pub use estimate::Estimate;
 pub use folder::{FOLDER_NAME_MAX, Folder, FolderError, folder_name};
 pub use export::{
     Asset, AssetSource, Cards, Drawing, box_markdown, canvas_file_name, canvas_files_dir_name,
-    file_name, file_stem, files_dir_name, is_asset_name, json_canvas, markdown, markdown_with,
+    ai_markdown, file_name, file_stem, files_dir_name, is_asset_name, json_canvas, markdown,
+    markdown_with, NotePaths,
     png_file_name, sanitize_file_stem, sniff_ext, svg_file_name, NoteTitles, vault_canvas,
     vault_markdown,
 };
@@ -108,7 +109,7 @@ pub use library::{
     CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,
     CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, InsertAt, LabelAt, Library,
     LinkedFrom, MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteLinkState, NoteSort, PageEdits, PageOp, Persist, Purged,
-    Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
+    Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, VersionCard, Refused, Removed, Renamed, SCRATCH_TAG,
     ShapeLabel, Snapshot, SpaceFilter, StoredNoteLink, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
     KnownTitles, TagMatch, ToTask, UpdatedCanvas, VaultBody, VaultBuild, VaultFile, VaultImported, code_text, file_title, first_line, label_shape, link_title,
     parse_allowlist_tag, shape_label,

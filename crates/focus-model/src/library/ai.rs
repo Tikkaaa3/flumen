@@ -19,11 +19,16 @@ use crate::markdown_import::{
     ParsedBlock, link_note_titles, parse_canvas_markdown, parse_inline_markdown, parse_markdown,
 };
 use crate::marks::{MarkSet, Marks};
-use crate::shape::{Dash, Fill, Look, Rough, Shape, ShapeKind, check_box, within_reach};
+use crate::shape::{Dash, Fill, Gradient, Look, Rough, Shape, ShapeKind, check_box, within_reach};
 use crate::space::{Layout, Space, Title};
-use crate::tag::{Tag, TagName};
+use crate::tag::{Tag, TagColor, TagName};
 use crate::textbox::{BoxFill, BoxText, TextBox};
 use crate::time::Timestamp;
+
+/// The most matches one `PageOp::ReplaceText` with `all` replaces. Each
+/// one rewrites its block's text, so a find of one letter in a long page
+/// would otherwise hold the app for minutes.
+pub const REPLACE_ALL_MAX: usize = 2_000;
 
 /// Default allowlist tag for Local AI (MCP) access.
 pub const DEFAULT_AI_TAG: &str = "ai";
@@ -73,6 +78,11 @@ pub enum PageOp {
     },
     /// Gives an image block alt text; empty clears it.
     SetAlt { block_id: BlockId, alt: String },
+    /// Gives a card the colour of its edge strip, or takes it off.
+    SetColor {
+        block_id: BlockId,
+        color: Option<TagColor>,
+    },
     /// Updates a single block in place, keeping its `BlockId` and shifting ink
     /// anchors cleanly.
     /// `markdown` must make one block; on a code block it is the raw code.
@@ -158,6 +168,9 @@ pub struct CanvasNodeSpec {
     pub image: Option<Image>,
     /// An image node's alt text.
     pub alt: String,
+    /// What paints under the box's text: a palette colour, which may run
+    /// into a second one.
+    pub fill: Option<BoxFill>,
 }
 
 /// A shape to create on a Note Space (Canvas).
@@ -176,6 +189,8 @@ pub struct CanvasShapeSpec {
     /// Text Focus centres on the shape as a text node grouped with it, so
     /// the two move, align, and delete together.
     pub label: Option<ShapeLabel>,
+    /// A frame's title; other kinds keep none.
+    pub title: String,
 }
 
 /// A shape's label: its Markdown and where on the shape it sits.
@@ -250,6 +265,8 @@ pub struct CanvasNodeUpdate {
     pub layer: Option<CanvasLayer>,
     /// An image node's new alt text; empty clears it.
     pub alt: Option<String>,
+    /// A new background, or `Some(None)` to take it off.
+    pub fill: Option<Option<BoxFill>>,
 }
 
 /// Partial style update for an existing shape so unspecified fields keep their
@@ -264,6 +281,8 @@ pub struct CanvasLookPatch {
     pub rough: Option<Rough>,
     pub round: Option<bool>,
     pub opacity: Option<u8>,
+    /// A solid fill's gradient, or `Some(None)` to take it off.
+    pub gradient: Option<Option<Gradient>>,
 }
 
 impl CanvasLookPatch {
@@ -292,6 +311,9 @@ impl CanvasLookPatch {
         if let Some(v) = self.opacity {
             look.opacity = v;
         }
+        if let Some(v) = self.gradient {
+            look.gradient = v;
+        }
         look.clamped()
     }
 }
@@ -309,6 +331,8 @@ pub struct CanvasShapeUpdate {
     pub layer: Option<CanvasLayer>,
     /// A new label, placed again from scratch; empty Markdown removes it.
     pub label: Option<ShapeLabel>,
+    /// A frame's new title.
+    pub title: Option<String>,
 }
 
 /// Targeted update for an existing Canvas edge / arrow. A new `from` or
@@ -729,7 +753,7 @@ impl<P: Persist> Library<P> {
                             && doc.index_of(*block_id).is_none()
                         {
                             return Err(AiNoteError::InvalidOp(format!(
-                                "block {block_id} isn't in this note; read_note again for current block ids"
+                                "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                             )));
                         }
                     }
@@ -740,12 +764,22 @@ impl<P: Persist> Library<P> {
                             )));
                         }
                     }
+                    PageOp::SetColor { block_id, .. } => {
+                        if !doc
+                            .block(*block_id)
+                            .is_some_and(|b| b.kind() == BlockKind::Card)
+                        {
+                            return Err(AiNoteError::InvalidOp(format!(
+                                "block {block_id} is not a card in this note; color is a card's edge strip"
+                            )));
+                        }
+                    }
                     PageOp::InsertAfter { block_id, .. }
                     | PageOp::InsertBefore { block_id, .. }
                     | PageOp::RemoveBlock { block_id } => {
                         if doc.index_of(*block_id).is_none() {
                             return Err(AiNoteError::InvalidOp(format!(
-                                "block {block_id} isn't in this note; read_note again for current block ids"
+                                "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                             )));
                         }
                     }
@@ -758,7 +792,7 @@ impl<P: Persist> Library<P> {
                     } => {
                         let Some(block) = doc.block(*block_id) else {
                             return Err(AiNoteError::InvalidOp(format!(
-                                "block {block_id} isn't in this note; read_note again for current block ids"
+                                "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                             )));
                         };
                         if block.kind().is_image() {
@@ -805,7 +839,7 @@ impl<P: Persist> Library<P> {
                         };
                         let Some(block) = doc.block(*block_id) else {
                             return Err(AiNoteError::InvalidOp(format!(
-                                "block {block_id} isn't in this note; read_note again for current block ids"
+                                "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                             )));
                         };
                         if block.kind().is_image() {
@@ -825,8 +859,14 @@ impl<P: Persist> Library<P> {
         // `[[Title]]` links a note the bridge may see, or one this note
         // already links by that text, so a note that goes out as Markdown
         // and comes back keeps its links. Any other stays text.
-        let names = NoteNames::of(self.gate_notes(gate).into_iter())
-            .holding(&self.documents[&space].document);
+        // Through a scope, a title names the visible note nearest to this
+        // one's folder, so `[[Roadmap]]` in one project's Log links that
+        // project's Roadmap.
+        let names = match gate {
+            AiGate::Scope(scope) => self.ai_note_names(scope, self.space_folder(space)),
+            AiGate::Tag(_) => NoteNames::of(self.gate_notes(gate).into_iter()),
+        }
+        .holding(&self.documents[&space].document);
         let resolve = |title: &str| names.find(title);
 
         // Run all ops inside `Tx` and roll back cleanly if any op fails, BEFORE
@@ -863,7 +903,7 @@ impl<P: Persist> Library<P> {
                         PageOp::InsertAfter { block_id, markdown } => {
                             let Some(ix) = tx.document().index_of(block_id) else {
                                 return Err(AiNoteError::InvalidOp(format!(
-                                    "block {block_id} isn't in this note; read_note again for current block ids"
+                                    "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                                 )));
                             };
                             let copies = markdown_to_copies(&markdown, &resolve, now);
@@ -874,7 +914,7 @@ impl<P: Persist> Library<P> {
                         PageOp::InsertBefore { block_id, markdown } => {
                             let Some(ix) = tx.document().index_of(block_id) else {
                                 return Err(AiNoteError::InvalidOp(format!(
-                                    "block {block_id} isn't in this note; read_note again for current block ids"
+                                    "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                                 )));
                             };
                             let copies = markdown_to_copies(&markdown, &resolve, now);
@@ -890,7 +930,7 @@ impl<P: Persist> Library<P> {
                             }
                             let ix_of = |id: BlockId, tx: &Tx<'_>| {
                                 tx.document().index_of(id).ok_or_else(|| {
-                                    AiNoteError::InvalidOp(format!("block {id} isn't in this note; read_note again for current block ids"))
+                                    AiNoteError::InvalidOp(format!("block {id} isn't in this note; read the note with blocks: true for current block ids"))
                                 })
                             };
                             match at {
@@ -911,10 +951,24 @@ impl<P: Persist> Library<P> {
                         PageOp::SetAlt { block_id, alt } => {
                             let Some(ix) = tx.document().index_of(block_id) else {
                                 return Err(AiNoteError::InvalidOp(format!(
-                                    "block {block_id} isn't in this note; read_note again for current block ids"
+                                    "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                                 )));
                             };
                             tx.set_alt(ix, &alt);
+                            touched_ids.push(block_id);
+                        }
+                        PageOp::SetColor { block_id, color } => {
+                            let Some(ix) = tx.document().index_of(block_id) else {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
+                                )));
+                            };
+                            if tx.block(ix).kind() != BlockKind::Card {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "block {block_id} is not a card in this note; color is a card's edge strip"
+                                )));
+                            }
+                            tx.set_color(ix, color);
                             touched_ids.push(block_id);
                         }
                         PageOp::UpdateBlock {
@@ -926,7 +980,7 @@ impl<P: Persist> Library<P> {
                         } => {
                             let Some(ix) = tx.document().index_of(block_id) else {
                                 return Err(AiNoteError::InvalidOp(format!(
-                                    "block {block_id} isn't in this note; read_note again for current block ids"
+                                    "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                                 )));
                             };
                             let current_kind = tx.block(ix).kind();
@@ -954,7 +1008,7 @@ impl<P: Persist> Library<P> {
                                         link_note_titles(&mut parsed, &resolve);
                                         if parsed.len() > 1 {
                                             return Err(AiNoteError::InvalidOp(format!(
-                                                "update_block changes one block, and this Markdown makes {}; update this block with the first and add the rest with insert_after {block_id}",
+                                                "change takes one block's Markdown, and this makes {}; change block {block_id} with the first and add the rest with an insert op after it",
                                                 parsed.len()
                                             )));
                                         }
@@ -1014,7 +1068,7 @@ impl<P: Persist> Library<P> {
                                 Some(id) => {
                                     let Some(ix) = tx.document().index_of(id) else {
                                         return Err(AiNoteError::InvalidOp(format!(
-                                            "block {id} isn't in this note; read_note again for current block ids"
+                                            "block {id} isn't in this note; read the note with blocks: true for current block ids"
                                         )));
                                     };
                                     vec![ix]
@@ -1048,6 +1102,12 @@ impl<P: Persist> Library<P> {
                                     "text {find:?} isn't in {place}"
                                 )));
                             }
+                            if hits.len() > REPLACE_ALL_MAX {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "text {find:?} is in {place} {} times, and one replace changes at most {REPLACE_ALL_MAX}; make find longer",
+                                    hits.len()
+                                )));
+                            }
                             if hits.len() > 1 && !all {
                                 let listed: Vec<String> = hits
                                     .iter()
@@ -1062,7 +1122,7 @@ impl<P: Persist> Library<P> {
                                     })
                                     .collect();
                                 return Err(AiNoteError::InvalidOp(format!(
-                                    "text {find:?} is in {place} {} times: {}; make find longer so it matches once, give the block_id, or send all: true to replace every match",
+                                    "text {find:?} is in {place} {} times: {}; make find longer so it matches once, or send all: true to replace every match",
                                     hits.len(),
                                     listed.join(", ")
                                 )));
@@ -1106,7 +1166,7 @@ impl<P: Persist> Library<P> {
                         PageOp::RemoveBlock { block_id } => {
                             let Some(ix) = tx.document().index_of(block_id) else {
                                 return Err(AiNoteError::InvalidOp(format!(
-                                    "block {block_id} isn't in this note; read_note again for current block ids"
+                                    "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                                 )));
                             };
                             removed.push((block_id, tx.block(ix).kind()));
@@ -1232,7 +1292,7 @@ impl<P: Persist> Library<P> {
         match hits.as_slice() {
             [(id, _)] => Ok(*id),
             [] => Err(AiNoteError::InvalidOp(format!(
-                "no block in this note has the text {find:?} (find matches a block's plain text, without Markdown marks); search_ai_notes or read_note shows what is there"
+                "no block in this note has the text {find:?} (find matches a block's plain text, without Markdown marks such as ## or - [ ]); read the note to see what is there"
             ))),
             _ => {
                 let listed: Vec<String> = hits
@@ -1241,7 +1301,7 @@ impl<P: Persist> Library<P> {
                     .map(|(id, text)| format!("{id} ({text:?})"))
                     .collect();
                 Err(AiNoteError::InvalidOp(format!(
-                    "text {find:?} is in {} blocks: {}; make find longer so it names one block, or give its block_id",
+                    "text {find:?} is in {} blocks: {}; make find longer so it names one block, or give the block's id as block",
                     hits.len(),
                     listed.join(", ")
                 )))
@@ -1427,6 +1487,9 @@ impl<P: Persist> Library<P> {
                     if let Some(border) = upd.border {
                         tx.set_border(upd.id, border);
                     }
+                    if let Some(fill) = upd.fill {
+                        tx.set_box_fill(upd.id, fill);
+                    }
                     if let Some(md) = upd.markdown {
                         let copies = canvas_markdown_to_copies(&md, now);
                         tx.replace_box_blocks(upd.id, copies);
@@ -1477,6 +1540,16 @@ impl<P: Persist> Library<P> {
                     if let Some(patch) = upd.look {
                         let merged = patch.apply(existing.look());
                         tx.set_shape_look(upd.id, merged);
+                    }
+                    if let Some(title) = &upd.title {
+                        if !existing.kind().is_frame() {
+                            return Err(AiNoteError::InvalidOp(format!(
+                                "shape {} is a {}, and only a frame has a title; give it a label",
+                                upd.id,
+                                existing.kind().key()
+                            )));
+                        }
+                        tx.set_shape_title(upd.id, title);
                     }
                     match (upd.label, label) {
                         (Some(new), label) if new.markdown.trim().is_empty() => {
@@ -1791,7 +1864,9 @@ fn copies_of(blocks: Vec<ParsedBlock>, now: Timestamp) -> Vec<Copied> {
         .into_iter()
         .map(|b| match b.kind.is_image() {
             true => Copied::image(b.kind, &b.alt, now),
-            false => Copied::with_marks(b.kind, b.text, b.marks, now).with_depth(b.depth),
+            false => Copied::with_marks(b.kind, b.text, b.marks, now)
+                .with_depth(b.depth)
+                .with_color(b.color),
         })
         .collect()
 }
@@ -2148,6 +2223,9 @@ fn apply_linked_additions(
                 tx.add_box_with_width([node.x, node.y], node.width, node.border, copies)
             }
         };
+        if node.fill.is_some() {
+            tx.set_box_fill(box_id, node.fill);
+        }
         if let Some(ref key) = node.key {
             node_map.insert(key.clone(), box_id);
         }
@@ -2168,6 +2246,9 @@ fn apply_linked_additions(
             shape.angle,
             shape.look,
         );
+        if shape.kind.is_frame() && !shape.title.trim().is_empty() {
+            tx.set_shape_title(shape_id, &shape.title);
+        }
         if let Some(ref key) = shape.key {
             shape_map.insert(key.clone(), shape_id);
         }
@@ -2567,7 +2648,7 @@ fn ids_of(kind: &str, doc: &Document) -> Vec<String> {
 fn missing(kind: &str, id: &str, doc: &Document) -> AiNoteError {
     let hint = match closest(id, ids_of(kind, doc).into_iter()) {
         Some(near) => format!("; did you mean {near}?"),
-        None => format!("; read_note lists this note's {kind} ids"),
+        None => format!("; read the note for its {kind} ids"),
     };
     AiNoteError::InvalidOp(format!("{kind} {id} not found{hint}"))
 }
@@ -2629,10 +2710,10 @@ fn resolve_edge_end(
                     let ids = ids_of("node", doc).into_iter().chain(ids_of("shape", doc));
                     match closest(id, ids) {
                         Some(near) => format!("no node or shape in this note has that id; did you mean {near}?"),
-                        None => "no node or shape in this note has that id; read_note lists them".into(),
+                        None => "no node or shape in this note has that id; read the note for them".into(),
                     }
                 } else {
-                    "a symbolic key only names a node or shape added in the same call; use its UUID from create_note_space or read_note".into()
+                    "a symbolic key only names a node or shape added in the same call; use its id from the reply that made it, or from a read".into()
                 };
                 AiNoteError::InvalidOp(format!("edge target {id:?} not found: {hint}"))
             })
@@ -3233,7 +3314,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(
-            format!("{err:?}").contains("update_block changes one block"),
+            format!("{err:?}").contains("change takes one block"),
             "{err:?}"
         );
         lib.apply_ai_page_ops(space, "ai", None, vec![update(para, "## Title", None)], now)
@@ -3287,6 +3368,7 @@ mod tests {
         let mut lib = fresh_lib();
         let spec = CanvasSpec {
             nodes: vec![CanvasNodeSpec {
+                fill: None,
                 key: Some("n1".into()),
                 x: 0.0,
                 y: 0.0,
@@ -3298,6 +3380,7 @@ mod tests {
                 alt: String::new(),
             }],
             shapes: vec![CanvasShapeSpec {
+                title: String::new(),
                 key: Some("s1".into()),
                 kind: ShapeKind::Diamond,
                 x: 400.0,
@@ -3412,6 +3495,7 @@ mod tests {
         // 1. Failing create_ai_canvas (missing edge target) leaves zero ghost spaces.
         let bad_canvas = CanvasSpec {
             nodes: vec![CanvasNodeSpec {
+                fill: None,
                 key: Some("a".into()),
                 x: 0.0,
                 y: 0.0,
@@ -3495,6 +3579,7 @@ mod tests {
                 CanvasSpec {
                     nodes: vec![],
                     shapes: vec![CanvasShapeSpec {
+                        title: String::new(),
                         key: Some("s".into()),
                         kind: ShapeKind::Ellipse,
                         x: 500.0,
@@ -3540,6 +3625,7 @@ mod tests {
                 CanvasSpec {
                     nodes: vec![],
                     shapes: vec![CanvasShapeSpec {
+                        title: String::new(),
                         key: Some("s".into()),
                         kind: ShapeKind::Rectangle,
                         x: 10.0,
@@ -3576,6 +3662,7 @@ mod tests {
             None,
             CanvasOps {
                 update_shapes: vec![CanvasShapeUpdate {
+                    title: None,
                     id: sid,
                     x: None,
                     y: None,
@@ -3583,6 +3670,7 @@ mod tests {
                     height: None,
                     angle: None,
                     look: Some(CanvasLookPatch {
+                        gradient: None,
                         opacity: Some(50),
                         ..CanvasLookPatch::default()
                     }),
@@ -3616,6 +3704,7 @@ mod tests {
         let now = Timestamp::from_millis(7000);
         let mut lib = fresh_lib();
         let node = |key: &str, x: f32| CanvasNodeSpec {
+            fill: None,
             key: Some(key.into()),
             x,
             y: 40.0,
@@ -3627,6 +3716,7 @@ mod tests {
             alt: String::new(),
         };
         let band = |key: &str, layer| CanvasShapeSpec {
+            title: String::new(),
             key: Some(key.into()),
             kind: ShapeKind::Rectangle,
             x: -20.0,
@@ -3719,6 +3809,7 @@ mod tests {
                         from_side: Some(BoxSide::Bottom),
                         to_side: None,
                         look: Some(CanvasLookPatch {
+                            gradient: None,
                             dash: Some(Dash::Dashed),
                             ..CanvasLookPatch::default()
                         }),
@@ -3772,6 +3863,7 @@ mod tests {
                 None,
                 CanvasOps {
                     update_nodes: vec![CanvasNodeUpdate {
+                        fill: None,
                         id: typo,
                         x: Some(10.0),
                         y: None,
@@ -3798,6 +3890,7 @@ mod tests {
         let now = Timestamp::from_millis(8000);
         let mut lib = fresh_lib();
         let shape = |label: Option<ShapeLabel>| CanvasShapeSpec {
+            title: String::new(),
             key: Some("db".into()),
             kind: ShapeKind::Rectangle,
             x: 0.0,
@@ -3846,6 +3939,7 @@ mod tests {
         // Moving the shape takes its label along; a new label at the top
         // takes the same node.
         let update = |x, label| CanvasShapeUpdate {
+            title: None,
             id: sid,
             x,
             y: None,
@@ -3911,6 +4005,7 @@ mod tests {
         let now = Timestamp::from_millis(8000);
         let mut lib = fresh_lib();
         let node = |key: &str, x| CanvasNodeSpec {
+            fill: None,
             key: Some(key.into()),
             x,
             y: 0.0,
@@ -3943,6 +4038,7 @@ mod tests {
         let spec = CanvasSpec {
             nodes: vec![node("in", 0.0), node("out", 800.0), node("log", 800.0)],
             shapes: vec![CanvasShapeSpec {
+                title: String::new(),
                 key: Some("gate".into()),
                 kind: ShapeKind::Diamond,
                 x: 400.0,
@@ -4102,6 +4198,7 @@ screen ",
         // A canvas image node, then its alt text changed.
         let spec = CanvasSpec {
             nodes: vec![CanvasNodeSpec {
+                fill: None,
                 key: Some("shot".into()),
                 x: 0.0,
                 y: 0.0,
@@ -4126,6 +4223,7 @@ screen ",
         assert_eq!(alt_of(&lib), "Dashboard");
         let update = |alt: &str| CanvasOps {
             update_nodes: vec![CanvasNodeUpdate {
+                fill: None,
                 id: node,
                 x: None,
                 y: None,

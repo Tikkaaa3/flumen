@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::{Library, Loaded, Persist, changes, notes, pdfs, prune_card_study};
 use crate::document::{Selected, Tx};
 use crate::edit::Class;
-use crate::id::{BlockId, SpaceId};
+use crate::id::{BlockId, FolderId, SpaceId};
 use crate::marks::LinkTarget;
 use crate::space::{Layout, Space, Title};
 use crate::time::Timestamp;
@@ -334,15 +334,38 @@ impl<P: Persist> Library<P> {
     }
 }
 
-/// The notes a `[[Title]]` may name, for an import.
+/// The notes a `[[Title]]` may name, for an import or an AI app's write.
 #[derive(Default)]
 pub(crate) struct NoteNames {
     /// Names that win first: the text of links a note already holds, so a
     /// note that goes out as Markdown and comes back keeps its links.
     held: Vec<(String, SpaceId)>,
-    /// Each titled note's title, when it was made, and its id.
-    titled: Vec<(String, Timestamp, SpaceId)>,
+    /// Each titled note.
+    titled: Vec<Named>,
+    /// For a note an AI app writes: the folders from the top down to the
+    /// one it is in (empty at the top level). With it, a title names the
+    /// nearest note, and `Folder/Title` a path.
+    near: Option<Vec<FolderId>>,
+    /// That folder's path key, which a `Folder/Title` path starts from.
+    here_path: Option<String>,
 }
+
+/// A note a `[[Title]]` may name.
+struct Named {
+    title: String,
+    created: Timestamp,
+    id: SpaceId,
+    /// Its folders from the top down; empty at the top level, or when the
+    /// names are an import's, which go by age alone.
+    folders: Vec<FolderId>,
+    /// Its path as `ai_resolve_note` matches it: each part trimmed and
+    /// lower case, as `projects/orbit/roadmap`.
+    path: String,
+}
+
+/// A note an AI app may link, for [`NoteNames::near`]: the note, its
+/// folders from the top down, and its path key.
+pub(crate) type NearNote<'a> = (&'a Space, Vec<FolderId>, String);
 
 impl NoteNames {
     /// The titles of `notes`. An untitled note has no name to find it by.
@@ -352,9 +375,44 @@ impl NoteNames {
             titled: notes
                 .filter_map(|space| {
                     let title = space.title()?.as_str().to_owned();
-                    Some((title, space.created_at(), space.id()))
+                    Some(Named {
+                        title,
+                        created: space.created_at(),
+                        id: space.id(),
+                        folders: vec![],
+                        path: String::new(),
+                    })
                 })
                 .collect(),
+            near: None,
+            here_path: None,
+        }
+    }
+
+    /// The notes an AI app may link from a note in the folder `here` (its
+    /// folders from the top down, and that folder's path key): a title
+    /// names the one nearest to it, and `Folder/Title` a path.
+    pub(crate) fn near<'a>(
+        notes: impl Iterator<Item = NearNote<'a>>,
+        here: Vec<FolderId>,
+        here_path: String,
+    ) -> NoteNames {
+        NoteNames {
+            held: vec![],
+            titled: notes
+                .filter_map(|(space, folders, path)| {
+                    let title = space.title()?.as_str().to_owned();
+                    Some(Named {
+                        title,
+                        created: space.created_at(),
+                        id: space.id(),
+                        folders,
+                        path,
+                    })
+                })
+                .collect(),
+            near: Some(here),
+            here_path: Some(here_path),
         }
     }
 
@@ -374,20 +432,93 @@ impl NoteNames {
 
     /// The note `title` names: a link the note already holds by that text,
     /// else the note with exactly that title, else the one whose title is
-    /// it but for case. Of two with one title, the older wins, so the same
-    /// import always links the same note.
+    /// it but for case. For an import, of two with one title the older
+    /// wins, so the same import always links the same note. For an AI
+    /// app's write, a `Folder/Title` path is tried first, from the note's
+    /// folder and then from the top, and of two with one title the nearer
+    /// wins: one in the same folder, then in the closest folder above it,
+    /// then in the closest other folder; the older when they are as near.
     pub(crate) fn find(&self, title: &str) -> Option<SpaceId> {
         if let Some((_, id)) = self.held.iter().find(|(text, _)| text == title) {
             return Some(*id);
         }
-        let oldest = |same: &dyn Fn(&str) -> bool| {
+        if let Some(id) = self.by_path(title) {
+            return Some(id);
+        }
+        let best = |same: &dyn Fn(&str) -> bool| {
             self.titled
                 .iter()
-                .filter(|(name, ..)| same(name))
-                .min_by_key(|(_, created, id)| (*created, *id))
-                .map(|(.., id)| *id)
+                .filter(|named| same(&named.title))
+                .min_by_key(|named| (self.distance(named), named.created, named.id))
+                .map(|named| named.id)
         };
         let lower = title.to_lowercase();
-        oldest(&|name| name == title).or_else(|| oldest(&|name| name.to_lowercase() == lower))
+        best(&|name| name == title).or_else(|| best(&|name| name.to_lowercase() == lower))
     }
+
+    /// How far `named` is from the note being written, nearest first; all
+    /// the same for an import.
+    fn distance(&self, named: &Named) -> (u8, usize) {
+        let Some(here) = &self.near else {
+            return (0, 0);
+        };
+        let shared = here
+            .iter()
+            .zip(&named.folders)
+            .take_while(|(a, b)| a == b)
+            .count();
+        match shared == named.folders.len() {
+            // In the note's folder or one above it: the closest first.
+            true => (0, here.len() - shared),
+            // Elsewhere: the one sharing the deepest folder first.
+            false => (1, usize::MAX - shared),
+        }
+    }
+
+    /// The note a `Folder/Title` path names, for an AI app's write: from the
+    /// note's folder first, then from the top.
+    fn by_path(&self, raw: &str) -> Option<SpaceId> {
+        let here = self.here_path.as_deref()?;
+        let key = path_key(raw);
+        if !key.contains('/') {
+            return None;
+        }
+        let at = |path: &str| {
+            self.titled
+                .iter()
+                .filter(|named| named.path == path)
+                .min_by_key(|named| (named.created, named.id))
+                .map(|named| named.id)
+        };
+        let relative = match here.is_empty() {
+            true => key.clone(),
+            false => format!("{here}/{key}"),
+        };
+        // From the note's folder, from the top, then the nearest note
+        // whose path ends with it, as `Focus/Roadmap` for
+        // `Projects/Focus/Roadmap`.
+        let tail = format!("/{key}");
+        at(&relative).or_else(|| at(&key)).or_else(|| {
+            self.titled
+                .iter()
+                .filter(|named| named.path.ends_with(&tail))
+                .min_by_key(|named| (self.distance(named), named.created, named.id))
+                .map(|named| named.id)
+        })
+    }
+}
+
+/// A path as `ai_resolve_note` matches it: each part trimmed, its spaces
+/// made one, lower case; empty parts dropped.
+pub(crate) fn path_key(path: &str) -> String {
+    path.split('/')
+        .map(|part| {
+            part.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }

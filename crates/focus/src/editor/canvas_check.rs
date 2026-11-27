@@ -49,6 +49,9 @@ pub enum Crossing {
     LabelOnNode { line: ConnectionId, node: BoxId },
     /// Two lines' labels sit on each other.
     LabelsMeet { a: ConnectionId, b: ConnectionId },
+    /// A line's label sits on a shape's outline, which runs through its
+    /// words. The shapes at the line's own ends count too.
+    LabelOnShape { line: ConnectionId, shape: ShapeId },
     /// A shape's label runs out past the shape's outline, or wraps onto
     /// another row because the shape is too narrow for it.
     LabelOverflow { shape: ShapeId, label: BoxId },
@@ -319,6 +322,14 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
                 });
             }
         }
+        for (shape, placed, kind) in &shapes {
+            if points_in(grow(*label, -GRAZE)).any(|at| placed.on_outline(*kind, at, GRAZE)) {
+                found.push(Crossing::LabelOnShape {
+                    line: *line,
+                    shape: *shape,
+                });
+            }
+        }
     }
 
     for (ix, a) in routes.iter().enumerate() {
@@ -489,6 +500,16 @@ fn cross_point(a: &[[f32; 2]], b: &[[f32; 2]]) -> Option<[f32; 2]> {
 }
 
 /// Whether two boxes overlap by more than a unit each way.
+/// Points over the box `[l, t, r, b]`, its border included, no further
+/// apart than `STEP`, so a shape's outline can't pass between them.
+fn points_in([l, t, r, b]: Edges) -> impl Iterator<Item = [f32; 2]> {
+    let steps = |from: f32, to: f32| {
+        let count = ((to - from).max(0.) / STEP).ceil().max(1.) as usize;
+        (0..=count).map(move |n| from + (to - from) * n as f32 / count as f32)
+    };
+    steps(l, r).flat_map(move |x| steps(t, b).map(move |y| [x, y]))
+}
+
 fn meet(a: Edges, b: Edges) -> bool {
     a[2].min(b[2]) - a[0].max(b[0]) > 1. && a[3].min(b[3]) - a[1].max(b[1]) > 1.
 }
@@ -561,6 +582,7 @@ mod tests {
 
     fn node(key: &str, x: f32) -> CanvasNodeSpec {
         CanvasNodeSpec {
+            fill: None,
             key: Some(key.into()),
             x,
             y: 0.,
@@ -590,6 +612,7 @@ mod tests {
         let spec = CanvasSpec {
             nodes: vec![node("a", 0.), node("b", 300.), node("c", 600.)],
             shapes: vec![CanvasShapeSpec {
+                title: String::new(),
                 key: Some("db".into()),
                 kind: ShapeKind::Rectangle,
                 x: 0.,
@@ -647,6 +670,7 @@ mod tests {
     /// A node `key` at `x`, `y`, 200 wide, with a border.
     fn node_at(key: &str, x: f32, y: f32) -> CanvasNodeSpec {
         CanvasNodeSpec {
+            fill: None,
             y,
             border: Some(focus_model::Tint::Text),
             ..node(key, x)
@@ -661,6 +685,7 @@ mod tests {
         label: &str,
     ) -> CanvasShapeSpec {
         CanvasShapeSpec {
+            title: String::new(),
             key: Some(key.into()),
             kind,
             x: at[0],
@@ -925,6 +950,45 @@ mod tests {
             crossings,
             vec![Crossing::ThroughShape { line, shape: gate }]
         );
+    }
+
+    #[test]
+    fn a_label_on_a_shapes_outline_is_found() {
+        // Two shapes 60 apart: the label, halfway along the line between
+        // them, is wider than the gap, so both outlines run through it.
+        let spec = |gap: f32| CanvasSpec {
+            nodes: vec![],
+            shapes: vec![
+                shape_spec("a", ShapeKind::Rectangle, [0., 0.], [200., 100.], ""),
+                shape_spec(
+                    "b",
+                    ShapeKind::Rectangle,
+                    [200. + gap, 0.],
+                    [200., 100.],
+                    "",
+                ),
+            ],
+            edges: vec![line_spec(
+                ("a", R, true),
+                ("b", L, true),
+                LineStyle::Straight,
+                "a long label here",
+            )],
+        };
+        let (_, created, crossings) = checked(spec(60.));
+        let line = created.edge_ids[0].1;
+        for (_, shape) in &created.shape_ids {
+            assert!(
+                crossings.contains(&Crossing::LabelOnShape {
+                    line,
+                    shape: *shape
+                }),
+                "{crossings:?}"
+            );
+        }
+        // With room for the label between them, nothing is reported.
+        let (_, _, crossings) = checked(spec(400.));
+        assert_eq!(crossings, vec![]);
     }
 
     #[test]

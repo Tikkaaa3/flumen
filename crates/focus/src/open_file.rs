@@ -609,6 +609,7 @@ fn open_image(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             };
             let spec = CanvasSpec {
                 nodes: vec![CanvasNodeSpec {
+                    fill: None,
                     key: None,
                     x: 0.,
                     y: 0.,

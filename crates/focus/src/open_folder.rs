@@ -504,6 +504,7 @@ pub fn canvas_spec(
                 let label = node.get("label").and_then(Value::as_str).unwrap_or("");
                 frames.push((id.clone(), label.to_owned()));
                 frame_shapes.push(CanvasShapeSpec {
+                    title: String::new(),
                     key: Some(id.clone()),
                     kind: ShapeKind::Frame,
                     x,
@@ -683,6 +684,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
             continue;
         };
         let node = focus_model::CanvasNodeSpec {
+            fill: None,
             key: None,
             x: 0.,
             y: 0.,

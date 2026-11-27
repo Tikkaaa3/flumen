@@ -3,16 +3,17 @@
 //! - Extends JSON Canvas 1.0 with `shapes` and shape-attached / free-end arrows.
 //! - Keeps raw pen-stroke point arrays completely out of text responses,
 //!   returning a compact `ink_summary` instead (vision LLMs inspect sketches
-//!   via `render_canvas_image`).
+//!   via `view`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use focus_model::{
-    Block, BlockKind, BoxId, BoxSide, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
+    Block, BlockKind, BoxFill, BoxId, BoxSide, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
-    CanvasShapeUpdate, CanvasSpec, ConnectionId, Dash, Document, End, EndAt, Fill, Head, InkAnchor,
-    InkColor, InkWidth, LabelAt, LineStyle, Look, PenKind, Removed, Rough, ShapeId, ShapeKind,
-    ShapeLabel, TagColor, TextBox, Tint, box_markdown, parse_hex, shape_label,
+    CanvasShapeUpdate, CanvasSpec, ConnectionId, Dash, Document, End, EndAt, Fill, Gradient,
+    GradientDir, Head, InkAnchor, InkColor, InkWidth, LabelAt, LineStyle, Look, PenKind, Removed,
+    Rough, ShapeId, ShapeKind, ShapeLabel, TagColor, TextBox, Tint, box_markdown, parse_hex,
+    shape_label,
 };
 use serde_json::{Value, json};
 
@@ -77,7 +78,7 @@ pub fn ink_summary(doc: &Document) -> Value {
         "blocks_with_ink": blocks_with_ink,
         "canvas_ink_bounds": bounds_val,
         "note": if total > 0 {
-            "Raw pen-stroke point arrays are omitted. Call render_canvas_image to visually inspect hand-drawn sketches."
+            "Pen strokes aren't listed; view shows them."
         } else {
             "No hand-drawn pen strokes."
         }
@@ -87,11 +88,11 @@ pub fn ink_summary(doc: &Document) -> Value {
 /// Serializes a Canvas `Document` into extended `.canvas` JSON (`nodes`,
 /// `shapes`, `edges`) with full block/node/shape/edge UUIDs, optional measured
 /// outer heights, and zero raw pen-stroke point arrays.
-/// A Space as `read_note` gives it. Styles at their defaults are left out
+/// A note space as `read` gives it. Styles at their defaults are left out
 /// (see `SHAPE_DEFAULTS` and `EDGE_DEFAULTS`), and a text node lists its
 /// blocks only with `include_blocks`. A shape gives its label's text, so
 /// label nodes aren't listed among the nodes; an image node gives its
-/// `image_hash` and `alt`, and `read_note`'s `images` describes each image
+/// `image_hash` and `alt`, and `read`'s `images` describes each image
 /// in full; and an
 /// edge gives the `name` of what it runs between.
 pub fn document_to_canvas_value(
@@ -131,6 +132,18 @@ pub fn document_to_canvas_value(
             }
             if let Some(tint) = textbox.border() {
                 obj.insert("color".into(), json!(tint.key()));
+            }
+            if let Some(fill) = textbox.fill() {
+                obj.insert("background".into(), json!(fill.color.key()));
+                if let Some((to, dir)) = fill.gradient {
+                    obj.insert(
+                        "gradient".into(),
+                        json!({ "to": to.key(), "direction": dir.key() }),
+                    );
+                }
+            }
+            if textbox.locked() {
+                obj.insert("locked".into(), json!(true));
             }
             if is_image {
                 obj.insert("type".into(), json!("file"));
@@ -198,7 +211,23 @@ pub fn document_to_canvas_value(
                 ("round", json!(look.round)),
                 ("opacity", json!(look.opacity)),
             ];
-            insert_unless_default(&mut out, styles, &SHAPE_DEFAULTS);
+            let defaults: &[(&str, &str)] = match shape.kind().is_frame() {
+                true => &FRAME_DEFAULTS,
+                false => &SHAPE_DEFAULTS,
+            };
+            insert_unless_default(&mut out, styles, defaults);
+            if let Some(gradient) = look.gradient {
+                out.insert(
+                    "gradient".into(),
+                    json!({ "to": color_name(gradient.to), "direction": gradient.dir.key() }),
+                );
+            }
+            if shape.kind().is_frame() {
+                out.insert("title".into(), json!(shape.title()));
+            }
+            if shape.locked() {
+                out.insert("locked".into(), json!(true));
+            }
             if let Some(label) = shape_label(doc, shape.id()) {
                 out.insert("label".into(), json!(box_markdown(doc, label)));
                 out.insert("label_node".into(), json!(label.to_string()));
@@ -257,6 +286,19 @@ pub const SHAPE_DEFAULTS: [(&str, &str); 9] = [
     ("dash", "\"solid\""),
     ("rough", "\"some\""),
     ("round", "false"),
+    ("opacity", "100"),
+];
+
+/// A frame's styles as a read leaves them out: what a new frame gets.
+pub const FRAME_DEFAULTS: [(&str, &str); 9] = [
+    ("angle", "0.0"),
+    ("strokeColor", "\"text\""),
+    ("fill", "\"none\""),
+    ("fillColor", "\"text\""),
+    ("strokeWidth", "\"fine\""),
+    ("dash", "\"solid\""),
+    ("rough", "\"none\""),
+    ("round", "true"),
     ("opacity", "100"),
 ];
 
@@ -373,6 +415,10 @@ pub fn shape_name(doc: &Document, id: ShapeId) -> String {
         Some(label) => node_name(doc, label),
         None => match doc.shape(id) {
             Some(shape) => match shape.kind() {
+                ShapeKind::Frame if !shape.title().trim().is_empty() => {
+                    first_line(shape.title()).unwrap_or_else(|| "a frame".into())
+                }
+                ShapeKind::Frame => "a frame with no title".into(),
                 ShapeKind::Ellipse => "an ellipse with no label".into(),
                 kind => format!("a {} with no label", kind.key()),
             },
@@ -821,11 +867,11 @@ pub fn parse_canvas_spec(value: &Value) -> Result<CanvasSpec, String> {
     })
 }
 
-/// Parses incremental `canvas_ops` JSON into `CanvasOps`.
+/// Parses `edit_canvas`'s lists into `CanvasOps`.
 pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
     let obj = value
         .as_object()
-        .ok_or_else(|| "canvas_ops must be a JSON object".to_owned())?;
+        .ok_or_else(|| "edit_canvas takes an object".to_owned())?;
     let mut ops = CanvasOps::default();
 
     if let Some(arr) = obj.get("add_nodes").and_then(Value::as_array) {
@@ -856,6 +902,7 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
             };
             let markdown = o.get("text").and_then(Value::as_str).map(str::to_owned);
             ops.update_nodes.push(CanvasNodeUpdate {
+                fill: parse_box_fill_update(o)?,
                 id,
                 x: opt_f32(o, "x"),
                 y: opt_f32(o, "y"),
@@ -906,11 +953,16 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
                 "rough",
                 "round",
                 "opacity",
+                "gradient",
             ]
             .iter()
             .any(|k| o.contains_key(*k));
-            let look = has_look.then(|| parse_look_patch(o));
+            let look = match has_look {
+                true => Some(parse_look_patch(o)?),
+                false => None,
+            };
             ops.update_shapes.push(CanvasShapeUpdate {
+                title: o.get("title").and_then(Value::as_str).map(str::to_owned),
                 id,
                 x: opt_f32(o, "x"),
                 y: opt_f32(o, "y"),
@@ -995,10 +1047,14 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
                 to: moved_end(o, "to")?,
                 from_side: side("fromSide")?,
                 to_side: side("toSide")?,
-                look: has_look.then(|| CanvasLookPatch {
-                    stroke: None,
-                    ..parse_look_patch(o)
-                }),
+                look: match has_look {
+                    true => Some(CanvasLookPatch {
+                        gradient: None,
+                        stroke: None,
+                        ..parse_look_patch(o)?
+                    }),
+                    false => None,
+                },
                 layer: parse_layer(o)?,
             });
         }
@@ -1031,6 +1087,7 @@ fn parse_node_spec(value: &Value) -> Result<CanvasNodeSpec, String> {
         .unwrap_or("")
         .to_owned();
     Ok(CanvasNodeSpec {
+        fill: parse_box_fill(o)?,
         key,
         x,
         y,
@@ -1083,7 +1140,7 @@ fn stored_image(value: &Value) -> Result<focus_model::Image, String> {
 /// and a symbolic key names only what the same call adds.
 fn bad_id(kind: &str, raw: &str) -> String {
     format!(
-        "invalid {kind} id {raw:?}: give the {kind}'s UUID from create_note_space, update_note, or read_note; a symbolic key only names what the same call adds"
+        "invalid {kind} id {raw:?}: give the {kind}'s id from the reply that made it, or from a read; a key only names what the same call adds"
     )
 }
 
@@ -1197,15 +1254,24 @@ fn parse_shape_spec(value: &Value) -> Result<CanvasShapeSpec, String> {
     let key = o.get("id").and_then(Value::as_str).map(str::to_owned);
     let kind_str = o.get("kind").and_then(Value::as_str).unwrap_or("rectangle");
     let kind = parse_shape_kind(kind_str).ok_or_else(|| {
-        format!("unknown shape kind {kind_str:?} (use rectangle, diamond, or ellipse)")
+        format!("unknown shape kind {kind_str:?} (use rectangle, diamond, ellipse, or frame)")
     })?;
     let x = opt_f32(o, "x").unwrap_or(0.0);
     let y = opt_f32(o, "y").unwrap_or(0.0);
     let width = opt_f32(o, "width").unwrap_or(160.0);
     let height = opt_f32(o, "height").unwrap_or(100.0);
     let angle = opt_f32(o, "angle").unwrap_or(0.0);
-    let look = parse_look(o, Look::default());
+    let base = match kind.is_frame() {
+        true => Look::frame(),
+        false => Look::default(),
+    };
+    let look = parse_look(o, base)?;
     Ok(CanvasShapeSpec {
+        title: o
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
         key,
         kind,
         x,
@@ -1387,6 +1453,14 @@ fn crossing_json(doc: &Document, crossing: &Crossing) -> Value {
             "problem": "the edge's label sits on this node",
             "hint": "a label sits halfway along its edge: lengthen the edge or move the node so the middle is clear, or shorten the label",
         }),
+        Crossing::LabelOnShape { line, shape } => json!({
+            "edge": line.to_string(),
+            "edge_name": edge_name(doc, line),
+            "shape": shape.to_string(),
+            "shape_name": shape_name(doc, shape),
+            "problem": "the edge's label sits on this shape's outline, which runs through its words",
+            "hint": "a label sits halfway along its edge: move the shapes apart or lengthen the edge so the middle is clear, or shorten the label",
+        }),
         Crossing::LabelsMeet { a, b } => json!({
             "edge": a.to_string(),
             "edge_name": edge_name(doc, a),
@@ -1464,12 +1538,10 @@ fn styles_now(doc: &Document, lines: &[ConnectionId]) -> String {
 
 fn parse_shape_kind(raw: &str) -> Option<ShapeKind> {
     let key = raw.trim().to_ascii_lowercase();
-    // A frame is the app's own for now: the tools neither make one nor turn
-    // a shape into one.
-    let kind = ShapeKind::from_key(&key).filter(|kind| !kind.is_frame());
-    kind.or(match key.as_str() {
+    ShapeKind::from_key(&key).or(match key.as_str() {
         "rect" | "box" => Some(ShapeKind::Rectangle),
         "circle" | "oval" => Some(ShapeKind::Ellipse),
+        "group" => Some(ShapeKind::Frame),
         _ => None,
     })
 }
@@ -1515,7 +1587,7 @@ fn parse_edge_spec(value: &Value) -> Result<CanvasEdgeSpec, String> {
         .and_then(parse_tint)
         .map(InkColor::Tint)
         .unwrap_or(InkColor::Tint(Tint::Text));
-    let look = parse_look(o, Look::plain_line(base_color));
+    let look = parse_look(o, Look::plain_line(base_color))?;
     Ok(CanvasEdgeSpec {
         key: o.get("id").and_then(Value::as_str).map(str::to_owned),
         layer: parse_layer(o)?,
@@ -1569,21 +1641,115 @@ fn parse_edge_end(
     ))
 }
 
-fn parse_look(o: &serde_json::Map<String, Value>, base: Look) -> Look {
-    parse_look_patch(o).apply(base)
+fn parse_look(o: &serde_json::Map<String, Value>, base: Look) -> Result<Look, String> {
+    Ok(parse_look_patch(o)?.apply(base))
 }
 
-fn parse_look_patch(o: &serde_json::Map<String, Value>) -> CanvasLookPatch {
-    CanvasLookPatch {
+/// A `"gradient"`: `{"to": <colour>, "direction": <down, right, down-right,
+/// up-right>}`, with `to` and `direction` each left out for its default.
+fn gradient_parts(value: &Value) -> Result<(Option<&str>, GradientDir), String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "gradient is {\"to\": \"blue\", \"direction\": \"down\"}".to_owned())?;
+    let dir = match obj.get("direction").and_then(Value::as_str) {
+        None => GradientDir::Down,
+        Some(raw) => GradientDir::from_key(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
+            format!("unknown gradient direction {raw:?} (use down, right, down-right, or up-right)")
+        })?,
+    };
+    Ok((obj.get("to").and_then(Value::as_str), dir))
+}
+
+/// A shape's `"gradient"`, which shows with `fill: "solid"`; `null` takes
+/// it off.
+fn parse_gradient(
+    o: &serde_json::Map<String, Value>,
+    from: Option<InkColor>,
+) -> Result<Option<Option<Gradient>>, String> {
+    match o.get("gradient") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(value) => {
+            let (to, dir) = gradient_parts(value)?;
+            let to = match to {
+                Some(raw) => parse_ink_color(raw)
+                    .ok_or_else(|| format!("unknown gradient colour {raw:?}"))?,
+                None => focus_model::second_color(from.unwrap_or(InkColor::Ink)),
+            };
+            Ok(Some(Some(Gradient { to, dir })))
+        }
+    }
+}
+
+/// A new node's `"background"` and `"gradient"`.
+fn parse_box_fill(o: &serde_json::Map<String, Value>) -> Result<Option<BoxFill>, String> {
+    Ok(parse_box_fill_update(o)?.flatten())
+}
+
+/// A node's `"background"` (a palette colour; `null` or `"none"` takes it
+/// off) and `"gradient"` (into a second palette colour).
+fn parse_box_fill_update(
+    o: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<BoxFill>>, String> {
+    let color = match o.get("background") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) if s.trim().is_empty() || s.eq_ignore_ascii_case("none") => {
+            Some(None)
+        }
+        Some(Value::String(s)) => Some(Some(parse_tint(s).ok_or_else(|| {
+            format!("unknown background colour {s:?}; a box takes a palette colour, like blue")
+        })?)),
+        Some(_) => return Err("a node's background must be a colour name or null".into()),
+    };
+    let gradient = match o.get("gradient") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let (to, dir) = gradient_parts(value)?;
+            let to = to
+                .map(|raw| {
+                    parse_tint(raw).ok_or_else(|| {
+                        format!("unknown gradient colour {raw:?}; a box takes a palette colour")
+                    })
+                })
+                .transpose()?;
+            Some((to, dir))
+        }
+    };
+    match (color, gradient) {
+        (None, None) => Ok(None),
+        (Some(None), _) => Ok(Some(None)),
+        (Some(Some(color)), gradient) => Ok(Some(Some(BoxFill {
+            color,
+            gradient: gradient.map(|(to, dir)| {
+                (
+                    to.unwrap_or(match color {
+                        Tint::Tag(TagColor::Blue) => Tint::Tag(TagColor::Purple),
+                        _ => Tint::Tag(TagColor::Blue),
+                    }),
+                    dir,
+                )
+            }),
+        }))),
+        (None, Some(_)) => Err(
+            "a node's gradient needs its background too: the colour it starts from".into(),
+        ),
+    }
+}
+
+fn parse_look_patch(o: &serde_json::Map<String, Value>) -> Result<CanvasLookPatch, String> {
+    let fill_color = o
+        .get("fillColor")
+        .and_then(Value::as_str)
+        .and_then(parse_ink_color);
+    Ok(CanvasLookPatch {
+        gradient: parse_gradient(o, fill_color)?,
         stroke: o
             .get("strokeColor")
             .and_then(Value::as_str)
             .and_then(parse_ink_color),
         fill: o.get("fill").and_then(Value::as_str).and_then(parse_fill),
-        fill_color: o
-            .get("fillColor")
-            .and_then(Value::as_str)
-            .and_then(parse_ink_color),
+        fill_color,
         width: o
             .get("strokeWidth")
             .and_then(Value::as_str)
@@ -1601,7 +1767,7 @@ fn parse_look_patch(o: &serde_json::Map<String, Value>) -> CanvasLookPatch {
             .get("opacity")
             .and_then(Value::as_u64)
             .map(|op| op.min(100) as u8),
-    }
+    })
 }
 
 fn parse_ink_color(raw: &str) -> Option<InkColor> {
@@ -2244,6 +2410,6 @@ mod tests {
 
         let err =
             parse_canvas_ops(&json!({ "update_nodes": [{ "id": "client", "x": 1 }] })).unwrap_err();
-        assert!(err.contains("symbolic key"), "{err}");
+        assert!(err.contains("a key only names what the same call adds"), "{err}");
     }
 }

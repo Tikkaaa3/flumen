@@ -8,7 +8,9 @@ use focus_model::{
     BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, ShapeId,
     SpaceId, StrokeId, TagId, TaskId, Timestamp,
 };
-use focus_model::{AiAuthor, CalendarId, ColumnId, CompletionId, FolderId, LabelId};
+use focus_model::{
+    AiAuthor, CalendarId, ColumnId, CompletionId, FolderId, LabelId, Space, VersionCard,
+};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
@@ -89,7 +91,7 @@ pub(crate) enum Msg {
         space: SpaceId,
         version: VersionId,
         layout: Layout,
-        reply: async_channel::Sender<Result<Document, String>>,
+        reply: async_channel::Sender<Result<(Document, Option<VersionCard>), String>>,
     },
     #[cfg(test)]
     Test(Hook),
@@ -347,6 +349,10 @@ struct Storage {
     /// Notes checked once this session, so their next first change keeps no
     /// version of what came before it.
     settled: HashSet<SpaceId>,
+    /// Each note's name, folder, and tags as last seen this session, so a
+    /// change to its row that changes them counts as a change a version
+    /// keeps, as a document edit does.
+    cards: HashMap<SpaceId, versions::CardKey>,
     version_idle: Duration,
     /// The in-memory tables that read a version back.
     scratch: Option<Connection>,
@@ -382,6 +388,7 @@ pub(crate) fn run(
         removed_spaces: HashSet::new(),
         changed: HashMap::new(),
         settled: HashSet::new(),
+        cards: HashMap::new(),
         version_idle: VERSION_IDLE,
         scratch: None,
         thinned: false,
@@ -641,11 +648,15 @@ impl Storage {
     /// Focus kept history, can still go back to how it was.
     fn note_changes(&mut self, changes: &[Change]) {
         let now = Instant::now();
-        let spaces: BTreeSet<SpaceId> = changes
-            .iter()
-            .filter_map(document_of)
-            .filter(|space| !self.removed_spaces.contains(space))
-            .collect();
+        let mut spaces: BTreeSet<SpaceId> = changes.iter().filter_map(document_of).collect();
+        for change in changes {
+            if let Change::Space(space) = change
+                && self.card_changed(space)
+            {
+                spaces.insert(space.id());
+            }
+        }
+        spaces.retain(|space| !self.removed_spaces.contains(space));
         for space in spaces {
             if !self.changed.contains_key(&space) && self.settled.insert(space) {
                 // Nothing of this note is pending, or it would be marked
@@ -654,6 +665,25 @@ impl Storage {
             }
             self.changed.insert(space, now);
         }
+    }
+
+    /// Whether `space`'s row changes the name, folder, or tags last seen for
+    /// it: this session, else as a change still pending holds them, else as
+    /// the file does. A note never seen before is a new one, whose document
+    /// rows count instead.
+    fn card_changed(&mut self, space: &Space) -> bool {
+        let id = space.id();
+        let card = versions::card_key(space);
+        let before = match self.cards.get(&id) {
+            Some(before) => Some(before.clone()),
+            None => match self.pending.get(&Key::Space(id)) {
+                Some(Change::Space(pending)) => Some(versions::card_key(pending)),
+                _ => versions::stored_card_key(&self.conn, id).ok().flatten(),
+            },
+        };
+        let changed = before.is_some_and(|before| before != card);
+        self.cards.insert(id, card);
+        changed
     }
 
     /// When the note that went longest without a change is due a version.

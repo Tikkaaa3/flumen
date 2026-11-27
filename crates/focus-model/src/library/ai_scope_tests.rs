@@ -556,7 +556,12 @@ fn an_agent_makes_shared_folders_and_stops_at_a_private_one() {
     ));
     assert_eq!(w.lib.folders().count(), before);
     let deepest = vec!["b"; AI_PATH_DEPTH_MAX].join("/");
-    assert!(w.lib.ai_ensure_folder(&deepest, &s, t(55)).unwrap().is_some());
+    assert!(
+        w.lib
+            .ai_ensure_folder(&deepest, &s, t(55))
+            .unwrap()
+            .is_some()
+    );
 
     // Strict: only inside the project.
     let strict = scope().with_project(Some(w.focus), true);
@@ -753,7 +758,6 @@ fn a_long_index_line_ends_at_a_word_with_an_ellipsis() {
     assert!(line.ends_with("a…"));
 }
 
-
 #[test]
 fn an_index_note_is_found_by_title_and_gives_its_first_line() {
     let mut w = world();
@@ -777,9 +781,19 @@ fn an_index_note_is_found_by_title_and_gives_its_first_line() {
     let hidden = page(&mut w.lib, "Index", "Hidden rules", Some(w.secret), false);
     assert_eq!(w.lib.folder_index(Some(w.secret)), Some(hidden));
     assert_eq!(w.lib.ai_folder_index(Some(w.secret), &s), None);
-    assert_eq!(w.lib.index_line(hidden, &s), None, "its line never comes out");
+    assert_eq!(
+        w.lib.index_line(hidden, &s),
+        None,
+        "its line never comes out"
+    );
     // Nor the line of a private Index in a folder that shows only by name.
-    let by_name = page(&mut w.lib, "Index", "Hidden salary notes", Some(w.projects), false);
+    let by_name = page(
+        &mut w.lib,
+        "Index",
+        "Hidden salary notes",
+        Some(w.projects),
+        false,
+    );
     assert_eq!(w.lib.ai_folder_index(Some(w.projects), &s), None);
     assert_eq!(w.lib.index_line(by_name, &s), None);
     assert_eq!(w.lib.ai_folder_index(None, &s), None, "no root Index yet");
@@ -812,15 +826,25 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
         Some(w.focus),
         false,
     );
-    page(&mut w.lib, "Index", "Focus setup 1, 2026-11-26", None, true);
+    // A private top-level note titled Index is no setup, and never reaches
+    // an agent.
+    let private_root = page(&mut w.lib, "Index", "My private list", None, false);
+    assert!(!w.lib.ai_context(&s).setup_done);
+    assert_eq!(w.lib.ai_context(&s).root_index, None);
+    assert!(!w.lib.ai_context_notes(&s).contains(&private_root));
+    let root = page(&mut w.lib, "Index", "Focus setup 1, 2026-11-26", None, true);
     let mut wanted = w.lib.ai_context_notes(&s);
     wanted.sort();
-    let mut both = vec![prefs_index, index];
-    both.sort();
-    assert_eq!(wanted, both);
+    let mut all = vec![root, prefs_index, index];
+    all.sort();
+    assert_eq!(wanted, all);
 
     let context = w.lib.ai_context(&s);
     assert!(context.setup_done);
+    assert_eq!(
+        context.root_index.as_deref(),
+        Some("Focus setup 1, 2026-11-26")
+    );
     assert_eq!(context.always.len(), ALWAYS_MAX);
     assert_eq!(context.always[0], "Rule 1");
     assert_eq!(context.always[9], "Rule 10");
@@ -837,6 +861,7 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
     let strict = scope().with_project(Some(w.focus), true);
     let context = w.lib.ai_context(&strict);
     assert!(context.strict && context.setup_done);
+    assert_eq!(context.root_index, None, "it sits outside the project");
     assert_eq!(context.always.len(), ALWAYS_MAX);
     assert!(context.topics.is_empty());
     assert!(context.project_index.is_some());
@@ -877,4 +902,160 @@ fn the_project_for_a_repo_is_its_one_visible_folder_inside_a_top_level_one() {
     let other = folder(&mut w.lib, "Focus", Some(w.diary), false);
     assert!(!w.lib.ai_folder_shows(other, &s));
     assert_eq!(w.lib.project_for_cwd("Focus", &s), Some(w.focus));
+    // Setup that keeps agents' notes under AI/ puts projects in
+    // AI/Projects, which counts at any depth.
+    let ai = folder(&mut w.lib, "AI", None, true);
+    let ai_projects = folder(&mut w.lib, "projects", Some(ai), false);
+    let atlas = folder(&mut w.lib, "Atlas", Some(ai_projects), false);
+    assert_eq!(w.lib.project_for_cwd("atlas", &s), Some(atlas));
+    folder(&mut w.lib, "Focus", Some(ai_projects), false);
+    assert_eq!(w.lib.project_for_cwd("Focus", &s), None, "two now");
+}
+
+#[test]
+fn a_path_of_any_length_is_answered_at_once_and_repeated_short() {
+    let w = world();
+    let s = scope();
+    // A million parts used to cost their square in copying, on the UI
+    // thread; now a path costs the folders there are.
+    let long = "projects/focus/plans/".to_owned() + &"a/".repeat(1_000_000);
+    let started = std::time::Instant::now();
+    let error = w.lib.ai_resolve_note(&long, &s).unwrap_err();
+    let PathError::NoNote { path, folder } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(path.chars().count(), 200);
+    assert_eq!(folder, &Some(("Projects/Focus/Plans".to_owned(), 1)));
+    let error = w.lib.ai_resolve_folder(&long, &s).unwrap_err();
+    assert!(matches!(&error, PathError::NoFolder { path, .. } if path.chars().count() == 200));
+    assert!(error.to_string().len() < 400);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    // The deepest folder is still the one whose whole name the path has.
+    let error = w.lib.ai_resolve_note("Projects/Focus/Plansx/Sync", &s);
+    assert_eq!(
+        error,
+        Err(PathError::NoNote {
+            path: "Projects/Focus/Plansx/Sync".into(),
+            folder: Some(("Projects/Focus".to_owned(), 1)),
+        })
+    );
+}
+
+/// The notes each block of `id` links to, in order.
+fn links_in(lib: &Lib, id: SpaceId) -> Vec<SpaceId> {
+    lib.document(id)
+        .unwrap()
+        .iter()
+        .flat_map(|(block, _)| {
+            block
+                .marks()
+                .links()
+                .iter()
+                .filter_map(|link| link.target.note())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn a_title_link_an_app_writes_names_the_nearest_visible_note() {
+    let mut lib = open();
+    let projects = folder(&mut lib, "Projects", None, true);
+    let focus = folder(&mut lib, "Focus", Some(projects), true);
+    let orbit = folder(&mut lib, "Orbit", Some(projects), true);
+    let plans = folder(&mut lib, "Plans", Some(orbit), true);
+    let diary = folder(&mut lib, "Diary", None, false);
+    // A page made at `millis`, so which is older is known.
+    let made = |lib: &mut Lib, title: &str, folder: Option<FolderId>, millis, tagged: bool| {
+        let (id, _) = lib
+            .create_ai_page(Some(title), vec![], TAG, &[], t(millis))
+            .unwrap();
+        lib.set_space_folder(id, folder).unwrap();
+        if !tagged {
+            let tag = lib.ai_tag_id(TAG).unwrap();
+            lib.untag_space(id, tag).unwrap();
+        }
+        id
+    };
+    // Focus's Roadmap is the oldest, as setup makes the first project.
+    let focus_map = made(&mut lib, "Roadmap", Some(focus), 10, false);
+    let orbit_map = made(&mut lib, "Roadmap", Some(orbit), 20, false);
+    let top_overview = made(&mut lib, "Overview", None, 30, true);
+    let projects_overview = made(&mut lib, "Overview", Some(projects), 40, false);
+    made(&mut lib, "Diary entry", Some(diary), 41, true);
+    made(&mut lib, "Plan B hidden", Some(diary), 42, false);
+    let s = scope();
+    let write = |lib: &mut Lib, folder: Option<FolderId>, markdown: &str, millis| {
+        lib.create_ai_page_in(
+            Some("Log"),
+            parse_markdown(markdown),
+            folder,
+            &s,
+            &[],
+            t(millis),
+        )
+        .unwrap()
+        .0
+    };
+
+    // The same folder first, not the oldest note with that title.
+    let log = write(&mut lib, Some(orbit), "- Updated [[Roadmap]].", 50);
+    assert_eq!(links_in(&lib, log), vec![orbit_map]);
+    // Then the closest folder above.
+    let plan = write(
+        &mut lib,
+        Some(plans),
+        "See [[Roadmap]] and [[Overview]].",
+        51,
+    );
+    assert_eq!(links_in(&lib, plan), vec![orbit_map, projects_overview]);
+    let top = write(&mut lib, None, "[[Overview]] and [[Roadmap]]", 52);
+    // At the top level its own; of two elsewhere, as near, the older.
+    assert_eq!(links_in(&lib, top), vec![top_overview, focus_map]);
+
+    // A path names its note: from the note's folder, from the top, or the
+    // nearest that ends with it.
+    let paths = write(
+        &mut lib,
+        Some(orbit),
+        "[[Projects/Focus/Roadmap]], [[Focus/Roadmap]], [[Plans/Log]], [[projects/orbit/roadmap]]",
+        53,
+    );
+    assert_eq!(
+        links_in(&lib, paths),
+        vec![focus_map, focus_map, plan, orbit_map]
+    );
+
+    // An edit through the scope follows the same rule.
+    lib.ai_apply_page_ops(
+        log,
+        &s,
+        None,
+        vec![PageOp::InsertBlocks {
+            at: InsertAt::End,
+            blocks: parse_markdown("- And [[Roadmap]] again"),
+        }],
+        t(60),
+    )
+    .unwrap();
+    assert_eq!(links_in(&lib, log), vec![orbit_map, orbit_map]);
+
+    // A note the app can't see is never linked, even in the same folder.
+    let diary_log = write(
+        &mut lib,
+        Some(diary),
+        "[[Plan B hidden]] and [[Diary entry]]",
+        61,
+    );
+    assert_eq!(links_in(&lib, diary_log).len(), 1);
+    assert_ne!(
+        lib.space(links_in(&lib, diary_log)[0])
+            .map(link_title)
+            .as_deref(),
+        Some("Plan B hidden")
+    );
 }

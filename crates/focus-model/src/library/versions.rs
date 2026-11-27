@@ -3,11 +3,30 @@
 
 use std::collections::HashSet;
 
-use super::{Library, Loaded, Persist, changes, notes, pdfs, prune_card_study};
+use super::{
+    AiScope, DEFAULT_AI_TAG, Library, Loaded, Persist, changes, notes, parse_allowlist_tag, pdfs,
+    prune_card_study,
+};
 use crate::document::{Document, Record, Selected, Tx};
 use crate::edit::Class;
-use crate::id::SpaceId;
+use crate::id::{FolderId, SpaceId};
+use crate::tag::TagName;
 use crate::time::Timestamp;
+
+/// What a version holds of a note besides its document: its name, its
+/// folder, and its tags, so restoring the version before a rename, a move,
+/// or a tag change undoes it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct VersionCard {
+    /// The note's own name, `None` for a note with none.
+    pub title: Option<String>,
+    /// Whether the name follows the note's first line.
+    pub auto_title: bool,
+    /// Its folder, `None` at the top level.
+    pub folder: Option<FolderId>,
+    /// The names of the tags it carried.
+    pub tags: Vec<String>,
+}
 
 /// Each preview's revisions start this far past the last one's, and the
 /// first past any a document reaches by editing, so a view's caches, which
@@ -122,6 +141,69 @@ impl<P: Persist> Library<P> {
         );
         self.follow_titles(vec![space], now);
         true
+    }
+
+    /// Puts an active note's name, folder, and tags back as `card` holds
+    /// them, after `restore_version` brought its document back. A folder
+    /// that is gone leaves the note where it is; a tag that is gone is made
+    /// again. Not an undo step: these changes never are.
+    ///
+    /// A note AI apps can't see now stays that way: a restore never shares
+    /// it again, so it puts back neither `ai_tag` (nor the default `ai`) nor
+    /// a move into a folder shared with AI apps. Taking them away is kept.
+    pub fn restore_card(
+        &mut self,
+        space: SpaceId,
+        card: &VersionCard,
+        ai_tag: &str,
+        now: Timestamp,
+    ) {
+        let private = !self.ai_visible(space, &AiScope::new(ai_tag));
+        let Some(note) = self.spaces.get(&space).filter(|note| note.is_active()) else {
+            return;
+        };
+        let named = match card.auto_title {
+            true => note.auto_title(),
+            false => {
+                !note.auto_title() && note.title().map(|t| t.as_str()) == card.title.as_deref()
+            }
+        };
+        let folder = (note.folder() != card.folder
+            && card
+                .folder
+                .is_none_or(|folder| self.folder(folder).is_some())
+            && !(private && card.folder.is_some_and(|folder| self.folder_shared(folder))))
+        .then_some(card.folder);
+        let sharing: Vec<_> = [ai_tag, DEFAULT_AI_TAG]
+            .into_iter()
+            .filter_map(parse_allowlist_tag)
+            .map(|tag| tag.key())
+            .collect();
+        let carried: Vec<_> = note.tags().iter().copied().collect();
+        if !named {
+            let name = card.title.as_deref().filter(|_| !card.auto_title);
+            self.rename_space(space, name.unwrap_or(""), now);
+        }
+        if let Some(folder) = folder {
+            let _ = self.set_space_folder(space, folder);
+        }
+        let wanted: Vec<TagName> = card
+            .tags
+            .iter()
+            .filter_map(|name| TagName::from_stored(name).ok())
+            .filter(|name| !(private && sharing.contains(&name.key())))
+            .collect();
+        for tag in carried {
+            let kept = self
+                .tag(tag)
+                .is_some_and(|tag| wanted.iter().any(|name| name.key() == tag.key()));
+            if !kept {
+                let _ = self.untag_space(space, tag);
+            }
+        }
+        for name in &wanted {
+            let _ = self.tag_space(space, name, now);
+        }
     }
 }
 

@@ -1,0 +1,282 @@
+//! `edit_canvas`: adds, updates, and removes boxes, shapes, and lines on a
+//! note space, as one undo step, and says what it touched.
+
+use std::collections::{HashMap, HashSet};
+
+use focus_model::{
+    AiNoteError, BoxId, CanvasOps, ConnectionId, Document, Layout, ShapeId, UpdatedCanvas,
+};
+use serde_json::{Map, Value, json};
+
+use super::create::{clamp_warnings, nodes_without_alt, note_error, resolve_node_images};
+use super::{Call, Host, Reply, keep_after, note_ref, open_note, require_write, str_arg, text};
+use crate::editor::{check_canvas, measure_box};
+use crate::mcp::canvas_json::{
+    Linked, edge_summary, layout_lists, names_of, node_summary, parse_canvas_ops, removed_json,
+    shape_summary,
+};
+
+/// The lists of the call that change the note.
+const LISTS: [&str; 7] = [
+    "add_nodes",
+    "add_shapes",
+    "add_edges",
+    "update_nodes",
+    "update_shapes",
+    "update_edges",
+    "remove",
+];
+
+pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    require_write(&call.settings)?;
+    let scope = &call.scope;
+    let note = open_note(host, call, "note", str_arg(args, "note").unwrap_or("")).await?;
+    let asks = LISTS.iter().any(|key| {
+        args.get(*key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    });
+    if !asks {
+        return Err(format!(
+            "nothing to change: give at least one of {}",
+            LISTS.join(", ")
+        ));
+    }
+    let ops_json = resolve_node_images(host, args.clone(), "add_nodes", "add_nodes").await?;
+
+    // `remove` names boxes, shapes, and lines alike, so each id is looked
+    // up in the note as it is.
+    let removals = host.lib(|lib| -> Result<Removals, String> {
+        if !lib.ai_visible(note, scope) {
+            return Err(super::gone());
+        }
+        match lib.space(note).map(|space| space.layout()) {
+            Some(Layout::Canvas) => {}
+            Some(Layout::Pages) => {
+                return Err("note: this note is a page; edit_page changes it".into());
+            }
+            _ => return Err("note: a PDF can't be edited".into()),
+        }
+        let doc = lib.document(note).ok_or_else(super::gone)?;
+        removals_of(doc, args.get("remove"))
+    })?;
+    let mut ops = parse_canvas_ops(&ops_json)?;
+    ops.remove_nodes = removals.nodes;
+    ops.remove_shapes = removals.shapes;
+    ops.remove_edges = removals.edges;
+
+    let now = host.now();
+    let wts = host.text();
+    let out = host.lib_mut(|lib| -> Result<Value, String> {
+        let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
+        let asked = Asked::of(&ops);
+        // Names from before, for what the call removes; what had lines, to
+        // say what a removal leaves without one; and each line's route,
+        // to say which lines a moved box or shape took along.
+        let (names, linked, routes_before) = match lib.document(note) {
+            Some(doc) => (
+                match asked.removes {
+                    true => names_of(doc),
+                    false => HashMap::new(),
+                },
+                match asked.removes {
+                    true => Linked::of(doc),
+                    false => Linked::default(),
+                },
+                match asked.moves {
+                    true => check_canvas(doc, &wts).routes,
+                    false => HashMap::new(),
+                },
+            ),
+            None => (HashMap::new(), Linked::default(), HashMap::new()),
+        };
+        let updated = lib
+            .ai_apply_canvas_ops(note, scope, None, ops, &measure, now)
+            .map_err(|err| match err {
+                AiNoteError::InvalidOp(why) => format!("{why}; nothing in this call was applied"),
+                other => note_error(other, "note"),
+            })?;
+        let doc = lib
+            .document(note)
+            .ok_or_else(|| "note: it couldn't be read back; read it".to_owned())?;
+        let check = check_canvas(doc, &wts);
+        let heights = &check.heights;
+        let mut requested = asked.widths.clone();
+        requested.extend(
+            updated
+                .added_nodes
+                .iter()
+                .map(|(_, id)| *id)
+                .zip(asked.added_widths.iter().copied()),
+        );
+        let mut warnings = clamp_warnings(Some(doc), &requested, &ops_json);
+        warnings.extend(linked.lost_on(doc));
+        warnings.extend(nodes_without_alt(
+            doc,
+            updated
+                .added_nodes
+                .iter()
+                .map(|(_, id)| *id)
+                .chain(asked.nodes.iter().copied()),
+        ));
+        let mut out = Map::new();
+        if let Value::Object(named) = note_ref(lib, scope, note) {
+            out.extend(named);
+        }
+        out.extend(touched(
+            doc,
+            &asked,
+            &updated,
+            &routes_before,
+            &check.routes,
+            heights,
+        ));
+        if let Some(removed) = removed_json(&updated.removed, &names) {
+            out.insert("removed".into(), removed);
+        }
+        out.extend(layout_lists(doc, heights, &check.crossings, warnings));
+        Ok(Value::Object(out))
+    })?;
+    keep_after(host, call, note);
+    Ok(text(out))
+}
+
+/// What `remove` names, each id as the kind of item it is.
+#[derive(Default)]
+struct Removals {
+    nodes: Vec<BoxId>,
+    shapes: Vec<ShapeId>,
+    edges: Vec<ConnectionId>,
+}
+
+fn removals_of(doc: &Document, remove: Option<&Value>) -> Result<Removals, String> {
+    let mut out = Removals::default();
+    let ids = remove.and_then(Value::as_array).into_iter().flatten();
+    for (ix, raw) in ids.filter_map(Value::as_str).enumerate() {
+        let raw = raw.trim();
+        let node = BoxId::parse_str(raw).filter(|id| doc.textbox(*id).is_some());
+        let shape = ShapeId::parse_str(raw).filter(|id| doc.shape(*id).is_some());
+        let edge = ConnectionId::parse_str(raw).filter(|id| doc.connection(*id).is_some());
+        match (node, shape, edge) {
+            (Some(node), ..) => out.nodes.push(node),
+            (None, Some(shape), _) => out.shapes.push(shape),
+            (None, None, Some(edge)) => out.edges.push(edge),
+            (None, None, None) => {
+                return Err(format!(
+                    "remove[{ix}]: no box, shape, or line in this note has the id {raw:?}; read the note for its ids (a key names only what the same call adds); nothing in this call was applied"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What the call asks to change in place, kept from before it is applied.
+struct Asked {
+    nodes: Vec<BoxId>,
+    shapes: Vec<ShapeId>,
+    edges: Vec<ConnectionId>,
+    /// Each updated box with the width asked for it.
+    widths: Vec<(BoxId, f32)>,
+    added_widths: Vec<f32>,
+    removes: bool,
+    moves: bool,
+}
+
+impl Asked {
+    fn of(ops: &CanvasOps) -> Asked {
+        let nodes: Vec<BoxId> = ops.update_nodes.iter().map(|u| u.id).collect();
+        let shapes: Vec<ShapeId> = ops.update_shapes.iter().map(|u| u.id).collect();
+        Asked {
+            moves: !(nodes.is_empty() && shapes.is_empty()),
+            removes: !(ops.remove_nodes.is_empty()
+                && ops.remove_shapes.is_empty()
+                && ops.remove_edges.is_empty()),
+            widths: ops
+                .update_nodes
+                .iter()
+                .filter_map(|upd| Some((upd.id, upd.width?)))
+                .collect(),
+            added_widths: ops.add_nodes.iter().map(|node| node.width).collect(),
+            edges: ops.update_edges.iter().map(|u| u.id).collect(),
+            nodes,
+            shapes,
+        }
+    }
+}
+
+/// Only what the call touched: the boxes, shapes, and lines it added
+/// (`change: "added"`) or changed (`"updated"`), the lines it didn't name
+/// but moved by moving what they run between (`"rerouted"`), and the label
+/// boxes it placed.
+fn touched(
+    doc: &Document,
+    asked: &Asked,
+    updated: &UpdatedCanvas,
+    routes_before: &HashMap<ConnectionId, Vec<[f32; 2]>>,
+    routes: &HashMap<ConnectionId, Vec<[f32; 2]>>,
+    heights: &HashMap<BoxId, f32>,
+) -> Map<String, Value> {
+    let tagged = |mut item: Value, change: &str| {
+        item["change"] = json!(change);
+        item
+    };
+    let node_item = |key: Option<&str>, id: BoxId| node_summary(doc, key, id, Some(heights));
+    let shape_item = |key: Option<&str>, id: ShapeId| shape_summary(doc, key, id, Some(heights));
+    let mut seen = HashSet::new();
+    let mut nodes = Vec::new();
+    for (key, id) in &updated.added_nodes {
+        seen.insert(*id);
+        nodes.push(tagged(node_item(key.as_deref(), *id), "added"));
+    }
+    for id in &asked.nodes {
+        if doc.textbox(*id).is_some() && seen.insert(*id) {
+            nodes.push(tagged(node_item(None, *id), "updated"));
+        }
+    }
+    for (_, id) in &updated.shape_labels {
+        if doc.textbox(*id).is_some() && seen.insert(*id) {
+            nodes.push(node_item(None, *id));
+        }
+    }
+    let mut shapes: Vec<Value> = updated
+        .added_shapes
+        .iter()
+        .map(|(key, id)| tagged(shape_item(key.as_deref(), *id), "added"))
+        .collect();
+    shapes.extend(
+        asked
+            .shapes
+            .iter()
+            .filter(|id| doc.shape(**id).is_some())
+            .map(|id| tagged(shape_item(None, *id), "updated")),
+    );
+    let mut listed: HashSet<ConnectionId> = updated.added_edges.iter().map(|(_, id)| *id).collect();
+    listed.extend(asked.edges.iter().copied());
+    let added = updated
+        .added_edges
+        .iter()
+        .map(|(key, id)| tagged(edge_summary(doc, key.as_deref(), *id), "added"));
+    let changed = asked
+        .edges
+        .iter()
+        .filter(|id| doc.connection(**id).is_some())
+        .map(|id| tagged(edge_summary(doc, None, *id), "updated"));
+    let mut rerouted: Vec<ConnectionId> = routes_before
+        .iter()
+        .filter(|(id, before)| {
+            !listed.contains(id) && routes.get(id).is_some_and(|after| after != *before)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    rerouted.sort();
+    let rerouted = rerouted
+        .into_iter()
+        .map(|id| tagged(edge_summary(doc, None, id), "rerouted"));
+    let edges: Vec<Value> = added.chain(changed).chain(rerouted).collect();
+    let mut out = Map::new();
+    out.insert("nodes".into(), Value::Array(nodes));
+    out.insert("shapes".into(), Value::Array(shapes));
+    out.insert("edges".into(), Value::Array(edges));
+    out
+}
