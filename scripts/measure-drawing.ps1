@@ -6,8 +6,8 @@
 # caps an inactive window's frame rate, so the number is the work a frame
 # takes, not the time between frames.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-measure-drawing'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-measure-drawing'),
     [int]$Shapes = 2000,
     [int]$Pans = 240
 )
@@ -15,7 +15,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $seedExe = Join-Path (Split-Path $exePath -Parent) 'examples\seed.exe'
@@ -50,11 +50,11 @@ $p = [Diagnostics.Process]::Start($psi)
 $out = $p.StandardOutput.ReadToEndAsync()
 $err = $p.StandardError.ReadToEndAsync()
 try {
-    if (-not $p.WaitForExit(180000)) { throw 'focus did not quit' }
+    if (-not $p.WaitForExit(180000)) { throw 'flumen did not quit' }
 } finally {
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 }
-if ($err.Result.Trim()) { throw "focus complained: $($err.Result)" }
+if ($err.Result.Trim()) { throw "flumen complained: $($err.Result)" }
 $lines = @($out.Result -split "`r?`n" | Where-Object { $_ -match '^(editor-frame-ms|later-frame-ms|scroll-frame-ms|prepare-ms|paint-ms) ' })
 $lines
 $later = @($lines | Where-Object { $_ -like 'later-frame-ms *' })[0]

@@ -14,14 +14,14 @@
 # launch passes --no-activate and --no-companion and drives the window with
 # --replay, and reads the tabs and the bar from --report-focus.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-notes')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-notes')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -55,7 +55,7 @@ function Read-Report([string[]]$lines) {
         } elseif ($line -match "^spaces-row ix=\d+ title=$q kind=(\w+) star=(\w+) tags=\[(.*)\] linked=(\w+)$") {
             $bar.Rows.Add([pscustomobject]@{ Title = ($Matches[1] -replace '\\"', '"'); Kind = $Matches[2]; Tags = @(Names $Matches[4]); Linked = $Matches[5] -eq 'true' })
         } elseif ($line -match "^space-tags snapshot=\d+ space=$q row=\w+ star=\w+ picker=\S+ focus=(\S+) tags=\[(.*)\] unix-ms=\d+$") {
-            $notes.Add([pscustomobject]@{ Name = $Matches[1]; Focus = $Matches[2]; Tags = @(Names $Matches[3]) })
+            $notes.Add([pscustomobject]@{ Name = $Matches[1]; Focus =$Matches[2]; Tags = @(Names $Matches[3]) })
         } elseif ($line -match "^linked snapshot=\d+ space=$q count=(\d+) open=\w+ unix-ms=\d+$") {
             $linked.Add([pscustomobject]@{ Name = $Matches[1]; Count = [int]$Matches[2] })
         } elseif ($line -like 'spaces-list *' -or $line -like 'tabs *' -or $line -like 'spaces-row *') {
@@ -80,7 +80,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -98,11 +98,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -151,7 +151,7 @@ $steps = @(
     # 8. The link button links the open note to a new task named after it.
     Click 'note-link'; Wait 'link-picker-item' 0; Click 'link-picker-item' 0; Wait 'space-linked'; Pause 400
 )
-$run = Invoke-Focus $dir (Save-Replay 'notes' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'notes' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 
 $first = $run.Tabs | Select-Object -First 1
@@ -192,7 +192,7 @@ Check (Has $run.Bars { (Row $_ 'Errands') -and (Row $_ 'Errands').Linked }) "its
 
 # 9. A restart brings back the tabs and keeps the names.
 $restart = @(Wait 'note-name'; Pause 600)
-$again = Invoke-Focus $dir (Save-Replay 'restart' $restart)
+$again = Invoke-Flumen $dir (Save-Replay 'restart' $restart)
 Check (Ran $again $restart) "the restart's replay ran"
 $back = $again.Tabs | Select-Object -Last 1
 Check ($back -and ($back.Tabs -join '|') -ceq 'Shopping list|Errands' -and $back.Active -eq 1) "a restart brings back the tabs ($(if ($back) { $back.Tabs -join ', ' }), active $(if ($back) { $back.Active }))"

@@ -6,7 +6,7 @@ Accepted on 2026-11-14.
 
 ## Context
 
-M9b lets a person paste, drop, or pick an image into a Space. It is the first data Focus keeps outside SQLite. A photo is several megabytes, and the same screenshot is often pasted more than once. On Pages an image is its own line that moves whole to the next sheet. On a canvas it is picked, moved, resized, deleted, and undone like a text box. Three facts shaped the choice. The `block.kind` CHECK is inline, so a new kind means rebuilding `block`, and with foreign keys on, rebuilding `stroke` with it. About 25 places in the canvas code walk boxes or the picked boxes, so a new kind of canvas object grows every one of them, plus a record, a change, a writer key, and a table. And ink drawn over an image has to follow it, as ink over text does.
+M9b lets a person paste, drop, or pick an image into a Space. It is the first data Flumen keeps outside SQLite. A photo is several megabytes, and the same screenshot is often pasted more than once. On Pages an image is its own line that moves whole to the next sheet. On a canvas it is picked, moved, resized, deleted, and undone like a text box. Three facts shaped the choice. The `block.kind` CHECK is inline, so a new kind means rebuilding `block`, and with foreign keys on, rebuilding `stroke` with it. About 25 places in the canvas code walk boxes or the picked boxes, so a new kind of canvas object grows every one of them, plus a record, a change, a writer key, and a table. And ink drawn over an image has to follow it, as ink over text does.
 
 ## Decision
 

@@ -9,9 +9,9 @@ publish = false
 [workspace.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.10" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10" }
-focus-model = { path = "crates/focus-model" }
-focus-store = { path = "crates/focus-store" }
-focus-calendar = { path = "crates/focus-calendar" }
+flumen-model = { path = "crates/flumen-model" }
+flumen-store = { path = "crates/flumen-store" }
+flumen-calendar = { path = "crates/flumen-calendar" }
 uuid = { version = "=1.29.0", features = ["v7"] }
 
 [profile.dev.package."*"]

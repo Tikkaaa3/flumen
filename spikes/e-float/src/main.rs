@@ -404,7 +404,7 @@ fn main() {
             (quit.id().clone(), "quit"),
         ];
         let tray = TrayIconBuilder::new()
-            .with_tooltip("Focus")
+            .with_tooltip("Flumen")
             .with_icon(tray_icon_image())
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)

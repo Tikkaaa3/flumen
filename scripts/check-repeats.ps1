@@ -8,14 +8,14 @@
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and drives the window with --replay.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-repeats')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-repeats')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -78,7 +78,7 @@ function Save-Replay([string]$name, [object[]]$steps) {
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -95,11 +95,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -180,7 +180,7 @@ $steps = @(
     Menu 0; Wait 'task-menu-repeat-off'; Pause 200; Key 'escape'; Pause 200
     Menu 3; Wait 'task-menu-repeat-off'; Pause 200; Key 'escape'; Pause 200
 )
-$run = Invoke-Focus $dir (Save-Replay 'main' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'main' $steps)
 
 $water = 'Water the plants'
 function Row($snap, [string]$title) { @($snap.Rows | Where-Object Title -eq $title)[0] }
@@ -235,7 +235,7 @@ Check (@($before | Where-Object { $_ -like 'completion *' }).Count -eq 1) 'the c
 Check (@($before | Where-Object { $_ -match '^task open "Water the plants" .* estimate 40m repeat FREQ=DAILY;INTERVAL=3 from finish$' }).Count -eq 1) 'the file holds the estimate and the repeat as an RRULE'
 Check (@($before | Where-Object { $_ -match '^session pomodoro stopped \d+ms task "Water the plants"' }).Count -eq 1) 'the file holds the linked session'
 
-$again = Invoke-Focus $dir (Save-Replay 'again' @(Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'completion-check' 0; Pause 300))
+$again = Invoke-Flumen $dir (Save-Replay 'again' @(Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'completion-check' 0; Pause 300))
 $after = Get-Dump $dir
 Check (($before -join "`n") -ceq ($after -join "`n")) 'after a restart the file holds the same tasks, completions, and sessions'
 $shown = $again[-1]

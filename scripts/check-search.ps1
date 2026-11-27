@@ -27,8 +27,8 @@
 # one pass --no-companion: the companion case needs the icon and the popup,
 # so it shows a real icon for about two seconds, as check-float does.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-search'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-search'),
     [string]$Shots
 )
 
@@ -42,7 +42,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 # beside five other gates can lose a few frames, and stays far below it.
 $LatencyBound = 400
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -87,7 +87,7 @@ function Read-Report([string[]]$lines) {
                     Snippet = if ($Matches[5] -eq '-') { '' } else { Unquote $Matches[6] }
                 })
         } elseif ($line -match "^space-tags snapshot=\d+ space=$q row=\w+ star=\w+ picker=\S+ focus=(\S+) tags=.* unix-ms=(\d+)$") {
-            $spaces.Add([pscustomobject]@{ Space = Unquote $Matches[1]; Focus = $Matches[2]; At = [long]$Matches[3] })
+            $spaces.Add([pscustomobject]@{ Space = Unquote $Matches[1]; Focus =$Matches[2]; At = [long]$Matches[3] })
         } elseif ($line -match "^space-lines snapshot=\d+ space=$q caret=(\S+) .* unix-ms=(\d+)$") {
             $carets.Add([pscustomobject]@{ Space = Unquote $Matches[1]; Caret = $Matches[2]; At = [long]$Matches[3] })
         } elseif ($line -match '^tasks snapshot=\d+ view=\w+ rows=\d+ done-group=\S+ undo=.* highlight=(\S+) unix-ms=(\d+)$') {
@@ -141,7 +141,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Companion) {
+function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Companion) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -161,16 +161,16 @@ function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [swi
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Companion) {
-    $p = Start-Focus $dir $replay $Extra -Companion:$Companion
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Companion) {
+    $p = Start-Flumen $dir $replay $Extra -Companion:$Companion
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -230,7 +230,7 @@ $steps = @(
     New-Note 'new-pages' 'Obsidian draft'; Add-Tags 'Work'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Pause 300
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-add'; Text 'Call Quixote about the Sapphire ring'; Key 'enter'; Pause 300
 )
-$run = Invoke-Focus $made (Save-Replay 'made' $steps) @('--report-pages')
+$run = Invoke-Flumen $made (Save-Replay 'made' $steps) @('--report-pages')
 Check (Ran $run $steps) "the library was made: the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 # Both typed lines are 26 bytes long, so the caret ends each at offset 26.
 $typedLines = @($run.Pages | Where-Object { $_.Head -match '^(\d+):26$' } | ForEach-Object { [int]($_.Head -split ':')[0] })
@@ -245,7 +245,7 @@ $steps = @(
     ToHome; Pause 300; Search 's'; Pause 400; Search 'apph' | Select-Object -Skip 2; Pause 500
     Key 'down'; Pause 100; Key 'down'; Pause 100; Key 'up'; Pause 100; Key 'up'; Pause 100; Hover 'search-row' 1; Pause 500; Key 'enter'; Pause 500
 )
-$run = Invoke-Focus $fromHome (Save-Replay 'home' $steps)
+$run = Invoke-Flumen $fromHome (Save-Replay 'home' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Search, change by change:"; $run.Searches | ForEach-Object { "    $(Show-Search $_)" }
 $empty = @($run.Searches | Where-Object { $_.Open -and $_.Query -eq '' })[0]
@@ -275,7 +275,7 @@ $steps = @(
     Search 'zanz'; Pause 500; Key 'enter'; Pause 1200
     Search 'murren'; Pause 500; Key 'enter'; Pause 1200
 )
-$run = Invoke-Focus $fromEditor (Save-Replay 'editor' $steps) @('--report-pages')
+$run = Invoke-Flumen $fromEditor (Save-Replay 'editor' $steps) @('--report-pages')
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Search, change by change:"; $run.Searches | ForEach-Object { "    $(Show-Search $_)" }
 "  Open Space, change by change:"; $run.Spaces | ForEach-Object { "    $($_.Space) focus=$($_.Focus)" }
@@ -301,7 +301,7 @@ Check ((After $run.Spaces $last.At).Focus -eq 'editor') 'after a jump the editor
 # canvas opens where it was left, far from its one box.
 $canvasHit = New-Data 'canvas' 'made'
 $steps = @(ToHome; ToList; Click 'space-row' 1; Pause 1000; Search 'kilim'; Pause 500; Key 'enter'; Pause 1200)
-$run = Invoke-Focus $canvasHit (Save-Replay 'canvas' $steps) @('--report-canvas')
+$run = Invoke-Flumen $canvasHit (Save-Replay 'canvas' $steps) @('--report-canvas')
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $hit = @($run.Searches | Where-Object { $_.Shows -eq 'kilim' })[0]
 Check ($hit -and $hit.Rows.Count -eq 1 -and $hit.Rows[0].Kind -eq 'canvas' -and $hit.Rows[0].Title -ceq 'Atlas board' -and $hit.Rows[0].HitAt -like 'block:*') "kilim finds the canvas's box ($(Show-Search $hit))"
@@ -317,7 +317,7 @@ Check ($off -lt 1 -and $run.Canvas[-1].Zoom -eq $run.Canvas[0].Zoom -and $run.Ca
 # From the Tasks page: a task hit shows the task there.
 $taskHit = New-Data 'task' 'made'
 $steps = @(ToHome; Key 'ctrl-4'; Wait 'tasks-add'; Pause 200; Search 'quixo'; Pause 500; Key 'enter'; Pause 600)
-$run = Invoke-Focus $taskHit (Save-Replay 'task' $steps)
+$run = Invoke-Flumen $taskHit (Save-Replay 'task' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $hit = @($run.Searches | Where-Object { $_.Shows -eq 'quixo' })[0]
 Check ((Show-Search $hit) -ceq 'query=[quixo] shows=[quixo] selected=0 rows=[task:Call Quixote about the Sapphire ring@title]') "Ctrl+K on the Tasks page opens the search, and quixo finds the task ($(Show-Search $hit))"
@@ -327,7 +327,7 @@ Check ($shown -and $shown.Highlight -ne '-' -and $shown.Rows[[int]$shown.Highlig
 # A trashed note never shows, and a query with no hits says so.
 $inboxHit = New-Data 'inbox' 'made'
 $steps = @(ToHome; Search 'obsid'; Pause 500; Key 'escape'; Pause 200)
-$run = Invoke-Focus $inboxHit (Save-Replay 'inbox' $steps)
+$run = Invoke-Flumen $inboxHit (Save-Replay 'inbox' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $none = @($run.Searches | Where-Object { $_.Shows -eq 'obsid' })[0]
 Check ((Show-Search $none) -ceq "query=[obsid] shows=[obsid] selected=- rows=[] empty=[Nothing matches ${lq}obsid${rq}.]") "the trashed Space never shows, and the search says nothing matches ($(Show-Search $none))"
@@ -337,7 +337,7 @@ Check ((Show-Search $none) -ceq "query=[obsid] shows=[obsid] selected=- rows=[] 
 # the text in the field, and a click opens a row.
 $fast = New-Data 'fast' 'made'
 $steps = @(ToHome; Key 'ctrl-k'; Wait 'search-field'; Text 'sapphire'; Pause 600; Click 'search-row' 0; Pause 600)
-$run = Invoke-Focus $fast (Save-Replay 'fast' $steps)
+$run = Invoke-Flumen $fast (Save-Replay 'fast' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Search, change by change:"; $run.Searches | ForEach-Object { "    $(Show-Search $_)" }
 $stale = @(for ($k = 1; $k -lt $run.Searches.Count; $k++) {
@@ -376,7 +376,7 @@ $steps = @(
     Key 'ctrl-k'; Wait 'search-field'; Text '#work '; WaitAnswer '#work '; Key 'escape'; Pause 300
     Add-Tags '5" pipe'; Key 'ctrl-k'; Wait 'search-field'; Text '#5'; WaitAnswer '#5'; Key 'tab'; WaitAnswer '#"5"" pipe" '
 )
-$run = Invoke-Focus $tagged (Save-Replay 'tags' $steps)
+$run = Invoke-Flumen $tagged (Save-Replay 'tags' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Search, change by change:"; $run.Searches | ForEach-Object { "    $(Show-Search $_)" }
 function Tags-Of($s) { @($s.Tags | ForEach-Object { "$($_.Name)$(if ($_.Selected) { '*' })" }) -join ' | ' }
@@ -430,7 +430,7 @@ $steps = @(
     @{ key = 'ctrl-k'; window = 'popup' }; Pause 300; @{ key = 'ctrl-k'; window = 'icon' }; Pause 300
     Key 'ctrl-k'; Wait 'search-field'; Pause 200
 )
-$run = Invoke-Focus $companion (Save-Replay 'companion' $steps) -Companion
+$run = Invoke-Flumen $companion (Save-Replay 'companion' $steps) -Companion
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $mainKey = [long]([regex]::Match(@($run.Steps | Where-Object { $_ -like 'replay step=6 key *' })[0], 'unix-ms=(\d+)').Groups[1].Value)
 $opened = @($run.Searches | Where-Object Open)
@@ -463,7 +463,7 @@ $steps = @(Wait 'rail'; Key 'ctrl-k'; Wait 'search-field'; Pause 300
     foreach ($query in $tagOnly) { Text $query; Pause 400; Key 'ctrl-a'; Key 'backspace'; Pause 300 }
     foreach ($pair in $tagWords) { Text $pair[0]; Pause 400; Search $pair[1] | Select-Object -Skip 2; Pause 200; Key 'ctrl-a'; Key 'backspace'; Pause 300 }
     Text $mostTerm; WaitAnswer $mostTerm)
-$run = Invoke-Focus $library (Save-Replay 'latency' $steps)
+$run = Invoke-Flumen $library (Save-Replay 'latency' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $all = Answer $mostTerm
 $ids = @($all.Rows | ForEach-Object Id | Select-Object -Unique)
@@ -494,7 +494,7 @@ if ($Shots) {
     function Save-Shot([string]$name, [string]$theme, [object[]]$shotSteps) {
         $dir = New-Data "shot-$theme-$name" 'library'
         $replay = Save-Replay "shot-$theme-$name" $shotSteps -gap 150 -quitAfter 6000
-        $p = Start-Focus $dir $replay @('--theme', $theme)
+        $p = Start-Flumen $dir $replay @('--theme', $theme)
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds (2500 + 150 * @($shotSteps).Count)

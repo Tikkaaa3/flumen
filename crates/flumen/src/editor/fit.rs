@@ -1,0 +1,182 @@
+//! Text boxes that fit their text, as on a whiteboard. A box that is as
+//! wide as its widest line, with no row wrapped, stays that way as it is
+//! written in: typing grows it to the right and deleting shrinks it. Once
+//! a handle has given it another width it wraps there instead, until it
+//! fits its text again. A new box starts fitting. Nothing is stored for
+//! this: whether a box fits is read from its width and its text.
+//!
+//! Boxes with a card, a code block, or an image keep their width: a card
+//! and a code block are panels, and an image box is the image's width.
+//!
+//! A box's text is measured at its own text size, so a bigger size makes a
+//! wider box, and with its rows on the left, so an alignment changes no
+//! width.
+
+use flumen_model::{BlockKind, BoxId, TextBox, label_shape};
+use gpui::{App, Context, Window, px};
+
+use super::DocumentEditor;
+use super::layout;
+use super::pointer::Pointer;
+use crate::clock::Clock;
+
+/// Room past the widest line for the caret at its end, in canvas units.
+const CARET_ROOM: f32 = 2.;
+/// The narrowest a fitting box gets, with nothing typed in it yet.
+const FIT_MIN: f32 = 8.;
+/// How far a box's width may be from its text's and still fit it.
+const SLACK: f32 = 0.5;
+
+/// Whether a block of `kind` lets its box fit its text.
+fn fits_kind(kind: BlockKind) -> bool {
+    !matches!(
+        kind,
+        BlockKind::Card | BlockKind::Code(_) | BlockKind::Image { .. }
+    )
+}
+
+/// The width a box needs for a widest line of `widest` units, insets
+/// included.
+fn fit_width(widest: f32) -> f32 {
+    (widest + CARET_ROOM).ceil().clamp(FIT_MIN, TextBox::MAX_WIDTH)
+}
+
+impl DocumentEditor {
+    /// The box with the caret, when it fits its text as the frame last
+    /// placed it: as wide as its widest line, no row wrapped, and holding
+    /// only text that may fit. The frame's own width is compared, so a
+    /// frame a keystroke behind still answers for the text it shows. A
+    /// shape's label has its own fitting, which centres it.
+    pub(super) fn fitting_box(&self, cx: &App) -> Option<BoxId> {
+        let Some(&Pointer::Editing { textbox }) = self.canvas.as_ref().map(|c| &c.pointer) else {
+            return None;
+        };
+        let doc = self.document(cx);
+        if label_shape(doc, textbox).is_some() {
+            return None;
+        }
+        let width = doc.textbox(textbox).map(TextBox::width);
+        if let Some((fitted, at)) = self.fitted
+            && fitted == textbox
+            && width == Some(at)
+        {
+            return Some(textbox);
+        }
+        self.fits_text(textbox, cx).then_some(textbox)
+    }
+
+    /// Whether `textbox` is as wide as its widest line with no row wrapped,
+    /// and holds only text that may fit, as the frame last placed it.
+    pub(super) fn fits_text(&self, textbox: BoxId, cx: &App) -> bool {
+        let doc = self.document(cx);
+        let Some(frame) = self.frame.as_ref() else {
+            return false;
+        };
+        let Some(column) = frame.boxes().iter().find(|column| column.id == textbox) else {
+            return false;
+        };
+        let mut widest = 0f32;
+        for ix in column.blocks.clone() {
+            let Some(block) = doc.block(frame.id(ix)) else {
+                return false;
+            };
+            if !fits_kind(block.kind()) {
+                return false;
+            }
+            let Some(layout) = frame.layout(ix) else {
+                return false;
+            };
+            // A row past the block's own lines wrapped.
+            if layout.rows().len() != block.text().split('\n').count() {
+                return false;
+            }
+            let style = &layout.style;
+            for row in 0..layout.rows().len() {
+                widest = widest.max(f32::from(
+                    layout.text_width(row) + style.inset + style.right,
+                ));
+            }
+        }
+        let width = f32::from(column.bounds.size.width);
+        (fit_width(widest) - width).abs() <= SLACK
+    }
+
+    /// Gives `textbox` the width its text needs now, joining the edit just
+    /// made, so one undo takes back both.
+    pub(super) fn fit_box(&mut self, textbox: BoxId, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.document(cx);
+        let Some(current) = doc.textbox(textbox).map(TextBox::width) else {
+            return;
+        };
+        let room = doc.textbox(textbox).map_or_else(
+            || super::surface::box_room(px(0.), Default::default()),
+            |textbox| super::surface::box_room(px(0.), textbox.text()),
+        );
+        let room = room.measuring(px(TextBox::MAX_WIDTH * 2.));
+        let Some(blocks) = doc.box_blocks(textbox) else {
+            return;
+        };
+        let text = window.text_system();
+        let mut widest = 0f32;
+        let mut panel = false;
+        for ix in blocks {
+            let Some(block) = doc.get(ix) else {
+                return;
+            };
+            if !fits_kind(block.kind()) {
+                panel = true;
+                break;
+            }
+            let layout = layout::shape_with(block, room, text);
+            let style = &layout.style;
+            for row in 0..layout.rows().len() {
+                widest = widest.max(f32::from(
+                    layout.text_width(row) + style.inset + style.right,
+                ));
+            }
+        }
+        // A box that fit its text and has just become a card or a code
+        // block, as typing `?? ` or three backticks makes one, takes a new
+        // panel's width, and keeps it from then on.
+        let width = match panel {
+            true if current < TextBox::NEW_WIDTH => TextBox::NEW_WIDTH,
+            true => return,
+            false => fit_width(widest),
+        };
+        if (width - current).abs() <= SLACK {
+            self.fitted = Some((textbox, current));
+            return;
+        }
+        let (space, now) = (self.space, Clock::now(cx));
+        let fitted = self
+            .library
+            .update(cx, |library, _| library.fit_box(space, textbox, width, now));
+        if fitted {
+            // The model keeps the width as it was given, so it compares
+            // equal on the next keystroke.
+            let now_width = self.document(cx).textbox(textbox).map(TextBox::width);
+            self.fitted = now_width.map(|width| (textbox, width));
+            cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fitting_box_is_its_widest_line_and_room_for_the_caret() {
+        assert_eq!(fit_width(100.2), 103.);
+        assert_eq!(fit_width(0.), FIT_MIN, "an empty box is narrow, not gone");
+        assert_eq!(fit_width(5000.), TextBox::MAX_WIDTH, "past the widest, it wraps");
+    }
+
+    #[test]
+    fn panels_and_images_keep_their_width() {
+        assert!(fits_kind(BlockKind::Paragraph));
+        assert!(fits_kind(BlockKind::Check { done: false }));
+        assert!(!fits_kind(BlockKind::Card));
+        assert!(!fits_kind(BlockKind::Code(flumen_model::CodeLang::Plain)));
+    }
+}

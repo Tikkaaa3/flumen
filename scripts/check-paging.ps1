@@ -1,6 +1,6 @@
 # Proves the page breaks in the running app on the seeded 20-page document.
 #   pwsh -File scripts/check-paging.ps1
-# Run `cargo build --release` first. Input goes only to the Focus window
+# Run `cargo build --release` first. Input goes only to the Flumen window
 # (see win.ps1). When another window holds the foreground, a step waits and
 # retries; it never sends to that window.
 #
@@ -12,9 +12,9 @@
 # follows key n. The checks read those placements, the dump, the clipboard,
 # and PrintWindow captures.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-paging'),
-    [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-paging-out')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-paging'),
+    [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-paging-out')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,7 +70,7 @@ function Read-Placement([string]$line) {
 # Launches with --report-pages, runs $drive with the window handle, quits
 # with Alt+F4, and returns the placements and the shapes after the first
 # settled placement.
-function Invoke-Focus([string[]]$extra, [scriptblock]$drive) {
+function Invoke-Flumen([string[]]$extra, [scriptblock]$drive) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in @('--no-companion', '--data-dir', $Data, '--report-pages') + $extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
@@ -84,7 +84,7 @@ function Invoke-Focus([string[]]$extra, [scriptblock]$drive) {
         Start-Sleep -Milliseconds 1500
         $null = & $drive $h $p
         Retry { Send-Key $h 'Alt+F4' }
-        if (-not $p.WaitForExit(10000)) { throw 'focus did not quit after Alt+F4' }
+        if (-not $p.WaitForExit(10000)) { throw 'flumen did not quit after Alt+F4' }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
@@ -96,7 +96,7 @@ function Invoke-Focus([string[]]$extra, [scriptblock]$drive) {
 }
 
 function Get-Dump {
-    $dump = cargo run --release -q -p focus-store --example dump -- $Data 2>$null
+    $dump = cargo run --release -q -p flumen-store --example dump -- $Data 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'dump failed' }
     return @($dump)
 }
@@ -221,7 +221,7 @@ function Measure-Difference([string]$a, [string]$b, $rect) {
 
 Remove-Item -Recurse -Force $Data, $Out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data, $Out | Out-Null
-cargo run --release -q -p focus-store --example seed -- $Data --document 20
+cargo run --release -q -p flumen-store --example seed -- $Data --document 20
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 $seeded = Get-Dump
 Check (@($seeded | Where-Object { $_ -like 'space *' }).Count -eq 1) 'the seed made one Pages Space'
@@ -230,7 +230,7 @@ $userClipboard = Get-Clipboard -Raw
 
 try {
     $downs = 60
-    $learn = Invoke-Focus @('--theme', 'dark') { param($h) Key $h 'Down' $downs }
+    $learn = Invoke-Flumen @('--theme', 'dark') { param($h) Key $h 'Down' $downs }
     $first = $learn.Placements[0]
     "seeded document: $($first.Count) pages at zoom $($first.Zoom)"
     Check ($first.Head[0] -eq 0 -and $first.Head[1] -eq 0 -and $first.CaretPage -eq 1) 'a fresh launch puts the caret at the start, on page 1'
@@ -241,9 +241,9 @@ try {
     $top2 = $learn.Placements[$cross].Head
     Check ($learn.Placements[$cross - 1].CaretPage -eq 1 -and $top2[0] -eq $start2[0] -and $top2[1] -ge $start2[1]) "Down $cross crossed the break onto page 2's first row (page 2 starts at $($start2 -join ':'), the caret is at $($top2 -join ':'))"
 
-    $reopen = Invoke-Focus @('--theme', 'dark') {
+    $reopen = Invoke-Flumen @('--theme', 'dark') {
         param($h, $p)
-        $outer = [FocusWin]::OuterRect($h)
+        $outer = [FlumenWin]::OuterRect($h)
         Resize-Window $h $p.Id ($outer[2] - 300) $outer[3]
         Start-Sleep -Milliseconds 800
         Save-WindowShot $h "$Out\narrow.png"
@@ -257,11 +257,11 @@ try {
     Check ($reopen.Placements[-1].Line -eq $first.Line) 'the window back at its size shows the first placement'
     Check ($reopen.Shapes -eq 0) "resizing shaped no block ($($reopen.Shapes))"
 
-    $light = Invoke-Focus @('--theme', 'light') { }
+    $light = Invoke-Flumen @('--theme', 'light') { }
     Check ($light.Placements[0].Line -eq $first.Line) 'the light theme settles on the same placement'
 
     $shots = @{}
-    $moves = Invoke-Focus @('--theme', 'dark') {
+    $moves = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Key $h 'Down' ($cross - 1)
         foreach ($k in 'Down', 'Up', 'Down', 'End', 'Home', 'Up', 'End', 'Right', 'Left', 'Left') { Key $h $k }
@@ -303,7 +303,7 @@ try {
     Check ([Math]::Abs($afterUp[1] - $afterDown[1]) -le 1) "PageUp keeps the caret's place on screen (y $($afterDown[1]) then $($afterUp[1]))"
 
     $script:copied = @{}
-    $byDown = Invoke-Focus @('--theme', 'dark') {
+    $byDown = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Key $h 'Down' ($cross - 1)
         Key $h 'Shift+Down'
@@ -314,7 +314,7 @@ try {
     $want = Get-Between $texts $sel.Anchor $sel.Head
     Check ($script:copied.down -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters$(Show-Difference $script:copied.down $want))"
 
-    $byPage = Invoke-Focus @('--theme', 'dark') {
+    $byPage = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Key $h 'Down' ($cross - 1)
         Key $h 'Shift+PageDown'
@@ -325,12 +325,12 @@ try {
     $want = Get-Between $texts $sel.Anchor $sel.Head
     Check ($script:copied.page -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters$(Show-Difference $script:copied.page $want))"
 
-    $byDrag = Invoke-Focus @('--theme', 'dark') {
+    $byDrag = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Key $h 'Down' $cross
         Save-WindowShot $h "$Out\before-drag.png"
         $gap = Find-Gap "$Out\before-drag.png"
-        $x = [int]([FocusWin]::ClientRect($h)[2] * 0.6)
+        $x = [int]([FlumenWin]::ClientRect($h)[2] * 0.6)
         $script:gap = $gap
         Retry { Drag-Client $h @($x, ($gap[0] - 90), $x, ($gap[0] - 30), $x, ($gap[1] + 30), $x, ($gap[1] + 90)) 20 }
         Start-Sleep -Milliseconds 200
@@ -345,12 +345,12 @@ try {
     Check ($script:copied.drag -ceq $want) "Ctrl+C copies the dump's text across the break ($($want.Length) characters$(Show-Difference $script:copied.drag $want))"
 
     $script:scrolled = $null
-    $wheel = Invoke-Focus @('--theme', 'dark') {
+    $wheel = Invoke-Flumen @('--theme', 'dark') {
         param($h)
-        $scale = [FocusWin]::Dpi($h) / 96.0
+        $scale = [FlumenWin]::Dpi($h) / 96.0
         Save-WindowShot $h "$Out\wheel-0.png"
         $strip, $sheets = Find-Strip "$Out\wheel-0.png" $scale
-        $c = [FocusWin]::ClientRect($h)
+        $c = [FlumenWin]::ClientRect($h)
         for ($round = 1; $round -le 15; $round++) {
             Retry { Send-Wheel $h ([int]($c[2] * 0.6)) ([int]($c[3] * 0.5)) 3 }
             Start-Sleep -Milliseconds 300
@@ -367,7 +367,7 @@ try {
     Check ($last.ViewPage -eq 2 -and $last.Head[0] -eq 0 -and $last.Head[1] -eq 0) "the indicator shows page 2 and the caret stayed at the start (view-page $($last.ViewPage), head $($last.Head -join ':'))"
 
     $words = ('lorem ipsum dolor sit amet ' * 8).Substring(0, 160)
-    $find = Invoke-Focus @('--theme', 'dark') {
+    $find = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Write-Chars $h $words
         Key $h 'Backspace' $words.Length
@@ -381,7 +381,7 @@ try {
     Check ($find.Placements[-1].Line -eq $first.Line) 'deleting all 160 characters gave the first placement back'
 
     $pasted = $words.Substring(0, 100)
-    $paste = Invoke-Focus @('--theme', 'dark') {
+    $paste = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Set-Clipboard -Value $pasted
         Key $h 'Ctrl+V'
@@ -392,7 +392,7 @@ try {
     Check ($afterPaste.Head[1] -eq $pasted.Length -and (Test-Before $afterPaste.Starts[1] $first.Starts[1])) "pasting $($pasted.Length) characters at the start pushed a row onto page 2 (it starts at $($afterPaste.Starts[1] -join ':'))"
     Check ($paste.Placements[-1].Line -eq $first.Line) 'undoing the paste gave the first placement back'
 
-    $pushPull = Invoke-Focus @('--theme', 'dark') {
+    $pushPull = Invoke-Flumen @('--theme', 'dark') {
         param($h)
         Write-Chars $h $words.Substring(0, $pushed)
         Key $h 'Backspace' $pushed

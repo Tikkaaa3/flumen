@@ -12,15 +12,15 @@
 # hidden-window cases hide and show the main window with ShowWindow, which
 # activates nothing.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-replay')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-replay')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 . "$PSScriptRoot\win.ps1"
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -52,7 +52,7 @@ function Save-Replay([string]$name, [object[]]$steps) {
     $path
 }
 
-function Start-Focus([string]$name, [string]$replay, [string[]]$Extra = @()) {
+function Start-Flumen([string]$name, [string]$replay, [string[]]$Extra = @()) {
     $dir = Join-Path $Data $name
     New-Item -ItemType Directory $dir -Force | Out-Null
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
@@ -68,7 +68,7 @@ function Start-Focus([string]$name, [string]$replay, [string[]]$Extra = @()) {
 # Runs a replay to its end and returns the exit code and both streams'
 # lines. `$OnLine` sees each stdout line as it arrives, with the process.
 function Invoke-Replay([string]$name, [object[]]$steps, [string[]]$Extra = @(), [scriptblock]$OnLine) {
-    $p = Start-Focus $name (Save-Replay $name $steps) $Extra
+    $p = Start-Flumen $name (Save-Replay $name $steps) $Extra
     $stderr = $p.StandardError.ReadToEndAsync()
     $out = [Collections.Generic.List[string]]::new()
     try {

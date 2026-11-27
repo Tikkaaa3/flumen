@@ -13,15 +13,15 @@
 # and drive the window with --replay. A probe that hasn't painted fails the
 # replay with exit code 3.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-slice')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-slice')
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -100,7 +100,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -118,11 +118,11 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -157,7 +157,7 @@ $steps = @(
     Click 'tab' 0; Wait 'note-name'; Press 0 0 -17; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
 )
-$first = Invoke-Focus $dir (Save-Replay 'first' $steps)
+$first = Invoke-Flumen $dir (Save-Replay 'first' $steps)
 Check ($first.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the first replay ran all its steps and quit ($($first.Steps.Count) step lines)"
 $started = @($first.Timer | Where-Object { $_ -like 'running/focus 25:00 *' })[0]
 Check ($started -ceq 'running/focus 25:00 [Book the campsite]') "the row's Focus button starts a Pomodoro on its task ($started)"
@@ -180,7 +180,7 @@ $steps = @(
     # The history sits under the card until the History line scrolls to it.
     Key 'ctrl-3'; Wait 'focus-history'; Click 'focus-history'; Wait 'history-row' 0; Pause 300
 )
-$again = Invoke-Focus $dir (Save-Replay 'again' $steps) @('--clock-offset', "$offset", '--report-ink')
+$again = Invoke-Flumen $dir (Save-Replay 'again' $steps) @('--clock-offset', "$offset", '--report-ink')
 Check ($again.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the second launch, on the first one's timeline, ran all its steps and quit ($($again.Steps.Count) step lines)"
 $all = @($again.Tasks | Where-Object { $_.View -eq 'all' -and $_.Group -like 'open:*' })[-1]
 Check ($all -and ($all.Rows -join ' | ') -ceq 'Book the campsite {} (Trip) | Pack the tent {done+line} (Trip)') "after the restart Tasks lists the typed task linked to the Space, and the tracked line, checked in the Space, done in the Done group ($($all.Rows -join ' | '))"

@@ -11,8 +11,8 @@
 # launch passes --no-activate and --no-companion, drives the window with
 # --replay, and reads --report-focus and --report-pdf.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-pdfs'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-pdfs'),
     # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
     [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 & "$PSScriptRoot\fetch-pdfium.ps1"
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -47,7 +47,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
@@ -66,12 +66,12 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
     $err = $stderr.Result.Trim()
-    if ($p.ExitCode -ne 0 -or $err) { throw "focus exited $($p.ExitCode) after ${replay}: $err" }
+    if ($p.ExitCode -ne 0 -or $err) { throw "flumen exited $($p.ExitCode) after ${replay}: $err" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -132,12 +132,12 @@ $steps = @(
     Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-star'; Click 'row-menu-star'; Pause 200
     RightClick 'space-row' 0; Wait 'row-menu-tags'; Click 'row-menu-tags'; Wait 'tag-picker-field'
     Text 'papers'; Wait 'tag-picker-typed' 6; Key 'enter'; Pause 200; Key 'escape'; Pause 200
-    # 7. The second PDF, kept as a copy in Focus.
+    # 7. The second PDF, kept as a copy in Flumen.
     @{ pdf = 'open'; path = $kept; keep = $true }; Pause 400; Wait 'pdf-ready'; Pause 300
     # 8. Storage lists the copy.
     Click 'rail-gear'; Wait 'settings-section' 4; Click 'settings-section' 4; Wait 'storage-copy' 0; Pause 300; Key 'escape'; Pause 200
 )
-$run = Invoke-Focus $dir (Save-Replay 'first' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'first' $steps)
 Check (Ran $run $steps) "the first replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"
 Check ((Lines $run 'pdf-added kind=new changed=false').Count -eq 2) 'both PDFs open as new PDF notes'
 $first = Lines $run 'pdf-first-page *'
@@ -166,7 +166,7 @@ $steps = @(
     Wait 'row-delete' 0; Click 'row-delete' 0; Pause 200; Click 'row-delete' 0; Pause 600
     Click 'filter-toggle' 4; Pause 300
 )
-$run = Invoke-Focus $dir (Save-Replay 'locate' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'locate' $steps)
 Check (Ran $run $steps) "the second replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"
 Check ((Lines $run 'pdf-locate Some(Taken)').Count -eq 1) 'Locate takes the moved file at once, since its bytes are the same'
 $row = Rows $run 'paper' | Select-Object -Last 1
@@ -181,7 +181,7 @@ Check (-not (Test-Path (Join-Path $dir "pdfs\$keptHash"))) 'deleting the kept PD
 
 # 11. A restart finds the same notes, and the database is whole.
 $steps = @(Wait 'note-name'; Pause 500)
-$run = Invoke-Focus $dir (Save-Replay 'restart' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'restart' $steps)
 Check (Ran $run $steps) 'the restart ran'
 $dump = Dump $dir
 $paperLine = @($dump | Where-Object { $_ -like 'space "paper" pdf *' })

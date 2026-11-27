@@ -22,8 +22,8 @@
 # word after typing above it, of a pick of a box and strokes, and of a
 # deleted box's ink left behind.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-canvas'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-canvas'),
     [string]$Shots,
     # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
     [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
@@ -33,7 +33,7 @@ $styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -137,7 +137,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Start-Focus([string]$dir, [string]$replay, [switch]$Report, [string[]]$Extra = @()) {
+function Start-Flumen([string]$dir, [string]$replay, [switch]$Report, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     $list = @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + $Extra
@@ -150,23 +150,23 @@ function Start-Focus([string]$dir, [string]$replay, [switch]$Report, [string[]]$
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
-function Invoke-Focus([string]$dir, [string]$replay) {
-    $p = Start-Focus $dir $replay -Report
+function Invoke-Flumen([string]$dir, [string]$replay) {
+    $p = Start-Flumen $dir $replay -Report
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($stderr.Result.Trim()) { throw "focus complained: $($stderr.Result)" }
+    if ($stderr.Result.Trim()) { throw "flumen complained: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
 # Runs a replay until its first step has run, waits, then ends the app:
 # killed, or closed through WM_CLOSE.
 function Invoke-Interrupted([string]$dir, [string]$replay, [int]$afterMs, [switch]$Close) {
-    $p = Start-Focus $dir $replay
+    $p = Start-Flumen $dir $replay
     try {
         while ($true) {
             $read = $p.StandardOutput.ReadLineAsync()
@@ -175,8 +175,8 @@ function Invoke-Interrupted([string]$dir, [string]$replay, [int]$afterMs, [switc
         }
         Start-Sleep -Milliseconds $afterMs
         if ($Close) {
-            if (-not $p.CloseMainWindow()) { throw 'focus has no main window to close' }
-            if (-not $p.WaitForExit(10000)) { throw 'focus did not exit after WM_CLOSE' }
+            if (-not $p.CloseMainWindow()) { throw 'flumen has no main window to close' }
+            if (-not $p.WaitForExit(10000)) { throw 'flumen did not exit after WM_CLOSE' }
         } else {
             Stop-Process -Id $p.Id -Force
             $p.WaitForExit(5000) | Out-Null
@@ -234,7 +234,7 @@ $moves = @(
     @{ pinch = 0.1; over = @{ x = 300; y = 200 } }
     @{ pinch = 'end'; over = @{ x = 300; y = 200 } }
 )
-$run = Invoke-Focus (New-Data 'moves') (Save-Replay 'moves' $moves -quitAfter 200)
+$run = Invoke-Flumen (New-Data 'moves') (Save-Replay 'moves' $moves -quitAfter 200)
 $snaps = $run.Snapshots
 "snapshots:"; $snaps | ForEach-Object { "  $($_.Line)" }
 Check ($run.Steps.Count -eq $moves.Count + 1) "the replay ran all $($moves.Count) steps and quit"
@@ -308,7 +308,7 @@ Check ([Math]::Abs($k - [Math]::Round($k)) -gt 0.1 -and [Math]::Abs([Math]::Log(
 $last = $snaps[-1]
 $saved = (Read-DumpCanvas (Get-Dump (Join-Path $Data 'moves'))).View
 Check ($saved -and (Near $saved.X $last.X) -and (Near $saved.Y $last.Y) -and (Near $saved.Zoom $last.Zoom 0.0001)) "quitting 200 ms after the last move saved the view ($($saved.X),$($saved.Y) at $($saved.Zoom))"
-$again = Invoke-Focus (Join-Path $Data 'moves') (Save-Replay 'reopen' @() -quitAfter 300)
+$again = Invoke-Flumen (Join-Path $Data 'moves') (Save-Replay 'reopen' @() -quitAfter 300)
 $reopened = $again.Snapshots[0]
 Check ((Near $reopened.X $last.X) -and (Near $reopened.Y $last.Y) -and (Near $reopened.Zoom $last.Zoom 0.0001) -and $reopened.Pointer -eq 'idle') "a reopen shows the same place at the same zoom ($($reopened.Line))"
 Check ($again.Sets.Count -eq 1 -and (($again.Sets[0] | ForEach-Object { "$($_.Seq) $($_.X) $($_.Y) $($_.Width) $($_.Height)" }) -join ';') -eq (($boxes | ForEach-Object { "$($_.Seq) $($_.X) $($_.Y) $($_.Width) $($_.Height)" }) -join ';')) 'and every box at the same place and size'
@@ -319,7 +319,7 @@ $edge = @(
     @{ touchpad = @{ dx = -300000; dy = 300000 } }
     @{ touchpad = @{ dx = -300000; dy = 300000 } }
 )
-$edgeRun = Invoke-Focus (New-Data 'edge') (Save-Replay 'edge' $edge)
+$edgeRun = Invoke-Flumen (New-Data 'edge') (Save-Replay 'edge' $edge)
 $e = $edgeRun.Snapshots
 "edge snapshots:"; $e | ForEach-Object { "  $($_.Line)" }
 Check ($e[1].Zoom -eq 4) "forty Ctrl+wheel notches in stop at 400% ($($e[1].Zoom))"
@@ -339,7 +339,7 @@ $view = (Read-DumpCanvas (Get-Dump $closed)).View
 Check ($view -and $view.X -eq -40 -and $view.Y -eq 116) "closing the window 150 ms after a pan saves the view at once ($($view.X),$($view.Y))"
 
 & "$examples\seed.exe" (Join-Path $Data 'empty') 3 | Out-Null
-$empty = Invoke-Focus (Join-Path $Data 'empty') (Save-Replay 'empty' @(@{ text = 'abc' }, @{ key = 'enter' }, @{ hold = 'space' }, @{ release = 'space' }))
+$empty = Invoke-Flumen (Join-Path $Data 'empty') (Save-Replay 'empty' @(@{ text = 'abc' }, @{ key = 'enter' }, @{ hold = 'space' }, @{ release = 'space' }))
 $emptyDump = Get-Dump (Join-Path $Data 'empty')
 Check ($empty.Snapshots[0].Count -eq 0 -and (Near $empty.Snapshots[0].X -40) -and $empty.Snapshots[0].Zoom -eq 1) "an empty canvas opens at 100% with no boxes ($($empty.Snapshots[0].Line))"
 $canvasLines = @($emptyDump | Select-Object -Skip ([Array]::FindIndex([string[]]$emptyDump, [Predicate[string]] { param($l) $l -like 'space * canvas' }) + 1))
@@ -347,7 +347,7 @@ Check ($canvasLines.Count -le 1 -and @($canvasLines | Where-Object { $_ -notlike
 Check ((@($empty.Snapshots | ForEach-Object { $_.Pointer }) -join ',') -eq 'idle,pending,panning,idle') "Enter with no caret readies a box, Space then readies a pan, and letting go ends it ($(@($empty.Snapshots | ForEach-Object { $_.Pointer }) -join ','))"
 
 & "$examples\seed.exe" (Join-Path $Data 'dense') --canvas-dense 2000 | Out-Null
-$dense = Invoke-Focus (Join-Path $Data 'dense') (Save-Replay 'dense' @() -quitAfter 300)
+$dense = Invoke-Flumen (Join-Path $Data 'dense') (Save-Replay 'dense' @() -quitAfter 300)
 Check ($dense.Snapshots.Count -eq 1 -and $dense.Snapshots[0].Count -eq 0 -and (Read-DumpCanvas (Get-Dump (Join-Path $Data 'dense'))).Strokes -eq 2000) 'a canvas of 2,000 canvas strokes and no boxes opens'
 
 # Drawing far out. --report-ink prints a canvas-paint line for each run of
@@ -377,10 +377,10 @@ foreach ($leg in @(@(16, 1), @(4, 1), @(6, 1), @(-26, 1))) {
 $farSteps.Add(@{ at = $farAt; quit = $true })
 $farReplay = Join-Path $Data 'far.json'
 [IO.File]::WriteAllText($farReplay, (ConvertTo-Json -InputObject $farSteps.ToArray() -Depth 4 -Compress), $utf8)
-$p = Start-Focus (Join-Path $Data 'far') $farReplay -Extra @('--report-ink', '--report-latency', '--window-size', '788x553')
+$p = Start-Flumen (Join-Path $Data 'far') $farReplay -Extra @('--report-ink', '--report-latency', '--window-size', '788x553')
 $farOut = $p.StandardOutput.ReadToEndAsync(); $farErr = $p.StandardError.ReadToEndAsync()
-if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'focus did not quit after the far zoom' }
-if ($farErr.Result.Trim()) { throw "focus complained: $($farErr.Result)" }
+if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'flumen did not quit after the far zoom' }
+if ($farErr.Result.Trim()) { throw "flumen complained: $($farErr.Result)" }
 $farLines = @($farOut.Result -split "`r?`n" | Where-Object { $_ })
 $paints = @(foreach ($line in $farLines) {
         if ($line -match '^canvas-paint zoom=([\d.]+) frames=(\d+) deferred=(\d+) ink=(\S+) text=(\w+) in-view=(\d+) painted=(\d+) dots=(\d+) full-vertices=(\d+) vertices=(\d+) filled=(\w+)(?: view=.*)?$') {
@@ -436,7 +436,7 @@ function Canvas-Blocks($dump) {
     @($dump | Select-Object -Skip ($from + 1) | Where-Object { $_ -notlike 'view *' })
 }
 function Invoke-Text([string]$name, [object[]]$steps, [string]$from = 'blank') {
-    $run = Invoke-Focus (New-Data $name $from) (Save-Replay $name $steps)
+    $run = Invoke-Flumen (New-Data $name $from) (Save-Replay $name $steps)
     "${name}:"; $run.Snapshots | ForEach-Object { "  $($_.Pointer) boxes=$($_.Count) caret=$($_.Caret) picked=$($_.Picked) ime=$($_.ImeLen):$($_.ImeSelected) marked=$($_.Marked)$(if ($_.Boxes.Count) { ' | ' + (($_.Boxes | ForEach-Object { Box-Line $_ }) -join ' | ') })" }
     Check ($run.Steps.Count -eq $steps.Count + 1) "$name ran all $($steps.Count) steps and quit"
     $run
@@ -535,7 +535,7 @@ $expected = @(
 )
 Check ((($states | Select-Object -First $expected.Count) -join ' / ') -eq ($expected -join ' / ')) 'a drag inside the selection moves both boxes by 50,50 in one step, undo and redo of the move keep the pick, Delete removes both, undo brings them back picked, redo removes them again, and another key drops the pick'
 Check ($p[-1].Pointer -eq 'idle' -and $p[-1].Picked -eq '-' -and @($p | Where-Object { $_.Pointer -eq 'marquee' }).Count -ge 2) "a rectangle that only partly covers a box picks nothing ($($p[-1].Line))"
-$reopened = Invoke-Focus (Join-Path $Data 'pick') (Save-Replay 'pick-reopen' @() -quitAfter 300)
+$reopened = Invoke-Flumen (Join-Path $Data 'pick') (Save-Replay 'pick-reopen' @() -quitAfter 300)
 Check ((($reopened.Snapshots[0].Boxes | ForEach-Object { Box-Line $_ }) -join '; ') -eq (($p[-1].Boxes | ForEach-Object { Box-Line $_ }) -join '; ') -and $reopened.Snapshots[0].Count -eq 3) "a reopen restores every box where it was, as wide and as tall ($(($reopened.Snapshots[0].Boxes | ForEach-Object { Box-Line $_ }) -join '; '))"
 
 $emptied = Invoke-Text 'empty-box' @(
@@ -727,12 +727,12 @@ foreach ($seq in 2, 3) {
     $cutAt = $ends.Count -eq 4 -and (Near $ends[0] 0 0.02) -and (Near $ends[1] 44 0.02) -and (Near $ends[2] 56 0.02) -and (Near $ends[3] 100 0.02)
     Check ($same -and $cutAt -and (Near $whole.Right ($whole.Left + 100) 0.02)) "the line $where ($(Show-Stroke $whole)) leaves two pieces on its anchor and origin, from its start to 6 before the drag at 50 and from 6 after it to its end ($(($pieces | ForEach-Object { Show-Stroke $_ }) -join ' | '))"
 }
-$cutReopen = Invoke-Focus (Join-Path $Data 'ink-cut') (Save-Replay 'ink-cut-reopen' @() -quitAfter 300)
+$cutReopen = Invoke-Flumen (Join-Path $Data 'ink-cut') (Save-Replay 'ink-cut-reopen' @() -quitAfter 300)
 $want = ($c[-1].Strokes | Sort-Object Seq, Left | ForEach-Object { Show-Stroke $_ }) -join ' | '
 $got = ($cutReopen.Snapshots[0].Strokes | Sort-Object Seq, Left | ForEach-Object { Show-Stroke $_ }) -join ' | '
 Check ($got -eq $want -and @($cutReopen.Snapshots[0].Strokes).Count -eq 5) "a reopen restores the pieces on box text and the whole canvas line ($got)"
 
-$reopened = Invoke-Focus (Join-Path $Data 'ink-mixed') (Save-Replay 'ink-reopen' @() -quitAfter 300)
+$reopened = Invoke-Flumen (Join-Path $Data 'ink-mixed') (Save-Replay 'ink-reopen' @() -quitAfter 300)
 $want = ($undone.Strokes | ForEach-Object { Show-Stroke $_ }) -join ' | '
 $got = ($reopened.Snapshots[0].Strokes | ForEach-Object { Show-Stroke $_ }) -join ' | '
 Check ($got -eq $want -and @($reopened.Snapshots[0].Strokes).Count -eq 3) "a reopen restores every stroke on its anchor at the same place ($got)"
@@ -746,7 +746,7 @@ $killReplay = Save-Replay 'kill-move' $killSteps -quitAfter 9000
 $lastUp = $killSteps.Count - 1
 function Invoke-KillMove([int]$attempt) {
     $dir = New-Data "kill-move-$attempt" 'blank'
-    $p = Start-Focus $dir $killReplay
+    $p = Start-Flumen $dir $killReplay
     $upAt = $null; $killedAt = $null
     try {
         while ($null -eq $killedAt) {
@@ -786,7 +786,7 @@ if ($Shots) {
     foreach ($shot in @(@('100', $null), @('25', 16), @('400', -16), @('far-25', 16, 'far'), @('far-10', 26, 'far'))) {
         $dir = New-Data "shot-$($shot[0])" $(if ($shot[2]) { $shot[2] } else { 'seed' })
         $replay = Save-Replay "shot-$($shot[0])" $(if ($null -ne $shot[1]) { , @{ wheel = $shot[1]; ctrl = $true; over = @{ x = 160; y = 140 } } } else { @() }) -quitAfter 9000
-        $p = Start-Focus $dir $replay
+        $p = Start-Flumen $dir $replay
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds 3500
@@ -807,7 +807,7 @@ if ($Shots) {
         )) {
         $dir = New-Data "shot-$($shot[0])" $shot[2]
         $replay = Save-Replay "shot-$($shot[0])" $shot[1] -gap 60 -quitAfter 9000
-        $p = Start-Focus $dir $replay
+        $p = Start-Flumen $dir $replay
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds (3500 + 60 * @($shot[1]).Count)

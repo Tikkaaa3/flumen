@@ -1,0 +1,20 @@
+[package]
+name = "flumen-calendar"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+flumen-model.workspace = true
+async-channel = "=2.5.0"
+jiff = "=1.0.1"
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

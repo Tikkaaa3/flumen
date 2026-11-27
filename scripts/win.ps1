@@ -18,7 +18,7 @@
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 Add-Type -AssemblyName System.Drawing.Common, System.Drawing.Primitives
-if (-not ('FocusWin' -as [type])) {
+if (-not ('FlumenWin' -as [type])) {
 Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Collections, System.Threading.Thread, System.Runtime.InteropServices, System.Linq, System.Private.Windows.GdiPlus, System.Private.Windows.Core, System.ComponentModel.Primitives, System.Diagnostics.Process -TypeDefinition @'
 using System;
 using System.Drawing;
@@ -26,7 +26,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class FocusWin {
+public static class FlumenWin {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -59,7 +59,7 @@ public static class FocusWin {
     const uint PW_RENDERFULLCONTENT = 2;
     const uint GA_ROOT = 2;
 
-    static FocusWin() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+    static FlumenWin() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
 
     const int WS_EX_TOOLWINDOW = 0x80;
 
@@ -383,21 +383,21 @@ function Wait-Window {
     param([int]$ProcessId, [int]$TimeoutMs = 15000, [string]$Title, [switch]$Tool)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        $hs = if ($Tool) { [FocusWin]::ToolWindowsOf([uint32]$ProcessId) } else { [FocusWin]::WindowsOf([uint32]$ProcessId) }
-        if ($Title) { $hs = $hs | Where-Object { [FocusWin]::Title($_) -like $Title } }
+        $hs = if ($Tool) { [FlumenWin]::ToolWindowsOf([uint32]$ProcessId) } else { [FlumenWin]::WindowsOf([uint32]$ProcessId) }
+        if ($Title) { $hs = $hs | Where-Object { [FlumenWin]::Title($_) -like $Title } }
         if ($hs) { return @($hs)[0] }
         Start-Sleep -Milliseconds 50
     }
     throw "no window for process $ProcessId"
 }
 
-function Save-WindowShot { param($Hwnd, [string]$Path) [FocusWin]::Shot($Hwnd, $Path) }
+function Save-WindowShot { param($Hwnd, [string]$Path) [FlumenWin]::Shot($Hwnd, $Path) }
 
-function Send-Text { param($Hwnd, [string]$Text) [FocusWin]::Text($Hwnd, $Text) }
+function Send-Text { param($Hwnd, [string]$Text) [FlumenWin]::Text($Hwnd, $Text) }
 
-function Send-Typed { param($Hwnd, [string]$Text, [int]$GapMs = 6) [FocusWin]::Typed($Hwnd, $Text, $GapMs) }
+function Send-Typed { param($Hwnd, [string]$Text, [int]$GapMs = 6) [FlumenWin]::Typed($Hwnd, $Text, $GapMs) }
 
-function Get-Foreground { [FocusWin]::Describe([FocusWin]::GetForegroundWindow()) }
+function Get-Foreground { [FlumenWin]::Describe([FlumenWin]::GetForegroundWindow()) }
 
 function Send-Key {
     param($Hwnd, [string]$Combo)
@@ -406,17 +406,17 @@ function Send-Key {
     $last = $parts[-1]
     $vk = if ($script:VkNames.ContainsKey($last)) { $script:VkNames[$last] } elseif ($last.Length -eq 1) { [int][char]$last.ToUpper() } else { throw "unknown key $last" }
     if ($parts.Count -eq 1) { $mods = [uint16[]]@() }
-    [FocusWin]::Vk($Hwnd, [uint16[]]$mods, [uint16]$vk)
+    [FlumenWin]::Vk($Hwnd, [uint16[]]$mods, [uint16]$vk)
 }
 
-function Click-Client { param($Hwnd, [int]$X, [int]$Y) [FocusWin]::Click($Hwnd, $X, $Y) }
+function Click-Client { param($Hwnd, [int]$X, [int]$Y) [FlumenWin]::Click($Hwnd, $X, $Y) }
 
-function Drag-Client { param($Hwnd, [int[]]$Points, [int]$StepMs = 8) [FocusWin]::Drag($Hwnd, $Points, $StepMs) }
+function Drag-Client { param($Hwnd, [int[]]$Points, [int]$StepMs = 8) [FlumenWin]::Drag($Hwnd, $Points, $StepMs) }
 
-function Send-Wheel { param($Hwnd, [int]$X, [int]$Y, [int]$Notches) [FocusWin]::Wheel($Hwnd, $X, $Y, $Notches) }
+function Send-Wheel { param($Hwnd, [int]$X, [int]$Y, [int]$Notches) [FlumenWin]::Wheel($Hwnd, $X, $Y, $Notches) }
 
-function Send-WheelRun { param($Hwnd, [int]$X, [int]$Y, [int]$Notches, [int]$GapMs = 4, [switch]$Ctrl) [FocusWin]::WheelRun($Hwnd, $X, $Y, $Notches, $GapMs, [bool]$Ctrl) }
+function Send-WheelRun { param($Hwnd, [int]$X, [int]$Y, [int]$Notches, [int]$GapMs = 4, [switch]$Ctrl) [FlumenWin]::WheelRun($Hwnd, $X, $Y, $Notches, $GapMs, [bool]$Ctrl) }
 
-function Send-WheelSweep { param($Hwnd, [int]$X, [int]$Y, [int[]]$Runs, [int]$GapMs = 4, [switch]$Ctrl) [FocusWin]::WheelSweep($Hwnd, $X, $Y, $Runs, $GapMs, [bool]$Ctrl) }
+function Send-WheelSweep { param($Hwnd, [int]$X, [int]$Y, [int[]]$Runs, [int]$GapMs = 4, [switch]$Ctrl) [FlumenWin]::WheelSweep($Hwnd, $X, $Y, $Runs, $GapMs, [bool]$Ctrl) }
 
-function Resize-Window { param($Hwnd, [int]$ProcessId, [int]$Width, [int]$Height) [FocusWin]::Resize($Hwnd, [uint32]$ProcessId, $Width, $Height) }
+function Resize-Window { param($Hwnd, [int]$ProcessId, [int]$Width, [int]$Height) [FlumenWin]::Resize($Hwnd, [uint32]$ProcessId, $Width, $Height) }

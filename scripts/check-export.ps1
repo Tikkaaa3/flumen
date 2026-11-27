@@ -10,15 +10,15 @@
 # whose export step answers the save picker with the target path, and
 # --report-focus, whose notices and rows the checks read.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-export')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-export')
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -39,7 +39,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 10, [int]$quit
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
     $path
 }
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -57,11 +57,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 function Get-Dump([string]$dir) {
@@ -101,7 +101,7 @@ function Read-Lists([string[]]$lines) {
     foreach ($line in $lines) {
         if ($line -match '^spaces-list .* notice="(.*)" empty=.* focus=(\S+) unix-ms=(\d+)$') {
             $current = [pscustomobject]@{
-                Notice = Unquote $Matches[1]; Focus = $Matches[2]; At = [long]$Matches[3]
+                Notice = Unquote $Matches[1]; Focus =$Matches[2]; At = [long]$Matches[3]
                 Rows = [Collections.Generic.List[object]]::new()
             }
             $lists.Add($current)
@@ -204,7 +204,7 @@ $steps = @(
     (Export-Step $noExt)
     (Wait 'filter-notice')
 )
-$run = Invoke-Focus $dir (Save-Replay 'export' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'export' $steps)
 $read = Read-Steps $run
 $exports = Read-Exports $run
 $lists = Read-Lists $run
@@ -349,7 +349,7 @@ $steps = @(
     @{ export = @{ fails = $dialogError } }
     (Wait 'filter-notice')
 )
-$run = Invoke-Focus $tidyDir (Save-Replay 'tidy' $steps)
+$run = Invoke-Flumen $tidyDir (Save-Replay 'tidy' $steps)
 $read = Read-Steps $run
 $exports = Read-Exports $run
 $lists = Read-Lists $run
@@ -392,7 +392,7 @@ $steps = @(
     (Export-Step $keptMd)
     (Wait 'filter-notice')
 )
-$run = Invoke-Focus $tidyDir (Save-Replay 'tidy-fail' $steps)
+$run = Invoke-Flumen $tidyDir (Save-Replay 'tidy-fail' $steps)
 $exports = Read-Exports $run
 Check ($exports.Count -eq 1 -and -not $exports[0].Ok) 'an export over an earlier one fails when its image file is gone'
 Check ($keptMdHash -and (Get-FileHash -Algorithm SHA256 -LiteralPath $keptMd).Hash -ceq $keptMdHash -and (Files-State $keptFiles) -ceq $keptState -and $keptState) 'the failed export left the earlier .md and its files byte for byte unchanged'

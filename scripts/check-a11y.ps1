@@ -16,15 +16,15 @@
 # message Windows sends when it activates it. The launch passes
 # --no-activate and --no-companion like the other checks.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-a11y'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-a11y'),
     [switch]$Dump
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -178,7 +178,7 @@ $p = [Diagnostics.Process]::Start($psi)
 $stderr = $p.StandardError.ReadToEndAsync()
 # A wedged app fails the check rather than hold the gates.
 function Wait-Read($read, [int]$seconds, [string]$what) {
-    if (-not $read.Wait([TimeSpan]::FromSeconds($seconds))) { throw "focus $what for $seconds s" }
+    if (-not $read.Wait([TimeSpan]::FromSeconds($seconds))) { throw "flumen $what for $seconds s" }
     $read.Result
 }
 try {
@@ -197,7 +197,7 @@ try {
         $want = $lastStep[$stop.Name]
         while ($true) {
             $line = Wait-Read $p.StandardOutput.ReadLineAsync() 30 "ran no step before stop $($stop.Name)"
-            if ($null -eq $line) { throw "focus quit before stop $($stop.Name): $(Wait-Read $stderr 10 'kept stderr open')" }
+            if ($null -eq $line) { throw "flumen quit before stop $($stop.Name): $(Wait-Read $stderr 10 'kept stderr open')" }
             if ($line -match '^replay step=(\d+) .*unix-ms=(\d+)' -and [int]$Matches[1] -ge $want) { $ran = [long]$Matches[2]; break }
         }
         # The step has run; its frame and the tree update follow it. The
@@ -228,7 +228,7 @@ try {
         $unnamed = @($tree | Where-Object { $_.Focusable -and -not $_.Name })
         Check ($unnamed.Count -eq 0) "$($stop.Name): every focusable element has a name$(if ($unnamed) { ': ' + (($unnamed | ForEach-Object { Format-Element $_ }) -join ', ') })"
     }
-    if (-not $p.WaitForExit(60000)) { throw 'focus did not quit after the replay' }
+    if (-not $p.WaitForExit(60000)) { throw 'flumen did not quit after the replay' }
     $null = Wait-Read $p.StandardOutput.ReadToEndAsync() 10 'kept stdout open after quitting'
     $err = (Wait-Read $stderr 10 'kept stderr open after quitting').Trim()
     Check ($p.ExitCode -eq 0 -and -not $err) "the replay ran to the end (exit $($p.ExitCode)) $err"

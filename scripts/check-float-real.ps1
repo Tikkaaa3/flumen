@@ -18,10 +18,10 @@
 # taskbar, or, while Windows keeps it in the overflow area, on the overflow
 # button and then on the icon inside the flyout. Only Explorer's own
 # windows get those clicks. The tray menu is opened by posting the message
-# the shell sends for a right-click to focus.exe's tray window, and its
+# the shell sends for a right-click to flumen.exe's tray window, and its
 # Quit row is chosen with real keys.
 #
-# focus.exe runs on its own data folder with --report-float, so the report
+# flumen.exe runs on its own data folder with --report-float, so the report
 # lines arrive when it quits. Its windows are found by process id, never by
 # title, because other checks may show their own icon at the same time.
 #
@@ -29,20 +29,20 @@
 # recorder, as the run does by itself when Ctrl+Alt+N is held by another
 # program.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "focus-check-float-real-$PID"),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "flumen-check-float-real-$PID"),
     [string]$Hotkey
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
 $utf8 = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'win.ps1')
-$null = [FocusWin]::Monitors()
+$null = [FlumenWin]::Monitors()
 
 if (-not ('RealDesk' -as [type])) {
 Add-Type -ReferencedAssemblies System.Collections.Concurrent, System.Threading, System.Threading.Thread, System.Runtime.InteropServices, System.Collections -TypeDefinition @'
@@ -131,11 +131,11 @@ public static class RealDesk {
         var ready = new ManualResetEventSlim(false);
         otherThread = new Thread(() => {
             var c = new WNDCLASS();
-            c.proc = otherProc; c.inst = GetModuleHandleW(null); c.name = "FocusCheckOtherApp";
+            c.proc = otherProc; c.inst = GetModuleHandleW(null); c.name = "FlumenCheckOtherApp";
             c.background = new IntPtr(5 + 1); c.cursor = LoadCursorW(IntPtr.Zero, new IntPtr(32512));
             RegisterClassW(ref c);
             const uint WS_OVERLAPPEDWINDOW = 0x00CF0000, WS_EX_TOPMOST = 0x8;
-            other = CreateWindowExW(WS_EX_TOPMOST, "FocusCheckOtherApp", title, WS_OVERLAPPEDWINDOW, x, y, w, h, IntPtr.Zero, IntPtr.Zero, c.inst, IntPtr.Zero);
+            other = CreateWindowExW(WS_EX_TOPMOST, "FlumenCheckOtherApp", title, WS_OVERLAPPEDWINDOW, x, y, w, h, IntPtr.Zero, IntPtr.Zero, c.inst, IntPtr.Zero);
             ShowWindow(other, 5);
             ready.Set();
             MSG msg;
@@ -349,13 +349,13 @@ function Wait-For([scriptblock]$cond, [int]$ms = 3000) {
     while ($sw.ElapsedMilliseconds -lt $ms) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 25 }
     [bool](& $cond)
 }
-function Fg { [FocusWin]::GetForegroundWindow() }
-function Show-Fg { [FocusWin]::Describe((Fg)) }
+function Fg { [FlumenWin]::GetForegroundWindow() }
+function Show-Fg { [FlumenWin]::Describe((Fg)) }
 function Inside([int[]]$inner, [int[]]$outer) {
     $inner[0] -ge $outer[0] -and $inner[1] -ge $outer[1] -and
     $inner[0] + $inner[2] -le $outer[0] + $outer[2] -and $inner[1] + $inner[3] -le $outer[1] + $outer[3]
 }
-function Center($h) { $r = [FocusWin]::OuterRect($h); @([int]($r[0] + $r[2] / 2), [int]($r[1] + $r[3] / 2)) }
+function Center($h) { $r = [FlumenWin]::OuterRect($h); @([int]($r[0] + $r[2] / 2), [int]($r[1] + $r[3] / 2)) }
 
 $mods = @{ Ctrl = 2; Alt = 1; Shift = 4; Win = 8 }
 $vks = @{ Ctrl = 0x11; Alt = 0x12; Shift = 0x10; Win = 0x5B }
@@ -391,7 +391,7 @@ function Read-Captures([string[]]$dump) {
         })
 }
 
-# Starts focus.exe on a replay, for the steps that only set things up or
+# Starts flumen.exe on a replay, for the steps that only set things up or
 # look, never for a real-input check. It takes no foreground.
 function Invoke-Replay([string]$dir, [string]$name, [object[]]$steps) {
     $t = 0
@@ -409,8 +409,8 @@ function Invoke-Replay([string]$dir, [string]$name, [object[]]$steps) {
 }
 
 function Stop-Ours {
-    Get-Process focus -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$Data*" } | ForEach-Object {
-        "killed focus.exe $($_.Id), left running"
+    Get-Process flumen -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$Data*" } | ForEach-Object {
+        "killed flumen.exe $($_.Id), left running"
         Stop-Process -Id $_.Id -Force
     }
 }
@@ -418,13 +418,13 @@ function Stop-Ours {
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 $dir = Join-Path $Data 'real'
 New-Item -ItemType Directory -Force $dir | Out-Null
-$primary = [FocusWin]::Monitors() | Where-Object Primary
+$primary = [FlumenWin]::Monitors() | Where-Object Primary
 "primary $($primary.Device) work $($primary.Work -join ',') dpi $($primary.Dpi)"
 "idle before the run: $([math]::Round([RealDesk]::IdleSeconds(), 1)) s since the last input"
-$others = @(Get-Process focus -ErrorAction SilentlyContinue)
-"focus.exe already running: $(if ($others) { ($others | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ' } else { 'none' })"
+$others = @(Get-Process flumen -ErrorAction SilentlyContinue)
+"flumen.exe already running: $(if ($others) { ($others | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ' } else { 'none' })"
 
-$focus = $null; $other = [IntPtr]::Zero
+$flumen = $null; $other = [IntPtr]::Zero
 $thoughts = [ordered]@{ hotkey = 'thought from the hotkey'; click = 'thought from the icon'; away = 'thought before clicking away'; drag = 'thought after the drag' }
 try {
     "== 2. the hotkey is free"
@@ -452,21 +452,21 @@ try {
     foreach ($a in @('--data-dir', $dir, '--report-float')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
     $psi.StandardOutputEncoding = $utf8
-    $focus = [Diagnostics.Process]::Start($psi)
-    $focusOut = $focus.StandardOutput.ReadToEndAsync(); $focusErr = $focus.StandardError.ReadToEndAsync()
-    $fid = [uint32]$focus.Id
+    $flumen = [Diagnostics.Process]::Start($psi)
+    $flumenOut = $flumen.StandardOutput.ReadToEndAsync(); $flumenErr = $flumen.StandardError.ReadToEndAsync()
+    $fid = [uint32]$flumen.Id
     $main = Wait-Window -ProcessId $fid
     $icon = Wait-Window -ProcessId $fid -Tool
-    "focus.exe ${fid}: main $main, icon $icon at $([FocusWin]::OuterRect($icon) -join ',')"
+    "flumen.exe ${fid}: main $main, icon $icon at $([FlumenWin]::OuterRect($icon) -join ',')"
     # The bar's window: the tool window that isn't the icon, which a hover
     # label or a running timer can make wider than it is tall.
-    function Get-Popup { @([FocusWin]::ToolWindowsOf($fid)) | Where-Object { $_ -ne $icon } | Select-Object -First 1 }
-    $iconShown = { @([FocusWin]::ToolWindowsOf($fid)) -contains $icon }
+    function Get-Popup { @([FlumenWin]::ToolWindowsOf($fid)) | Where-Object { $_ -ne $icon } | Select-Object -First 1 }
+    $iconShown = { @([FlumenWin]::ToolWindowsOf($fid)) -contains $icon }
 
     # The other app gets the foreground by asking, or else by a click on it.
     function Set-Other {
         if ((Fg) -eq $other) { return }
-        [FocusWin]::Focus($other)
+        [FlumenWin]::Focus($other)
         if ((Fg) -ne $other) {
             $c = Center $other
             $null = [RealDesk]::Press((Fg), $other, @($c[0], $c[1]), 0, 0)
@@ -497,7 +497,7 @@ try {
     }
     $null = Wait-For { & $iconShown } 3000
     Start-Sleep -Milliseconds 400
-    Check (-not [RealDesk]::HotkeyFree($chosen.Mods, $chosen.Vk)) "while focus.exe runs, no other program can register $($chosen.Text): the app holds it"
+    Check (-not [RealDesk]::HotkeyFree($chosen.Mods, $chosen.Vk)) "while flumen.exe runs, no other program can register $($chosen.Text): the app holds it"
 
     Step '1. the hotkey from another app' {
         Set-Other
@@ -506,7 +506,7 @@ try {
         $opened = Wait-For { $p = Get-Popup; $p -and (Fg) -eq $p } 2500
         $popup = Get-Popup
         Check $opened "$($chosen.Text) sent to the other app opened the popup with the foreground (popup $popup, foreground $(Show-Fg))"
-        if ($popup) { $script:popupEx = [long][FocusWin]::ExStyle($popup) -band 0xFFFFFFFFL }
+        if ($popup) { $script:popupEx = [long][FlumenWin]::ExStyle($popup) -band 0xFFFFFFFFL }
         if ($opened) {
             [RealDesk]::Type($popup, $thoughts.hotkey, 12)
             Start-Sleep -Milliseconds 150
@@ -549,7 +549,7 @@ try {
 
     Step '5. a real drag' {
         Set-Other
-        $before = [FocusWin]::OuterRect($icon)
+        $before = [FlumenWin]::OuterRect($icon)
         $c = Center $icon
         if ([RealDesk]::RootAt($c[0], $c[1]) -ne $icon) { [RealDesk]::Raise($icon); $null = Wait-For { [RealDesk]::RootAt($c[0], $c[1]) -eq $icon } 2000 }
         # 8 px starts the drag, past the app's 4 logical px, then 120 more
@@ -558,7 +558,7 @@ try {
         $seen = [RealDesk]::Press($other, $icon, $points, 25, 250)
         $null = Wait-For { (Fg) -eq $other } 500
         Start-Sleep -Milliseconds 600
-        $after = [FocusWin]::OuterRect($icon)
+        $after = [FlumenWin]::OuterRect($icon)
         $cursorAfterStart = $seen[3]; $cursorEnd = $seen[-1]
         $dx = $after[0] - $before[0]; $dy = $after[1] - $before[1]
         "cursor y: pressed $($seen[1]), drag started at $cursorAfterStart, released at $cursorEnd; icon $($before -join ',') -> $($after -join ',')"
@@ -631,7 +631,7 @@ try {
     }
 
     Step '8. out of the taskbar and Alt+Tab' {
-        $iconEx = [long][FocusWin]::ExStyle($icon) -band 0xFFFFFFFFL
+        $iconEx = [long][FlumenWin]::ExStyle($icon) -band 0xFFFFFFFFL
         foreach ($w in @(@('icon', $iconEx), @('popup', $script:popupEx))) {
             if ($null -eq $w[1]) { Skip-Check "the $($w[0]) is a tool window" 'it never opened'; continue }
             Check (($w[1] -band 0x80) -and -not ($w[1] -band 0x40000)) ('the {0} has WS_EX_TOOLWINDOW and not WS_EX_APPWINDOW (ex-style 0x{1:x})' -f $w[0], $w[1])
@@ -641,18 +641,18 @@ try {
 
     Step '7. close to the tray, and a real second launch' {
         if ((Fg) -ne $main) {
-            [FocusWin]::Focus($main)
+            [FlumenWin]::Focus($main)
             if ((Fg) -ne $main) {
                 # The drawn title bar's drag area: a click there only activates.
-                $cr = [FocusWin]::ClientRect($main)
+                $cr = [FlumenWin]::ClientRect($main)
                 $null = [RealDesk]::Press((Fg), $main, @(($cr[0] + [int]($cr[2] / 2)), ($cr[1] + [int](16 * $primary.Dpi / 96))), 0, 0)
                 $null = Wait-For { (Fg) -eq $main } 1000
                 'the main window took the foreground by a click on its title bar'
             }
         }
         [RealDesk]::Chord($main, [uint16[]]@(0x12), [uint16]0x73)
-        $hidden = Wait-For { @([FocusWin]::WindowsOf($fid)).Count -eq 0 } 2500
-        Check ($hidden -and -not $focus.HasExited) "a real Alt+F4 on the main window left the process running with no shown main window (shown: $(@([FocusWin]::WindowsOf($fid)).Count), exited: $($focus.HasExited))"
+        $hidden = Wait-For { @([FlumenWin]::WindowsOf($fid)).Count -eq 0 } 2500
+        Check ($hidden -and -not $flumen.HasExited) "a real Alt+F4 on the main window left the process running with no shown main window (shown: $(@([FlumenWin]::WindowsOf($fid)).Count), exited: $($flumen.HasExited))"
         # The script's own window has the foreground when it launches, as
         # Explorer does for a person's launch.
         Set-Other
@@ -663,8 +663,8 @@ try {
         $secondOut = $second.StandardOutput.ReadToEndAsync()
         $exited = $second.WaitForExit(5000)
         if (-not $exited) { $second.Kill(); $second.WaitForExit() }
-        Check ($exited -and $second.ExitCode -eq 0 -and $secondOut.Result.Trim() -eq 'focus: second-launch woke=true') "a second focus.exe on the same data folder exited 0 ($($second.ExitCode): $($secondOut.Result.Trim()))"
-        $back = Wait-For { @([FocusWin]::WindowsOf($fid)) -contains $main -and (Fg) -eq $main } 3000
+        Check ($exited -and $second.ExitCode -eq 0 -and $secondOut.Result.Trim() -eq 'flumen: second-launch woke=true') "a second flumen.exe on the same data folder exited 0 ($($second.ExitCode): $($secondOut.Result.Trim()))"
+        $back = Wait-For { @([FlumenWin]::WindowsOf($fid)) -contains $main -and (Fg) -eq $main } 3000
         Check $back "the first one's main window shows again and is the foreground window ($(Show-Fg))"
     }
 
@@ -673,34 +673,34 @@ try {
         $null = [RealDesk]::PostTrayMouse($script:tray.Hwnd, $script:tray.Id, 0x0205)
         $menuUp = Wait-For { @([RealDesk]::OpenMenu($fid)).Count -gt 0 } 2000
         $rows = @([RealDesk]::OpenMenu($fid))
-        Check ($menuUp -and ($rows -replace '^\*') -join '|' -eq 'Hide companion|Quick capture|Open Focus|Quit Focus') "the shell's right-click message opened the tray menu: $($rows -join ' | ')"
+        Check ($menuUp -and ($rows -replace '^\*') -join '|' -eq 'Hide companion|Quick capture|Open Flumen|Quit Flumen') "the shell's right-click message opened the tray menu: $($rows -join ' | ')"
         $menuFg = Fg
         if ($menuUp -and [RealDesk]::ClassOf($menuFg) -eq 'tray_icon_app') {
             [RealDesk]::Chord($menuFg, [uint16[]]@(), [uint16]0x26)
-            $lit = Wait-For { @([RealDesk]::OpenMenu($fid)) -contains '*Quit Focus' } 1000
+            $lit = Wait-For { @([RealDesk]::OpenMenu($fid)) -contains '*Quit Flumen' } 1000
             $rows = @([RealDesk]::OpenMenu($fid))
             if ($lit) { [RealDesk]::Chord($menuFg, [uint16[]]@(), [uint16]0x0D) } else { [RealDesk]::Chord($menuFg, [uint16[]]@(), [uint16]0x1B) }
-            Check $lit "Up picked Quit Focus in the real menu, and Enter chose it (after Up: $($rows -join ' | '))"
+            Check $lit "Up picked Quit Flumen in the real menu, and Enter chose it (after Up: $($rows -join ' | '))"
         } else {
             Check $false "the menu did not get the foreground, so no key went to it (foreground $(Show-Fg))"
         }
-        $quit = $focus.WaitForExit(8000)
-        Check ($quit -and $focus.ExitCode -eq 0) "the tray menu's Quit ended focus.exe with exit code 0 (exited $quit, code $(if ($quit) { $focus.ExitCode }))"
+        $quit = $flumen.WaitForExit(8000)
+        Check ($quit -and $flumen.ExitCode -eq 0) "the tray menu's Quit ended flumen.exe with exit code 0 (exited $quit, code $(if ($quit) { $flumen.ExitCode }))"
     }
 } finally {
-    if ($focus -and -not $focus.HasExited) {
-        "focus.exe did not quit by itself"
-        Stop-Process -Id $focus.Id -Force; $focus.WaitForExit()
+    if ($flumen -and -not $flumen.HasExited) {
+        "flumen.exe did not quit by itself"
+        Stop-Process -Id $flumen.Id -Force; $flumen.WaitForExit()
     }
     Stop-Ours
     [RealDesk]::CloseOther()
 }
 
 "== after the run"
-if ($focus) {
-    $lines = @($focusOut.Result -split "`r?`n" | Where-Object { $_ -like 'float*' })
+if ($flumen) {
+    $lines = @($flumenOut.Result -split "`r?`n" | Where-Object { $_ -like 'float*' })
     $lines | ForEach-Object { "  $_" }
-    $stderr = $focusErr.Result.Trim()
+    $stderr = $flumenErr.Result.Trim()
     if ($stderr) { "  stderr: $stderr" }
     $events = @($lines | ForEach-Object { if ($_ -match '^float-event kind=(\S+) ') { $Matches[1] } })
     $last = $lines | Where-Object { $_ -like 'float snapshot=*' } | Select-Object -Last 1
@@ -722,7 +722,7 @@ if ($focus) {
     $tray = $script:tray
     Check (-not $tray -or -not [RealDesk]::TrayRect($tray.Hwnd, $tray.Id)) 'after the quit the shell holds no notification icon of the process'
     Check ([RealDesk]::HotkeyFree($chosen.Mods, $chosen.Vk)) "after the quit $($chosen.Text) is free again"
-    Check (-not (Get-Process focus -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$Data*" })) 'no focus.exe of this run is left'
+    Check (-not (Get-Process flumen -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$Data*" })) 'no flumen.exe of this run is left'
 
     if ($script:dragged) {
         $restart = Invoke-Replay $dir 'restart' @(@{ wait = 'float-icon'; window = 'icon' }, @{ pause = 500 }, @{ quit = $true })

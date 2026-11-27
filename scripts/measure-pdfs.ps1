@@ -5,14 +5,14 @@
 #    and prints the worst frame's own work in the PDF pane (render and
 #    paint) against M0's frame rule of 16 ms.
 # 2. Links 20 generated PDFs and prints what the data folder grew by: only
-#    focus.db may grow, since a linked PDF is a database row and never a
+#    flumen.db may grow, since a linked PDF is a database row and never a
 #    copy.
 # It sends no input through Windows and never takes the foreground: every
 # launch passes --no-activate, which caps the window's frame rate, so the
 # frames are timed by their own work and not by the gap between them.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-measure-pdfs'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-measure-pdfs'),
     [int]$Pages = 300
 )
 
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 & "$PSScriptRoot\fetch-pdfium.ps1"
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -39,7 +39,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120) {
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pdf')) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
@@ -49,8 +49,8 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $p = [Diagnostics.Process]::Start($psi)
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "focus did not quit after $replay" }
-    if ($p.ExitCode -ne 0) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "flumen did not quit after $replay" }
+    if ($p.ExitCode -ne 0) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -82,7 +82,7 @@ $steps = @(
     foreach ($k in 1..20) { @{ key = 'pagedown' } }
     foreach ($k in 1..40) { @{ scroll = 'pdf-view'; notches = -6 } }
 )
-$lines = Invoke-Focus (Join-Path $Data 'big') (Save-Replay 'big' $steps 40)
+$lines = Invoke-Flumen (Join-Path $Data 'big') (Save-Replay 'big' $steps 40)
 $open = @($lines | Where-Object { $_ -like 'pdf-first-page *' })[0]
 $frames = @($lines | Where-Object { $_ -like 'pdf-frames *' })[0]
 $renders = @($lines | Where-Object { $_ -like 'pdf-renders *' })[0]
@@ -98,9 +98,9 @@ if ($frames -match 'worst-ms=([\d.]+)') {
 }
 if ($open -match 'open-ms=([\d.]+)') { "RESULT opening time $($Matches[1]) ms from the open to the first page painted" }
 
-# 2. Twenty linked PDFs grow only focus.db.
+# 2. Twenty linked PDFs grow only flumen.db.
 $dir = Join-Path $Data 'linked'
-$null = Invoke-Focus $dir (Save-Replay 'empty' @(@{ wait = 'note-name' }, @{ pause = 300 }))
+$null = Invoke-Flumen $dir (Save-Replay 'empty' @(@{ wait = 'note-name' }, @{ pause = 300 }))
 $before = Get-Sizes $dir
 $steps = @(
     @{ wait = 'note-name' }
@@ -112,7 +112,7 @@ $steps = @(
     }
     @{ pause = 1500 }
 )
-$lines = Invoke-Focus $dir (Save-Replay 'linked' $steps)
+$lines = Invoke-Flumen $dir (Save-Replay 'linked' $steps)
 $added = @($lines | Where-Object { $_ -like 'pdf-added kind=new *' }).Count
 $after = Get-Sizes $dir
 $grew = foreach ($name in @($after.Keys + $before.Keys | Sort-Object -Unique)) {
@@ -121,8 +121,8 @@ $grew = foreach ($name in @($after.Keys + $before.Keys | Sort-Object -Unique)) {
     if ($now -ne $was) { [pscustomobject]@{ Name = $name; By = $now - $was } }
 }
 "linked $added PDFs; files that changed size: $(@($grew | ForEach-Object { "$($_.Name) $('{0:+#;-#;0}' -f $_.By) bytes" }) -join ', ')"
-$others = @($grew | Where-Object { $_.Name -notlike 'focus.db*' -and $_.Name -ne 'tabs.json' })
+$others = @($grew | Where-Object { $_.Name -notlike 'flumen.db*' -and $_.Name -ne 'tabs.json' })
 $copies = Test-Path (Join-Path $dir 'pdfs')
-"RESULT $added linked PDFs grew the data folder by $('{0:N0}' -f (($grew | Measure-Object By -Sum).Sum)) bytes; besides focus.db and tabs.json $($others.Count) files changed, and the copies folder $(if ($copies) { 'exists' } else { 'was never made' })"
+"RESULT $added linked PDFs grew the data folder by $('{0:N0}' -f (($grew | Measure-Object By -Sum).Sum)) bytes; besides flumen.db and tabs.json $($others.Count) files changed, and the copies folder $(if ($copies) { 'exists' } else { 'was never made' })"
 if ($added -ne 20 -or $others.Count -or $copies) { 'MEASURE FAILED: linking wrote more than database rows'; exit 1 }
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue

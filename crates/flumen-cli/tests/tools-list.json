@@ -1,0 +1,976 @@
+{
+  "tools": [
+    {
+      "name": "list_ai_notes",
+      "description": "List active Flumen notes tagged #ai, last updated first, with total and truncated. Call it first to find a plan or diagram to update instead of creating another. Notes without #ai are never visible.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "layout": {
+            "type": "string",
+            "enum": [
+              "pages",
+              "canvas",
+              "pdf"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags a note must all carry, e.g. [\"my-project\"]"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Default 50"
+          },
+          "in_trash": {
+            "type": "boolean",
+            "description": "List the Trash instead, with days_left"
+          }
+        }
+      }
+    },
+    {
+      "name": "search_ai_notes",
+      "description": "Full-text search inside active notes tagged #ai. A note matches when it holds every word. Gives each matching note once, best first, with up to 3 hits, one per word first (block_id, the block's kind, done on a checklist item, and snippet), plus total and truncated.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags every hit's note must carry"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Max notes (default 25)"
+          },
+          "in_trash": {
+            "type": "boolean",
+            "description": "Search the Trash"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "list_ai_tags",
+      "description": "List the tags #ai notes carry, with how many notes carry each, to narrow list_ai_notes or search_ai_notes with `tags`.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "read_note",
+      "description": "Read a #ai note by id: a Note Page as Markdown (a long one in windows of max_blocks), or a Space (canvas) as .canvas JSON with measured heights and the lists overlaps, hidden, crossings, and warnings. Every image is described in `images`. Edits by find need no read.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          },
+          "include_blocks": {
+            "type": "boolean",
+            "description": "Also list blocks as {id, kind, preview} (default false; find and replace_text need none)"
+          },
+          "from_block": {
+            "type": "string",
+            "description": "Pages: the next_from_block a cut-off read gave"
+          },
+          "max_blocks": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "Pages: default 400"
+          },
+          "include_images": {
+            "type": "boolean",
+            "description": "Also attach up to 6 images as pictures, 400-800 tokens each (default false)"
+          },
+          "image_max_side": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 2048,
+            "description": "Their longest side in px (default 768)"
+          }
+        },
+        "required": [
+          "note_id"
+        ]
+      }
+    },
+    {
+      "name": "read_image",
+      "description": "Look at one image in a #ai note, by its node_id (canvas), block_id (page), or image_hash: the picture, upright, at most max_side px (default 1568). crop zooms into part of it at full sharpness.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "crop": {
+            "type": "object",
+            "description": "In the image's own pixels from its top-left; cut to the edge and reported in `clamped`",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ]
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 2048
+          }
+        },
+        "required": [
+          "note_id",
+          "image"
+        ]
+      }
+    },
+    {
+      "name": "render_canvas_image",
+      "description": "Render a #ai Space (canvas) to a PNG to check its layout and ink. The text part gives the pixel size, scale (pixels per canvas unit), and canvas_bounds: canvas x = bounds.x + pixel x / scale.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          },
+          "background": {
+            "type": "string",
+            "enum": [
+              "light",
+              "dark",
+              "transparent"
+            ]
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 4096,
+            "description": "Default 1568 px"
+          }
+        },
+        "required": [
+          "note_id"
+        ]
+      }
+    },
+    {
+      "name": "create_note_page",
+      "description": "Create a Note Page from Markdown: headings, lists, checklists, fenced code, **bold**/*italic*/`code`, and flashcards (`?? Question` with the answer on the next lines; `?? Paris is in {{c1::France}}` for cloze). A line `![alt](C:\\path\\shot.png)` adds that image file, `![alt](flumen-image:<hash>)` one in Flumen. Tables, quotes, links, and nested lists are converted and listed in `converted`. Returns block_count, headings with ids, and the first and last block ids. Tagged #ai.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Left out, the note follows its first line until a title is set"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra tags, e.g. [\"my-project\", \"plan\"]"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "return_block_ids": {
+            "type": "boolean",
+            "description": "Also every block id"
+          }
+        },
+        "required": [
+          "markdown"
+        ]
+      }
+    },
+    {
+      "name": "create_note_space",
+      "description": "Create a Space (canvas) diagram from extended .canvas JSON: Markdown nodes, sketchy shapes, and labelled lines between nodes, shapes, or points. Returns note_id, each node and shape by its key with UUID, place, and measured size, each edge, and overlaps, hidden, crossings, and warnings to fix (empty when clean). focus://guide has every field and an example. Tagged #ai.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "canvas": {
+            "type": "object",
+            "description": "Extended .canvas object with optional nodes[], shapes[], and edges[]",
+            "properties": {
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "image": {
+                      "type": "string"
+                    },
+                    "alt": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "text",
+                        "file"
+                      ]
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "width": {
+                      "type": "number"
+                    },
+                    "color": {
+                      "type": "string"
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back"
+                      ]
+                    }
+                  }
+                },
+                "description": "Boxes: id (a key for edges in this call), text (Markdown) or image (an absolute file path or image_hash) with alt, x and y (top-left, +y down), width (default 320), color (border)"
+              },
+              "shapes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "rectangle",
+                        "diamond",
+                        "ellipse"
+                      ]
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "width": {
+                      "type": "number"
+                    },
+                    "height": {
+                      "type": "number"
+                    },
+                    "angle": {
+                      "type": "number"
+                    },
+                    "strokeColor": {
+                      "type": "string"
+                    },
+                    "fill": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "hatch",
+                        "cross",
+                        "solid"
+                      ]
+                    },
+                    "fillColor": {
+                      "type": "string"
+                    },
+                    "strokeWidth": {
+                      "type": "string",
+                      "enum": [
+                        "fine",
+                        "medium",
+                        "bold"
+                      ]
+                    },
+                    "dash": {
+                      "type": "string",
+                      "enum": [
+                        "solid",
+                        "dashed",
+                        "dotted"
+                      ]
+                    },
+                    "rough": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "some",
+                        "full"
+                      ]
+                    },
+                    "round": {
+                      "type": "boolean"
+                    },
+                    "opacity": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 100
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back"
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "labelPosition": {
+                      "type": "string",
+                      "enum": [
+                        "middle",
+                        "top"
+                      ]
+                    }
+                  }
+                },
+                "description": "label is Markdown centred on the shape (labelPosition top for a band's title)"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "fromNode": {
+                      "type": "string"
+                    },
+                    "fromShape": {
+                      "type": "string"
+                    },
+                    "fromPoint": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "Free start [x, y]"
+                    },
+                    "fromSide": {
+                      "type": "string",
+                      "enum": [
+                        "top",
+                        "right",
+                        "bottom",
+                        "left"
+                      ]
+                    },
+                    "fromEnd": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "arrow"
+                      ]
+                    },
+                    "toNode": {
+                      "type": "string"
+                    },
+                    "toShape": {
+                      "type": "string"
+                    },
+                    "toPoint": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "toSide": {
+                      "type": "string",
+                      "enum": [
+                        "top",
+                        "right",
+                        "bottom",
+                        "left"
+                      ]
+                    },
+                    "toEnd": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "arrow"
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    },
+                    "lineStyle": {
+                      "type": "string",
+                      "enum": [
+                        "curve",
+                        "straight",
+                        "elbow"
+                      ]
+                    },
+                    "strokeWidth": {
+                      "type": "string",
+                      "enum": [
+                        "fine",
+                        "medium",
+                        "bold"
+                      ]
+                    },
+                    "dash": {
+                      "type": "string",
+                      "enum": [
+                        "solid",
+                        "dashed",
+                        "dotted"
+                      ]
+                    },
+                    "rough": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "some",
+                        "full"
+                      ]
+                    },
+                    "opacity": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 100
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back"
+                      ]
+                    }
+                  }
+                },
+                "description": "From fromNode, fromShape, or fromPoint to toNode, toShape, or toPoint (UUIDs or keys from this call); fromSide default right, toSide left"
+              }
+            }
+          },
+          "canvas_json": {
+            "type": "string",
+            "description": "Instead of canvas: the same object as a JSON string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "folder": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "update_note",
+      "description": "Edit a #ai note: a Note Page with append_markdown or operations, a Space with canvas_ops, either one's title or tags. It can remove content; each call is one Ctrl+Z. A page edit returns added, updated, and removed blocks; a Space edit the nodes, shapes, and edges it added, changed, or re-routed (each with `change` and `name`), `removed`, and the four check lists.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "New title (not empty; the first heading stays)"
+          },
+          "add_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remove_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Not #ai; not part of Ctrl+Z"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "append_markdown": {
+            "type": "string",
+            "description": "Markdown added at the end of a page (the same as an append_markdown op)"
+          },
+          "operations": {
+            "type": "array",
+            "description": "Page ops, applied in order and all or none",
+            "items": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "append_markdown",
+                    "insert_after",
+                    "insert_before",
+                    "update_block",
+                    "replace_text",
+                    "remove_block",
+                    "set_alt"
+                  ]
+                },
+                "block_id": {
+                  "type": "string",
+                  "description": "The block; replace_text without it searches the whole note"
+                },
+                "find": {
+                  "type": "string",
+                  "description": "replace_text: the text to replace, matching once unless all. Other block ops: exact, case-sensitive text in exactly one block, instead of block_id"
+                },
+                "markdown": {
+                  "type": "string",
+                  "description": "Any number of blocks; update_block: one block's worth (raw code on a code block)"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "paragraph",
+                    "heading1",
+                    "heading2",
+                    "heading3",
+                    "bulleted",
+                    "numbered",
+                    "check",
+                    "code",
+                    "card"
+                  ],
+                  "description": "update_block: new kind"
+                },
+                "done": {
+                  "type": "boolean",
+                  "description": "update_block: tick a checklist item"
+                },
+                "lang": {
+                  "type": "string",
+                  "description": "update_block: code language key, e.g. rust"
+                },
+                "alt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "set_alt: the image's alt text; null clears it"
+                },
+                "replace": {
+                  "type": "string"
+                },
+                "all": {
+                  "type": "boolean",
+                  "description": "replace_text: every match, counted in `replaced`"
+                },
+                "section": {
+                  "type": "boolean",
+                  "description": "insert_after on a heading: after its whole section, before the next heading of its level or higher"
+                }
+              }
+            }
+          },
+          "canvas_ops": {
+            "type": "object",
+            "properties": {
+              "add_nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Fields as in create_note_space's canvas"
+              },
+              "update_nodes": {
+                "type": "array",
+                "description": "Each a node's id plus the fields to change (x, y, width, text, color, alt, layer); null color or alt clears it",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              "remove_nodes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "add_shapes": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "update_shapes": {
+                "type": "array",
+                "description": "Each a shape's id plus the fields to change (not kind); null label removes it",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              "remove_shapes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "add_edges": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "update_edges": {
+                "type": "array",
+                "description": "Each an edge's id plus the fields to change; a new from*/to* or a side alone moves that end",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              "remove_edges": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "note_id"
+        ]
+      }
+    },
+    {
+      "name": "add_flashcards",
+      "description": "Add flashcards to the end of a #ai Note Page, or as one new box on a Space. Each card is {question, answer} or {cloze}; if one is invalid nothing is added and the error lists each bad card. Returns `cards`, each block as a read gives it ({id, kind, card, preview}), plus on a Space the box's node_id, x, y, and check lists. To change a card, update_block it with ?? Markdown.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          },
+          "cards": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "question": {
+                  "type": "string"
+                },
+                "answer": {
+                  "type": "string",
+                  "description": "Not empty; may run over several lines"
+                },
+                "cloze": {
+                  "type": "string",
+                  "description": "Instead of question/answer: text with {{c1::answer}} or {{c1::answer::hint}} spans"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "note_id",
+          "cards"
+        ]
+      }
+    },
+    {
+      "name": "trash_note",
+      "description": "Move #ai notes to the Flumen Trash by note_ids (1 to 50). #ai is the user's consent to remove a note; trash what the task or the user calls for. One id that isn't an active #ai note fails the call and nothing moves. For 30 days list_ai_notes with in_trash lists them and restore_note brings them back.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50
+          }
+        },
+        "required": [
+          "note_ids"
+        ]
+      }
+    },
+    {
+      "name": "restore_note",
+      "description": "Bring #ai notes back from the Flumen Trash by note_ids (1 to 50), as they were. One id not in the Trash fails the call and nothing moves.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50
+          }
+        },
+        "required": [
+          "note_ids"
+        ]
+      }
+    },
+    {
+      "name": "list_tasks",
+      "description": "List Flumen tasks (open or completed).",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "all",
+              "today",
+              "upcoming"
+            ],
+            "description": "Default all"
+          },
+          "include_done": {
+            "type": "boolean",
+            "description": "Default false"
+          }
+        }
+      }
+    },
+    {
+      "name": "create_task",
+      "description": "Create a task in Flumen.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "due_day": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "estimate_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 480
+          }
+        },
+        "required": [
+          "title"
+        ]
+      }
+    },
+    {
+      "name": "update_task",
+      "description": "Change a Flumen task's title, done state, or due date.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "due_day": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "YYYY-MM-DD, or null to clear"
+          }
+        },
+        "required": [
+          "task_id"
+        ]
+      }
+    },
+    {
+      "name": "get_focus_timer",
+      "description": "Read the Focus timer: state, mode, phase, and time left or elapsed.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "control_focus_timer",
+      "description": "Start, pause, resume, stop, reset, or start_next the Focus timer; while it is idle, mode sets pomodoro, countdown, or stopwatch.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "pause",
+              "resume",
+              "stop",
+              "reset",
+              "start_next"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "pomodoro",
+              "countdown",
+              "stopwatch"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    }
+  ]
+}

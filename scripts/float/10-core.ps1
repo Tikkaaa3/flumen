@@ -4,7 +4,7 @@
 # a launch for a check on a folder in use, a taken hotkey, the icon on a
 # monitor at another scale, and a step into a hidden window.
 
-$displays = @([FocusWin]::Monitors())
+$displays = @([FlumenWin]::Monitors())
 $primary = $displays | Where-Object Primary
 function Scale([int]$logical, [int]$dpi) { [int][math]::Round($logical * $dpi / 96.0, [MidpointRounding]::AwayFromZero) }
 # Where the icon opens: the middle of the primary work area's right edge.
@@ -58,7 +58,7 @@ $back = if ($tools) { $tools[0].Rect -join ',' } else { 'no window' }
 Check ($shown -and $back -eq $iconRect -and ($report.States | Select-Object -Last 1).Icon -eq 'shown') "a second tray click shows the icon at the same rect ($back, was $iconRect)"
 Check (@(Get-Dump $fresh | Where-Object { $_ -match '^(companion|icon-place)\b' }).Count -eq 0) 'the setting is back at its default, and still no place is stored'
 
-# Close keeps Focus running. A second launch, then the tray's Open, bring
+# Close keeps Flumen running. A second launch, then the tray's Open, bring
 # the window back, and the tray's Quit ends the app.
 $tray = New-Data 'tray'
 $run = Start-Float $tray 'close' @(
@@ -82,7 +82,7 @@ $secondOut = $second.StandardOutput.ReadToEndAsync()
 $secondExited = $second.WaitForExit(2000)
 if (-not $secondExited) { Stop-Process -Id $second.Id -Force; $second.WaitForExit() }
 $secondSaid = $secondOut.Result.Trim()
-Check ($secondExited -and $second.ExitCode -eq 0 -and $secondSaid -eq 'focus: second-launch woke=true') "a second launch on the same data folder exits 0 within 2 s and says it woke the first ($secondSaid)"
+Check ($secondExited -and $second.ExitCode -eq 0 -and $secondSaid -eq 'flumen: second-launch woke=true') "a second launch on the same data folder exits 0 within 2 s and says it woke the first ($secondSaid)"
 $back = Wait-Step $run 3
 $mains = @(Get-MainWindows $run).Count
 Check ($back -and $mains -eq 1) "the second launch shows the first one's main window again ($mains shown)"
@@ -99,7 +99,7 @@ $wantEvents = 'companion-changed close-main second-launch close-main tray-menu-o
 Check (($report.Events -join ' ') -eq $wantEvents) "the controller handled: $($report.Events -join ' ')"
 Check ($report.Exited -and $report.ExitCode -eq 0 -and $report.Steps.Count -eq 9) "the tray's Quit ends the app with exit code 0 ($($report.ExitCode), $($report.Steps.Count) of 9 steps)"
 
-# A check's launch on a folder a running Focus holds fails, and leaves the
+# A check's launch on a folder a running Flumen holds fails, and leaves the
 # running one alone.
 $busy = New-Data 'busy'
 $run = Start-Float $busy 'held' @($waitIcon, @{ pause = 4000 }, @{ quit = $true })
@@ -117,7 +117,7 @@ foreach ($flags in @(@('--replay', $secondReplay), @('--exit-after-first-frame')
     $secondExited = $second.WaitForExit(5000)
     if (-not $secondExited) { Stop-Process -Id $second.Id -Force; $second.WaitForExit() }
     $said = "$($secondOut.Result.Trim()) $($secondErr.Result.Trim())".Trim()
-    Check ($held -and $secondExited -and $second.ExitCode -eq 2 -and $said -like 'focus: another Focus has * open, so this run cannot start') "a launch with $($flags[0]) on a folder a running Focus holds exits with code 2 and says why ($($second.ExitCode): $said)"
+    Check ($held -and $secondExited -and $second.ExitCode -eq 2 -and $said -like 'flumen: another Flumen has * open, so this run cannot start') "a launch with $($flags[0]) on a folder a running Flumen holds exits with code 2 and says why ($($second.ExitCode): $said)"
 }
 $report = Complete-Float $run
 Check ($report.Exited -and $report.ExitCode -eq 0 -and $report.Steps.Count -eq 2 -and $report.Events -notcontains 'second-launch' -and (Show-States $report) -eq 'main=shown icon=shown') "the running one got no second-launch and ran to its end ($($report.Events -join ' '); $(Show-States $report); $($report.ExitCode), $($report.Steps.Count) of 2 steps)"

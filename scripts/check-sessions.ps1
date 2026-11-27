@@ -12,14 +12,14 @@
 # launch passes --no-activate and --no-companion, drives the window with
 # --replay, and reads what happened from --report-focus and the dump.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-sessions')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-sessions')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -76,7 +76,7 @@ function Save-Replay([string]$name, [object[]]$steps) {
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -94,11 +94,11 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -166,7 +166,7 @@ $steps = @(
     # 8. The small timer opens the Focus page.
     Click 'session-timer'; Wait 'focus-stop'; Pause 400
 )
-$run = Invoke-Focus $dir (Save-Replay 'main' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'main' $steps)
 
 $counted = @($run.Faces | Where-Object { $_.State -eq 'idle' -and $_.Shown -eq '30:00' })
 Check ($counted.Count -ge 1) "Countdown starts at 30:00 from 25 and 15 minutes with 10 worked ($(@($run.Faces | Where-Object State -eq 'idle' | ForEach-Object Shown | Select-Object -Unique) -join ', '))"
@@ -206,11 +206,11 @@ $steps = @(
     # 11. Ending it brings the earlier tabs back.
     Click 'focus-stop'; Wait 'focus-start'; Pause 800
 )
-$again = Invoke-Focus $dir (Save-Replay 'again' $steps) -Extra @('--clock-offset', "$($run.Offset)")
+$again = Invoke-Flumen $dir (Save-Replay 'again' $steps) -Extra @('--clock-offset', "$($run.Offset)")
 Check ($again.Sessions[0].Run -eq 'restricted' -and ($again.Sessions[0].Hidden -join ',') -ceq ($earlier -join ',')) "after a restart the session is on and the earlier tabs are still hidden ($($again.Sessions[0].Hidden -join ', '))"
 Check (@($again.Sessions | Where-Object Blocked).Count -ge 1) 'after a restart other notes are still refused'
 $finished = @($again.Timer | Where-Object State -eq 'finished')
-Check ($finished.Count -ge 1 -and $finished[0].Shown -eq '00:00' -and $finished[0].Title -ceq "Time's up $([char]0xb7) Focus") "the countdown reaches zero and waits ($($finished[0].Title))"
+Check ($finished.Count -ge 1 -and $finished[0].Shown -eq '00:00' -and $finished[0].Title -ceq "Time's up $([char]0xb7) Flumen") "the countdown reaches zero and waits ($($finished[0].Title))"
 Check ($again.Sounds -eq 1) "the chime sounds once ($($again.Sounds))"
 $waiting = @($again.Sessions | Where-Object { $_.Run -eq 'restricted' -and $_.Blocked })
 Check ($waiting.Count -ge 2) 'the tabs stay restricted while it waits to be ended'
@@ -242,7 +242,7 @@ $steps = @(
     Search-Open 'space 3'; Wait 'session-timer'; Pause 600
     Click 'session-timer'; Wait 'focus-stop'; Click 'focus-stop'; Wait 'focus-start'; Pause 300
 )
-$plain = Invoke-Focus $plainDir (Save-Replay 'plain' $steps)
+$plain = Invoke-Flumen $plainDir (Save-Replay 'plain' $steps)
 Check (@($plain.Sessions | Where-Object Run -eq 'open').Count -ge 1 -and @($plain.Sessions | Where-Object Run -eq 'restricted').Count -eq 0) 'a session with no notes restricts nothing'
 Check (@($plain.Sessions | Where-Object { $_.Hidden.Count -gt 0 -or $_.Blocked }).Count -eq 0) 'it hides no tab and refuses no note'
 Check (@($plain.Tabs | Where-Object { $_.Tabs -contains 'Seeded Space 3' }).Count -ge 1) 'another note opens during it'

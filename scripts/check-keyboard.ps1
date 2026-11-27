@@ -31,15 +31,15 @@
 # on a tab_index anywhere else in the app. A text field and the editor are
 # tab stops through their own handles and show the keys with their caret.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-keyboard'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-keyboard'),
     [string]$Walk
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -56,7 +56,7 @@ $inventory = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'keyboard\invent
 $walks = @($inventory.Walks | Where-Object { -not $Walk -or $_.Name -eq $Walk })
 if (-not $walks) { throw "no walk named $Walk" }
 
-$stray = @(Get-ChildItem crates/focus/src -Recurse -Filter *.rs | Where-Object { $_.Name -ne 'keys.rs' } |
+$stray = @(Get-ChildItem crates/flumen/src -Recurse -Filter *.rs | Where-Object { $_.Name -ne 'keys.rs' } |
         Select-String -Pattern '\.tab_index\(')
 Check ($stray.Count -eq 0) "every tab stop gets its ring from keys::tab_stop$(if ($stray) { ': ' + (($stray | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ', ') })"
 
@@ -92,7 +92,7 @@ function Save-Replay([string]$path, [object[]]$steps) {
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These walks reach it from where
     # it was open, so each launch starts as someone who left it open, keeping
@@ -111,7 +111,7 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
@@ -151,7 +151,7 @@ foreach ($w in $walks) {
     }
     $replay = Join-Path $Data "$($w.Name).json"
     Save-Replay $replay $steps.ToArray()
-    $run = Invoke-Focus $dir $replay @($w.Args)
+    $run = Invoke-Flumen $dir $replay @($w.Args)
     [IO.File]::WriteAllLines((Join-Path $Data "$($w.Name).out"), [string[]]$run.Lines, $utf8)
     if ($run.Code -ne 0 -or $run.Err) {
         Check $false "walk $($w.Name) ran to the end (exit $($run.Code)): $($run.Err)"

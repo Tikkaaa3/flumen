@@ -13,14 +13,14 @@
 # launch passes --no-activate and --no-companion, drives the editor with
 # --replay, and reads the view from --report-canvas.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-connections')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-connections')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -81,7 +81,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120) {
     $path
 }
 
-function Invoke-Focus([string]$name, [object[]]$steps) {
+function Invoke-Flumen([string]$name, [object[]]$steps) {
     $replay = Save-Replay $name $steps
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
@@ -99,11 +99,11 @@ function Invoke-Focus([string]$name, [object[]]$steps) {
     $out = $p.StandardOutput.ReadToEndAsync()
     $err = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $name" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $name" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($err.Result.Trim()) { throw "focus complained in ${name}: $($err.Result)" }
+    if ($err.Result.Trim()) { throw "flumen complained in ${name}: $($err.Result)" }
     Read-Report @($out.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -119,7 +119,7 @@ $dir = Join-Path $Data 'space'
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 
 # Where the seed put its three boxes, in the view's pixels.
-$first = @(Invoke-Focus 'look' @())[-1]
+$first = @(Invoke-Flumen 'look' @())[-1]
 $view = { param($b) [pscustomobject]@{
         Left = ($b.X - $first.X) * $first.Zoom; Top = ($b.Y - $first.Y) * $first.Zoom
         Right = ($b.X + $b.W - $first.X) * $first.Zoom; Bottom = ($b.Y + $b.H - $first.Y) * $first.Zoom
@@ -132,7 +132,7 @@ $handle = @(($a.Right + 17), $a.MidY)
 
 # 1. Two drags that cancel, then one that connects.
 $drag = { param($toX, $toY) @((Move-To $a.MidX $a.MidY), (Move-To $handle[0] $handle[1]), (Down $handle[0] $handle[1]), (Move-To ($handle[0] + 30) ($handle[1] + 30)), (Move-To $toX $toY), (Up $toX $toY)) }
-$run = Invoke-Focus 'connect' (@(& $drag ($a.Left + 40) $clear) + @(& $drag $a.MidX $a.MidY) + @(& $drag $b.MidX $b.MidY))
+$run = Invoke-Flumen 'connect' (@(& $drag ($a.Left + 40) $clear) + @(& $drag $a.MidX $a.MidY) + @(& $drag $b.MidX $b.MidY))
 $end = $run[-1]
 Check ($end.Lines.Count -eq 1 -and $end.Lines[0].Seq -eq 0) "a drop on empty canvas and a drop on its own box make nothing, and a drop on another box makes one connection ($($end.Lines.Count))"
 $c = $end.Lines[0]
@@ -197,17 +197,17 @@ $topHandle = @($a.MidX, ($a.Top - 25))
 $fromSide = $a.Left + [Math]::Min(30, ($a.Right - $a.Left) / 4)
 $steps = @((Move-To $fromSide $a.MidY)) + @(Walk $fromSide $a.MidY $fromSide $topHandle[1]) + @(Walk $fromSide $topHandle[1] $topHandle[0] $topHandle[1])
 $steps += @((Down $topHandle[0] $topHandle[1]), (Move-To ($a.Left - 60) $clear), (Up ($a.Left - 60) $clear), (Key 'escape'))
-Test-Kept (Invoke-Focus 'hover-top' $steps) 'out past the grip to the top handle'
+Test-Kept (Invoke-Flumen 'hover-top' $steps) 'out past the grip to the top handle'
 $rightHandle = @(($a.Right + 17), $a.MidY)
 $high = $a.Top + [Math]::Min(6, ($a.Bottom - $a.Top) / 4)
 $steps = @((Move-To ($a.Right - 10) $high)) + @(Walk ($a.Right - 10) $high $rightHandle[0] $high 2) + @(Walk $rightHandle[0] $high $rightHandle[0] $rightHandle[1] 2)
 $steps += @((Down $rightHandle[0] $rightHandle[1]), (Move-To ($a.Left - 60) $clear), (Up ($a.Left - 60) $clear), (Key 'escape'))
-Test-Kept (Invoke-Focus 'hover-right' $steps) 'out past the resize handle to the right handle'
+Test-Kept (Invoke-Flumen 'hover-right' $steps) 'out past the resize handle to the right handle'
 $bTop = @($b.MidX, ($b.Top - 25))
 $bSide = $b.Left + [Math]::Min(30, ($b.Right - $b.Left) / 4)
 $steps = @((Move-To $a.MidX $a.MidY), (Move-To $rightHandle[0] $rightHandle[1]), (Down $rightHandle[0] $rightHandle[1]), (Move-To ($rightHandle[0] + 30) ($rightHandle[1] + 30)), (Move-To $bSide $b.MidY))
 $steps += @(Walk $bSide $b.MidY $bSide $bTop[1]) + @(Walk $bSide $bTop[1] $bTop[0] $bTop[1]) + @((Up $bTop[0] $bTop[1]))
-$run = Invoke-Focus 'target-kept' $steps
+$run = Invoke-Flumen 'target-kept' $steps
 $aimed = @(Get-States $run | Where-Object Pointer -eq 'connecting' | ForEach-Object Target)
 $aimedAt = [Array]::IndexOf($aimed, @($aimed | Where-Object { $_ -like '1:*' })[0])
 $lost = if ($aimedAt -ge 0) { @($aimed[$aimedAt..($aimed.Count - 1)] | Where-Object { $_ -notlike '1:*' }) } else { @('never') }
@@ -224,7 +224,7 @@ $steps = @(
     (Move-To $edge[0] $edge[1]); (Down $edge[0] $edge[1]); (Move-To ($edge[0] - 30) $edge[1]); (Up ($edge[0] - 60) $edge[1])
     (Down ($a.MidX + 30) ($a.MidY + 45)); (Up ($a.MidX + 30) ($a.MidY + 45)); @{ text = 'more words ' }; (Key 'escape')
 )
-$run = Invoke-Focus 'reshape' $steps
+$run = Invoke-Flumen 'reshape' $steps
 $end = $run[-1]
 $moved = $end.Boxes | Where-Object Seq -eq 0
 Check ((Near $moved.X (($first.Boxes | Where-Object Seq -eq 0).X + 30)) -and (Near $moved.Y (($first.Boxes | Where-Object Seq -eq 0).Y + 45))) "the box moved by its grip ($($moved.X),$($moved.Y))"
@@ -234,14 +234,14 @@ Test-Attached $end 'after moving, resizing, and typing'
 # 3. Colour, arrowheads, label, and a border, from the keyboard.
 $pick = @(1..4 | ForEach-Object { Key 'tab' })
 $steps = $pick + @((Key 'c'), (Key 'a'), (Key 'enter'), @{ text = 'depends on' }, (Key 'enter'), (Key 'escape'), (Key 'tab'), (Key 'b'), (Key 'escape'))
-$run = Invoke-Focus 'settings' $steps
+$run = Invoke-Flumen 'settings' $steps
 $end = $run[-1]
 $c = $end.Lines[0]
 Check ($c.Tint -eq 'red' -and $c.FromHead -eq 'arrow' -and $c.ToHead -eq 'none' -and $c.Label -eq 'depends on') "the connection's colour, arrowheads, and label changed ($($c.Tint), $($c.FromHead)/$($c.ToHead), '$($c.Label)')"
 Check ($end.Borders -match '^\d+:text$') "the picked box took a border ($($end.Borders))"
 
 # 4. Delete a connected box, and undo.
-$run = Invoke-Focus 'delete' @((Key 'tab'), (Key 'delete'), (Key 'ctrl-z'))
+$run = Invoke-Flumen 'delete' @((Key 'tab'), (Key 'delete'), (Key 'ctrl-z'))
 $gone = @($run | Where-Object { $_.Lines.Count -eq 0 })
 $end = $run[-1]
 Check ($gone.Count -ge 1) 'deleting a box removes its connection'
@@ -252,7 +252,7 @@ Test-Attached $end 'after undoing a delete'
 $steps = @((Key 'tab'), (Key 'tab'), (Key 'tab'), (Key 'ctrl-l'), (Key 'enter'), (Key 'delete'), (Key 'ctrl-z'), (Key 'escape'))
 $steps += @(1..5 | ForEach-Object { Key 'tab' })
 $steps += @((Key 'delete'), (Key 'ctrl-z'), (Key 'escape'))
-$run = Invoke-Focus 'keyboard' $steps
+$run = Invoke-Flumen 'keyboard' $steps
 $end = $run[-1]
 Check (@($run | Where-Object Pointer -eq 'aiming').Count -ge 1) 'Ctrl+L aims a connection from the picked box'
 Check (@($run | Where-Object { $_.Lines.Count -eq 2 -and $_.Line -eq '1' }).Count -ge 1) 'Enter makes it and picks it'
@@ -262,14 +262,14 @@ Test-Attached $end 'after the keyboard steps'
 $before = $end.Lines | ForEach-Object { "$($_.Seq) $($_.From):$($_.FromSide):$($_.FromHead) $($_.To):$($_.ToSide):$($_.ToHead) $($_.Tint) $($_.SX),$($_.SY) $($_.EX),$($_.EY) '$($_.Label)'" }
 
 # 6. A restart finds the same connections.
-$end = @(Invoke-Focus 'restart' @())[-1]
+$end = @(Invoke-Flumen 'restart' @())[-1]
 $after = $end.Lines | ForEach-Object { "$($_.Seq) $($_.From):$($_.FromSide):$($_.FromHead) $($_.To):$($_.ToSide):$($_.ToHead) $($_.Tint) $($_.SX),$($_.SY) $($_.EX),$($_.EY) '$($_.Label)'" }
 Check (($before -join '|') -eq ($after -join '|')) "a restart keeps every connection as it was ($($after.Count))"
 Test-Attached $end 'after a restart'
 
 # 7. The note space exports as a JSON Canvas file Obsidian can open.
 $file = Join-Path $Data 'Board.canvas'
-Invoke-Focus 'export' @(@{ wait = 'space-row' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export' }, @{ export = $file }) | Out-Null
+Invoke-Flumen 'export' @(@{ wait = 'space-row' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export' }, @{ export = $file }) | Out-Null
 for ($i = 0; $i -lt 50 -and -not (Test-Path $file); $i++) { Start-Sleep -Milliseconds 100 }
 Check (Test-Path $file) 'the export wrote a .canvas file'
 if (Test-Path $file) {

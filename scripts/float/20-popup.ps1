@@ -2,7 +2,7 @@
 # note saved by Enter, which shows the confirmation and closes, by a
 # click away, and by the icon, a new line, an empty bar, the hotkey with
 # the icon hidden, a kill right after Enter, quitting with the bar open, the timer in the bar against
-# the Focus page, Open Focus from a hidden main window, the bar's place and
+# the Focus page, Open Flumen from a hidden main window, the bar's place and
 # size on a monitor at another scale, a click beside the field, Ctrl+2 in
 # the bar and the icon, four lines in the field, the tray's Quick capture,
 # and the bar closed with text by the tray's Open, a second launch, and the
@@ -21,7 +21,7 @@ function PopupClick([string]$probe) { @{ click = $probe; window = 'popup' } }
 function PopupWait([string]$probe) { @{ wait = $probe; window = 'popup' } }
 function GonePopup { @{ gone = 'popup' } }
 function QuitStep { @{ quit = $true } }
-$primaryMon = [FocusWin]::Monitors() | Where-Object Primary
+$primaryMon = [FlumenWin]::Monitors() | Where-Object Primary
 function PopupScale([int]$logical, [int]$dpi) { [int][math]::Round($logical * $dpi / 96.0, [MidpointRounding]::AwayFromZero) }
 # Where the bar's window opens on a monitor: 720 by 432 logical, centred,
 # 40 below the top of the work area.
@@ -147,7 +147,7 @@ $captures = Read-Captures (Get-Dump $hotkey)
 Check ((Ran $report 9) -and $captures.Count -eq 1 -and $captures[0] -ceq 'by hotkey') "with the icon hidden, the hotkey opens the bar and Enter saves ($($captures -join ' | '), $(Show-Run $report))"
 $popup = $tools | Select-Object -First 1
 if ($opened -and $tools.Count -eq 1) {
-    $mon = [FocusWin]::Monitors() | Where-Object Device -eq $popup.Monitor.Device
+    $mon = [FlumenWin]::Monitors() | Where-Object Device -eq $popup.Monitor.Device
     $want = Bar-Rect $mon
     Check (($popup.Rect -join ',') -eq ($want -join ',') -and (Inside $popup.Rect $mon.Work)) "with no icon, it opens at the top centre of a monitor's work area, $($want -join ',') ($($popup.Rect -join ',') on $($mon.Device))"
 } else {
@@ -213,7 +213,7 @@ $report = Invoke-Popup (New-Data 'popup-timer-page') 'timer-page' (@((WaitIcon),
 $faces = Get-Faces $report
 Check ((Ran $report 10) -and ($faces | Select-Object -First 1).State -eq 'running' -and (Get-Timer $report | Select-Object -Last 1).State -eq 'paused') "a timer started on the Focus page shows running when a click on the icon opens the bar, on its timer, and the bar's Pause pauses it there ($(Show-Run $report))"
 
-# Open Focus from the bar with the main window hidden.
+# Open Flumen from the bar with the main window hidden.
 $open = New-Data 'popup-open'
 $run = Start-Float $open 'open' (@((WaitIcon), @{ close = 'main' }, @{ gone = 'main' }) + (OpenPopup) + @((PopupText 'from the tray'), (PopupClick 'float-open'), (GonePopup), @{ wait = 'rail' }, @{ pause = 300 }, (QuitStep)))
 $hidden = Wait-Step $run 2
@@ -222,14 +222,14 @@ $shown = Wait-Step $run 8
 $mainsShown = @(Get-MainWindows $run).Count
 $report = Complete-Float $run
 $captures = Read-Captures (Get-Dump $open)
-Check ((Ran $report 10) -and $hidden -and $mainsHidden -eq 0 -and $shown -and $mainsShown -eq 1) "with the main window hidden, Open Focus closes the bar and shows the main window ($mainsHidden then $mainsShown shown, $(Show-Run $report))"
+Check ((Ran $report 10) -and $hidden -and $mainsHidden -eq 0 -and $shown -and $mainsShown -eq 1) "with the main window hidden, Open Flumen closes the bar and shows the main window ($mainsHidden then $mainsShown shown, $(Show-Run $report))"
 Check (($report.Events -join ' ') -like '*open-main*' -and ($captures -join ' | ') -ceq 'from the tray' -and ($report.States | Select-Object -Last 1).Text -like 'main=shown icon=shown popup=closed*') "the bar's text was saved on the way ($($captures -join ' | '); $($report.Events -join ' '))"
 
 # The bar by keys alone: Tab from the field swaps to the timer with the keys
 # on its Start, Enter starts it, and Esc still closes once Start gives way
 # to Pause. With the timer running a click on the icon would open the
 # timer, so the hotkey opens the capture again, and Shift+Tab from the
-# field reaches Open Focus. GPUI presses a
+# field reaches Open Flumen. GPUI presses a
 # focused control when the key comes up, so Enter there is a press and a
 # release.
 function PopupRelease([string]$key) { @{ release = $key; window = 'popup' } }
@@ -240,11 +240,11 @@ $report = Invoke-Popup $byKeys 'keys-only' (@((WaitIcon)) + (OpenPopup) + @(
         (PopupKey 'shift-tab'), (PopupKey 'enter'), (PopupRelease 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $byKeys)
 Check ((Ran $report 18) -and (Get-Faces $report).State -contains 'running' -and (Get-Faces $report | Select-Object -Last 1).State -eq 'running') "Tab swaps to the bar's timer and Enter starts it, and Esc closes it after Start gave way to Pause (faces $((Get-Faces $report).State -join ' '), $(Show-Run $report))"
-Check ($captures.Count -eq 0 -and ($report.Events -join ' ') -like '*dismiss-escape*open-main*') "Esc from the timer threw the text away, and Shift+Tab then Enter pressed Open Focus ($($captures -join ' | '); $($report.Events -join ' '))"
+Check ($captures.Count -eq 0 -and ($report.Events -join ' ') -like '*dismiss-escape*open-main*') "Esc from the timer threw the text away, and Shift+Tab then Enter pressed Open Flumen ($($captures -join ' | '); $($report.Events -join ' '))"
 
 # On a monitor at another scale the bar opens at the top centre of the
 # icon's monitor, at that scale.
-$displays = @([FocusWin]::Monitors())
+$displays = @([FlumenWin]::Monitors())
 $other = $displays | Where-Object { -not $_.Primary -and $_.Dpi -ne $primaryMon.Dpi } | Select-Object -First 1
 $what = 'the bar on a monitor at another scale opens at the top centre of its work area, 720 by 432 logical'
 if ($displays.Count -lt 2) {
@@ -329,7 +329,7 @@ $secondOut = $second.StandardOutput.ReadToEndAsync()
 if (-not $second.WaitForExit(2000)) { Stop-Process -Id $second.Id -Force; $second.WaitForExit() }
 $report = Complete-Float $run
 $captures = Read-Captures (Get-Dump $bySecond)
-Check ($typed -and $secondOut.Result.Trim() -eq 'focus: second-launch woke=true' -and (Ran $report 6) -and ($captures -join ' | ') -ceq 'by second launch' -and (Get-Kept $report) -join '|' -ceq 'saved by second launch' -and $report.Events -contains 'second-launch') "a second launch closes the bar and saves its text once ($($secondOut.Result.Trim()); $($captures -join ' | '); $((Get-Kept $report) -join '|'); $(Show-Run $report))"
+Check ($typed -and $secondOut.Result.Trim() -eq 'flumen: second-launch woke=true' -and (Ran $report 6) -and ($captures -join ' | ') -ceq 'by second launch' -and (Get-Kept $report) -join '|' -ceq 'saved by second launch' -and $report.Events -contains 'second-launch') "a second launch closes the bar and saves its text once ($($secondOut.Result.Trim()); $($captures -join ' | '); $((Get-Kept $report) -join '|'); $(Show-Run $report))"
 
 $bySwitch = New-Data 'popup-by-switch'
 $report = Invoke-Popup $bySwitch 'by-switch' (@((WaitIcon)) + (OpenPopup) + @((PopupText 'by the switch'), @{ click = 'rail-gear' }, @{ wait = 'settings-companion' }, @{ click = 'settings-companion' }, (GonePopup), @{ gone = 'icon' }, @{ pause = 300 }, (QuitStep)))

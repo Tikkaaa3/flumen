@@ -25,14 +25,14 @@
 # baseline's "20 pages" and compared like every other line.
 param(
     [string]$Baseline = 'm4-prep',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-compare-pages')
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-compare-pages')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $source = Join-Path $Data 'baseline-src'
 git worktree remove --force $source 2>$null
@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Force $Data | Out-Null
 git worktree add --detach $source $Baseline 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "no worktree for $Baseline" }
 $baselineCommit = (git -C $source log --oneline -1)
-cargo build --release -q -p focus -p focus-store --bins --examples --manifest-path (Join-Path $source 'Cargo.toml') --target-dir 'target\compare-pages'
+cargo build --release -q -p flumen -p flumen-store --bins --examples --manifest-path (Join-Path $source 'Cargo.toml') --target-dir 'target\compare-pages'
 if ($LASTEXITCODE -ne 0) { throw "the baseline $Baseline did not build" }
 git worktree remove --force $source
 $builds = [ordered]@{
@@ -79,7 +79,7 @@ Add-Step @{ quit = $true } 0
 $replay = Join-Path $Data 'replay.json'
 [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject $steps.ToArray() -Depth 6 -Compress), $utf8)
 
-function Invoke-Focus([string]$exe, [string]$dir, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$exe, [string]$dir, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Resolve-Path $exe).Path)
     foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-ink') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
@@ -89,11 +89,11 @@ function Invoke-Focus([string]$exe, [string]$dir, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus at $exe did not quit" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen at $exe did not quit" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($stderr.Result.Trim()) { throw "focus at $exe complained: $($stderr.Result)" }
+    if ($stderr.Result.Trim()) { throw "flumen at $exe complained: $($stderr.Result)" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -121,7 +121,7 @@ foreach ($name in $builds.Keys) {
         $flags = @('--no-companion', '--window-size', '1090x540')
         [IO.File]::WriteAllText((Join-Path $dir 'tabs.json'), '{"notes_bar":true}')
     }
-    $lines = Invoke-Focus (Join-Path $bin 'focus.exe') $dir $flags
+    $lines = Invoke-Flumen (Join-Path $bin 'flumen.exe') $dir $flags
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }
     # The baseline is from before code languages, so it prints a plain code

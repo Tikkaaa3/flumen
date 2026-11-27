@@ -24,7 +24,7 @@
 # spoils the numbers. The script reads the foreground before and after each
 # scroll and says when the window did not have it.
 #
-# -RealWheel mode launches focus.exe on the seeded folder with the Space
+# -RealWheel mode launches flumen.exe on the seeded folder with the Space
 # already open, with no --replay and no --no-activate, and turns the real
 # wheel through scripts/win.ps1 (Send-WheelSweep, one notch every -GapMs, 4
 # by default as measure-ink.ps1 does, with no pause between the way down and
@@ -36,7 +36,7 @@
 #   minute per run (a case launches, settles 4 s, scrolls, and quits, so
 #   allow 3 cases x -Runs x about 20 s, plus the build);
 #   an active window, so nothing else may take the foreground. win.ps1
-#   moves the mouse and refuses to send a turn unless Focus is foreground
+#   moves the mouse and refuses to send a turn unless Flumen is foreground
 #   and under the mouse. When it refuses, the run closes the window and
 #   prints a partial report, flagged, and the script stops. A run that did
 #   not keep the foreground never counts toward the verdict.
@@ -70,7 +70,7 @@
 # back. Its frame numbers are throttled and mean nothing.
 #
 # -Bin runs another build instead of building this tree: a folder that
-# holds focus.exe and examples\seed.exe, such as an older commit's release
+# holds flumen.exe and examples\seed.exe, such as an older commit's release
 # folder. Its own seed writes the data, so that build can open it. -Only
 # picks which cases run.
 param(
@@ -81,7 +81,7 @@ param(
     [switch]$RealWheel,
     [string]$Bin,
     [string[]]$Only = @('images', 'board', 'document'),
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "focus-measure-images-$PID")
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "flumen-measure-images-$PID")
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,11 +91,11 @@ $invariant = [Globalization.CultureInfo]::InvariantCulture
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 if (-not $Bin) {
-    cargo build --release -q -p focus -p focus-store --bins --examples
+    cargo build --release -q -p flumen -p flumen-store --bins --examples
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
     $Bin = 'target\release'
 }
-$exe = (Resolve-Path (Join-Path $Bin 'focus.exe')).Path
+$exe = (Resolve-Path (Join-Path $Bin 'flumen.exe')).Path
 $seedExe = (Resolve-Path (Join-Path $Bin 'examples\seed.exe')).Path
 # pwsh -File passes `-Only a,b` as one string.
 $Only = @($Only -split ',')
@@ -216,7 +216,7 @@ function Read-Process([int]$waitMs) {
     $wait = $waitMs
     { param($p) Start-Sleep -Milliseconds $wait; $p.Refresh(); [pscustomobject]@{
             WorkingMb = $p.WorkingSet64 / 1MB; PrivateMb = $p.PrivateMemorySize64 / 1MB
-            Foreground = @([FocusWin]::WindowsOf([uint32]$p.Id)) -contains [FocusWin]::GetForegroundWindow()
+            Foreground = @([FlumenWin]::WindowsOf([uint32]$p.Id)) -contains [FlumenWin]::GetForegroundWindow()
         } }.GetNewClosure()
 }
 
@@ -273,7 +273,7 @@ if ($DryRun) {
 }
 
 function Get-WheelPoint($h) {
-    $client = [FocusWin]::ClientRect($h)
+    $client = [FlumenWin]::ClientRect($h)
     @([int]($client[2] * 0.6), [int]($client[3] * 0.5))
 }
 
@@ -306,10 +306,10 @@ function Invoke-RealCase([string]$name) {
         $h = Wait-Window -ProcessId $p.Id
         Start-Sleep -Milliseconds 4000
         $at = Get-WheelPoint $h
-        [FocusWin]::Focus($h)
-        $held.Before = [FocusWin]::GetForegroundWindow() -eq $h
+        [FlumenWin]::Focus($h)
+        $held.Before = [FlumenWin]::GetForegroundWindow() -eq $h
         Send-WheelSweep $h $at[0] $at[1] @($plan.Down, - $plan.Down) $GapMs
-        $held.After = [FocusWin]::GetForegroundWindow() -eq $h
+        $held.After = [FlumenWin]::GetForegroundWindow() -eq $h
         Start-Sleep -Milliseconds 500
         Send-Key $h 'Alt+F4'
     } catch {
@@ -317,7 +317,7 @@ function Invoke-RealCase([string]$name) {
         if (-not $p.HasExited) { [void]$p.CloseMainWindow() }
     }
     try {
-        if (-not $p.WaitForExit(15000)) { $stopped = "$stopped; focus did not quit, killed" }
+        if (-not $p.WaitForExit(15000)) { $stopped = "$stopped; flumen did not quit, killed" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
@@ -363,7 +363,7 @@ if ($RealWheel) {
             $r.Lines | Where-Object { $_ -like 'scroll-gap-worst *' -or $_ -like 'paint-boxes-worst *' } | ForEach-Object { "  $_" }
             '  foreground before {0}, after {1}; scroll {2}' -f $r.Held.Before, $r.Held.After, $(if ($reached) { 'reached its far end and came back' } else { 'did NOT reach its far end and back' })
             if ($r.Stopped) { "  STOPPED: $($r.Stopped)" }
-            if ($r.Error -or $r.ExitCode -ne 0) { "  focus exited $($r.ExitCode) $($r.Error)" }
+            if ($r.Error -or $r.ExitCode -ne 0) { "  flumen exited $($r.ExitCode) $($r.Error)" }
             $valid = $kept -and $reached -and $s.ContainsKey('scroll-gap-ms')
             $max = if ($s.ContainsKey('scroll-gap-ms')) { $s['scroll-gap-ms'].Max } else { [double]::NaN }
             $verdict = if (-not $valid) { 'INVALID (see above), no verdict' } elseif ($max -lt 16) { 'meets (max under 16 ms)' } else { 'misses (max 16 ms or over)' }

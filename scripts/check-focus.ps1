@@ -25,8 +25,8 @@
 # history, and with a session's +n chips open, and of a Space's Linked
 # panel with its task and session, in light and in dark.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-focus'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-focus'),
     [string]$Shots
 )
 
@@ -34,7 +34,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -193,7 +193,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -211,20 +211,20 @@ function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
 }
 
 # Waits for a launch's replay to quit, and returns the parsed report.
-function Complete-Focus($p, [string]$replay) {
+function Complete-Flumen($p, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(180000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(180000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
-    Complete-Focus (Start-Focus $dir $replay $Extra) $replay
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+    Complete-Flumen (Start-Flumen $dir $replay $Extra) $replay
 }
 
 function New-Data([string]$name, [string]$from) {
@@ -302,28 +302,28 @@ $steps = @(
     Click 'focus-mode' 0; (Mark 'reset-start' (Click 'focus-start')); Pause 1500
     (Mark 'reset' (Click 'focus-reset')); Wait 'focus-start'
 )
-$run = Invoke-Focus $modes (Save-Replay 'modes' $steps)
+$run = Invoke-Flumen $modes (Save-Replay 'modes' $steps)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $idle = $run.Timer[0]
-Check ((Show-Timer $idle) -eq 'idle/pomodoro/- 25:00 [] cycle 0' -and $idle.Title -eq 'Focus') "the page opens idle on a 25-minute Pomodoro, titled Focus ($($idle.Line))"
+Check ((Show-Timer $idle) -eq 'idle/pomodoro/- 25:00 [] cycle 0' -and $idle.Title -eq 'Flumen') "the page opens idle on a 25-minute Pomodoro, titled Flumen ($($idle.Line))"
 $pomodoro = Between $run $steps 'start' 'pause'
 $shown = @($pomodoro | Where-Object { $_.State -eq 'running' } | ForEach-Object { $_.Shown }) -join ','
 Check ($shown -eq '25:00,24:59,24:58') "a Pomodoro counts down from 25:00 a second at a time ($shown)"
 $ticks = @($pomodoro | Where-Object { $_.State -eq 'running' })
 $gaps = @(for ($i = 1; $i -lt $ticks.Count; $i++) { $ticks[$i].Time - $ticks[$i - 1].Time })
 Check ($gaps.Count -eq 2 -and @($gaps | Where-Object { $_ -lt 990 -or $_ -gt 1060 }).Count -eq 0) "each second turns about a second after the last ($($gaps -join ', ') ms)"
-Check ($ticks[1].Title -ceq "24:59 $dot Focus") "while it runs the title is the time left ($($ticks[1].Title))"
+Check ($ticks[1].Title -ceq "24:59 $dot Flumen") "while it runs the title is the time left ($($ticks[1].Title))"
 $paused = @(Between $run $steps 'pause' 'resume' | Where-Object { $_.State -eq 'paused' })
-Check ($paused.Count -eq 1 -and $paused[0].Shown -eq '24:58' -and $paused[0].Title -ceq "Paused 24:58 $dot Focus") "Pause holds the time for its 2 s, and the title says Paused ($(@($paused | ForEach-Object { $_.Line }) -join ' / '))"
+Check ($paused.Count -eq 1 -and $paused[0].Shown -eq '24:58' -and $paused[0].Title -ceq "Paused 24:58 $dot Flumen") "Pause holds the time for its 2 s, and the title says Paused ($(@($paused | ForEach-Object { $_.Line }) -join ' / '))"
 $resumed = @(Between $run $steps 'resume' 'stop' | Where-Object { $_.State -eq 'running' } | ForEach-Object { $_.Shown }) -join ','
 Check ($resumed -like '24:58,24:57,*') "Resume counts on from where it paused ($resumed)"
 $stopped = @(Between $run $steps 'stop' 'stopwatch' | Where-Object { $_.State -ne 'running' })[0]
-Check ((Show-Timer $stopped) -eq 'idle/pomodoro/- 25:00 [] cycle 0' -and $stopped.Title -eq 'Focus') "Stop goes back to idle, titled Focus ($($stopped.Line))"
+Check ((Show-Timer $stopped) -eq 'idle/pomodoro/- 25:00 [] cycle 0' -and $stopped.Title -eq 'Flumen') "Stop goes back to idle, titled Flumen ($($stopped.Line))"
 
 $watch = @(Between $run $steps 'stopwatch' 'stopwatch-stop' | Where-Object { $_.Mode -eq 'stopwatch' -and $_.State -eq 'running' })
 $watchShown = @($watch | ForEach-Object { $_.Shown }) -join ','
 $decreasing = @(for ($i = 1; $i -lt $watch.Count; $i++) { if ($watch[$i].Seconds -lt $watch[$i - 1].Seconds) { $watch[$i].Shown } })
-Check ($watch[0].Shown -eq '00:00' -and $watch[1].Shown -eq '00:01' -and $watch[1].Title -ceq "00:01 $dot Focus" -and $decreasing.Count -eq 0) "a stopwatch counts up, titled with the time so far, and never counts down ($watchShown)"
+Check ($watch[0].Shown -eq '00:00' -and $watch[1].Shown -eq '00:01' -and $watch[1].Title -ceq "00:01 $dot Flumen" -and $decreasing.Count -eq 0) "a stopwatch counts up, titled with the time so far, and never counts down ($watchShown)"
 $back = Step-Time $run $steps 'back'
 $forward = Step-Time $run $steps 'forward'
 $standing = @($watch | Where-Object { $_.Time -ge $back -and $_.Time -lt $forward })
@@ -361,7 +361,7 @@ $steps = @(
     Click 'focus-gear'; Wait 'pref-sound'; Click 'pref-sound'; Key 'escape'
     (Mark 'quiet' (Click 'focus-start')); Advance '1m'; Wait 'focus-next'; Pause 300
 )
-$run = Invoke-Focus $cycle (Save-Replay 'cycle' $steps -gap 60)
+$run = Invoke-Flumen $cycle (Save-Replay 'cycle' $steps -gap 60)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the cycle replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $prefs = @(Get-Dump $cycle | Where-Object { $_ -like 'prefs *' })
 "  $prefs"
@@ -378,9 +378,9 @@ $waits = @($run.Timer | Where-Object { $_.State -eq 'waiting' } | ForEach-Object
 Check ((($waits | Select-Object -First 4) -join ', ') -eq 'short 01:00 c1, focus 01:00 c1, long 02:00 c0, focus 01:00 c0') "Waiting shows the next phase's length, and the long break comes on the second interval and starts the count again ($($waits -join ', '))"
 $titles = Titles $run
 $expectTitles = @($expected | ForEach-Object {
-        switch -Wildcard ($_) { 'idle/*' { 'Focus' } 'running/*' { "mm:ss $dot Focus" } 'waiting/focus' { "Back to focus $dot Focus" } default { "Break time $dot Focus" } }
+        switch -Wildcard ($_) { 'idle/*' { 'Flumen' } 'running/*' { "mm:ss $dot Flumen" } 'waiting/focus' { "Back to focus $dot Flumen" } default { "Break time $dot Flumen" } }
     }) -join ' | '
-Check ($titles -ceq $expectTitles) "the title follows: the time while running, Break time and Back to focus while waiting, Focus when idle ($titles)"
+Check ($titles -ceq $expectTitles) "the title follows: the time while running, Break time and Back to focus while waiting, Flumen when idle ($titles)"
 $noTick = $run.Sounds | Where-Object { $_.Time -ge (Step-Time $run $steps 'no-tick') } | Select-Object -First 1
 Check ($noTick.Verb -eq 'pause' -and @($run.Timer | Where-Object { $_.Time -ge (Step-Time $run $steps 'no-tick') -and $_.State -eq 'paused' }).Count -eq 0) "Pause in the same turn as an advance past the end finds the interval ended, and doesn't pause it (sound by $($noTick.Verb))"
 $quiet = Step-Time $run $steps 'quiet'
@@ -418,7 +418,7 @@ $steps = @(
     Click 'pref-focus-less'; Click 'pref-focus-less'; Click 'pref-short-more'; Pause 200
     Key 'escape'; Wait 'focus-gear'; Click 'focus-gear'; Wait 'pref-short-less'; Click 'pref-short-less'; Key 'escape'; Pause 200
 )
-$run = Invoke-Focus $fill (Save-Replay 'fill' $steps) @('--window-size', '1280x800')
+$run = Invoke-Flumen $fill (Save-Replay 'fill' $steps) @('--window-size', '1280x800')
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the fill replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 # The page keeps its scroll, so every layout with the line below the top
 # came before the click, and the last of them is the settled one.
@@ -453,7 +453,7 @@ $steps = @(
     Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Open-Focus; To-History; Wait 'history-restore' 0; Pause 200
     (Mark 'restore' (Click 'history-restore' 0)); Wait 'history-chip' 0; Pause 200
 )
-$run = Invoke-Focus $links (Save-Replay 'links' $steps)
+$run = Invoke-Flumen $links (Save-Replay 'links' $steps)
 $linksOffset = $run.Offset
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the links replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $picked = @($run.Timer | Where-Object { $_.Time -gt (Step-Start $run $steps 'picked-start') })[0]
@@ -486,7 +486,7 @@ $steps = @(
     Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'
     Open-Focus; To-History; Click 'history-more' 0; Wait 'history-more-restore' 2; (Mark 'restore' (Click 'history-more-restore' 2)); Pause 200
 )
-$run = Invoke-Focus $chips (Save-Replay 'chips' $steps)
+$run = Invoke-Flumen $chips (Save-Replay 'chips' $steps)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the chips replay ran all its steps and quit: +2 opened a popup whose third chip opened its Space, and after a trip away and back +2 opened it again with that chip's Restore ($($run.Steps.Count) step lines)"
 $three = @($run.History | Where-Object { $_.Rows.Count -eq 1 -and $_.Rows[0].Links.Count -eq 3 })
 $trashedThird = @($three | Where-Object { $_.Rows[0].Links[2].Trashed })[0]
@@ -495,22 +495,22 @@ Check ($three.Count -ge 2 -and $trashedThird -and -not $run.History[-1].Rows[0].
 # A restart while running, while paused, and after the end passed while
 # closed, on one timeline through --clock-offset.
 $restart = New-Data 'restart' 'spaces'
-$a = Invoke-Focus $restart (Save-Replay 'restart-a' @(Open-Focus; Click 'focus-start'; Pause 2200))
+$a = Invoke-Flumen $restart (Save-Replay 'restart-a' @(Open-Focus; Click 'focus-start'; Pause 2200))
 $atQuit = $a.Timer[-1]
-$b = Invoke-Focus $restart (Save-Replay 'restart-b' @(Open-Focus; Pause 1500)) -Extra @('--clock-offset', "$($a.Offset)")
+$b = Invoke-Flumen $restart (Save-Replay 'restart-b' @(Open-Focus; Pause 1500)) -Extra @('--clock-offset', "$($a.Offset)")
 $atOpen = $b.Timer[0]
 $moved = $atOpen.Seconds - $atQuit.Seconds
 $real = ($atOpen.Time - $atQuit.Time) / 1000
 Check ($atOpen.State -eq 'running' -and [Math]::Abs(($atQuit.Seconds - $atOpen.Seconds) - $real) -le 1) "after a restart while running it runs on, down by the $([Math]::Round($real, 1)) s the app was closed ($(Show-Timer $atQuit) -> $(Show-Timer $atOpen))"
-$c = Invoke-Focus $restart (Save-Replay 'restart-c' @(Open-Focus; Click 'focus-pause'; Pause 300)) -Extra @('--clock-offset', "$($b.Offset)")
+$c = Invoke-Flumen $restart (Save-Replay 'restart-c' @(Open-Focus; Click 'focus-pause'; Pause 300)) -Extra @('--clock-offset', "$($b.Offset)")
 $pausedAt = $c.Timer[-1]
 Start-Sleep -Milliseconds 1500
-$d = Invoke-Focus $restart (Save-Replay 'restart-d' @(Open-Focus; Pause 1500)) -Extra @('--clock-offset', "$($c.Offset)")
+$d = Invoke-Flumen $restart (Save-Replay 'restart-d' @(Open-Focus; Pause 1500)) -Extra @('--clock-offset', "$($c.Offset)")
 Check ($pausedAt.State -eq 'paused' -and (Show-Timer $d.Timer[0]) -eq (Show-Timer $pausedAt) -and $d.Timer.Count -eq 1) "after a restart while paused it shows the same paused time and doesn't move ($(Show-Timer $d.Timer[0]))"
-$e = Invoke-Focus $restart (Save-Replay 'restart-e' @(Open-Focus; Click 'focus-resume'; Pause 300)) -Extra @('--clock-offset', "$($d.Offset)")
+$e = Invoke-Flumen $restart (Save-Replay 'restart-e' @(Open-Focus; Click 'focus-resume'; Pause 300)) -Extra @('--clock-offset', "$($d.Offset)")
 $closed = $e.Offset + 30 * 60000
-$f = Invoke-Focus $restart (Save-Replay 'restart-f' @(Open-Focus; Pause 1500)) -Extra @('--clock-offset', "$closed")
-Check ((Show-Timer $f.Timer[0]) -eq 'waiting/pomodoro/short 05:00 [] cycle 1' -and $f.Timer[0].Title -ceq "Break time $dot Focus" -and $f.Sounds.Count -eq 0) "after the end passed while closed it opens waiting for the short break, titled Break time, with no chime ($(Show-Timer $f.Timer[0]); $($f.Sounds.Count) sound lines)"
+$f = Invoke-Flumen $restart (Save-Replay 'restart-f' @(Open-Focus; Pause 1500)) -Extra @('--clock-offset', "$closed")
+Check ((Show-Timer $f.Timer[0]) -eq 'waiting/pomodoro/short 05:00 [] cycle 1' -and $f.Timer[0].Title -ceq "Break time $dot Flumen" -and $f.Sounds.Count -eq 0) "after the end passed while closed it opens waiting for the short break, titled Break time, with no chime ($(Show-Timer $f.Timer[0]); $($f.Sounds.Count) sound lines)"
 $restartSessions = @(Sessions $restart)
 Check ($restartSessions.Count -eq 1 -and $restartSessions[0] -ceq 'session pomodoro completed 1500000ms task - links []' -and $f.History[-1].Rows[0].WorkedMs -eq 1500000) "the session ended at its planned time with its 25 minutes ($($restartSessions -join ' / '))"
 Check ($f.Offset -eq $closed) "the last launch kept the timeline it was given ($($f.Offset))"
@@ -518,7 +518,7 @@ Check ($f.Offset -eq $closed) "the last launch kept the timeline it was given ($
 # Real time: the window minimized for 30 s, then the process frozen for 20.
 $real = New-Data 'real' 'spaces'
 $replay = Save-Replay 'real' @(Open-Focus; Click 'focus-mode' 1; Click 'focus-start'; Pause 75000) -quitAfter 0
-$p = Start-Focus $real $replay
+$p = Start-Flumen $real $replay
 . "$PSScriptRoot\win.ps1"
 $ms = { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 try {
@@ -543,7 +543,7 @@ try {
 } finally {
     if (-not $p.HasExited) { [void][FocusFreeze]::NtResumeProcess($p.Handle) }
 }
-$realRun = Complete-Focus $p $replay
+$realRun = Complete-Flumen $p $replay
 $watch = @($realRun.Timer | Where-Object { $_.State -eq 'running' })
 function Last-Before([long]$t) { @($watch | Where-Object { $_.Time -lt $t })[-1] }
 function First-After([long]$t) { @($watch | Where-Object { $_.Time -gt $t })[0] }
@@ -552,9 +552,9 @@ $s1 = First-After ($restored + 1500)
 $shownMoved = $s1.Seconds - $s0.Seconds
 $realMoved = ($s1.Time - $s0.Time) / 1000
 Check ($iconic -and [Math]::Abs($shownMoved - $realMoved) -le 1) "across 30 s minimized the shown time moved $shownMoved s in $([Math]::Round($realMoved, 2)) s of real time ($(Show-Timer $s0) -> $(Show-Timer $s1))"
-$titleMoved = (Seconds ($title25 -replace " $dot Focus$", '')) - (Seconds ($title5 -replace " $dot Focus$", ''))
+$titleMoved = (Seconds ($title25 -replace " $dot Flumen$", '')) - (Seconds ($title5 -replace " $dot Flumen$", ''))
 $titleReal = ($title25At - $title5At) / 1000
-Check ($title5 -match "^\d\d:\d\d $dot Focus$" -and [Math]::Abs($titleMoved - $titleReal) -le 1) "while minimized the title kept the time, $title5 then $title25 over $([Math]::Round($titleReal, 2)) s"
+Check ($title5 -match "^\d\d:\d\d $dot Flumen$" -and [Math]::Abs($titleMoved - $titleReal) -le 1) "while minimized the title kept the time, $title5 then $title25 over $([Math]::Round($titleReal, 2)) s"
 $f0 = Last-Before $suspended
 $f1 = First-After $resumed
 $frozenTicks = @($watch | Where-Object { $_.Time -gt ($suspended + 1100) -and $_.Time -lt $resumed }).Count
@@ -580,7 +580,7 @@ if ($Shots) {
     function Save-Shot([string]$from, [string]$name, [string]$theme, [object[]]$shotSteps) {
         $dir = New-Data "shot-$theme-$name" $from
         $replay = Save-Replay "shot-$theme-$name" $shotSteps -gap 80 -quitAfter 6000
-        $p = Start-Focus $dir $replay @('--theme', $theme, '--clock-offset', "$linksOffset")
+        $p = Start-Flumen $dir $replay @('--theme', $theme, '--clock-offset', "$linksOffset")
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds (2500 + 80 * @($shotSteps).Count)

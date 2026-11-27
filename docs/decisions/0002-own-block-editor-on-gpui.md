@@ -10,9 +10,9 @@ Writing in a Space must feel like paper that formats itself. Bold shows as bold,
 
 ## Decision
 
-- Focus has its own editor, `DocumentEditor`, one GPUI entity for the whole document.
+- Flumen has its own editor, `DocumentEditor`, one GPUI entity for the whole document.
 - A document is an ordered list of blocks. Each block is its own record with a stable id, a fractional order key, a kind, its text, and mark runs.
-- Edit rules are pure code in `focus-model`. Undo restores records and does not invert operations.
+- Edit rules are pure code in `flumen-model`. Undo restores records and does not invert operations.
 - The editor shapes each block once with GPUI's text system at zoom 1 and paints the glyphs itself, so zoom never changes where a line wraps.
 - GPUI is pinned to `gpui-pre =0.3.10` and upgraded only on purpose, as its own change.
 

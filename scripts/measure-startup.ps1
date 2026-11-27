@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($ExtraArgs -notcontains '--data-dir') {
-    throw 'pass -ExtraArgs @(''--data-dir'', <scratch folder>) so the runs never open %APPDATA%\Focus'
+    throw 'pass -ExtraArgs @(''--data-dir'', <scratch folder>) so the runs never open %APPDATA%\Flumen'
 }
 if (-not $BeforeCompanion) { $ExtraArgs = @('--no-companion') + $ExtraArgs }
 $exePath = (Resolve-Path $Exe).Path

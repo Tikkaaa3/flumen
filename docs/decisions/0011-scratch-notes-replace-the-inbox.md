@@ -6,7 +6,7 @@ Accepted on 2026-11-17, in M11b. Supersedes 0008.
 
 ## Context
 
-Focus 2.0 keeps every note one click away in the notes bar, and turns a thought into its own note in one step. 0008 kept quick captures as runs of blocks in one fixed Inbox Space, filed later from Home or the **Spaces** page. With a notes bar, a Scratch button, and names taken from a note's first line, a capture no longer needs a place of its own.
+Flumen 2.0 keeps every note one click away in the notes bar, and turns a thought into its own note in one step. 0008 kept quick captures as runs of blocks in one fixed Inbox Space, filed later from Home or the **Spaces** page. With a notes bar, a Scratch button, and names taken from a note's first line, a capture no longer needs a place of its own.
 
 ## Decision
 

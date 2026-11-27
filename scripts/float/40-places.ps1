@@ -5,9 +5,9 @@
 # different scales, the progress ring of a running timer, a click after a
 # drag, and a display change. The drags are the replay's drag-icon, which
 # moves the window and then ends the drag as the user's move loop does.
-# Captures of the icon go to $env:FOCUS_FLOAT_SHOTS, or to a temp folder.
+# Captures of the icon go to $env:FLUMEN_FLOAT_SHOTS, or to a temp folder.
 
-$displays = @([FocusWin]::Monitors())
+$displays = @([FlumenWin]::Monitors())
 $primary = $displays | Where-Object Primary
 function Scale([int]$logical, [int]$dpi) { [int][math]::Round($logical * $dpi / 96.0, [MidpointRounding]::AwayFromZero) }
 function Logical([int]$physical, [int]$dpi) { [int][math]::Round($physical * 96.0 / $dpi, [MidpointRounding]::AwayFromZero) }
@@ -17,7 +17,7 @@ $defaultPlace = @(
     ($primary.Work[1] + [int][math]::Floor(($primary.Work[3] - $side) / 2)), $side, $side)
 # A new step each time: Save-Replay writes the step's time into it.
 function WaitIcon { @{ wait = 'float-icon'; window = 'icon' } }
-$shots = if ($env:FOCUS_FLOAT_SHOTS) { $env:FOCUS_FLOAT_SHOTS } else { Join-Path ([IO.Path]::GetTempPath()) 'focus-float-shots' }
+$shots = if ($env:FLUMEN_FLOAT_SHOTS) { $env:FLUMEN_FLOAT_SHOTS } else { Join-Path ([IO.Path]::GetTempPath()) 'flumen-float-shots' }
 New-Item -ItemType Directory -Force $shots | Out-Null
 
 function Get-Places([string]$dir) { @(Get-Dump $dir | Where-Object { $_ -like 'icon-place *' }) }
@@ -39,7 +39,7 @@ function Watch-Icon([string]$dir, [string]$name, [object[]]$steps, [int]$at, [st
     }
     $seen = Wait-Step $run $at
     $icon = @(Get-ToolWindows $run) | Select-Object -First 1
-    $client = if ($icon) { [FocusWin]::ClientRect($icon.Handle) } else { @(0, 0, 0, 0) }
+    $client = if ($icon) { [FlumenWin]::ClientRect($icon.Handle) } else { @(0, 0, 0, 0) }
     if ($Shot -and $icon) { Save-WindowShot $icon.Handle $Shot }
     $report = Complete-Float $run
     # The disc as the app reports it, which a running timer's pill is wider than.

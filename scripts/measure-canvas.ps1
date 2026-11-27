@@ -37,7 +37,7 @@ param(
     [int]$ZoomGapMs = 300,
     [int]$FastZoomGapMs = 4,
     [switch]$DryRun,
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-measure-canvas')
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-measure-canvas')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,9 +46,9 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-$exe = (Resolve-Path 'target\release\focus.exe').Path
+$exe = (Resolve-Path 'target\release\flumen.exe').Path
 $seedExe = (Resolve-Path 'target\release\examples\seed.exe').Path
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
@@ -111,7 +111,7 @@ function Read-Lines([string]$text) {
     }
 }
 
-function Start-Focus([string]$name, [string[]]$extra) {
+function Start-Flumen([string]$name, [string[]]$extra) {
     $dir = Join-Path $Data "run-$name"
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     Copy-Item -Recurse $seeds[$name] $dir
@@ -124,13 +124,13 @@ function Start-Focus([string]$name, [string[]]$extra) {
     [pscustomobject]@{ Process = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
 }
 
-function Stop-Focus($run, [int]$timeoutMs) {
+function Stop-Flumen($run, [int]$timeoutMs) {
     try {
-        if (-not $run.Process.WaitForExit($timeoutMs)) { throw 'focus did not quit' }
+        if (-not $run.Process.WaitForExit($timeoutMs)) { throw 'flumen did not quit' }
     } finally {
         if (-not $run.Process.HasExited) { Stop-Process -Id $run.Process.Id -Force }
     }
-    if ($run.Err.Result.Trim()) { throw "focus complained: $($run.Err.Result)" }
+    if ($run.Err.Result.Trim()) { throw "flumen complained: $($run.Err.Result)" }
     Read-Lines $run.Out.Result
 }
 
@@ -145,8 +145,8 @@ $fixture = @{}
 foreach ($name in 'sparse', 'dense') {
     $path = Join-Path $Data "fixture-$name.json"
     [IO.File]::WriteAllText($path, '[{"at":2000,"quit":true}]', $utf8)
-    $run = Start-Focus $name @('--no-activate', '--report-canvas', '--replay', $path)
-    $report = Stop-Focus $run 30000
+    $run = Start-Flumen $name @('--no-activate', '--report-canvas', '--replay', $path)
+    $report = Stop-Flumen $run 30000
     $widths = @{}
     $dump = & (Join-Path (Split-Path $seedExe) 'dump.exe') $seeds[$name] 2>$null
     foreach ($line in $dump) {
@@ -233,7 +233,7 @@ if ($DryRun) {
     foreach ($name in 'sparse', 'dense') {
         $strokes = if ($name -eq 'sparse') { 10000 } else { 2000 }
         $replay = Save-Replay "pan-$name" $pans[$name] $false
-        $report = Stop-Focus (Start-Focus $name @('--no-activate', '--replay', $replay.Path)) 300000
+        $report = Stop-Flumen (Start-Flumen $name @('--no-activate', '--replay', $replay.Path)) 300000
         Assert-Report $name pan $report
         $report.Lines | Where-Object { $_ -like '*-ms *' -or $_ -like 'canvas-*' } | ForEach-Object { "  $name pan $_" }
         Check ($report.Steps -eq $replay.Count) "$name pan ran all $($replay.Count) replay steps ($($report.Steps))"
@@ -243,7 +243,7 @@ if ($DryRun) {
         $last = $report.Paints[-1]
         Check ($last -and $last.Zoom -eq 1 -and $last.Filled) "$name pan ends filled in at 100% ($($last.Line))"
         $replay = Save-Replay "zoom-$name" $zoom $true
-        $report = Stop-Focus (Start-Focus $name @('--no-activate', '--replay', $replay.Path)) 300000
+        $report = Stop-Flumen (Start-Flumen $name @('--no-activate', '--replay', $replay.Path)) 300000
         Assert-Report $name zoom $report
         $report.Lines | Where-Object { $_ -like '*-ms *' -or $_ -like 'canvas-fill *' } | ForEach-Object { "  $name zoom $_" }
         Check ($report.Steps -eq $replay.Count) "$name zoom ran all $($replay.Count) replay steps ($($report.Steps))"
@@ -281,7 +281,7 @@ if ($DryRun) {
             Check ($ok -and $filled -and $inView) "$name at $([Math]::Round($at * 100, 1))% draws $($want.Ink) ink, $($want.Text), $($want.Dots) dots, within 60,000 vertices if below 40%, and fills in$(if ($at -lt 0.2) { ", with most of its $strokes strokes in view" }) ($(($groups | ForEach-Object { $_.Line -replace '^canvas-paint ', '' }) -join ' | '))"
         }
         $replay = Save-Replay "zoom-fast-$name" $zoom $true -Fast
-        $report = Stop-Focus (Start-Focus $name @('--no-activate', '--replay', $replay.Path)) 300000
+        $report = Stop-Flumen (Start-Flumen $name @('--no-activate', '--replay', $replay.Path)) 300000
         $report.Lines | Where-Object { $_ -like 'zoom-*' -or $_ -like 'later-frame-ms *' } | ForEach-Object { "  $name fast $_" }
         Assert-Report $name zoom-fast $report
         Check ($report.Steps -eq $replay.Count) "$name fast zoom ran every replay step"
@@ -297,12 +297,12 @@ if ($DryRun) {
 # The point the wheel turns over: inside the canvas, right of the sidebar
 # and above the zoom strip, over the strokes of both canvases at 100%.
 function Get-WheelPoint($h) {
-    $client = [FocusWin]::ClientRect($h)
+    $client = [FlumenWin]::ClientRect($h)
     @([int]($client[2] * 0.5), [int]($client[3] * 0.45))
 }
 
 function Invoke-Case([string]$name, [string]$move) {
-    $run = Start-Focus $name @()
+    $run = Start-Flumen $name @()
     try {
         $h = Wait-Window -ProcessId $run.Process.Id
         Start-Sleep -Milliseconds 2500
@@ -322,7 +322,7 @@ function Invoke-Case([string]$name, [string]$move) {
         Stop-Process -Id $run.Process.Id -Force -ErrorAction SilentlyContinue
         throw
     }
-    Stop-Focus $run 15000
+    Stop-Flumen $run 15000
 }
 
 $cases = @('sparse pan', 'dense pan', 'sparse zoom-fast', 'dense zoom-fast', 'sparse zoom', 'dense zoom')

@@ -1,0 +1,1655 @@
+//! Text layout for one block, independent of where a surface places it.
+
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::ops::Range;
+use std::rc::Rc;
+
+use flumen_model::{
+    Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev,
+    Side, TextAlign, TextSize,
+};
+use gpui::{
+    FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, Size, TextRun,
+    Window, WindowTextSystem, WrapBoundary, black, font, px, size, underline_y_offset,
+};
+
+use crate::platform::{MONO_FONT, UI_FONT};
+use crate::rows::{self, wrapped_rows};
+pub use crate::rows::{Affinity, Row};
+
+/// How a kind looks, in pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BlockStyle {
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+    pub weight: FontWeight,
+    pub mono: bool,
+    /// Room left of the text for a list marker, a checkbox, or a card's
+    /// Q and A.
+    pub inset: Pixels,
+    /// Room right of the text inside a code block's background or a card's
+    /// frame.
+    pub right: Pixels,
+    /// Space above the block in a column.
+    pub before: Pixels,
+    /// Space inside the block above and below the text, for a code block's
+    /// background or a card's frame.
+    pub pad: Pixels,
+    /// A page break moves the block whole, as long as it fits on one sheet.
+    pub whole: bool,
+    /// What its box's text size multiplied every length above by, which
+    /// a list's marker, a checkbox, and a card's letters follow too.
+    pub scale: f32,
+    /// How far a list line sits in for its depth, already part of `inset`.
+    /// Its marker or checkbox moves in with it.
+    pub indent: Pixels,
+}
+
+/// How far each level of a list sits in from the one before it.
+pub const DEPTH_STEP: Pixels = px(24.);
+
+impl BlockStyle {
+    pub fn of(kind: BlockKind) -> BlockStyle {
+        let text = BlockStyle {
+            font_size: px(16.),
+            line_height: px(26.),
+            weight: FontWeight::NORMAL,
+            mono: false,
+            inset: px(0.),
+            right: px(0.),
+            before: px(8.),
+            pad: px(0.),
+            whole: false,
+            scale: 1.,
+            indent: px(0.),
+        };
+        let heading = |size: f32, line: f32, before: f32, weight| BlockStyle {
+            font_size: px(size),
+            line_height: px(line),
+            weight,
+            before: px(before),
+            ..text
+        };
+        match kind {
+            BlockKind::Paragraph => text,
+            // Only the spacing. `image` sets the row's height from the
+            // image, and an image is never placed by a guess.
+            BlockKind::Image { .. } => BlockStyle {
+                line_height: px(0.),
+                ..text
+            },
+            BlockKind::Card => BlockStyle {
+                line_height: px(30.),
+                inset: px(30.),
+                right: px(16.),
+                before: px(12.),
+                pad: px(10.),
+                whole: true,
+                ..text
+            },
+            BlockKind::Heading(HeadingLevel::One) => heading(28., 38., 20., FontWeight::BOLD),
+            BlockKind::Heading(HeadingLevel::Two) => heading(22., 32., 16., FontWeight::BOLD),
+            BlockKind::Heading(HeadingLevel::Three) => heading(18., 28., 12., FontWeight::SEMIBOLD),
+            BlockKind::Bulleted | BlockKind::Numbered | BlockKind::Check { .. } => BlockStyle {
+                inset: px(28.),
+                before: px(4.),
+                ..text
+            },
+            // Room for the bar down its left.
+            BlockKind::Quote => BlockStyle {
+                inset: px(20.),
+                before: px(6.),
+                ..text
+            },
+            BlockKind::Code(_) => BlockStyle {
+                font_size: px(14.),
+                line_height: px(22.),
+                mono: true,
+                inset: px(12.),
+                right: px(12.),
+                pad: px(8.),
+                ..text
+            },
+        }
+    }
+
+    /// The same style with every length `scale` times as long, for a box's
+    /// text size.
+    pub fn scaled(self, scale: f32) -> BlockStyle {
+        BlockStyle {
+            font_size: self.font_size * scale,
+            line_height: self.line_height * scale,
+            inset: self.inset * scale,
+            right: self.right * scale,
+            before: self.before * scale,
+            pad: self.pad * scale,
+            scale: self.scale * scale,
+            indent: self.indent * scale,
+            ..self
+        }
+    }
+
+    /// The same style `depth` levels in, for a list line.
+    pub fn at_depth(self, depth: u8) -> BlockStyle {
+        let indent = DEPTH_STEP * self.scale * f32::from(depth);
+        BlockStyle {
+            inset: self.inset - self.indent + indent,
+            indent,
+            ..self
+        }
+    }
+}
+
+/// What one visual row paints, copied out of the one shaping. x runs from
+/// the row's left edge and y from its line-box top.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct RowInk {
+    pub glyphs: Vec<GlyphInk>,
+    pub width: Pixels,
+    pub baseline: Pixels,
+    pub underline_y: Pixels,
+    pub backgrounds: Vec<Range<Pixels>>,
+    pub strike: Option<Stroke>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct GlyphInk {
+    pub font: FontId,
+    pub id: GlyphId,
+    /// x from the previous glyph of the row, or from the row's left edge
+    /// for its first glyph. The painter adds these in order, as GPUI's
+    /// `paint_line` does, so a glyph lands on the same subpixel.
+    pub advance: Pixels,
+    /// The glyph's own offset from the baseline.
+    pub rise: Pixels,
+    pub emoji: bool,
+    /// The byte in the block's text the glyph comes from, which picks its
+    /// colour in a code block.
+    pub byte: u32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stroke {
+    pub x: Range<Pixels>,
+    pub y: Pixels,
+}
+
+/// The rows of one block and what each paints. Held in an `Rc` so a frame
+/// can keep painting it after the cache moves on, and so an unchanged block
+/// is never shaped again.
+pub struct BlockLayout {
+    rows: Vec<Row>,
+    ink: Vec<RowInk>,
+    muted: bool,
+    pub style: BlockStyle,
+    /// Set only for a card in its editable form.
+    pub card: Option<CardRows>,
+    /// Set only for a card's face.
+    pub face: Option<FaceRows>,
+    image: Option<ImageRow>,
+    /// A cloze card's two faces, shaped from the text each shows, with
+    /// their offsets in the card's own text. `None` for any other block.
+    cloze: Option<Box<[BlockLayout; 2]>>,
+    /// A card with images: its text shaped without their tokens, with its
+    /// offsets in the card's own text, and the line each image shows under.
+    imaged: Option<Box<Imaged>>,
+    /// On a card's face, each image: the first of its `FACE_IMAGE_ROWS`
+    /// rows, and the image.
+    pub face_images: Vec<(usize, ImageHash)>,
+    /// How far each row sits right of the text's left edge, for a box's
+    /// text centred or on the right. Its caret stops already include it;
+    /// its ink doesn't, so a painter adds it. Empty when every row is on
+    /// the left.
+    shifts: Vec<Pixels>,
+}
+
+/// A card's text shaped without its image tokens, and each image by the
+/// line it shows under.
+type Imaged = (BlockLayout, Vec<(usize, ImageHash)>);
+
+/// The fewest rows a card's face takes, so a short question still reads as
+/// a card.
+const FACE_ROWS: usize = 3;
+/// The rows an image on a card's face takes.
+pub const FACE_IMAGE_ROWS: usize = 5;
+
+/// One side of a card's face before it is centred: its rows, with each
+/// image's rows after the line it is in, and the offsets the empty rows
+/// above and below take.
+struct SideRows {
+    rows: Vec<Row>,
+    ink: Vec<RowInk>,
+    images: Vec<(usize, ImageHash)>,
+    start: u32,
+    end: u32,
+}
+
+/// What a card's face shows: one side's rows, centred in as many rows as the
+/// longer side needs, so a flip moves nothing on the page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FaceRows {
+    pub side: Side,
+    /// The row the side's text starts on.
+    pub first: usize,
+    /// The side has no text yet.
+    pub blank: bool,
+}
+
+/// What a block is laid out in: its column's width, and on Pages the
+/// height of a sheet's text, so an image fits one sheet and moves to the
+/// next whole. Only `surface.rs` knows these numbers. On a canvas it also
+/// holds its box's text size and alignment, which an image ignores.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Room {
+    pub width: Pixels,
+    pub height: Option<Pixels>,
+    pub size: TextSize,
+    pub align: TextAlign,
+}
+
+impl Room {
+    /// How a block of `kind` looks at this room's text size.
+    pub fn style(self, kind: BlockKind) -> BlockStyle {
+        let style = BlockStyle::of(kind);
+        match self.size {
+            TextSize::Medium => style,
+            size => style.scaled(size.scale()),
+        }
+    }
+
+    /// How `block` looks at this room's text size, at its depth.
+    pub fn block_style(self, block: &Block) -> BlockStyle {
+        self.style(block.kind()).at_depth(block.depth())
+    }
+
+    /// The same room as wide as `width`, its rows on the left, as a box
+    /// that fits its text measures them.
+    pub fn measuring(self, width: Pixels) -> Room {
+        Room {
+            width,
+            align: TextAlign::Left,
+            ..self
+        }
+    }
+
+    /// The size an image shows at: its own width kept inside the room on
+    /// Pages, or its box's width on a canvas, with its aspect kept.
+    pub fn image(self, image: Image, fit: ImageFit) -> Size<Pixels> {
+        let aspect = image.size.aspect();
+        let mut width = match fit {
+            ImageFit::Own(own) => px(own.get()).min(self.width),
+            ImageFit::Box => self.width,
+        };
+        if let Some(height) = self.height {
+            width = width.min(height / aspect);
+        }
+        size(width, width * aspect)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ImageRow {
+    pub hash: ImageHash,
+    pub size: Size<Pixels>,
+}
+
+/// Where a card's answer starts among its rows, and which of its parts is
+/// empty and shows a placeholder.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CardRows {
+    pub blank_question: bool,
+    /// `None` until the text holds a `'\n'`, so there is no divider yet.
+    pub answer: Option<AnswerRows>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct AnswerRows {
+    /// The answer's first row. The divider runs along its top.
+    pub first: usize,
+    pub blank: bool,
+}
+
+impl CardRows {
+    fn of(text: &str, rows: &[Row]) -> CardRows {
+        let parts = CardParts::of(text);
+        CardRows {
+            blank_question: parts.question.is_empty(),
+            answer: parts.answer.and_then(|answer| {
+                Some(AnswerRows {
+                    first: rows.iter().position(|row| row.line > 0)?,
+                    blank: answer.is_empty(),
+                })
+            }),
+        }
+    }
+}
+
+impl BlockLayout {
+    /// A layout from rows alone, which paints nothing. Motion and surface
+    /// tests build these without a window.
+    #[cfg(test)]
+    pub fn from_rows(rows: Vec<Row>, style: BlockStyle) -> BlockLayout {
+        BlockLayout {
+            cloze: None,
+            ink: vec![RowInk::default(); rows.len()],
+            rows,
+            muted: false,
+            style,
+            card: None,
+            face: None,
+            image: None,
+            imaged: None,
+            face_images: vec![],
+            shifts: vec![],
+        }
+    }
+
+    /// The layout of this card's face showing `side`, or `None` when this
+    /// is not a card in its editable form. Its rows keep their byte offsets
+    /// in the card's text, so a click on a face lands where it points.
+    pub fn face(&self, side: Side) -> Option<BlockLayout> {
+        let card = self.card?;
+        // A cloze card shows its sentence with the clozes blanked, then
+        // filled in, each shaped on its own.
+        if let Some(faces) = &self.cloze {
+            let [question, answer] = &**faces;
+            let count = question.rows.len().max(answer.rows.len()).max(FACE_ROWS);
+            let shown = if side == Side::Question {
+                question
+            } else {
+                answer
+            };
+            let rows = shown.side_rows(0..shown.rows.len(), &[]);
+            return Some(shown.face_rows(rows, count, side, false));
+        }
+        // A card with images shows its text without their tokens, with
+        // room for each image under the line it is in.
+        let (from, card, images) = match &self.imaged {
+            Some(imaged) => (&imaged.0, imaged.0.card?, imaged.1.as_slice()),
+            None => (self, card, &[][..]),
+        };
+        let split = card.answer.map_or(from.rows.len(), |answer| answer.first);
+        let question = from.side_rows(0..split, images);
+        let answer = from.side_rows(split..from.rows.len(), images);
+        let count = question
+            .rows
+            .len()
+            .max(answer.rows.len().max(1))
+            .max(FACE_ROWS);
+        let (shown, blank) = match side {
+            Side::Question => {
+                let blank = card.blank_question && question.images.is_empty();
+                (question, blank)
+            }
+            Side::Answer => {
+                let blank =
+                    card.answer.is_none_or(|answer| answer.blank) && answer.images.is_empty();
+                (answer, blank)
+            }
+        };
+        Some(from.face_rows(shown, count, side, blank))
+    }
+
+    /// The `shown` rows as one side of a face, with `FACE_IMAGE_ROWS` empty
+    /// rows after each line that holds an image, one run per image.
+    fn side_rows(&self, shown: Range<usize>, images: &[(usize, ImageHash)]) -> SideRows {
+        let end_of_text = self.rows.last().map_or(0, |row| row.bytes.end);
+        let start = self
+            .rows
+            .get(shown.start)
+            .map_or(end_of_text, |row| row.bytes.start);
+        let end = shown
+            .end
+            .checked_sub(1)
+            .filter(|_| !shown.is_empty())
+            .map_or(end_of_text, |last| self.rows[last].bytes.end);
+        let mut side = SideRows {
+            rows: vec![],
+            ink: vec![],
+            images: vec![],
+            start,
+            end,
+        };
+        for ix in shown {
+            let row = &self.rows[ix];
+            side.rows.push(row.clone());
+            side.ink.push(self.ink[ix].clone());
+            let ends_line = self
+                .rows
+                .get(ix + 1)
+                .is_none_or(|next| next.line != row.line);
+            if !ends_line {
+                continue;
+            }
+            for (_, hash) in images.iter().filter(|(line, _)| *line == row.line) {
+                side.images.push((side.rows.len(), *hash));
+                for _ in 0..FACE_IMAGE_ROWS {
+                    side.rows.push(Row {
+                        line: row.line,
+                        bytes: row.bytes.end..row.bytes.end,
+                        stops: vec![(row.bytes.end, px(0.))],
+                    });
+                    side.ink.push(RowInk::default());
+                }
+            }
+        }
+        side
+    }
+
+    /// One side's rows centred in `count`, as its face.
+    fn face_rows(&self, shown: SideRows, count: usize, side: Side, blank: bool) -> BlockLayout {
+        let first = (count - shown.rows.len().max(1)) / 2;
+        let empty = |at: u32| Row {
+            line: 0,
+            bytes: at..at,
+            stops: vec![(at, px(0.))],
+        };
+        let mut rows = Vec::with_capacity(count);
+        let mut ink = Vec::with_capacity(count);
+        let mut text = shown.rows.into_iter().zip(shown.ink);
+        for row in 0..count {
+            match (row >= first).then(|| text.next()).flatten() {
+                Some((r, i)) => {
+                    rows.push(r);
+                    ink.push(i);
+                }
+                None => {
+                    rows.push(empty(if row < first { shown.start } else { shown.end }));
+                    ink.push(RowInk::default());
+                }
+            }
+        }
+        BlockLayout {
+            rows,
+            ink,
+            muted: false,
+            style: self.style,
+            card: None,
+            face: Some(FaceRows { side, first, blank }),
+            image: None,
+            cloze: None,
+            imaged: None,
+            face_images: shown
+                .images
+                .into_iter()
+                .map(|(row, hash)| (row + first, hash))
+                .collect(),
+            shifts: vec![],
+        }
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn image(&self) -> Option<ImageRow> {
+        self.image
+    }
+
+    /// How far `row`'s line box reaches from the text's left edge: the
+    /// image's width, or the row's last caret stop.
+    pub fn line_width(&self, row: usize) -> Pixels {
+        match self.image {
+            Some(image) => image.size.width,
+            None => self.rows[row].stops.last().map_or(px(0.), |(_, x)| *x),
+        }
+    }
+
+    /// How far `row`'s text reaches from where it starts, which is its line
+    /// box less the room an alignment leaves on its left.
+    pub fn text_width(&self, row: usize) -> Pixels {
+        self.line_width(row) - self.shift(row)
+    }
+
+    /// How far right of the text's left edge `row` starts: zero unless its
+    /// box's text is centred or on the right.
+    pub fn shift(&self, row: usize) -> Pixels {
+        self.shifts.get(row).copied().unwrap_or_default()
+    }
+
+    pub fn ink(&self, row: usize) -> &RowInk {
+        &self.ink[row]
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn line_height(&self) -> Pixels {
+        self.style.line_height
+    }
+
+    /// The row a caret at `offset` is drawn on.
+    pub fn row_of(&self, offset: u32, affinity: Affinity) -> usize {
+        rows::row_of(&self.rows, offset, affinity)
+    }
+
+    /// The x of `offset` on `row`, from the text's left edge.
+    pub fn x_for(&self, row: usize, offset: u32) -> Pixels {
+        rows::x_for(&self.rows, row, offset)
+    }
+
+    /// The caret offset nearest `x` on `row`, with the affinity that keeps
+    /// the caret on that row.
+    pub fn offset_at(&self, row: usize, x: Pixels) -> (u32, Affinity) {
+        rows::offset_at(&self.rows, row, x)
+    }
+}
+
+/// Shapes a block's text in `room`. A shaping error leaves one empty row,
+/// so the block still takes a line and accepts the caret.
+pub fn shape(block: &Block, room: Room, window: &Window) -> BlockLayout {
+    shape_with(block, room, window.text_system())
+}
+
+pub fn shape_with(block: &Block, room: Room, text_system: &WindowTextSystem) -> BlockLayout {
+    let mut layout = shape_text(block, room, text_system);
+    if block.kind() == BlockKind::Card && flumen_model::has_clozes(block.text()) {
+        let face = |revealed| cloze_face(block, revealed, room, text_system);
+        layout.cloze = face(false).zip(face(true)).map(|(q, a)| Box::new([q, a]));
+    } else if block.kind() == BlockKind::Card
+        && let Some(shown) = flumen_model::card_display(block.text(), block.marks())
+    {
+        layout.imaged = shaped_as(
+            block,
+            shown.text,
+            shown.marks,
+            &shown.source,
+            room,
+            text_system,
+        )
+        .map(|face| Box::new((face, shown.images)));
+    }
+    layout
+}
+
+/// `block` shaped from `text` it shows instead of its own, with its rows'
+/// offsets turned back into its own text by `source`, so a click lands
+/// where it points. `None` when that text can't make a block.
+fn shaped_as(
+    block: &Block,
+    text: String,
+    marks: flumen_model::Marks,
+    source: &[u32],
+    room: Room,
+    text_system: &WindowTextSystem,
+) -> Option<BlockLayout> {
+    let shown = Block::from_stored(
+        block.id(),
+        block.space(),
+        None,
+        block.order().clone(),
+        BlockKind::Card,
+        text,
+        marks,
+        None,
+    )
+    .ok()?;
+    let mut layout = shape_text(&shown, room, text_system);
+    let source = |at: u32| source.get(at as usize).copied().unwrap_or(at);
+    for row in &mut layout.rows {
+        row.bytes = source(row.bytes.start)..source(row.bytes.end);
+        for (at, _) in &mut row.stops {
+            *at = source(*at);
+        }
+    }
+    Some(layout)
+}
+
+/// One side of a cloze card's face, shaped from the text it shows, with its
+/// rows' offsets turned back into the card's own text so a click on it
+/// lands where it points. `None` when that text can't make a block.
+fn cloze_face(
+    block: &Block,
+    revealed: bool,
+    room: Room,
+    text_system: &WindowTextSystem,
+) -> Option<BlockLayout> {
+    let face = flumen_model::note_face(block.text(), block.marks(), revealed);
+    shaped_as(
+        block,
+        face.text,
+        face.marks,
+        &face.source,
+        room,
+        text_system,
+    )
+}
+
+/// A block's text shaped in `room`, without a cloze card's faces.
+fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> BlockLayout {
+    let style = room.block_style(block);
+    let text = SharedString::from(block.text().to_owned());
+    let runs = text_runs(block, &style);
+    let wrap = wrap_width(&style, room.width);
+    let muted = matches!(block.kind(), BlockKind::Check { done: true });
+    let code = code_spans(block);
+    let glyph_width = |font| text_system.bounding_box(font, style.font_size).size.width;
+    let mut rows = vec![];
+    let mut ink = vec![];
+    match text_system.shape_text(text, style.font_size, &runs, Some(wrap), None) {
+        Ok(lines) => {
+            rows = wrapped_rows(&lines);
+            let mut start = 0u32;
+            for line in &lines {
+                let layout = &line.unwrapped_layout;
+                let wraps = line.wrap_boundaries();
+                ink.extend(line_ink(
+                    layout,
+                    wraps,
+                    start,
+                    style.line_height,
+                    &code,
+                    muted,
+                    &glyph_width,
+                ));
+                start += layout.len as u32 + 1;
+            }
+        }
+        Err(error) => log_shape_error_once(&format!("{error:#}")),
+    }
+    if rows.is_empty() {
+        rows.push(Row {
+            line: 0,
+            bytes: 0..0,
+            stops: vec![(0, px(0.))],
+        });
+        ink.push(RowInk::default());
+    }
+    let card = (block.kind() == BlockKind::Card).then(|| CardRows::of(block.text(), &rows));
+    // A card and a code block are panels, and their rows stay on the left.
+    let aligns = !matches!(block.kind(), BlockKind::Card | BlockKind::Code(_));
+    let shifts = match room.align {
+        TextAlign::Left => vec![],
+        align if aligns => align_rows(&mut rows, wrap, align),
+        _ => vec![],
+    };
+    BlockLayout {
+        rows,
+        ink,
+        muted,
+        style,
+        card,
+        face: None,
+        image: None,
+        cloze: None,
+        imaged: None,
+        face_images: vec![],
+        shifts,
+    }
+}
+
+/// Moves each row right by its share of the room it leaves in `wrap`, its
+/// caret stops with it, and gives how far each one moved.
+fn align_rows(rows: &mut [Row], wrap: Pixels, align: TextAlign) -> Vec<Pixels> {
+    rows.iter_mut()
+        .map(|row| {
+            let width = row.stops.last().map_or(px(0.), |(_, x)| *x);
+            let shift = ((wrap - width) * align.share()).max(px(0.));
+            for (_, x) in &mut row.stops {
+                *x += shift;
+            }
+            shift
+        })
+        .collect()
+}
+
+/// An image block's layout: one row as tall as the image shows, with one
+/// caret stop at x = 0 and a line box as wide as the image. It needs no
+/// text system, so an image is measured on sight. `None` for text.
+pub fn image(block: &Block, room: Room) -> Option<BlockLayout> {
+    let BlockKind::Image { image, fit } = block.kind() else {
+        return None;
+    };
+    Some(image_sized(block, image, room.image(image, fit)))
+}
+
+/// An image block's layout at `width`, as a drag of its corner shows it
+/// before the width is stored. `None` for text.
+pub fn image_at(block: &Block, room: Room, width: Pixels) -> Option<BlockLayout> {
+    let BlockKind::Image { image, .. } = block.kind() else {
+        return None;
+    };
+    let shown = Room {
+        width: width.min(room.width),
+        ..room
+    };
+    Some(image_sized(block, image, shown.image(image, ImageFit::Box)))
+}
+
+fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
+    BlockLayout {
+        rows: vec![Row {
+            line: 0,
+            bytes: 0..0,
+            stops: vec![(0, px(0.))],
+        }],
+        ink: vec![RowInk {
+            width: size.width,
+            ..RowInk::default()
+        }],
+        muted: false,
+        style: BlockStyle {
+            line_height: size.height,
+            ..BlockStyle::of(block.kind())
+        },
+        card: None,
+        face: None,
+        image: Some(ImageRow {
+            hash: image.hash,
+            size,
+        }),
+        cloze: None,
+        imaged: None,
+        face_images: vec![],
+        shifts: vec![],
+    }
+}
+
+fn log_shape_error_once(error: &dyn std::fmt::Display) {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| eprintln!("flumen: shaping a block failed: {error:#}"));
+}
+
+/// What each visual row of one line paints. This follows GPUI's
+/// `paint_line` and `paint_line_background` (`text_system/line.rs`) step for
+/// step, so a row paints the glyphs, backgrounds, and strike GPUI would.
+/// `glyph_width` is a font's bounding-box width at the block's size, which
+/// GPUI uses to widen a decoration that would otherwise be empty.
+fn line_ink(
+    layout: &LineLayout,
+    wraps: &[WrapBoundary],
+    start: u32,
+    line_height: Pixels,
+    code: &[Range<u32>],
+    strike: bool,
+    glyph_width: &dyn Fn(FontId) -> Pixels,
+) -> Vec<RowInk> {
+    let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
+    let baseline = padding_top + layout.ascent;
+    let blank = RowInk {
+        baseline,
+        underline_y: underline_y_offset(line_height, layout.ascent, layout.descent),
+        ..RowInk::default()
+    };
+    let strike_y = (layout.ascent * 0.5 + baseline) * 0.5;
+    let styles = decoration_runs(layout.len, start, code);
+    let mut styles = styles.iter();
+    let mut boundaries = wraps.iter().peekable();
+    let mut rows = vec![];
+    let mut row = blank.clone();
+    let (mut x, mut prev, mut first_x, mut half) = (px(0.), px(0.), px(0.), px(0.));
+    let mut run_end = 0;
+    let mut background: Option<Pixels> = None;
+    let mut struck: Option<Pixels> = None;
+    for (run_ix, run) in layout.runs.iter().enumerate() {
+        half = glyph_width(run.font_id) / 2.;
+        for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+            let mut advance = glyph.position.x - prev;
+            x += advance;
+            if run_ix == 0 && glyph_ix == 0 {
+                first_x = x;
+            }
+            if boundaries.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                boundaries.next();
+                if let Some(from) = background {
+                    let from = if from == x { from - half } else { from };
+                    row.backgrounds.push(from..x);
+                    background = (glyph.index < run_end).then_some(px(0.));
+                }
+                if let Some(from) = struck {
+                    let from = if from == x { from - half } else { from };
+                    row.strike = Some(Stroke {
+                        x: from..x,
+                        y: strike_y,
+                    });
+                    struck = (glyph.index < run_end).then_some(px(0.));
+                }
+                row.width = x;
+                rows.push(std::mem::replace(&mut row, blank.clone()));
+                x = px(0.);
+                advance = px(0.);
+            }
+            prev = glyph.position.x;
+
+            let mut finished_background = None;
+            let mut finished_strike = None;
+            if glyph.index >= run_end {
+                let mut style = styles.next();
+                while let Some(&(len, _)) = style {
+                    if glyph.index < run_end + len {
+                        break;
+                    }
+                    run_end += len;
+                    style = styles.next();
+                }
+                match style {
+                    Some(&(len, is_code)) => {
+                        if background.is_some() && !is_code {
+                            finished_background = background.take();
+                        }
+                        if is_code {
+                            background.get_or_insert(x);
+                        }
+                        if strike {
+                            struck.get_or_insert(x);
+                        }
+                        run_end += len;
+                    }
+                    None => {
+                        run_end = layout.len;
+                        finished_background = background.take();
+                        finished_strike = struck.take();
+                    }
+                }
+            }
+            if let Some(from) = finished_background
+                && from != x
+            {
+                row.backgrounds.push(from..x);
+            }
+            if let Some(from) = finished_strike {
+                let from = if from == x { from - half } else { from };
+                row.strike = Some(Stroke {
+                    x: from..x,
+                    y: strike_y,
+                });
+            }
+            row.glyphs.push(GlyphInk {
+                font: run.font_id,
+                id: glyph.id,
+                advance,
+                rise: glyph.position.y,
+                emoji: glyph.is_emoji,
+                byte: start + glyph.index as u32,
+            });
+        }
+    }
+    let last_wrap = wraps.last().map_or(px(0.), |boundary| {
+        layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+            .position
+            .x
+    });
+    let end = layout.width - last_wrap;
+    if let Some(from) = background {
+        let from = if from == end { from - half } else { from };
+        row.backgrounds.push(from..end);
+    }
+    let strike_end = first_x + layout.width - last_wrap;
+    if let Some(from) = struck {
+        let from = if from == strike_end {
+            from - half
+        } else {
+            from
+        };
+        row.strike = Some(Stroke {
+            x: from..strike_end,
+            y: strike_y,
+        });
+    }
+    row.width = end;
+    rows.push(row);
+    rows
+}
+
+/// A one-line label, such as a list number, compiled like a row so it
+/// paints through the same painter.
+pub fn label_ink(line: &LineLayout, line_height: Pixels) -> RowInk {
+    line_ink(line, &[], 0, line_height, &[], false, &|_| px(0.)).remove(0)
+}
+
+/// The line's decoration runs as GPUI merges them: lengths that tile the
+/// line, each inside or outside inline code.
+fn decoration_runs(len: usize, start: u32, code: &[Range<u32>]) -> Vec<(usize, bool)> {
+    let mut runs = vec![];
+    let mut at = 0;
+    for span in code {
+        let lo = (span.start.saturating_sub(start) as usize).clamp(at, len);
+        let hi = (span.end.saturating_sub(start) as usize).clamp(lo, len);
+        if lo > at {
+            runs.push((lo - at, false));
+        }
+        if hi > lo {
+            runs.push((hi - lo, true));
+        }
+        at = hi;
+    }
+    if at < len {
+        runs.push((len - at, false));
+    }
+    runs
+}
+
+/// The block's inline-code byte ranges, with touching ranges joined.
+fn code_spans(block: &Block) -> Vec<Range<u32>> {
+    let mut spans: Vec<Range<u32>> = vec![];
+    for (range, set) in block.marks().runs() {
+        if !set.contains(Mark::Code) {
+            continue;
+        }
+        match spans.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => spans.push(range),
+        }
+    }
+    spans
+}
+
+/// One run per mark run, carrying only the font. Colours and decorations
+/// are painted from `RowInk`, so they never reach the shaping.
+fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
+    let base = TextRun {
+        len: 0,
+        font: font(if style.mono { MONO_FONT } else { UI_FONT }),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    block
+        .marks()
+        .runs()
+        .map(|(range, set)| {
+            let mut run = base.clone();
+            run.len = (range.end - range.start) as usize;
+            run.font.weight = if set.contains(Mark::Bold) {
+                FontWeight::BOLD
+            } else {
+                style.weight
+            };
+            if set.contains(Mark::Italic) {
+                run.font.style = FontStyle::Italic;
+            }
+            if set.contains(Mark::Code) {
+                run.font.family = MONO_FONT.into();
+            }
+            run
+        })
+        .collect()
+}
+
+/// Shaped layouts by block, each at the width it was shaped for. An entry
+/// is valid while its block's `Rev` and its width are unchanged, so a
+/// keystroke reshapes the one block it changed, a box's new width reshapes
+/// that box's blocks, and the theme and the IME composition reshape
+/// nothing.
+#[derive(Default)]
+pub struct Cache {
+    map: HashMap<BlockId, Shaped>,
+    /// Blocks shaped since the cache was made, for `--report-pages`.
+    shapes: u64,
+}
+
+struct Shaped {
+    rev: Rev,
+    width: Pixels,
+    size: TextSize,
+    align: TextAlign,
+    layout: Rc<BlockLayout>,
+}
+
+impl Cache {
+    /// The block's layout in `room`, when it was shaped there for its text
+    /// as it is: at the room's width, text size, and alignment.
+    pub fn fresh(&self, id: BlockId, rev: Rev, room: Room) -> Option<Rc<BlockLayout>> {
+        self.map
+            .get(&id)
+            .filter(|shaped| {
+                shaped.rev == rev
+                    && shaped.width == room.width
+                    && shaped.size == room.size
+                    && shaped.align == room.align
+            })
+            .map(|shaped| shaped.layout.clone())
+    }
+
+    /// The row count of an outdated layout, the best guess for a block
+    /// whose text or width changed since.
+    pub fn stale_rows(&self, id: BlockId) -> Option<NonZeroUsize> {
+        self.map
+            .get(&id)
+            .and_then(|shaped| NonZeroUsize::new(shaped.layout.rows.len()))
+    }
+
+    pub fn shape(
+        &mut self,
+        block: &Block,
+        rev: Rev,
+        room: Room,
+        window: &Window,
+    ) -> Rc<BlockLayout> {
+        if let Some(layout) = self.image(block, rev, room) {
+            return layout;
+        }
+        self.shapes += 1;
+        self.keep(block, rev, room, shape(block, room, window))
+    }
+
+    /// An image block's layout, made with no text system, so it doesn't
+    /// count as a shape. `None` for text.
+    pub fn image(&mut self, block: &Block, rev: Rev, room: Room) -> Option<Rc<BlockLayout>> {
+        let layout = image(block, room)?;
+        Some(self.keep(block, rev, room, layout))
+    }
+
+    fn keep(
+        &mut self,
+        block: &Block,
+        rev: Rev,
+        room: Room,
+        layout: BlockLayout,
+    ) -> Rc<BlockLayout> {
+        let layout = Rc::new(layout);
+        let shaped = Shaped {
+            rev,
+            width: room.width,
+            size: room.size,
+            align: room.align,
+            layout: layout.clone(),
+        };
+        self.map.insert(block.id(), shaped);
+        layout
+    }
+
+    pub fn shapes(&self) -> u64 {
+        self.shapes
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Drops the layouts of blocks that are gone.
+    pub fn retain(&mut self, keep: impl Fn(BlockId) -> bool) {
+        self.map.retain(|id, _| keep(*id));
+    }
+}
+
+/// A guess at a block's rows before it is shaped: an average glyph of half
+/// the font size, wrapped at the room's width.
+pub fn estimate(block: &Block, room: Room) -> NonZeroUsize {
+    let style = room.block_style(block);
+    let per_row =
+        (f32::from(wrap_width(&style, room.width)) / (f32::from(style.font_size) * 0.5)).max(1.);
+    let rows: f32 = block
+        .text()
+        .split('\n')
+        .map(|line| (line.chars().count() as f32 / per_row).ceil().max(1.))
+        .sum();
+    NonZeroUsize::new(rows as usize).unwrap_or(NonZeroUsize::MIN)
+}
+
+fn wrap_width(style: &BlockStyle, width: Pixels) -> Pixels {
+    (width - style.inset - style.right).max(px(40.))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::rows::line_rows;
+    use flumen_model::{Marks, OrderKey, SpaceId};
+
+    #[test]
+    fn estimates_wrap_at_half_the_font_size_per_glyph() {
+        let block = |kind, text: &str| {
+            Block::from_stored(
+                BlockId::from_bytes(&[1; 16]).unwrap(),
+                SpaceId::from_bytes(&[2; 16]).unwrap(),
+                None,
+                OrderKey::from_bytes(vec![0x80]).unwrap(),
+                kind,
+                text.into(),
+                Marks::from_spans(text, &[]).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            estimate(&block(BlockKind::Paragraph, &"a".repeat(81)), wide(320.)).get(),
+            3,
+            "40 glyphs of 8 px per 320 px row, so 81 take 3 rows"
+        );
+        assert_eq!(
+            estimate(&block(BlockKind::Paragraph, ""), wide(320.)).get(),
+            1,
+            "an empty block is one row"
+        );
+        assert_eq!(
+            estimate(
+                &block(BlockKind::Code(flumen_model::CodeLang::Plain), "a\n\nb"),
+                wide(320.)
+            )
+            .get(),
+            3,
+            "each code line is a row"
+        );
+    }
+
+    pub(crate) fn picture(width: u32, height: u32, fit: flumen_model::ImageFit) -> Block {
+        use std::num::NonZeroU32;
+        let image = Image {
+            hash: ImageHash::from_bytes([0xab; 32]),
+            size: flumen_model::PixelSize {
+                width: NonZeroU32::new(width).unwrap(),
+                height: NonZeroU32::new(height).unwrap(),
+            },
+        };
+        Block::from_stored(
+            BlockId::from_bytes(&[1; 16]).unwrap(),
+            SpaceId::from_bytes(&[2; 16]).unwrap(),
+            None,
+            OrderKey::from_bytes(vec![0x80]).unwrap(),
+            BlockKind::Image { image, fit },
+            String::new(),
+            Marks::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn own(width: u16) -> ImageFit {
+        ImageFit::Own(flumen_model::ImageWidth::from_stored(width).unwrap())
+    }
+
+    const PAGES: Room = Room {
+        width: px(642.),
+        height: Some(px(971.)),
+        size: TextSize::Medium,
+        align: TextAlign::Left,
+    };
+
+    /// A box's room as wide as `width`, with Pages' text.
+    fn wide(width: f32) -> Room {
+        Room {
+            width: px(width),
+            height: None,
+            ..PAGES
+        }
+    }
+
+    fn shown(block: &Block, room: Room) -> (f32, f32) {
+        let layout = image(block, room).unwrap();
+        let size = layout.image().unwrap().size;
+        assert_eq!(layout.line_height(), size.height, "the row is the image");
+        (size.width.into(), size.height.into())
+    }
+
+    #[test]
+    fn an_image_row_is_its_shown_width_times_its_aspect() {
+        assert_eq!(
+            shown(&picture(640, 480, own(320)), PAGES),
+            (320., 240.),
+            "Pages: its own width"
+        );
+        assert_eq!(
+            shown(
+                &picture(640, 480, ImageFit::Box),
+                wide(500.)
+            ),
+            (500., 375.),
+            "a canvas: its box's width, at any height"
+        );
+        let layout = image(&picture(640, 480, own(320)), PAGES).unwrap();
+        assert_eq!(layout.rows().len(), 1);
+        assert_eq!(layout.rows()[0].stops, vec![(0, px(0.))], "one caret stop");
+        assert_eq!(layout.line_width(0), px(320.), "the line box is the image");
+        assert_eq!(
+            layout.style.before,
+            BlockStyle::of(BlockKind::Paragraph).before
+        );
+    }
+
+    #[test]
+    fn a_pages_image_stops_at_the_column_and_the_sheet() {
+        assert_eq!(
+            shown(&picture(1920, 1080, own(1600)), PAGES),
+            (642., 361.125),
+            "642 wide at most"
+        );
+        assert_eq!(
+            shown(&picture(300, 1200, own(300)), PAGES),
+            (242.75, 971.),
+            "971 tall at most"
+        );
+        assert_eq!(
+            shown(&picture(16, 4000, own(16)), PAGES).1,
+            971.,
+            "narrower than its own width when that is too tall"
+        );
+    }
+
+    #[test]
+    fn an_image_is_laid_out_without_shaping_and_cached_by_rev_and_width() {
+        let block = picture(640, 480, own(320));
+        let mut cache = Cache::default();
+        let doc = flumen_model::Document::pages(block.space(), vec![block.clone()], vec![]).unwrap();
+        let rev = doc.rev();
+        let layout = cache.image(&block, rev, PAGES).unwrap();
+        assert_eq!(cache.shapes(), 0, "no text system call");
+        assert!(Rc::ptr_eq(
+            &cache.fresh(block.id(), rev, PAGES).unwrap(),
+            &layout
+        ));
+        assert!(
+            cache.fresh(block.id(), rev, wide(300.)).is_none(),
+            "another width"
+        );
+        let text = Block::from_stored(
+            BlockId::from_bytes(&[3; 16]).unwrap(),
+            SpaceId::from_bytes(&[2; 16]).unwrap(),
+            None,
+            OrderKey::from_bytes(vec![0x90]).unwrap(),
+            BlockKind::Paragraph,
+            "a".into(),
+            Marks::from_spans("a", &[]).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(cache.image(&text, rev, PAGES).is_none(), "text is shaped");
+    }
+
+    #[test]
+    fn a_text_size_scales_every_length_of_a_style_and_keeps_the_rest() {
+        let room = |size| Room { size, ..PAGES };
+        let code = BlockKind::Code(flumen_model::CodeLang::Plain);
+        assert_eq!(room(TextSize::Medium).style(code), BlockStyle::of(code));
+        let huge = room(TextSize::Huge).style(BlockKind::Card);
+        let card = BlockStyle::of(BlockKind::Card);
+        assert_eq!(huge.font_size, card.font_size * 2.25);
+        assert_eq!(huge.line_height, card.line_height * 2.25);
+        assert_eq!(
+            (huge.inset, huge.right, huge.before, huge.pad),
+            (card.inset * 2.25, card.right * 2.25, card.before * 2.25, card.pad * 2.25)
+        );
+        assert_eq!((huge.scale, huge.whole, huge.weight), (2.25, card.whole, card.weight));
+    }
+
+    #[test]
+    fn aligned_rows_move_their_caret_stops_by_their_share_of_the_room_left() {
+        let rows = || {
+            vec![
+                row(0, &[(0, 0.), (1, 10.), (2, 40.)]),
+                row(1, &[(3, 0.), (4, 100.)]),
+            ]
+        };
+        let mut centred = rows();
+        let shifts = align_rows(&mut centred, px(100.), TextAlign::Centre);
+        assert_eq!(shifts, vec![px(30.), px(0.)], "a full row stays put");
+        assert_eq!(
+            centred[0].stops,
+            vec![(0, px(30.)), (1, px(40.)), (2, px(70.))]
+        );
+        let mut right = rows();
+        assert_eq!(
+            align_rows(&mut right, px(100.), TextAlign::Right)[0],
+            px(60.)
+        );
+        let mut over = rows();
+        assert_eq!(
+            align_rows(&mut over, px(50.), TextAlign::Right)[1],
+            px(0.),
+            "a row past the room moves no further left"
+        );
+        let mut layout = BlockLayout::from_rows(centred, BlockStyle::of(BlockKind::Paragraph));
+        layout.shifts = shifts;
+        assert_eq!(layout.line_width(0), px(70.));
+        assert_eq!(layout.text_width(0), px(40.), "the text's own width");
+        assert_eq!(
+            layout.offset_at(0, px(0.)).0,
+            0,
+            "a click left of a row is its start"
+        );
+    }
+
+    fn row(line: usize, stops: &[(u32, f32)]) -> Row {
+        Row {
+            line,
+            bytes: stops[0].0..stops[stops.len() - 1].0,
+            stops: stops.iter().map(|(b, x)| (*b, px(*x))).collect(),
+        }
+    }
+
+    /// "ab cd" wrapped after "ab ", then a second line "x" as in code.
+    fn layout() -> BlockLayout {
+        BlockLayout::from_rows(
+            vec![
+                row(0, &[(0, 0.), (1, 10.), (2, 20.), (3, 30.)]),
+                row(0, &[(3, 0.), (4, 10.), (5, 20.)]),
+                row(1, &[(6, 0.), (7, 10.)]),
+            ],
+            BlockStyle::of(BlockKind::Code(flumen_model::CodeLang::Plain)),
+        )
+    }
+
+    #[test]
+    fn a_card_answer_starts_on_the_first_row_of_its_second_line() {
+        let rows = layout().rows;
+        assert_eq!(
+            CardRows::of("ab cd\nx", &rows),
+            CardRows {
+                blank_question: false,
+                answer: Some(AnswerRows {
+                    first: 2,
+                    blank: false
+                }),
+            },
+            "the wrapped question takes rows 0 and 1"
+        );
+        let one = [row(0, &[(0, 0.)])];
+        assert_eq!(
+            CardRows::of("", &one),
+            CardRows {
+                blank_question: true,
+                answer: None
+            }
+        );
+        let two = [row(0, &[(0, 0.), (1, 10.)]), row(1, &[(2, 0.)])];
+        assert_eq!(
+            CardRows::of("q\n", &two).answer,
+            Some(AnswerRows {
+                first: 1,
+                blank: true
+            }),
+            "an empty answer line under the divider"
+        );
+    }
+
+    fn card_layout(text: &str, rows: Vec<Row>) -> BlockLayout {
+        let mut layout = BlockLayout::from_rows(rows, BlockStyle::of(BlockKind::Card));
+        layout.card = Some(CardRows::of(text, &layout.rows));
+        layout
+    }
+
+    fn bytes(layout: &BlockLayout) -> Vec<Range<u32>> {
+        layout.rows().iter().map(|row| row.bytes.clone()).collect()
+    }
+
+    #[test]
+    fn a_cloze_card_faces_with_its_own_rows_at_one_height() {
+        let mut full = card_layout("{{c1::a}} b", vec![row(0, &[(0, 0.), (11, 50.)])]);
+        let question = BlockLayout::from_rows(
+            vec![row(0, &[(6, 0.), (13, 40.)])],
+            BlockStyle::of(BlockKind::Card),
+        );
+        let answer = BlockLayout::from_rows(
+            vec![
+                row(0, &[(6, 0.), (7, 10.)]),
+                row(0, &[(7, 0.), (11, 20.)]),
+                row(0, &[(11, 0.)]),
+                row(0, &[(11, 0.)]),
+            ],
+            BlockStyle::of(BlockKind::Card),
+        );
+        full.cloze = Some(Box::new([question, answer]));
+        let question = full.face(Side::Question).unwrap();
+        let answer = full.face(Side::Answer).unwrap();
+        assert_eq!(question.rows().len(), 4, "as tall as the longer side");
+        assert_eq!(answer.rows().len(), 4, "so a flip moves nothing");
+        let face = question.face.unwrap();
+        assert!(!face.blank && face.side == Side::Question);
+        assert_eq!(question.rows()[face.first].bytes, 6..13);
+    }
+
+    #[test]
+    fn a_face_shows_one_side_and_flipping_keeps_its_height() {
+        let full = card_layout(
+            "ab cd\nx",
+            vec![
+                row(0, &[(0, 0.), (3, 30.)]),
+                row(0, &[(3, 0.), (5, 20.)]),
+                row(1, &[(6, 0.), (7, 10.)]),
+            ],
+        );
+        let question = full.face(Side::Question).unwrap();
+        let answer = full.face(Side::Answer).unwrap();
+        assert_eq!(question.rows().len(), 3, "at least three rows");
+        assert_eq!(answer.rows().len(), 3, "the same height after a flip");
+        assert_eq!(
+            bytes(&question),
+            vec![0..3, 3..5, 5..5],
+            "the question's rows keep their offsets, with an empty row after"
+        );
+        assert_eq!(
+            bytes(&answer),
+            vec![6..6, 6..7, 7..7],
+            "one row of answer, centred"
+        );
+        assert_eq!(
+            question.face,
+            Some(FaceRows {
+                side: Side::Question,
+                first: 0,
+                blank: false
+            })
+        );
+        assert_eq!(answer.face.unwrap().first, 1);
+        assert!(question.card.is_none(), "a face is not the editable form");
+    }
+
+    #[test]
+    fn a_face_is_as_tall_as_its_longer_side() {
+        let rows = (0..5)
+            .map(|k| row(k, &[(k as u32 * 2, 0.), (k as u32 * 2 + 1, 10.)]))
+            .collect();
+        let full = card_layout("a\nb\nc\nd\ne", rows);
+        assert_eq!(full.face(Side::Question).unwrap().rows().len(), 4);
+        assert_eq!(full.face(Side::Answer).unwrap().rows().len(), 4);
+    }
+
+    #[test]
+    fn a_face_with_no_answer_yet_is_blank_on_its_answer_side() {
+        let full = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
+        let answer = full.face(Side::Answer).unwrap();
+        assert!(answer.face.unwrap().blank);
+        assert_eq!(answer.rows().len(), 3);
+        assert!(
+            answer.rows().iter().all(|row| row.bytes == (1..1)),
+            "no row claims text the card doesn't have"
+        );
+        let typed = card_layout(
+            "q\n",
+            vec![row(0, &[(0, 0.), (1, 10.)]), row(1, &[(2, 0.)])],
+        );
+        assert!(typed.face(Side::Answer).unwrap().face.unwrap().blank);
+        assert!(!typed.face(Side::Question).unwrap().face.unwrap().blank);
+    }
+
+    #[test]
+    fn only_a_card_in_its_editable_form_has_a_face() {
+        assert!(layout().face(Side::Question).is_none());
+        let full = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
+        let face = full.face(Side::Question).unwrap();
+        assert!(face.face(Side::Answer).is_none(), "a face of a face");
+    }
+
+    #[test]
+    fn a_wrap_offset_belongs_to_the_later_row_unless_upstream() {
+        let layout = layout();
+        assert_eq!(layout.row_of(3, Affinity::Downstream), 1, "start of row 1");
+        assert_eq!(layout.row_of(3, Affinity::Upstream), 0, "end of row 0");
+        assert_eq!(
+            layout.row_of(6, Affinity::Upstream),
+            2,
+            "a hard line break has no upstream side"
+        );
+        assert_eq!(layout.row_of(5, Affinity::Downstream), 1, "end of line 0");
+        assert_eq!(layout.row_of(7, Affinity::Downstream), 2, "end of block");
+    }
+
+    #[test]
+    fn x_and_offset_map_through_the_row_stops() {
+        let layout = layout();
+        assert_eq!(layout.x_for(1, 4), px(10.), "inside a row");
+        assert_eq!(layout.x_for(0, 3), px(30.), "row end");
+        assert_eq!(
+            layout.offset_at(0, px(14.)),
+            (1, Affinity::Downstream),
+            "nearest stop"
+        );
+        assert_eq!(
+            layout.offset_at(0, px(90.)),
+            (3, Affinity::Upstream),
+            "past a wrapped row's end stays on it"
+        );
+        assert_eq!(
+            layout.offset_at(1, px(90.)),
+            (5, Affinity::Downstream),
+            "past the line's end"
+        );
+    }
+
+    /// "abcdef" shaped as two runs, "ab" in font 1 and "cdef" in font 2,
+    /// ten pixels a glyph, wrapped before "d". Ascent 12 and descent 4 in a
+    /// 26 px line put the baseline 17 px down.
+    fn line() -> (LineLayout, Vec<WrapBoundary>) {
+        let glyph = |index: usize| gpui::ShapedGlyph {
+            id: GlyphId(index as u32 + 100),
+            position: gpui::point(px(10. * index as f32), px(0.)),
+            index,
+            is_emoji: index == 5,
+        };
+        let layout = LineLayout {
+            font_size: px(16.),
+            width: px(60.),
+            ascent: px(12.),
+            descent: px(4.),
+            runs: vec![
+                gpui::ShapedRun {
+                    font_id: FontId(1),
+                    glyphs: (0..2).map(glyph).collect(),
+                },
+                gpui::ShapedRun {
+                    font_id: FontId(2),
+                    glyphs: (2..6).map(glyph).collect(),
+                },
+            ],
+            len: 6,
+        };
+        (
+            layout,
+            vec![WrapBoundary {
+                run_ix: 1,
+                glyph_ix: 1,
+            }],
+        )
+    }
+
+    fn ink(code: &[Range<u32>], strike: bool) -> Vec<RowInk> {
+        let (layout, wraps) = line();
+        line_ink(&layout, &wraps, 0, px(26.), code, strike, &|_| px(8.))
+    }
+
+    #[test]
+    fn each_glyph_paints_on_the_row_it_wraps_into() {
+        let rows = ink(&[], false);
+        let glyphs: Vec<Vec<(usize, u32, f32, bool)>> = rows
+            .iter()
+            .map(|row| {
+                row.glyphs
+                    .iter()
+                    .map(|g| (g.font.0, g.id.0, f32::from(g.advance), g.emoji))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            glyphs,
+            vec![
+                vec![
+                    (1, 100, 0., false),
+                    (1, 101, 10., false),
+                    (2, 102, 10., false)
+                ],
+                vec![
+                    (2, 103, 0., false),
+                    (2, 104, 10., false),
+                    (2, 105, 10., true)
+                ],
+            ],
+            "advances run across fonts and restart at the wrap"
+        );
+        let edges: Vec<(f32, f32)> = rows
+            .iter()
+            .map(|row| (row.width.into(), row.baseline.into()))
+            .collect();
+        assert_eq!(edges, vec![(30., 17.), (30., 17.)]);
+        let (layout, wraps) = line();
+        let stops: Vec<Range<u32>> = line_rows(&layout, &wraps, 0, 7)
+            .iter()
+            .map(|row| row.bytes.clone())
+            .collect();
+        assert_eq!(stops, vec![7..10, 10..13], "rows from a line at byte 7");
+    }
+
+    #[test]
+    fn each_glyph_knows_the_byte_of_the_block_it_comes_from() {
+        let (layout, wraps) = line();
+        let bytes: Vec<Vec<u32>> = line_ink(&layout, &wraps, 7, px(26.), &[], false, &|_| px(8.))
+            .iter()
+            .map(|row| row.glyphs.iter().map(|g| g.byte).collect())
+            .collect();
+        assert_eq!(
+            bytes,
+            vec![vec![7, 8, 9], vec![10, 11, 12]],
+            "a line that starts at byte 7, wrapped before its fourth glyph"
+        );
+    }
+
+    #[test]
+    fn code_backgrounds_end_at_a_wrap_and_at_the_mark_end() {
+        let code: Vec<Vec<(f32, f32)>> = ink(&[Range { start: 1, end: 5 }], false)
+            .iter()
+            .map(|row| {
+                row.backgrounds
+                    .iter()
+                    .map(|x| (x.start.into(), x.end.into()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(code, vec![vec![(10., 30.)], vec![(0., 20.)]]);
+    }
+
+    #[test]
+    fn an_empty_code_background_at_a_wrap_grows_left_by_half_a_glyph() {
+        let (mut layout, wraps) = line();
+        layout.runs[1].glyphs[1].position.x = px(20.);
+        let rows = line_ink(
+            &layout,
+            &wraps,
+            0,
+            px(26.),
+            &[Range { start: 2, end: 3 }],
+            false,
+            &|_| px(8.),
+        );
+        let code: Vec<(f32, f32)> = rows[0]
+            .backgrounds
+            .iter()
+            .map(|x| (x.start.into(), x.end.into()))
+            .collect();
+        assert_eq!(
+            code,
+            vec![(16., 20.)],
+            "\"c\" has no width before the wrap, as GPUI paints it"
+        );
+    }
+
+    #[test]
+    fn a_done_item_strikes_each_row_to_its_end() {
+        let strikes: Vec<Option<(f32, f32, f32)>> = ink(&[], true)
+            .iter()
+            .map(|row| {
+                row.strike
+                    .as_ref()
+                    .map(|s| (s.x.start.into(), s.x.end.into(), s.y.into()))
+            })
+            .collect();
+        assert_eq!(
+            strikes,
+            vec![Some((0., 30., 11.5)), Some((0., 30., 11.5))],
+            "halfway between the baseline and half the ascent above it"
+        );
+        assert_eq!(ink(&[], false)[0].strike, None);
+    }
+}

@@ -8,7 +8,7 @@
 # The paste puts the lecture lines on the clipboard first, as check-paging
 # does, and gives the clipboard back after.
 
-$primaryMon = [FocusWin]::Monitors() | Where-Object Primary
+$primaryMon = [FlumenWin]::Monitors() | Where-Object Primary
 function BarWaitIcon { @{ wait = 'float-icon'; window = 'icon' } }
 function BarOpen { @{ click = 'float-icon'; window = 'icon' }; @{ wait = 'float-field'; window = 'popup' } }
 function BarKey([string]$key) { @{ key = $key; window = 'popup' } }

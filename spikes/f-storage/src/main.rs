@@ -258,7 +258,7 @@ fn crash_test(dir: &Path, runs: usize) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let dir = std::env::temp_dir().join("focus-f-storage");
+    let dir = std::env::temp_dir().join("flumen-f-storage");
     std::fs::create_dir_all(&dir).unwrap();
     match args.get(1).map(String::as_str) {
         Some("writer") => writer(Path::new(&args[2])),

@@ -9,8 +9,8 @@
 # or open a real dialog. Each section runs as its own pwsh process on a
 # folder under -Data, after this script has built the binaries once.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-images'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-images'),
     [string]$Only
 )
 
@@ -22,7 +22,7 @@ $sections = @(Get-ChildItem (Join-Path $PSScriptRoot 'images') -Filter '*.ps1' |
 $intake = -not $Only -or 'intake' -like "*$Only*"
 if (-not $intake -and -not $sections) { throw "no part named $Only" }
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -52,7 +52,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$replay, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -70,11 +70,11 @@ function Invoke-Focus([string]$replay, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -136,7 +136,7 @@ if ($intake) {
         @{ paste = @{ files = @($twice, $twice) } }
         Key 'ctrl-z'; Pause 1500
     )
-    $run = Invoke-Focus (Save-Replay 'pages' $pages) @('--report-pages')
+    $run = Invoke-Flumen (Save-Replay 'pages' $pages) @('--report-pages')
     Check (Ran $run $pages) "the Pages replay ran all its steps and quit ($(@($run | Where-Object { $_ -like 'replay step=*' }).Count) step lines)"
     $intakes = @(Intakes $run)
     Check ($intakes.Count -eq 7 -and @($intakes | Where-Object { -not $_.Landed }).Count -eq 0) "each paste, drop, and pick finished one add that landed ($($intakes.Count) adds)"
@@ -194,7 +194,7 @@ if ($intake) {
         @{ paste = @{ files = @($jpg, $tall) } }
         Pause 600
     )
-    $canvas = Invoke-Focus (Save-Replay 'canvas' $board) @('--report-canvas')
+    $canvas = Invoke-Flumen (Save-Replay 'canvas' $board) @('--report-canvas')
     Check (Ran $canvas $board) "the canvas replay ran all its steps and quit ($(@($canvas | Where-Object { $_ -like 'replay step=*' }).Count) step lines)"
     $canvasIntakes = @(Intakes $canvas)
     Check ($canvasIntakes.Count -eq 3 -and @($canvasIntakes | Where-Object { -not $_.Landed }).Count -eq 0) "each canvas paste and drop finished one add that landed ($($canvasIntakes.Count) adds)"
@@ -226,7 +226,7 @@ if ($intake) {
 
     $before = Get-Dump
     $quiet = @(Pause 1500)
-    $again = Invoke-Focus (Save-Replay 'restart' $quiet) @('--report-canvas')
+    $again = Invoke-Flumen (Save-Replay 'restart' $quiet) @('--report-canvas')
     $after = Get-Dump
     Check (($before -join "`n") -ceq ($after -join "`n")) "a restart shows the same dump ($($after.Count) lines)"
     $readyAgain = @($again | Where-Object { $_ -cmatch '^canvas-image .* paint=ready$' } | Select-Object -Last 4)

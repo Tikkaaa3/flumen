@@ -3,10 +3,10 @@
 # The release, its file, and the file's SHA-256 are pinned below. A download
 # whose hash differs is refused and deleted, and nothing is unpacked from it.
 # The crate's build script copies target\pdfium\bin\pdfium.dll next to every
-# built focus.exe, and the installer ships it from there. check.ps1 and
+# built flumen.exe, and the installer ships it from there. check.ps1 and
 # build-installer.ps1 run this first, so a fresh clone needs no setup.
 #
-# pdfium-render's `pdfium_8125` feature in crates\focus\Cargo.toml matches
+# pdfium-render's `pdfium_8125` feature in crates\flumen\Cargo.toml matches
 # this release. Change both together.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)

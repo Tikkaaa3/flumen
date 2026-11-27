@@ -1,6 +1,6 @@
-# Builds the release exe and the per-user setup exe from installer\focus.iss.
+# Builds the release exe and the per-user setup exe from installer\flumen.iss.
 #   pwsh -File scripts/build-installer.ps1 [-OutDir <folder>]
-# Writes target\installer\Focus-<version>-setup.exe and prints its path.
+# Writes target\installer\Flumen-<version>-setup.exe and prints its path.
 # -Define passes more ISPP defines, as `Name=Value`.
 param(
     [string]$OutDir = 'target\installer',
@@ -22,34 +22,34 @@ function Find-Iscc {
     throw 'Inno Setup 6.3 or newer is missing. Install it with: winget install --id JRSoftware.InnoSetup -e --scope user'
 }
 
-$version = Select-String -Path 'crates\focus\Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1
-if (-not $version) { throw 'no version in crates\focus\Cargo.toml' }
+$version = Select-String -Path 'crates\flumen\Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+if (-not $version) { throw 'no version in crates\flumen\Cargo.toml' }
 $version = $version.Matches[0].Groups[1].Value
 
 # A running release build locks its exe, and cargo then fails with "Access is denied".
-$releaseExe = (Join-Path (Get-Location) 'target\release\focus.exe')
-$running = Get-Process focus -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $releaseExe }
+$releaseExe = (Join-Path (Get-Location) 'target\release\flumen.exe')
+$running = Get-Process flumen -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $releaseExe }
 if ($running) {
-    throw "Focus is running from target\release (pid $($running.Id -join ', ')). Close it, then build again."
+    throw "Flumen is running from target\release (pid $($running.Id -join ', ')). Close it, then build again."
 }
 
 # The installer ships the pinned PDFium beside the exe.
 & "$PSScriptRoot/fetch-pdfium.ps1"
 
-# The installer's build opens %APPDATA%\Focus. Every other build opens
-# %APPDATA%\Focus-dev, so work in progress never touches real notes. The focus
-# command (focus-cli) is built the same way, so it reaches the same folder.
-$env:FOCUS_INSTALLER_BUILD = '1'
+# The installer's build opens %APPDATA%\Flumen. Every other build opens
+# %APPDATA%\Flumen-dev, so work in progress never touches real notes. The flumen
+# command (flumen-cli) is built the same way, so it reaches the same folder.
+$env:FLUMEN_INSTALLER_BUILD = '1'
 try {
-    cargo build --release -q -p focus -p focus-store -p focus-cli --bins --examples
+    cargo build --release -q -p flumen -p flumen-store -p flumen-cli --bins --examples
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 } finally {
-    Remove-Item Env:FOCUS_INSTALLER_BUILD -ErrorAction SilentlyContinue
+    Remove-Item Env:FLUMEN_INSTALLER_BUILD -ErrorAction SilentlyContinue
 }
 
 $iscc = Find-Iscc
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $out = (Resolve-Path $OutDir).Path
-& $iscc /Q "/DAppVersion=$version" @($Define | ForEach-Object { "/D$_" }) "/O$out" 'installer\focus.iss'
+& $iscc /Q "/DAppVersion=$version" @($Define | ForEach-Object { "/D$_" }) "/O$out" 'installer\flumen.iss'
 if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
-Join-Path $out "Focus-$version-setup.exe"
+Join-Path $out "Flumen-$version-setup.exe"

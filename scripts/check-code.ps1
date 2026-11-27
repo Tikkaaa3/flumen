@@ -11,15 +11,15 @@
 # --no-activate and drives the window with --replay. A probe that hasn't
 # painted fails the replay with exit code 3.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-code')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-code')
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -83,7 +83,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-code') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
@@ -94,11 +94,11 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -138,7 +138,7 @@ $expected = [ordered]@{
 }
 
 $steps = @(Pause 800) + @(1..7 | ForEach-Object { (Key 'pagedown'), (Pause 500) })
-$scroll = Invoke-Focus $cards (Save-Replay 'scroll' $steps) @('--report-latency')
+$scroll = Invoke-Flumen $cards (Save-Replay 'scroll' $steps) @('--report-latency')
 Check (Ran $scroll $steps) "the scroll through the seeded Space ran all its steps and quit ($($scroll.Steps.Count) step lines)"
 $last = Last-Blocks $scroll
 $k = 0
@@ -159,7 +159,7 @@ $steps = @(
     Wait 'code-label' 5; Click 'code-label' 5; Wait 'code-picker-field'; Text 'pyth'; Pause 300; Key 'enter'; Pause 600
     Key 'ctrl-z'; Pause 600
 )
-$picked = Invoke-Focus $cards (Save-Replay 'pick' $steps)
+$picked = Invoke-Flumen $cards (Save-Replay 'pick' $steps)
 Check (Ran $picked $steps) "picking languages from the labels ran all its steps and quit ($($picked.Steps.Count) step lines)"
 $typed = @($picked.Snapshots | Where-Object { $_.Picker -and $_.Picker.Query -eq 'pyth' })
 Check ($typed.Count -ge 1 -and $typed[-1].Picker.Block -eq 5 -and $typed[-1].Picker.Rows -ceq 'Python') "typing in block 5's picker narrows it to Python ($(if ($typed.Count) { "$($typed[-1].Picker.Query) -> $($typed[-1].Picker.Rows)" }))"
@@ -179,7 +179,7 @@ $keys[0] = 'code:rust'
 Check (($codes -join ' ') -ceq ($keys -join ' ')) "the file holds block 4 as Rust and every other block's language as seeded ($($codes -join ' '))"
 
 $steps = @(Pause 1200)
-$again = Invoke-Focus $cards (Save-Replay 'again' $steps)
+$again = Invoke-Flumen $cards (Save-Replay 'again' $steps)
 $reopened = Last-Blocks $again
 Check ((Ran $again $steps) -and $reopened[4].Lang -eq 'rust' -and $reopened[5].Lang -eq 'rust' -and $reopened[5].Classes['keyword'] -gt 0) "after a restart block 4 and block 5 are Rust, and block 5 is coloured ($(Show-Block $reopened[4]); $(Show-Block $reopened[5]))"
 
@@ -192,7 +192,7 @@ $steps = @(
     Text '```'; Text 'let x = 1;'; Pause 300
     Wait 'code-label' 0; Click 'code-label' 0; Wait 'code-picker-field'; Text 'rust'; Key 'enter'; Pause 600
 )
-$drawn = Invoke-Focus $canvas (Save-Replay 'canvas' $steps)
+$drawn = Invoke-Flumen $canvas (Save-Replay 'canvas' $steps)
 $fence = '```'
 Check (Ran $drawn $steps) "typing a code block on a canvas and picking from its label ran all its steps and quit ($($drawn.Steps.Count) step lines)"
 $box = Last-Blocks $drawn
@@ -213,7 +213,7 @@ $steps = @(
     Wait 'code-label' $css; Click 'code-label' $css; Wait 'code-picker-field'; Text 'ja'; Pause 300
     Key 'ctrl-z'; Key 'ctrl-backspace'; Pause 300; Key 'escape'; Pause 300
 )
-$leaked = Invoke-Focus $leak (Save-Replay 'leak' $steps)
+$leaked = Invoke-Flumen $leak (Save-Replay 'leak' $steps)
 $typed = @($leaked.Snapshots | Where-Object { $_.Picker -and $_.Picker.Query -eq 'ja' })
 Check ((Ran $leaked $steps) -and $typed.Count -ge 1 -and $typed[-1].Picker.Block -eq $css) "the picker on block $css opened and took the filter ja ($(if ($typed.Count) { "$($typed[-1].Picker.Query) -> $($typed[-1].Picker.Rows)" }))"
 $after = @(Get-Dump $leak)

@@ -1,0 +1,379 @@
+; Built by scripts\build-installer.ps1, which passes AppVersion from
+; crates\flumen\Cargo.toml. scripts\check-installer.ps1 also passes AppId and
+; AppName, so its test install never touches a real one.
+;
+; The app was Focus before it was renamed. The AppId is Focus's, so this setup
+; upgrades an installed Focus: it installs into the Flumen folder, then removes
+; the Focus install with its own uninstaller (see PrepareToInstall). The data
+; folder is never touched here; the app moves %APPDATA%\Focus on its first start.
+#ifndef AppVersion
+  #error Pass /DAppVersion=<version>, as scripts\build-installer.ps1 does
+#endif
+#ifndef AppId
+  #define AppId "{{29982680-FA6D-4789-AB86-EAED3F94D1DE}"
+#endif
+#ifndef AppName
+  #define AppName "Flumen"
+#endif
+; The ProgID behind Explorer's Open with entry for .pdf. scripts\check-installer.ps1
+; passes one of its own, so its test install never touches a real one.
+#ifndef PdfProgId
+  #define PdfProgId "Flumen.PDF"
+#endif
+; The ProgID behind Explorer's Open with entry for the images, Markdown, and text
+; files Flumen opens as notes. scripts\check-installer.ps1 passes one of its own too.
+#ifndef FileProgId
+  #define FileProgId "Flumen.File"
+#endif
+; The ProgIDs an installed Focus registered, which setup takes out. The check
+; passes its own here as well, so it never removes a real one.
+#ifndef LegacyPdfProgId
+  #define LegacyPdfProgId "Focus.PDF"
+#endif
+#ifndef LegacyFileProgId
+  #define LegacyFileProgId "Focus.File"
+#endif
+
+[Setup]
+AppId={#AppId}
+AppName={#AppName}
+AppVersion={#AppVersion}
+PrivilegesRequired=lowest
+DefaultDirName={autopf}\{#AppName}
+; An installed Focus sits in Programs\Focus; Flumen goes to its own folder.
+UsePreviousAppDir=no
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayIcon={app}\flumen.exe
+SetupIconFile={#SourcePath}..\crates\flumen\assets\flumen.ico
+OutputBaseFilename=Flumen-{#AppVersion}-setup
+SolidCompression=yes
+WizardStyle=modern
+; Explorer reads the Open with list again once setup or uninstall ends.
+ChangesAssociations=yes
+; Running programs, Explorer among them, read the user PATH again once setup or
+; uninstall ends, so a new terminal finds the flumen command.
+ChangesEnvironment=yes
+
+[Tasks]
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+; On by default. A test install passes /MERGETASKS="!addtopath" so it never changes
+; the real PATH.
+Name: addtopath; Description: "Add the flumen command to PATH, for AI apps with a terminal"
+
+[Files]
+Source: "{#SourcePath}..\target\release\flumen.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The flumen command, a console program, in its own folder so only it goes on PATH.
+; The app beside it stays a window program.
+Source: "{#SourcePath}..\target\release\flumen-cli.exe"; DestDir: "{app}\bin"; DestName: "flumen.exe"; Flags: ignoreversion
+; The pinned PDFium that scripts\fetch-pdfium.ps1 fetched, and its licence notices.
+Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
+; The cursors are drawn from Phosphor's icons.
+Source: "{#SourcePath}notices\phosphor.txt"; DestDir: "{app}\notices"; Flags: ignoreversion
+
+[Registry]
+; What an installed Focus registered for Open with. Its uninstaller takes these out
+; when it runs (PrepareToInstall), and these lines make sure an older one did.
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyPdfProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\{#LegacyPdfProgId}"; ValueType: none; Flags: deletekey
+Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.gif\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\.bmp\OpenWithProgids"; ValueType: none; ValueName: "{#LegacyFileProgId}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\{#LegacyFileProgId}"; ValueType: none; Flags: deletekey
+; Flumen in Explorer's Open with list for .pdf, for the current user. It is never made
+; the default PDF app: only OpenWithProgids names it, and the .pdf key's own default is
+; left alone. Uninstall removes the value and the ProgID.
+Root: HKA; Subkey: "Software\Classes\.pdf"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "{#PdfProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}"; ValueType: string; ValueName: ""; ValueData: "PDF document in {#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "PDF document"
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\flumen.exe,0"
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\flumen.exe"" ""%1"""
+; Flumen in Explorer's Open with list for the images, Markdown, and text files it opens
+; as notes, never as their default app. Uninstall removes the values and the ProgID.
+Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.gif\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.bmp\OpenWithProgids"; ValueType: string; ValueName: "{#FileProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\{#FileProgId}"; ValueType: string; ValueName: ""; ValueData: "File in {#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#FileProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\flumen.exe,0"
+Root: HKA; Subkey: "Software\Classes\{#FileProgId}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Classes\{#FileProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\flumen.exe"" ""%1"""
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\flumen.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\flumen.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\flumen.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Setup closes a running Flumen through Restart Manager (CloseApplications),
+// but Uninstall has no such option, so it asks Restart Manager itself. Flumen
+// quits on the WM_ENDSESSION this sends, even while hidden to the tray, and
+// flushes its writer first.
+function RmStartSession(out Session: Cardinal; Flags: Cardinal; Key: String): Cardinal;
+  external 'RmStartSession@rstrtmgr.dll stdcall';
+function RmRegisterResources(Session: Cardinal; FileCount: Cardinal; var FileNames: String;
+  AppCount: Cardinal; Apps: Cardinal; ServiceCount: Cardinal; Services: Cardinal): Cardinal;
+  external 'RmRegisterResources@rstrtmgr.dll stdcall';
+function RmShutdown(Session: Cardinal; Flags: Cardinal; Callback: Cardinal): Cardinal;
+  external 'RmShutdown@rstrtmgr.dll stdcall';
+function RmEndSession(Session: Cardinal): Cardinal;
+  external 'RmEndSession@rstrtmgr.dll stdcall';
+
+// Restart Manager failed once, within 70 ms, right after an upgrade wrote a
+// new exe, and never again in 39 tries, so a short retry rides out whatever
+// briefly held it. Each failure goes to the uninstall log with its code.
+function RmFailed(Call: String; Code: Cardinal): Boolean;
+begin
+  Result := Code <> 0;
+  if Result then
+    Log(Format('Restart Manager failed: %s returned %d', [Call, Code]));
+end;
+
+// Asks the programs of the install in Dir to quit: the app, and the command in
+// its bin folder, under Flumen's names and an installed Focus's (focus.exe, its
+// command, and the focus-mcp.exe bridge of older versions). A command still
+// running holds its file; it keeps nothing, so ending it loses nothing.
+function TryCloseIn(Dir: String): Boolean;
+var
+  Session, Code: Cardinal;
+  Names: TArrayOfString;
+  Exe: String;
+  I, Found: Integer;
+begin
+  Result := False;
+  SetArrayLength(Names, 5);
+  Names[0] := 'flumen.exe';
+  Names[1] := 'bin\flumen.exe';
+  Names[2] := 'focus.exe';
+  Names[3] := 'bin\focus.exe';
+  Names[4] := 'focus-mcp.exe';
+  Code := RmStartSession(Session, 0, StringOfChar(' ', 64));
+  if RmFailed('RmStartSession', Code) then
+    Exit;
+  try
+    Found := 0;
+    for I := 0 to GetArrayLength(Names) - 1 do
+    begin
+      Exe := AddBackslash(Dir) + Names[I];
+      if FileExists(Exe) then
+      begin
+        if RmFailed('RmRegisterResources(' + Names[I] + ')', RmRegisterResources(Session, 1, Exe, 0, 0, 0, 0)) then
+          Exit;
+        Found := Found + 1;
+      end;
+    end;
+    if Found = 0 then
+      Result := True
+    else
+      Result := not RmFailed('RmShutdown', RmShutdown(Session, 0, 0));
+  finally
+    RmEndSession(Session);
+  end;
+end;
+
+function CloseIn(Dir: String): Boolean;
+var
+  Attempt: Integer;
+begin
+  Result := TryCloseIn(Dir);
+  for Attempt := 2 to 3 do
+    if not Result then
+    begin
+      Sleep(500);
+      Result := TryCloseIn(Dir);
+    end;
+end;
+
+// The flumen command's folder on the per-user PATH (HKCU\Environment). Only
+// that one entry is ever added or removed: every other entry, its order, and
+// the value's REG_EXPAND_SZ type (which keeps %USERPROFILE% and the like
+// working) stay as they were.
+const
+  EnvironmentKey = 'Environment';
+
+function CommandDir(): String;
+begin
+  Result := ExpandConstant('{app}\bin');
+end;
+
+// An entry names Dir when it matches without case, quotes, or a trailing backslash.
+function IsEntryFor(Entry, Dir: String): Boolean;
+begin
+  Entry := Trim(Entry);
+  if (Length(Entry) >= 2) and (Entry[1] = '"') and (Entry[Length(Entry)] = '"') then
+    Entry := Copy(Entry, 2, Length(Entry) - 2);
+  Result := (Entry <> '') and
+    (CompareText(RemoveBackslashUnlessRoot(Entry), RemoveBackslashUnlessRoot(Dir)) = 0);
+end;
+
+// Paths without the entries for Dir; Found says whether there were any.
+function WithoutEntry(Paths, Dir: String; var Found: Boolean): String;
+var
+  Rest, Entry: String;
+  P: Integer;
+  First: Boolean;
+begin
+  Result := '';
+  Found := False;
+  First := True;
+  Rest := Paths + ';';
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    Entry := Copy(Rest, 1, P - 1);
+    Rest := Copy(Rest, P + 1, Length(Rest));
+    if IsEntryFor(Entry, Dir) then
+      Found := True
+    else
+    begin
+      if First then
+        Result := Entry
+      else
+        Result := Result + ';' + Entry;
+      First := False;
+    end;
+  end;
+end;
+
+procedure AddToUserPath(Dir: String);
+var
+  Paths: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Paths) then
+  begin
+    // A Path that is there but isn't text can't be read back, so writing
+    // ours would replace it: leave it alone.
+    if RegValueExists(HKCU, EnvironmentKey, 'Path') then
+    begin
+      Log('The user PATH is not text, so ' + Dir + ' was not added');
+      Exit;
+    end;
+    Paths := '';
+  end;
+  WithoutEntry(Paths, Dir, Found);
+  if Found then
+    Exit;
+  if (Paths <> '') and (Paths[Length(Paths)] <> ';') then
+    Paths := Paths + ';';
+  if not RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Paths + Dir) then
+    Log('Could not add ' + Dir + ' to the user PATH');
+end;
+
+procedure RemoveFromUserPath(Dir: String);
+var
+  Paths, Kept: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Paths) then
+    Exit;
+  Kept := WithoutEntry(Paths, Dir, Found);
+  if not Found then
+    Exit;
+  if Kept = '' then
+    RegDeleteValue(HKCU, EnvironmentKey, 'Path')
+  else if not RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Kept) then
+    Log('Could not remove ' + Dir + ' from the user PATH');
+end;
+
+// The install of this AppId that setup found in another folder than {app}: an
+// installed Focus, before the rename. Its uninstaller removes its files, its
+// shortcuts, its Open with entries and its PATH entry; no Focus uninstaller ever
+// named the data folder, so the notes stay.
+function EarlierInstallElsewhere(var Dir, Uninstaller: String): Boolean;
+var
+  Key: String;
+begin
+  Result := False;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#AppId}') + '_is1';
+  if not RegQueryStringValue(HKA, Key, 'InstallLocation', Dir) or (Trim(Dir) = '') then
+    Exit;
+  Dir := RemoveBackslashUnlessRoot(Trim(Dir));
+  if CompareText(Dir, RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0 then
+    Exit;
+  if not RegQueryStringValue(HKA, Key, 'UninstallString', Uninstaller) or (Trim(Uninstaller) = '') then
+    Uninstaller := AddBackslash(Dir) + 'unins000.exe';
+  Uninstaller := RemoveQuotes(Trim(Uninstaller));
+  Result := True;
+end;
+
+// Before any file is copied: closes the earlier install's running app, then runs
+// its uninstaller silently and waits for it to finish. Its first process hands the
+// work to a copy of itself in a temporary folder, which deletes the uninstaller's
+// own file last, so setup waits for that file to go.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir, Uninstaller: String;
+  Code, Waited: Integer;
+begin
+  Result := '';
+  if not EarlierInstallElsewhere(Dir, Uninstaller) then
+    Exit;
+  Log('Removing the earlier install in ' + Dir);
+  if not CloseIn(Dir) then
+  begin
+    Result := 'The earlier version in ' + Dir + ' is still running. Quit it from its tray icon, then run setup again.';
+    Exit;
+  end;
+  if FileExists(Uninstaller) then
+  begin
+    if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Log(Format('The earlier uninstaller did not start: %s', [SysErrorMessage(Code)]));
+    Waited := 0;
+    while FileExists(Uninstaller) and (Waited < 60000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+    if FileExists(Uninstaller) then
+    begin
+      Result := 'Setup could not remove the earlier version in ' + Dir + '. Uninstall it in Settings > Apps, then run setup again.';
+      Exit;
+    end;
+  end;
+  // In case the earlier uninstaller left its bin folder on the PATH.
+  RemoveFromUserPath(AddBackslash(Dir) + 'bin');
+  RemoveDir(Dir);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('addtopath') then
+      AddToUserPath(CommandDir())
+    else
+      RemoveFromUserPath(CommandDir());
+  end;
+end;
+
+// After the "remove Flumen?" prompt, so answering No leaves Flumen running.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usAppMutexCheck) and not CloseIn(ExpandConstant('{app}')) then
+  begin
+    SuppressibleMsgBox('{#AppName} is still running. Quit it from its tray icon, then uninstall again.',
+      mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  if CurUninstallStep = usUninstall then
+    RemoveFromUserPath(CommandDir());
+end;

@@ -32,14 +32,14 @@
 # launch passes --no-activate and --no-companion and drives the window with
 # --replay, and reads the tabs from --report-focus.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-tabs')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-tabs')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -89,7 +89,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Fresh) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Fresh) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -107,11 +107,11 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [sw
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -177,7 +177,7 @@ $steps = @(
     # pane's middle.
     Key 'ctrl-='; Pause 300; Drag 'pane-divider' 0 'pane' 1; Pause 600
 )
-$run = Invoke-Focus $dir (Save-Replay 'tabs' $steps) @('--report-pages')
+$run = Invoke-Flumen $dir (Save-Replay 'tabs' $steps) @('--report-pages')
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines$(if ($run.Lines) { '; ' + (@($run.Lines | Where-Object { $_ -like 'replay step=*failed*' }) -join ' ') }))"
 $t = $run.Tabs
 function Pane-Names($s) { $active = $s.Tabs[$s.Active]; if ($s.Keys -eq 'right') { @($s.Side, $active) } else { @($active, $s.Side) } }
@@ -240,7 +240,7 @@ Check (@($tabsFile.zooms.PSObject.Properties).Count -ge 4) "the tabs file keeps 
 # 15. A restart finds the same tabs, both panes, the keys in the right pane,
 # the divider where it was, and each note at its zoom.
 $again = @(Wait 'tab' 0; Wait 'pane-keyed' 1; Pause 800)
-$restart = Invoke-Focus $dir (Save-Replay 'restart' $again) @('--report-pages')
+$restart = Invoke-Flumen $dir (Save-Replay 'restart' $again) @('--report-pages')
 Check (Ran $restart $again) "the restart's replay ran all its steps and quit ($($restart.Steps.Count) step lines)"
 $first = $restart.Tabs[0]
 Check ($first -and (State $first) -ceq (State $last) -and $first.View -eq 'note') "a restart brings back the same tabs and both panes, with the keys in the pane you were in ($(if ($first) { Show $first }) after $(Show $last))"
@@ -283,7 +283,7 @@ $roomSteps = @(
     Key 'ctrl-2'; Wait 'notes-bar'; Pause 200; Click 'rail' 0; Pause 300
     Key 'ctrl-2'; Wait 'notes-bar'; Pause 200; Key 'ctrl-3'; Pause 300
 )
-$roomRun = Invoke-Focus $room (Save-Replay 'room' $roomSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
+$roomRun = Invoke-Flumen $room (Save-Replay 'room' $roomSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
 Check (Ran $roomRun $roomSteps) "the room replay ran all its steps and quit ($($roomRun.Steps.Count) step lines)"
 $rt = $roomRun.Tabs
 Check ($rt.Count -gt 0 -and $rt[0].Bar -eq 'closed') "the notes bar starts folded ($(if ($rt) { $rt[0].Bar }))"
@@ -335,7 +335,7 @@ $switch = @(
     Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'; Pause 1500
     foreach ($k in 1..8) { Key 'ctrl-tab'; Pause 400 }
 )
-$measured = Invoke-Focus $speed (Save-Replay 'speed' $switch) @('--report-latency')
+$measured = Invoke-Flumen $speed (Save-Replay 'speed' $switch) @('--report-latency')
 Check (Ran $measured $switch) "the measured run ran all its steps and quit ($($measured.Steps.Count) step lines)"
 # The last eight are the Ctrl+Tab switches, between two editors already open.
 $warm = @($measured.Switches | Select-Object -Last 8)
@@ -376,7 +376,7 @@ $splitSteps = @(
     foreach ($b in 'caption-min', 'caption-max', 'caption-close') { Hover $b; Pause 300 }
     Hover 'tab' 0; Pause 300
 )
-$splitRun = Invoke-Focus $splits (Save-Replay 'splits' $splitSteps) @('--window-size', '1400x900', '--report-pages') -Fresh
+$splitRun = Invoke-Flumen $splits (Save-Replay 'splits' $splitSteps) @('--window-size', '1400x900', '--report-pages') -Fresh
 Check (Ran $splitRun $splitSteps) "the split replay ran all its steps and quit ($($splitRun.Steps.Count) step lines)"
 function Line($run, [string]$pattern) { [string]($run.Lines | Where-Object { $_ -match $pattern } | Select-Object -Last 1) }
 $live = Line $splitRun '^split-live presses=\d+ values='
@@ -429,7 +429,7 @@ $fitSteps = @(
     Key 'ctrl-='; Pause 300; Key 'ctrl-0'; Pause 300
     Key 'ctrl-\'; Pause 400
 )
-$fitRun = Invoke-Focus $fitDir (Save-Replay 'fit' $fitSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
+$fitRun = Invoke-Flumen $fitDir (Save-Replay 'fit' $fitSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
 Check (Ran $fitRun $fitSteps) "the fit width replay ran all its steps and quit ($($fitRun.Steps.Count) step lines)"
 $fl = @($fitRun.Lines | ForEach-Object { if ($_ -match '^pages-layout first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+) own=([\d.]+) fit=(yes|no)$') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = [double]$Matches[3]; Own = [double]$Matches[4]; Fit = $Matches[5] -eq 'yes'; Line = $_ } } })
 function Next-At([int]$from, [scriptblock]$test) { for ($k = $from; $k -lt $fl.Count; $k++) { if (& $test $fl[$k]) { return $k } }; -1 }
@@ -466,9 +466,9 @@ $pdfDir = Join-Path $Data 'fit-pdf'
 & "$examples\seed.exe" $pdfDir --document 1 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 $pdfSteps = @(Wait 'note-name'; Pause 400; @{ pdf = 'open'; path = $fitPdf }; Wait 'pdf-ready'; Pause 500; Key 'ctrl-\'; Pause 800)
-$pdfOn = Invoke-Focus $pdfDir (Save-Replay 'fit-pdf' $pdfSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
+$pdfOn = Invoke-Flumen $pdfDir (Save-Replay 'fit-pdf' $pdfSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
 $offSteps = @(Wait 'pdf-ready'; Pause 500; Key 'ctrl-\'; Pause 800)
-$pdfOff = Invoke-Focus $pdfDir (Save-Replay 'fit-pdf-off' $offSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
+$pdfOff = Invoke-Flumen $pdfDir (Save-Replay 'fit-pdf-off' $offSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
 function Pdf-View($run) {
     $line = [string]($run.Lines | Where-Object { $_ -like 'pdf-view space="fit"*' } | Select-Object -Last 1)
     if ($line -match ' zoom=([\d.]+) fit=(\w+) own=([\d.]+) fitted=(\w+) ') { [pscustomobject]@{ Zoom = [double]$Matches[1]; Own = [double]$Matches[3]; Fitted = $Matches[4] -eq 'true'; Line = $line } }
@@ -494,7 +494,7 @@ $wideSteps = @(
     @{ wheel = -40; shift = $true }; Pause 400
     @{ wheel = 40; shift = $true }; Pause 400
 )
-$wide = Invoke-Focus $wideDir (Save-Replay 'wide' $wideSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
+$wide = Invoke-Flumen $wideDir (Save-Replay 'wide' $wideSteps) @('--window-size', '1280x800', '--report-pages') -Fresh
 Check (Ran $wide $wideSteps) "the sideways replay on a note page ran all its steps and quit ($($wide.Steps.Count) step lines)"
 $across = @(Across-Lines $wide)
 $atEnd = @($across | Where-Object { $_.Most -gt $_.From -and [math]::Abs($_.Left - $_.Most) -lt 0.05 })
@@ -525,7 +525,7 @@ foreach ($way in $pdfWays.Keys) {
         Key 'ctrl-='; Pause 200; Key 'ctrl-='; Pause 200; Key 'ctrl-='; Pause 500
         Wait 'hscroll-thumb'; $pdfWays[$way]; Pause 500
     )
-    $side = Invoke-Focus $sideDir (Save-Replay "side-$way" $sideSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
+    $side = Invoke-Flumen $sideDir (Save-Replay "side-$way" $sideSteps) @('--window-size', '1280x800', '--report-pdf') -Fresh
     $at = Pdf-Across $side
     $probes = Painted-Probes $side
     Check ((Ran $side $sideSteps) -and ($probes -contains 'hscroll-thumb') -and $at -and $at.Most -gt 0 -and $at.X -eq $at.Most) "zoomed past the narrow pane, a PDF shows a scrollbar, and $way reaches the pages' right edge (scroll $(if ($at) { "$($at.X) of $($at.Most)" }))"

@@ -6,15 +6,15 @@
 # caps an inactive window's frame rate, so the number is the work a frame
 # takes, not the time between frames.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-measure-connections'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-measure-connections'),
     [int]$Moves = 240
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $seedExe = Join-Path (Split-Path $exePath -Parent) 'examples\seed.exe'
@@ -61,11 +61,11 @@ $p = [Diagnostics.Process]::Start($psi)
 $out = $p.StandardOutput.ReadToEndAsync()
 $err = $p.StandardError.ReadToEndAsync()
 try {
-    if (-not $p.WaitForExit(120000)) { throw 'focus did not quit' }
+    if (-not $p.WaitForExit(120000)) { throw 'flumen did not quit' }
 } finally {
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 }
-if ($err.Result.Trim()) { throw "focus complained: $($err.Result)" }
+if ($err.Result.Trim()) { throw "flumen complained: $($err.Result)" }
 # The run counts only if the drag really carried the hub.
 $hubLines = @($out.Result -split "`r?`n" | Where-Object { $_ -match "^canvas-box seq=$hubSeq " })
 if ($hubLines[-1] -notmatch 'origin=(-?[\d.]+),(-?[\d.]+) ') { throw 'the report names no hub' }

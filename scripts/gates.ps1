@@ -33,23 +33,23 @@ $needNothing = @('docs/**', '**/*.md')
 # check reads, the shell, the app's startup, and the shared helpers.
 $everyGate = @(
     'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'rust-toolchain*',
-    'crates/focus-model/**', 'crates/focus-store/src/**', 'crates/focus-store/migrations/**',
-    'crates/focus-store/examples/**', 'crates/focus-store/fixtures/**',
-    'crates/focus/src/main.rs', 'crates/focus/src/shell.rs', 'crates/focus/src/tabs.rs', 'crates/focus/src/tabs/**',
-    'crates/focus/src/replay.rs',
-    'crates/focus/src/editor/replay.rs', 'crates/focus/src/report.rs', 'crates/focus/src/clock.rs',
-    'crates/focus/src/theme.rs', 'crates/focus/src/titlebar.rs', 'crates/focus/src/rows.rs',
-    'crates/focus/src/text_field.rs', 'crates/focus/src/loads.rs', 'crates/focus/src/error_window.rs',
-    'crates/focus/src/platform/mod.rs', 'crates/focus/src/platform/desk.rs',
+    'crates/flumen-model/**', 'crates/flumen-store/src/**', 'crates/flumen-store/migrations/**',
+    'crates/flumen-store/examples/**', 'crates/flumen-store/fixtures/**',
+    'crates/flumen/src/main.rs', 'crates/flumen/src/shell.rs', 'crates/flumen/src/tabs.rs', 'crates/flumen/src/tabs/**',
+    'crates/flumen/src/replay.rs',
+    'crates/flumen/src/editor/replay.rs', 'crates/flumen/src/report.rs', 'crates/flumen/src/clock.rs',
+    'crates/flumen/src/theme.rs', 'crates/flumen/src/titlebar.rs', 'crates/flumen/src/rows.rs',
+    'crates/flumen/src/text_field.rs', 'crates/flumen/src/loads.rs', 'crates/flumen/src/error_window.rs',
+    'crates/flumen/src/platform/mod.rs', 'crates/flumen/src/platform/desk.rs',
     'scripts/win.ps1', 'scripts/gates.ps1'
 )
 
-$editor = 'crates/focus/src/editor/**'
-$spaces = @('crates/focus/src/spaces.rs', 'crates/focus/src/spaces/**')
-$tasks = @('crates/focus/src/tasks.rs', 'crates/focus/src/tasks/**', 'crates/focus/src/picker.rs')
-$timer = @('crates/focus/src/focus_page.rs', 'crates/focus/src/session.rs', 'crates/focus/src/ticker.rs', 'crates/focus/src/chime.rs')
-$float = @('crates/focus/src/float/**', 'crates/focus/src/platform/tray.rs', 'crates/focus/src/settings.rs')
-$pdf = @('crates/focus/src/pdf/**', 'crates/focus/build.rs', 'crates/focus/examples/**', 'scripts/fetch-pdfium.ps1')
+$editor = 'crates/flumen/src/editor/**'
+$spaces = @('crates/flumen/src/spaces.rs', 'crates/flumen/src/spaces/**')
+$tasks = @('crates/flumen/src/tasks.rs', 'crates/flumen/src/tasks/**', 'crates/flumen/src/picker.rs')
+$timer = @('crates/flumen/src/focus_page.rs', 'crates/flumen/src/session.rs', 'crates/flumen/src/ticker.rs', 'crates/flumen/src/chime.rs')
+$float = @('crates/flumen/src/float/**', 'crates/flumen/src/platform/tray.rs', 'crates/flumen/src/settings.rs')
+$pdf = @('crates/flumen/src/pdf/**', 'crates/flumen/build.rs', 'crates/flumen/examples/**', 'scripts/fetch-pdfium.ps1')
 
 # The one list of standing gates. Run is one of:
 #   first   runs before everything, alone, and a failure stops the run
@@ -61,10 +61,10 @@ $pdf = @('crates/focus/src/pdf/**', 'crates/focus/build.rs', 'crates/focus/examp
 # list it themselves, never through $everyGate.
 $gates = @(
     @{ Name = 'check'; Run = 'first'; Args = @()
-        Paths = @('crates/*/tests/**', '**/*_tests.rs', 'crates/focus-model/src/timer/tests.rs',
-            'crates/focus-model/src/library/fixture.rs', 'spikes/**', 'scripts/check.ps1', '.gitignore', '.gitattributes') }
+        Paths = @('crates/*/tests/**', '**/*_tests.rs', 'crates/flumen-model/src/timer/tests.rs',
+            'crates/flumen-model/src/library/fixture.rs', 'spikes/**', 'scripts/check.ps1', '.gitignore', '.gitattributes') }
     @{ Name = 'check-crash'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus-store/tests/crash.rs', 'crates/focus-store/tests/support/**', 'scripts/check-crash.ps1') }
+        Paths = @('crates/flumen-store/tests/crash.rs', 'crates/flumen-store/tests/support/**', 'scripts/check-crash.ps1') }
     @{ Name = 'check-ink'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-ink.ps1') }
     @{ Name = 'check-canvas'; Run = 'beside'; Args = @()
@@ -74,13 +74,13 @@ $gates = @(
     @{ Name = 'check-repeats'; Run = 'beside'; Args = @()
         Paths = @($tasks, 'scripts/check-repeats.ps1') }
     @{ Name = 'check-sessions'; Run = 'beside'; Args = @()
-        Paths = @($timer, $tasks, $spaces, 'crates/focus/src/session.rs', 'crates/focus/src/capture.rs', 'scripts/check-sessions.ps1') }
+        Paths = @($timer, $tasks, $spaces, 'crates/flumen/src/session.rs', 'crates/flumen/src/capture.rs', 'scripts/check-sessions.ps1') }
     @{ Name = 'check-focus'; Run = 'beside'; Long = $true; Args = @()
         Paths = @($timer, $tasks, $spaces, 'scripts/check-focus.ps1') }
     @{ Name = 'check-slice'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, $tasks, $timer, 'scripts/check-slice.ps1') }
     @{ Name = 'check-tags'; Run = 'beside'; Args = @()
-        Paths = @($spaces, $editor, 'crates/focus/src/picker.rs', 'scripts/check-tags.ps1') }
+        Paths = @($spaces, $editor, 'crates/flumen/src/picker.rs', 'scripts/check-tags.ps1') }
     @{ Name = 'check-cards'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-cards.ps1') }
     @{ Name = 'check-card-faces'; Run = 'beside'; Args = @()
@@ -88,9 +88,9 @@ $gates = @(
     @{ Name = 'check-review'; Run = 'beside'; Args = @()
         Paths = @($spaces, $editor, 'scripts/check-review.ps1') }
     @{ Name = 'check-search'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus/src/search.rs', $editor, $spaces, $tasks, $float, 'scripts/check-search.ps1') }
+        Paths = @('crates/flumen/src/search.rs', $editor, $spaces, $tasks, $float, 'scripts/check-search.ps1') }
     @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
-        Paths = @($float, $timer, 'crates/focus/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
+        Paths = @($float, $timer, 'crates/flumen/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
     @{ Name = 'check-connections'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-connections.ps1') }
     @{ Name = 'check-drawing'; Run = 'beside'; Args = @()
@@ -98,41 +98,41 @@ $gates = @(
     @{ Name = 'check-tabs'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-tabs.ps1') }
     @{ Name = 'check-notes'; Run = 'beside'; Args = @()
-        Paths = @($editor, $spaces, $tasks, 'crates/focus/src/capture.rs', 'scripts/check-notes.ps1') }
+        Paths = @($editor, $spaces, $tasks, 'crates/flumen/src/capture.rs', 'scripts/check-notes.ps1') }
     @{ Name = 'check-toolbar'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-toolbar.ps1') }
     @{ Name = 'check-images'; Run = 'beside'; Args = @()
-        Paths = @($editor, $spaces, 'crates/focus/src/images.rs', 'scripts/check-images.ps1', 'scripts/images/**') }
+        Paths = @($editor, $spaces, 'crates/flumen/src/images.rs', 'scripts/check-images.ps1', 'scripts/images/**') }
     @{ Name = 'check-code'; Run = 'beside'; Args = @()
-        Paths = @($editor, 'crates/focus/src/highlight.rs', 'crates/focus/src/picker.rs', 'scripts/check-code.ps1') }
+        Paths = @($editor, 'crates/flumen/src/highlight.rs', 'crates/flumen/src/picker.rs', 'scripts/check-code.ps1') }
     @{ Name = 'check-export'; Run = 'beside'; Args = @()
-        Paths = @($spaces, $editor, 'crates/focus-model/src/export.rs', 'crates/focus-store/src/export.rs', 'scripts/check-export.ps1') }
+        Paths = @($spaces, $editor, 'crates/flumen-model/src/export.rs', 'crates/flumen-store/src/export.rs', 'scripts/check-export.ps1') }
     @{ Name = 'check-calendars'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus-calendar/**', 'crates/focus/src/calendars.rs', 'crates/focus/src/calendars/**',
-            $tasks, $timer, 'crates/focus/src/settings.rs', 'scripts/check-calendars.ps1') }
+        Paths = @('crates/flumen-calendar/**', 'crates/flumen/src/calendars.rs', 'crates/flumen/src/calendars/**',
+            $tasks, $timer, 'crates/flumen/src/settings.rs', 'scripts/check-calendars.ps1') }
     @{ Name = 'check-backup'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus/src/settings.rs', 'crates/focus/src/main.rs', 'crates/focus-store/src/backup.rs', 'scripts/check-backup.ps1') }
+        Paths = @('crates/flumen/src/settings.rs', 'crates/flumen/src/main.rs', 'crates/flumen-store/src/backup.rs', 'scripts/check-backup.ps1') }
     # The crash test kills a real app at random points, so a slow neighbour
     # could move its delays off the replay and fail a run that is fine alone.
     # Twenty runs are a smoke of the same path the full 1,000 run takes by
     # hand; running it beside the others would make both it and the timing
     # gates that share the machine flaky.
     @{ Name = 'check-kills'; Run = 'alone'; Args = @('-Runs', '20')
-        Paths = @('scripts/check-kills.ps1', 'crates/focus-store/src/backup.rs',
-            'crates/focus-store/src/writer.rs', 'crates/focus-store/src/lib.rs',
-            'crates/focus/src/main.rs', 'crates/focus-store/examples/**') }
+        Paths = @('scripts/check-kills.ps1', 'crates/flumen-store/src/backup.rs',
+            'crates/flumen-store/src/writer.rs', 'crates/flumen-store/src/lib.rs',
+            'crates/flumen/src/main.rs', 'crates/flumen-store/examples/**') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
     @{ Name = 'check-installer'; Run = 'beside'; Args = @()
         Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1', 'scripts/fetch-pdfium.ps1') }
     @{ Name = 'check-pdfs'; Run = 'beside'; Args = @()
-        Paths = @($pdf, $spaces, 'crates/focus/src/settings.rs', 'crates/focus/src/search.rs', 'scripts/check-pdfs.ps1') }
+        Paths = @($pdf, $spaces, 'crates/flumen/src/settings.rs', 'crates/flumen/src/search.rs', 'scripts/check-pdfs.ps1') }
     @{ Name = 'check-pdf-notes'; Run = 'beside'; Args = @()
-        Paths = @($pdf, $editor, 'crates/focus/src/tabs.rs', 'crates/focus-model/src/library/pdfs.rs', 'crates/focus-store/src/rows.rs', 'scripts/check-pdf-notes.ps1') }
+        Paths = @($pdf, $editor, 'crates/flumen/src/tabs.rs', 'crates/flumen-model/src/library/pdfs.rs', 'crates/flumen-store/src/rows.rs', 'scripts/check-pdf-notes.ps1') }
     @{ Name = 'check-keyboard'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
+        Paths = @('crates/flumen/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
     @{ Name = 'check-a11y'; Run = 'beside'; Args = @()
-        Paths = @('crates/focus/src/**', 'scripts/check-a11y.ps1', 'scripts/a11y/**') }
+        Paths = @('crates/flumen/src/**', 'scripts/check-a11y.ps1', 'scripts/a11y/**') }
     @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')
         Paths = @($editor, $spaces, 'scripts/compare-pages.ps1') }
     @{ Name = 'check-pages'; Run = 'session'; Args = @()
@@ -140,19 +140,19 @@ $gates = @(
     @{ Name = 'check-paging'; Run = 'session'; Args = @()
         Paths = @($editor, 'scripts/check-paging.ps1') }
     @{ Name = 'check-float-real'; Run = 'session'; Args = @()
-        Paths = @($float, 'crates/focus/src/platform/**', 'scripts/check-float-real.ps1') }
+        Paths = @($float, 'crates/flumen/src/platform/**', 'scripts/check-float-real.ps1') }
     @{ Name = 'measure-typing'; Run = 'session'; Args = @()
         Paths = @($editor, 'scripts/measure-typing.ps1') }
     @{ Name = 'measure-ink'; Run = 'session'; Args = @()
-        Paths = @('crates/focus/src/editor/ink.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-ink.ps1') }
+        Paths = @('crates/flumen/src/editor/ink.rs', 'crates/flumen/src/editor/painter.rs', 'scripts/measure-ink.ps1') }
     @{ Name = 'measure-canvas'; Run = 'session'; Args = @()
-        Paths = @('crates/focus/src/editor/canvas.rs', 'crates/focus/src/editor/painter.rs', 'scripts/measure-canvas.ps1') }
+        Paths = @('crates/flumen/src/editor/canvas.rs', 'crates/flumen/src/editor/painter.rs', 'scripts/measure-canvas.ps1') }
     @{ Name = 'measure-images'; Run = 'session'; Args = @()
-        Paths = @('crates/focus/src/editor/image.rs', 'crates/focus/src/editor/surface.rs', 'crates/focus/src/editor/layout.rs', 'scripts/measure-images.ps1') }
+        Paths = @('crates/flumen/src/editor/image.rs', 'crates/flumen/src/editor/surface.rs', 'crates/flumen/src/editor/layout.rs', 'scripts/measure-images.ps1') }
     @{ Name = 'measure-pdfs'; Run = 'session'; Args = @()
-        Paths = @('crates/focus/src/pdf/view.rs', 'crates/focus/src/pdf/engine.rs', 'scripts/measure-pdfs.ps1') }
+        Paths = @('crates/flumen/src/pdf/view.rs', 'crates/flumen/src/pdf/engine.rs', 'scripts/measure-pdfs.ps1') }
     @{ Name = 'measure-startup'; Run = 'session'; Args = @()
-        Paths = @('crates/focus/src/main.rs', 'scripts/measure-startup.ps1') }
+        Paths = @('crates/flumen/src/main.rs', 'scripts/measure-startup.ps1') }
 ) | ForEach-Object {
     $own = @($_.Paths | ForEach-Object { $_ })
     $paths = if ($_.Run -in 'beside', 'alone') { $everyGate + $own } else { $own }
@@ -225,7 +225,7 @@ if ($List) {
 }
 if (-not $selected) { exit 0 }
 
-$logs = Join-Path ([IO.Path]::GetTempPath()) ("focus-gates-{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), $PID)
+$logs = Join-Path ([IO.Path]::GetTempPath()) ("flumen-gates-{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), $PID)
 New-Item -ItemType Directory -Force $logs | Out-Null
 "Logs in $logs"
 
@@ -240,7 +240,7 @@ $results = [Collections.Generic.List[object]]::new()
 # gate at once would share.
 $takesData = @{}
 foreach ($g in $gates) { $takesData[$g.Name] = (Get-Content $g.Script -TotalCount 60) -match '^\s*\[string\]\$Data' }
-$env:FOCUS_FLOAT_SHOTS = Join-Path $logs 'float-shots'
+$env:FLUMEN_FLOAT_SHOTS = Join-Path $logs 'float-shots'
 
 function Start-Gate($gate, [string]$suffix) {
     $log = Join-Path $logs "$($gate.Name)$suffix.log"

@@ -11,15 +11,15 @@
 # the frame the editor paints, --report-focus for the review, and the dump of
 # the database for the text.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-card-faces')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-card-faces')
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -75,7 +75,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -93,11 +93,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -130,7 +130,7 @@ $write = @(
     Text '?? What is WAL?'; Key 'enter'; Text 'Write-ahead log'; Key 'enter'; Key 'enter'
     Text '?? No answer yet here'; Key 'enter'; Key 'enter'; Text 'After the cards'; Pause 600
 )
-$first = Invoke-Focus $dir (Save-Replay 'write' $write)
+$first = Invoke-Flumen $dir (Save-Replay 'write' $write)
 Check (Ran $first $write) "the writing replay ran all its steps ($($first.Steps.Count) step lines)"
 $expected = @(
     'card [] "What is WAL?\nWrite-ahead log"'
@@ -150,7 +150,7 @@ $flip = @(
     Tap 300 156; Pause 400
     Tap 300 276; Pause 400
 )
-$run = Invoke-Focus $dir (Save-Replay 'flip' $flip)
+$run = Invoke-Flumen $dir (Save-Replay 'flip' $flip)
 Check (Ran $run $flip) "the flip replay ran all its steps ($($run.Steps.Count) step lines)"
 $seen = @($run.Faces | ForEach-Object { $_ -join ' / ' })
 Check (@($seen | Where-Object { $_ -match 'block=0 page=1 rows=0\.\.3 side=answer blank=false picked=true' }).Count -ge 1) 'a click flips the card to its answer and picks it'
@@ -170,7 +170,7 @@ $keys = @(
     Key 'escape'; Pause 300
     Tap 300 276 2; Pause 300; Text 'Sure'; Pause 300; Key 'escape'; Pause 300
 )
-$run = Invoke-Focus $dir (Save-Replay 'keys' $keys)
+$run = Invoke-Flumen $dir (Save-Replay 'keys' $keys)
 Check (Ran $run $keys) "the keys replay ran all its steps ($($run.Steps.Count) step lines)"
 $seen = @($run.Faces | ForEach-Object { $_ -join ' / ' })
 Check (@($seen | Where-Object { $_ -match 'block=0 page=1 rows=0\.\.3 side=answer blank=false picked=true' }).Count -ge 1) 'Space flips a picked card'
@@ -189,7 +189,7 @@ $undo = @(
     Tap 300 276 2; Pause 300; Text 'X'; Pause 300; Key 'escape'; Pause 300
     Tap 300 276; Pause 300; Key 'ctrl-z'; Pause 500
 )
-$run = Invoke-Focus $dir (Save-Replay 'undo' $undo)
+$run = Invoke-Flumen $dir (Save-Replay 'undo' $undo)
 Check (Ran $run $undo) "the undo replay ran all its steps ($($run.Steps.Count) step lines)"
 $blocks = @(Get-Blocks $dir 'Deck')
 Check ($blocks[1] -ceq 'card [] "No answer yet hereSure"') "after a flip, undo takes back the last writing and not the flip ($($blocks[1]))"
@@ -200,7 +200,7 @@ $study = @(
     Wait 'space-review'; Click 'space-review'; Wait 'review-card'; Pause 300
     Key 'escape'; Pause 300
 )
-$run = Invoke-Focus $dir (Save-Replay 'study' $study)
+$run = Invoke-Flumen $dir (Save-Replay 'study' $study)
 Check (Ran $run $study) "the study replay ran all its steps ($($run.Steps.Count) step lines)"
 Check (@($run.Reviews | Where-Object { $_ -match 'space="Deck" cards=2 state=question .* left=2 ' }).Count -ge 1) "Study starts a review of both cards ($($run.Reviews[-1]))"
 
@@ -213,7 +213,7 @@ $canvas = @(
     Key 'escape'; Pause 200; Key 'escape'; Pause 500
     TapView 260 175; Pause 400
 )
-$run = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)
+$run = Invoke-Flumen $dir (Save-Replay 'canvas' $canvas)
 Check (Ran $run $canvas) "the note space replay ran all its steps ($($run.Steps.Count) step lines)"
 $board = @(Get-Blocks $dir 'Board')
 Check ($board.Count -eq 2 -and $board[1] -ceq 'card [] "Canvas question\nCanvas answer"') "the card on the note space is stored in its box ($($board -join ' | '))"
@@ -229,7 +229,7 @@ $boxKeys = @(
     Key 'enter'; Pause 300; Text ' more'; Pause 300
     Key 'escape'; Pause 200; Key 'escape'; Pause 400
 )
-$run = Invoke-Focus $dir (Save-Replay 'box-keys' $boxKeys)
+$run = Invoke-Flumen $dir (Save-Replay 'box-keys' $boxKeys)
 Check (Ran $run $boxKeys) "the box keys replay ran all its steps ($($run.Steps.Count) step lines)"
 $seen = @($run.Faces | ForEach-Object { $_ -join ' / ' })
 Check (@($seen | Where-Object { $_ -match 'side=answer blank=false picked=true' }).Count -ge 1) "Space flips a card whose box Tab picked ($($seen -join ' ; '))"
@@ -275,7 +275,7 @@ function Test-Hug($box, [string]$face) {
     Check ($off.Count -eq 0) "on the $face face the box's outline is the card's frame ($($box.Line))"
     Check ([Math]::Abs(($box.Handle - $box.Card[3]) * $box.Zoom - 12) -le 0.5) "on the $face face the bottom connection handle sits 12 px below the card ($($box.Handle), the card's bottom at $($box.Card[3]))"
 }
-$run = Invoke-Focus $diagramDir (Save-Replay 'diagram' $diagram)
+$run = Invoke-Flumen $diagramDir (Save-Replay 'diagram' $diagram)
 Check (Ran $run $diagram) "the diagram replay ran all its steps ($($run.Steps.Count) step lines)"
 $stored = @(Get-Blocks $diagramDir 'Diagram' | Where-Object { $_ -notlike 'box *' })
 Check (($stored -join ' | ') -ceq 'card [] "fine\nanswer" | p [] ""') "the card and the empty line after it are both in the note ($($stored -join ' | '))"
@@ -284,13 +284,13 @@ Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question ') "the car
 Test-Hug $box 'question'
 Check (@($box.Bottoms | Where-Object { $_ -gt $box.Card[3] + 20 }).Count -ge 1) 'while the caret was on the empty line the box held it'
 $flip = @(Pause 800; @{ move = @{ x = 230; y = 190 } }; Pause 300; TapView 260 190; Pause 500)
-$run = Invoke-Focus $diagramDir (Save-Replay 'diagram-flip' $flip)
+$run = Invoke-Flumen $diagramDir (Save-Replay 'diagram-flip' $flip)
 Check ((Ran $run $flip) -and (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=answer ')) "a click flips the card to its answer ($($run.Faces[-1] -join ' / '))"
 Test-Hug (Get-Box $run) 'answer'
 
 # 7. A restart shows every card's question again, and the database is clean.
 $reopen = @(Pause 1500)
-$run = Invoke-Focus $dir (Save-Replay 'reopen' $reopen)
+$run = Invoke-Flumen $dir (Save-Replay 'reopen' $reopen)
 Check (Has $run.Faces[-1] 'side=question') "a restart shows the question side ($($run.Faces[-1] -join ' / '))"
 Check (-not (Has $run.Faces[-1] 'side=answer')) 'no card stays flipped after the note closes'
 # 8. Below a card that ends the note: a click in the empty space under it,
@@ -320,14 +320,14 @@ $ways = [ordered]@{
 foreach ($way in $ways.Keys) {
     $tailDir = Join-Path $Data "tail-$way"
     $steps = @($tailCard) + @($ways[$way]) + @(Pause 400)
-    $run = Invoke-Focus $tailDir (Save-Replay "tail-$way" $steps)
+    $run = Invoke-Flumen $tailDir (Save-Replay "tail-$way" $steps)
     $got = @(Get-All $tailDir 'Tail')
     $want = @($card, "p [] `"$(@($ways[$way])[-1].text)`"")
     Check ((Ran $run $steps) -and ($got -join "`n") -ceq ($want -join "`n")) "below a card that ends the note, $way puts the caret on a new paragraph after it, where typing lands ($($got -join ' | '))"
 }
 $emptyDir = Join-Path $Data 'tail-empty'
 $steps = @($tailCard) + @(@{ blur = $true }; Pause 300; Tap 300 900; Pause 300; Key 'up'; Pause 300; Key 'down'; Pause 200; Key 'up'; Pause 400)
-$run = Invoke-Focus $emptyDir (Save-Replay 'tail-empty' $steps)
+$run = Invoke-Flumen $emptyDir (Save-Replay 'tail-empty' $steps)
 $got = @(Get-All $emptyDir 'Tail')
 Check ((Ran $run $steps) -and ($got -join "`n") -ceq $card) "a paragraph made below the card and left empty goes again, and nothing is left after the card ($($got -join ' | '))"
 $codeDir = Join-Path $Data 'tail-code'
@@ -336,7 +336,7 @@ $steps = @(
     Key 'f2'; Text 'Tail'; Pause 300; Key 'enter'; Pause 300
     Text '```'; Text 'let x = 1;'; Pause 300; @{ blur = $true }; Pause 200; Tap 300 900; Pause 300; Text 'After the code'; Pause 400
 )
-$run = Invoke-Focus $codeDir (Save-Replay 'tail-code' $steps)
+$run = Invoke-Flumen $codeDir (Save-Replay 'tail-code' $steps)
 $got = @(Get-All $codeDir 'Tail')
 Check ((Ran $run $steps) -and $got.Count -eq 2 -and $got[0] -like 'code* "let x = 1;"' -and $got[1] -ceq 'p [] "After the code"') "a click below a code block that ends the note writes after it ($($got -join ' | '))"
 

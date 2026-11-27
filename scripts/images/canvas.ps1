@@ -11,8 +11,8 @@
 # shows from view 80,80 to 720,560 with its corner at 720,560. Image 1, a
 # 1920x1080 PNG, is at 740,40, 640 wide and 360 tall.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-images-canvas'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-images-canvas'),
     [switch]$NoBuild
 )
 
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
 
 if (-not $NoBuild) {
-    cargo build --release -q -p focus -p focus-store --bins --examples
+    cargo build --release -q -p flumen -p flumen-store --bins --examples
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 $exePath = (Resolve-Path $Exe).Path
@@ -112,7 +112,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -129,11 +129,11 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($stderr.Result.Trim()) { throw "focus complained: $($stderr.Result)" }
+    if ($stderr.Result.Trim()) { throw "flumen complained: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -173,7 +173,7 @@ function Scaled-Bounds($a, $b, [double]$k, [double]$x, [double]$y) {
     (Near $b.Right ($x + ($a.Right - $x) * $k) 0.05) -and (Near $b.Bottom ($y + ($a.Bottom - $y) * $k) 0.05)
 }
 function Invoke-Board([string]$name, [object[]]$steps, [string]$from = 'board', [string[]]$Extra = @()) {
-    $run = Invoke-Focus (New-Data $name $from) (Save-Replay $name $steps) $Extra
+    $run = Invoke-Flumen (New-Data $name $from) (Save-Replay $name $steps) $Extra
     # Written to the host, since the caller keeps only the run.
     Write-Host "${name}:"
     $run.Snapshots | ForEach-Object { Write-Host "  $($_.Pointer) boxes=$($_.Count) caret=$($_.Caret) picked=$($_.Picked) strokes=$($_.PickedStrokes) | $(Show-Box (Box-Of $_ 0)) | $(($_.Strokes | ForEach-Object { Show-Stroke $_ }) -join ' | ')" }
@@ -189,7 +189,7 @@ $seeded = & "$examples\seed.exe" $seed --images 8
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 "seed: $seeded"
 
-$opened = Invoke-Focus (New-Data 'board' 'seed') (Save-Replay 'open' @(
+$opened = Invoke-Flumen (New-Data 'board' 'seed') (Save-Replay 'open' @(
         Key 'ctrl-k'; @{ wait = 'search-field' }; Text 'Image board'; @{ pause = 600 }; Key 'enter'; @{ pause = 2500 }
     ) -quitAfter 300)
 $first = $opened.Snapshots[0]
@@ -333,7 +333,7 @@ Check ((@(Board-Lines (Get-Dump (Join-Path $Data 'copy-cut'))) -join "`n") -eq (
 
 $saved = Join-Path $Data 'group'
 $before = Get-Dump $saved
-$reopen = Invoke-Focus $saved (Save-Replay 'reopen' @() -quitAfter 1500)
+$reopen = Invoke-Flumen $saved (Save-Replay 'reopen' @() -quitAfter 1500)
 $after = Get-Dump $saved
 Check ((($before | Where-Object { $_ -notlike 'view *' }) -join "`n") -eq (($after | Where-Object { $_ -notlike 'view *' }) -join "`n")) 'a restart leaves the dump identical'
 $showBefore = ($gu.Boxes | ForEach-Object { Show-Box $_ }) -join '; '

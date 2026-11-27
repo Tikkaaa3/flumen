@@ -6,7 +6,7 @@
 # the text tool. The tab and the row show the dot, and the file's bytes are
 # unchanged. Then Save writes every mark into the file as a standard
 # annotation with its own appearance, which PDFium alone draws, and the dot
-# goes. After a restart Focus's own annotations open again as editable
+# goes. After a restart Flumen's own annotations open again as editable
 # marks: a shape moves, a markup changes colour, a stroke is erased, and
 # the other app's annotation is deleted; Save a copy writes an annotated
 # copy elsewhere. A restart finds the same marks. Last, a file changed by
@@ -16,15 +16,15 @@
 # launch passes --no-activate and --no-companion, drives the window with
 # --replay, and reads --report-pdf.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-pdf-notes')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-pdf-notes')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 & "$PSScriptRoot\fetch-pdfium.ps1"
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -49,7 +49,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -67,12 +67,12 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
     $err = $stderr.Result.Trim()
-    if ($p.ExitCode -ne 0 -or $err) { throw "focus exited $($p.ExitCode) after ${replay}: $err" }
+    if ($p.ExitCode -ne 0 -or $err) { throw "flumen exited $($p.ExitCode) after ${replay}: $err" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -94,7 +94,7 @@ function Field([string]$view, [string]$name) {
     if ($view -match "(?:^| )$name=(\S*)") { $Matches[1] } else { '' }
 }
 function Hash([string]$path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() }
-# PDFium alone, with nothing of Focus's, renders the file and lists its
+# PDFium alone, with nothing of Flumen's, renders the file and lists its
 # annotations.
 function Render([string]$pdf, [string]$prefix) { @(& "$examples\render_pdf.exe" $pdf $prefix 900) }
 function Count-Marks([string]$view) {
@@ -156,7 +156,7 @@ $steps = @(
     # 4. The dot on the tab and the row.
     Wait 'tab-behind' 1; Wait 'row-behind'; Wait 'pdf-behind'
 )
-$run = Invoke-Focus $dir (Save-Replay 'draw' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'draw' $steps)
 Check (Ran $run $steps) "the drawing replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"
 $view = View $run
 Check ((Field $view 'strokes') -eq '2' -and (Field $view 'shapes') -eq '3' -and (Field $view 'lines') -eq '2') "the pen and the highlighter, three shapes, a line and an arrow draw on the page, and the erased stroke is gone ($view)"
@@ -178,7 +178,7 @@ $steps = @(
     Drag @(560, 60) @(560, 60); Key 'ctrl-s'; Pause 1200
     Wait 'pdf-ready'
 )
-$run = Invoke-Focus $dir (Save-Replay 'save' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'save' $steps)
 Check (Ran $run $steps) 'the save replay ran all its steps and quit'
 $view = View $run
 Check ((Count-Marks $view) -eq $drawn) "a restart brings back every mark ($view)"
@@ -188,8 +188,8 @@ $savedHash = Hash $paper
 Check ($savedHash -ne $original -and ($saved[0] -like "*hash=$savedHash")) "the file now holds the saved bytes, and the note took their hash ($savedHash)"
 Check (@(Get-ChildItem $files -Filter '*.tmp' -Force).Count -eq 0) 'the save left no temporary file'
 $listed = Render $paper (Join-Path $Data 'saved')
-$ours = @($listed | Where-Object { $_ -like 'annot page=1 * focus=true' })
-$theirs = @($listed | Where-Object { $_ -like 'annot page=1 type=Square focus=false' })
+$ours = @($listed | Where-Object { $_ -like 'annot page=1 * flumen=true' })
+$theirs = @($listed | Where-Object { $_ -like 'annot page=1 type=Square flumen=false' })
 Check ($ours.Count -eq $drawn -and $theirs.Count -eq 1) "the file holds each mark as a standard annotation and keeps the other app's ($($ours.Count) of $drawn; $($listed -join ', '))"
 $png = Join-Path $Data 'saved-1.png'
 $redInk = { param($c) $c.R -gt 150 -and $c.G -lt 120 -and $c.B -lt 120 }
@@ -216,9 +216,9 @@ $steps = @(
     Wait 'pdf-ready'
     @{ pdf = 'answer'; path = $copy }; Click 'note-more'; Wait 'note-menu-save-copy'; Click 'note-menu-save-copy'; Pause 1200
 )
-$run = Invoke-Focus $dir (Save-Replay 'edit' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'edit' $steps)
 Check (Ran $run $steps) 'the editing replay ran all its steps and quit'
-Check ((Lines $run "pdf-scanned focus=$drawn taken-out=true").Count -ge 1) "Focus's own annotations open again as its marks, not drawn twice ($(@(Lines $run 'pdf-scanned *') -join '; '))"
+Check ((Lines $run "pdf-scanned flumen=$drawn taken-out=true").Count -ge 1) "Flumen's own annotations open again as its marks, not drawn twice ($(@(Lines $run 'pdf-scanned *') -join '; '))"
 $view = View $run
 Check ((Field $view 'shapes-at') -ne (Field $before 'shapes-at') -and (Field $view 'shapes') -eq '3') "a reopened shape moves ($(Field $before 'shapes-at') to $(Field $view 'shapes-at'))"
 Check ((Field $view 'markup-colors') -like '*highlight:#3cc85a*') "a reopened markup changes colour ($(Field $view 'markup-colors'))"
@@ -227,11 +227,11 @@ Check ((Lines $run 'pdf-foreign-deleted *').Count -eq 1 -and (Field $view 'dropp
 Check ((Lines $run 'pdf-copy-saved *').Count -eq 1 -and (Test-Path $copy)) 'Save a copy writes an annotated copy elsewhere'
 $copied = Render $copy (Join-Path $Data 'copy')
 $after = Count-Marks $view
-Check (@($copied | Where-Object { $_ -like '* focus=true' }).Count -eq $after -and @($copied | Where-Object { $_ -like 'annot page=1 * focus=false' }).Count -eq 0 -and @($copied | Where-Object { $_ -like '* focus=false' }).Count -eq 2 -and (Hash $paper) -eq $savedHash) "the copy holds the marks as they are now and not the deleted annotation, and the file itself is unchanged ($($copied -join ', '))"
+Check (@($copied | Where-Object { $_ -like '* flumen=true' }).Count -eq $after -and @($copied | Where-Object { $_ -like 'annot page=1 * focus=false' }).Count -eq 0 -and @($copied | Where-Object { $_ -like '* focus=false' }).Count -eq 2 -and (Hash $paper) -eq $savedHash) "the copy holds the marks as they are now and not the deleted annotation, and the file itself is unchanged ($($copied -join ', '))"
 
 # 7. A restart finds the same marks, still behind the file.
 $steps = @( Wait 'pdf-ready'; Pause 600 )
-$run = Invoke-Focus $dir (Save-Replay 'again' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'again' $steps)
 $again = View $run
 Check ((Field $again 'shapes-at') -eq (Field $view 'shapes-at') -and (Field $again 'markup-colors') -eq (Field $view 'markup-colors') -and (Count-Marks $again) -eq $after -and (Field $again 'behind') -eq 'true') "after a restart every mark is as it was left ($again)"
 
@@ -247,7 +247,7 @@ $steps = @(
     Click 'bar-draw'; Key 'r'; Drag @(300, 300) @(400, 360); Click 'bar-done'; Pause 200
     Key 'ctrl-s'; Pause 1500
 )
-$run = Invoke-Focus $dir (Save-Replay 'changed' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'changed' $steps)
 Check (Ran $run $steps) 'the last replay ran all its steps and quit'
 Check ((Lines $run 'pdf-save-changed').Count -eq 1) 'a file another app changed makes Save ask first'
 $hashes = @(Lines $run 'pdf-saved *')

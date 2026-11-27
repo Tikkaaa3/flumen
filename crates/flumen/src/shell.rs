@@ -1,0 +1,1386 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use flumen_model::{BlockId, Library, Page, SpaceId, State, TaskId, Timestamp};
+use flumen_store::{HitAt, StoreEvent, Writer};
+use gpui::{
+    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, Role,
+    SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div,
+    prelude::*, px, size, transparent_black,
+};
+
+use crate::clock::Clock;
+use crate::editor::DocumentEditor;
+use crate::float::{Float, Launch};
+use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
+use crate::keys;
+use crate::movement::MoveReminder;
+use crate::picker::Dismissed;
+use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
+use crate::reminders::ReminderScheduler;
+use crate::replay;
+use crate::report::{FocusReport, SearchSnapshot};
+use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
+use crate::session::SessionOverlay;
+use crate::settings::{Section, SettingsJobs, SettingsPage};
+use crate::spaces::{Landing, NoteMenu, SpacesPage};
+use crate::tabs::{self, Pane, Shows, Tab, View, Workspace};
+use crate::tasks::TasksPage;
+use crate::theme::Theme;
+use crate::ticker::Ticker;
+
+pub type AppLibrary = Library<Writer>;
+
+/// The main window's smallest size in logical pixels, width by height.
+pub const MIN_WINDOW: (f32, f32) = (640., 420.);
+
+pub struct Startup {
+    pub started: Instant,
+    pub app_ready: Duration,
+    pub storage_ready: Duration,
+    /// The folder holding `flumen.db` and `images`, which Settings backs up
+    /// and restores.
+    pub data_dir: PathBuf,
+    pub exit_after_first_frame: bool,
+    /// Whether the window takes the foreground when it opens.
+    pub activate: bool,
+    /// When true (`--tray`), open the main window hidden so Flumen starts
+    /// silently in the system tray without popping up or stealing focus.
+    pub start_in_tray: bool,
+    /// The main window's size in logical pixels, from `--window-size`.
+    pub window_size: Option<(f32, f32)>,
+}
+
+/// One action for every page.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct Navigate(pub Page);
+
+actions!(shell, [ToggleSettings, NewScratch, ToggleNotes, ShowNotes]);
+
+/// Goes to a task on the Tasks page, scrolls it into view, and highlights
+/// it for a moment.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct ShowTask(pub TaskId);
+
+/// Opens a tracked line's Space with the caret at the end of the line.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct OpenLine {
+    pub space: SpaceId,
+    pub block: BlockId,
+}
+
+/// Opens a note in its tab with the keys in it, as a click on its row in
+/// the notes bar does: from a link to it in another note.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct OpenNote(pub SpaceId);
+
+/// Studies every due and new flashcard in every note, from the notes bar or
+/// the Focus page.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct StudyDue;
+
+/// Starts a multi-note flashcard Study session across `spaces` (e.g. from the
+/// Focus page's linked notes).
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct StudySpaces {
+    pub title: String,
+    pub spaces: Vec<SpaceId>,
+}
+
+/// An entry of the rail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rail {
+    /// Starts a new scratch note in a new tab.
+    Scratch,
+    /// Opens or folds the notes bar.
+    Notes,
+    Page(Page),
+}
+
+/// The rail, top to bottom, with each entry's name, shortcut, and glyph.
+/// `Ctrl+1` to `Ctrl+4` follow this order.
+const RAIL: [(Rail, &str, &str, &str, &str); 4] = [
+    (
+        Rail::Scratch,
+        "rail-scratch",
+        "Scratch",
+        "Ctrl+1",
+        "\u{E70B}",
+    ),
+    // A notebook: the bulleted list is the editor's list button.
+    (Rail::Notes, "rail-notes", "Notes", "Ctrl+2", "\u{E82D}"),
+    // Focus draws the app's mark instead of a glyph; see `rail_focus_mark`.
+    (Rail::Page(Page::Focus), "focus", "Focus", "Ctrl+3", ""),
+    (
+        Rail::Page(Page::Tasks),
+        "tasks",
+        "Tasks",
+        "Ctrl+4",
+        "\u{E9D5}",
+    ),
+];
+
+/// The short accent bar at the rail's edge beside the selected item.
+fn rail_pip(theme: &Theme) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(-8.))
+        .top(px(10.))
+        .w(px(3.))
+        .h(px(16.))
+        .rounded(px(2.))
+        .bg(theme.accent)
+}
+
+/// How far the Focus rail item's ring has filled, in hundredths, while a
+/// session runs: full for a stopwatch, empty between intervals.
+fn rail_ring(library: &AppLibrary, now: Timestamp) -> Option<u8> {
+    library.timer().run()?;
+    Some(match crate::ticker::ring(library.timer(), now) {
+        crate::ticker::Ring::Off => 0,
+        crate::ticker::Ring::Whole => 100,
+        crate::ticker::Ring::Part(part) => (part * 100.).round().clamp(0., 100.) as u8,
+    })
+}
+
+/// The Focus rail item: the app's mark, in the item's colour, inside a
+/// ring that fills as a session runs and is dashed while it is paused.
+fn rail_focus_mark(color: Hsla, ring: Option<u8>, paused: bool, theme: &Theme) -> impl IntoElement {
+    let track = match ring {
+        Some(_) => Hsla {
+            a: 0.35,
+            ..theme.muted
+        },
+        None => transparent_black(),
+    };
+    crate::float::RingMark {
+        size: 26.,
+        part: ring.map_or(0., |part| f32::from(part) / 100.),
+        track,
+        ring: color,
+        slash: color,
+        dot: color,
+        dashed: paused && ring.is_some(),
+        glyph_ratio: 0.84,
+        rim_inset: 0.8,
+        rim_width: 1.5,
+    }
+    .element()
+}
+
+/// Binds `Ctrl+1` to `Ctrl+4` and `Ctrl+N`, and handles `Navigate` at the
+/// app level. An app-level handler runs wherever focus is, including in the
+/// rename field and after a focused element leaves the screen, when GPUI
+/// dispatches from the root node and a view's own listeners would be
+/// skipped.
+pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-1", NewScratch, None),
+        KeyBinding::new("ctrl-n", NewScratch, None),
+        // The key's own action, so the bar it opens takes the keys, as a
+        // click on Notes doesn't.
+        KeyBinding::new("ctrl-2", ShowNotes, None),
+        KeyBinding::new("ctrl-3", Navigate(Page::Focus), None),
+        KeyBinding::new("ctrl-4", Navigate(Page::Tasks), None),
+    ]);
+    cx.bind_keys([KeyBinding::new("ctrl-,", ToggleSettings, None)]);
+    cx.on_action(move |Navigate(page): &Navigate, cx| {
+        library.update(cx, |library, cx| {
+            library.navigate(*page);
+            cx.notify();
+        });
+    });
+}
+
+/// For the root of a window that is not the main window. `Ctrl+1` to
+/// `Ctrl+4`, `Ctrl+N`, and `Ctrl+K` belong to the main window, so they stop
+/// here before the app-level handlers change its page or open its search
+/// out of sight.
+pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
+    tabs::stop_tab_keys(element)
+        .on_action(|_: &Navigate, _, _| {})
+        .on_action(|_: &NewScratch, _, _| {})
+        .on_action(|_: &ToggleNotes, _, _| {})
+        .on_action(|_: &ShowNotes, _, _| {})
+        .on_action(|_: &ToggleSettings, _, _| {})
+        .on_action(|_: &ToggleSearch, _, _| {})
+        .on_action(|_: &crate::palette::TogglePalette, _, _| {})
+}
+
+pub fn open_main_window(
+    library: Entity<AppLibrary>,
+    writer: Writer,
+    startup: Startup,
+    launch: Launch,
+    cx: &mut App,
+) {
+    let (width, height) = startup.window_size.unwrap_or((1040., 680.));
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let data_dir = startup.data_dir.clone();
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Flumen".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+            focus: startup.activate && !startup.start_in_tray,
+            show: !startup.start_in_tray,
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Shell::new(library, writer, data_dir, launch, window, cx)),
+    )
+    .expect("open the main window");
+    let activate = startup.activate && !startup.start_in_tray;
+    report_first_frame(startup, cx);
+    if activate {
+        cx.activate(true);
+    }
+}
+
+/// Prints the line `scripts/measure-startup.ps1` parses, then quits when
+/// asked to.
+fn report_first_frame(startup: Startup, cx: &mut App) {
+    if !startup.exit_after_first_frame {
+        return;
+    }
+    let Some(window) = cx.windows().into_iter().next() else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, _| {
+        window.on_next_frame(move |_, cx| {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            let shaped = match crate::editor::FIRST_FRAME_SHAPING.get() {
+                Some((blocks, took)) => {
+                    format!(" first-frame-shape-ms={:.2} shaped={blocks}", ms(*took))
+                }
+                None => String::new(),
+            };
+            println!(
+                "app-ready-ms={:.1} storage-ready-ms={:.1} first-frame-ms={:.1}{shaped}",
+                ms(startup.app_ready),
+                ms(startup.storage_ready),
+                ms(startup.started.elapsed())
+            );
+            cx.quit();
+        });
+    });
+}
+
+enum SaveHealth {
+    Saving,
+    Failing(String),
+    Stopped,
+}
+
+pub struct Shell {
+    library: Entity<AppLibrary>,
+    /// The tabs, the side pane, and every open note's editor.
+    workspace: Entity<Workspace>,
+    /// The notes bar and the open note's page.
+    spaces: Entity<SpacesPage>,
+    tasks: Entity<TasksPage>,
+    focus: Entity<FocusPage>,
+    /// The small timer and the message a focus session shows.
+    session: Entity<SessionOverlay>,
+    _ticker: Entity<Ticker>,
+    _reminders: Entity<ReminderScheduler>,
+    _movement: Entity<MoveReminder>,
+    float: Entity<Float>,
+    /// The Settings page, while it shows in the content area in place of
+    /// the page or note there.
+    settings: Option<Entity<SettingsPage>>,
+    /// The backup and restore jobs, which outlive the page so a reopened
+    /// one still shows a running job and its result.
+    settings_jobs: Entity<SettingsJobs>,
+    /// What had the keys when Settings opened, which gets them back when it
+    /// closes the way it opened.
+    settings_keys_from: Option<FocusHandle>,
+    /// The workspace's switches when Settings opened: a tab shown since,
+    /// even the one already shown, goes back to the tabs.
+    settings_switches: u64,
+    /// The `Ctrl+K` search, while it is open.
+    search: Option<Entity<SearchOverlay>>,
+    /// The command palette, while `Ctrl+P` has it open.
+    palette: Option<Entity<crate::palette::Palette>>,
+    store: Writer,
+    save: SaveHealth,
+    /// The page shown when the library last changed.
+    page: Page,
+    /// The note open when the library last changed.
+    note: Option<SpaceId>,
+    /// The Focus rail item's ring, in hundredths, as last drawn: the
+    /// ticker redraws the shell only when it moves a step.
+    rail_ring: Option<u8>,
+    /// Notes loading so their links to a renamed note take its new title.
+    relabeling: std::collections::HashSet<SpaceId>,
+}
+
+impl Shell {
+    fn new(
+        library: Entity<AppLibrary>,
+        writer: Writer,
+        data_dir: PathBuf,
+        launch: Launch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&library, window, |shell, library, window, cx| {
+            let ui = library.read(cx).ui();
+            let (page, note) = (ui.page(), ui.open_space());
+            if note != shell.note {
+                shell.note = note;
+                // A note opened from elsewhere, such as the search or the
+                // companion, leaves Settings for it.
+                shell.close_settings_for_view(cx);
+            }
+            if page != shell.page {
+                shell.page = page;
+                // Going to another page leaves Settings.
+                shell.close_settings_for_view(cx);
+                // Once the page has painted, after its own observers, which may
+                // give it the keys. A next-frame callback runs before that
+                // frame draws, so the check waits one frame more.
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, Self::keys_to_page)
+                });
+            }
+        })
+        .detach();
+        cx.defer_in(window, Self::keys_to_page);
+        // A control that had the keys left the screen, as a deleted task's
+        // buttons or a closed popover's do. Its nearest focusable ancestor
+        // takes them, else the page.
+        cx.on_focus_lost(window, |shell, window, cx| {
+            let page = shell.library.read(cx).ui().page();
+            // A focusable ancestor of what left, such as the settings
+            // popover around its confirm, keeps the keys where they were.
+            if let Some(target) = window.focus_lost_restore_target(cx) {
+                window.focus(&target, cx);
+                return;
+            }
+            if shell.workspace.read(cx).view(cx) == View::NewTab {
+                let keys = shell.workspace.read(cx).blank_keys();
+                window.focus(&keys, cx);
+                return;
+            }
+            if page == Page::Spaces {
+                // The page's own deferred handlers say where its keys go,
+                // and this is for when none did. GPUI draws no frame for a
+                // focus change made in this listener, so theirs must come
+                // first or they would find the keys already given.
+                let target = shell.spaces.read(cx).keys_fallback(cx);
+                cx.defer_in(window, move |_, window, cx| {
+                    if let Some(target) = target
+                        && window.focused(cx).is_none()
+                    {
+                        window.focus(&target, cx);
+                    }
+                });
+                return;
+            }
+            let target = window
+                .focus_lost_restore_target(cx)
+                .or_else(|| shell.page_keys(cx));
+            if let Some(target) = target {
+                window.focus(&target, cx);
+            }
+        })
+        .detach();
+        // GPUI handles WM_SETTINGCHANGE, so this fires when Windows switches
+        // between light and dark. Every window draws from the one `Theme`.
+        cx.observe_window_appearance(window, |_, window, cx| {
+            cx.set_global(Theme::for_appearance(window.appearance()));
+            cx.refresh_windows();
+        })
+        .detach();
+        let main_hwnd = crate::platform::Hwnd::of(window);
+        let sync_shortcuts = launch.system_wide;
+        let initial_icon = cx.global::<Theme>().icon_index();
+        crate::platform::set_window_icon(main_hwnd, initial_icon);
+        crate::platform::adopt_cursors(main_hwnd);
+        if sync_shortcuts {
+            crate::platform::sync_app_icon_shortcuts(initial_icon);
+        }
+        cx.observe_global::<Theme>(move |_, cx| {
+            let icon = cx.global::<Theme>().icon_index();
+            crate::platform::set_window_icon(main_hwnd, icon);
+            if sync_shortcuts {
+                crate::platform::sync_app_icon_shortcuts(icon);
+            }
+        })
+        .detach();
+        // Before the notes bar, so a note opened anywhere has its tab, or is
+        // shown where it already is, before the note's page follows it.
+        let workspace = cx.new(|cx| {
+            Workspace::new(
+                library.clone(),
+                writer.clone(),
+                data_dir.clone(),
+                window,
+                cx,
+            )
+        });
+        let tasks = cx.new(|cx| TasksPage::new(library.clone(), writer.clone(), window, cx));
+        let spaces = cx.new(|cx| {
+            SpacesPage::new(
+                library.clone(),
+                writer.clone(),
+                tasks.clone(),
+                workspace.clone(),
+                window,
+                cx,
+            )
+        });
+        let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
+        cx.observe(&ticker, |shell: &mut Shell, _, cx| {
+            let ring = rail_ring(shell.library.read(cx), Clock::now(cx));
+            if ring != shell.rail_ring {
+                shell.rail_ring = ring;
+                cx.notify();
+            }
+        })
+        .detach();
+        let reminders = cx.new(|cx| ReminderScheduler::new(library.clone(), cx));
+        let movement = cx.new(|cx| MoveReminder::new(library.clone(), cx));
+        let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
+        let session = cx.new(|cx| SessionOverlay::new(library.clone(), &ticker, cx));
+        // App-level, as `Navigate` is, so the editor and the Linked panel
+        // reach the Tasks page, and the Tasks page the editor, wherever
+        // focus is.
+        let showing = tasks.downgrade();
+        App::on_action(cx, move |ShowTask(task): &ShowTask, cx| {
+            let _ = showing.update(cx, |page, cx| page.show_task(*task, cx));
+        });
+        let opening = spaces.downgrade();
+        App::on_action(cx, move |line: &OpenLine, cx| {
+            let _ = opening.update(cx, |page, cx| {
+                page.open_at(line.space, Landing::LineEnd(line.block), cx)
+            });
+        });
+        let opening = spaces.downgrade();
+        App::on_action(cx, move |OpenNote(note): &OpenNote, cx| {
+            let _ = opening.update(cx, |page, cx| page.open_at(*note, Landing::Open, cx));
+        });
+        let float = cx.new(|cx| Float::new(library.clone(), ticker.clone(), launch, window, cx));
+        // App-level, so it works wherever the keys are in this window, and
+        // the companion's roots can stop it. The key's dispatch holds this
+        // window, so the search opens once that dispatch is over.
+        let (shell, main) = (cx.weak_entity(), window.window_handle());
+        let searching = shell.clone();
+        App::on_action(cx, move |_: &ToggleSearch, cx| {
+            let shell = searching.clone();
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| shell.toggle_search(window, cx))
+                });
+            });
+        });
+        // The shell's own keys, app-level too, for when the control that had
+        // the keys has left the screen: GPUI then dispatches from the root,
+        // above the shell's listeners, and the key would do nothing. While
+        // the shell is on the dispatch path its listeners take the key first.
+        fn on_shell<A: gpui::Action>(
+            shell: WeakEntity<Shell>,
+            main: gpui::AnyWindowHandle,
+            run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+            cx: &mut App,
+        ) {
+            App::on_action(cx, move |_: &A, cx| {
+                let shell = shell.clone();
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| run(shell, window, cx))
+                    });
+                });
+            });
+        }
+        on_shell::<ToggleNotes>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.toggle_notes(false, w, cx),
+            cx,
+        );
+        on_shell::<ShowNotes>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.toggle_notes(true, w, cx),
+            cx,
+        );
+        on_shell::<NewScratch>(shell.clone(), main, Shell::scratch_from_anywhere, cx);
+        on_shell::<ToggleSettings>(shell.clone(), main, Shell::settings_from_anywhere, cx);
+        // `Ctrl+P`, app-level as `Ctrl+K` is, and the actions only the
+        // palette offers.
+        on_shell::<crate::palette::TogglePalette>(shell.clone(), main, Shell::toggle_palette, cx);
+        on_shell::<crate::palette::NewNotePage>(
+            shell.clone(),
+            main,
+            |s, _, cx| s.new_note(flumen_model::Layout::Pages, cx),
+            cx,
+        );
+        on_shell::<crate::palette::NewNoteSpace>(
+            shell.clone(),
+            main,
+            |s, _, cx| s.new_note(flumen_model::Layout::Canvas, cx),
+            cx,
+        );
+        on_shell::<crate::palette::OpenAFile>(
+            shell.clone(),
+            main,
+            |s, w, cx| crate::open_file::pick_and_open(s.library.clone(), w, cx),
+            cx,
+        );
+        App::on_action(cx, |_: &crate::palette::SwitchToolbar, cx| {
+            let other = crate::theme::toolbar_style().other();
+            crate::theme::set_toolbar_style(other, cx);
+        });
+        on_shell::<crate::palette::OpenAFolder>(
+            shell.clone(),
+            main,
+            |s, w, cx| crate::open_file::pick_folder_and_open(s.library.clone(), w, cx),
+            cx,
+        );
+        let store = writer.clone();
+        let settings_jobs = cx.new(|_| SettingsJobs::new(writer.clone(), data_dir.clone()));
+        let closing = workspace.clone();
+        let closing_reminders = reminders.clone();
+        let asked = float.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            // Hidden to the tray, the window keeps its tabs and their
+            // editors, so an empty scratch note in one goes only when the
+            // app quits. Gone sooner, its editor had no note to show.
+            let closes = asked.read(cx).main_may_close(cx);
+            closing.update(cx, |workspace, cx| {
+                if closes {
+                    workspace.discard_empty_scratches(cx);
+                }
+                workspace.before_quit(cx);
+            });
+            closing_reminders.update(cx, |scheduler, cx| scheduler.before_quit(cx));
+            closes
+        });
+        cx.spawn(async move |shell, cx| {
+            while let Some(event) = writer.next_event().await {
+                let save = match event {
+                    StoreEvent::SaveFailing { reason } => SaveHealth::Failing(reason),
+                    StoreEvent::SaveRecovered => SaveHealth::Saving,
+                    StoreEvent::Stopped => SaveHealth::Stopped,
+                };
+                let updated = shell.update(cx, |shell, cx| {
+                    shell.save = save;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        replay::start(window, cx);
+        let page = library.read(cx).ui().page();
+        let note = library.read(cx).ui().open_space();
+        Shell {
+            library,
+            workspace,
+            spaces,
+            tasks,
+            focus,
+            session,
+            _ticker: ticker,
+            _reminders: reminders,
+            _movement: movement,
+            float,
+            settings: None,
+            settings_jobs,
+            settings_keys_from: None,
+            settings_switches: 0,
+            search: None,
+            palette: None,
+            store,
+            save: SaveHealth::Saving,
+            rail_ring: None,
+            relabeling: std::collections::HashSet::new(),
+            page,
+            note,
+        }
+    }
+
+    /// Gives the shown page the keys unless something on it has them, so
+    /// `Tab` and the page's own keys work after a page change. A note's
+    /// page gives its editor the keys itself.
+    fn keys_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(keys) = self.page_keys(cx)
+            && !keys.contains_focused(window, cx)
+        {
+            window.focus(&keys, cx);
+        }
+    }
+
+    fn page_keys(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some(settings) = &self.settings {
+            return Some(settings.focus_handle(cx));
+        }
+        match self.workspace.read(cx).view(cx) {
+            View::Page(Page::Tasks) => Some(self.tasks.focus_handle(cx)),
+            View::Page(Page::Focus) => Some(self.focus.focus_handle(cx)),
+            View::NewTab => Some(self.workspace.read(cx).blank_keys()),
+            View::Page(Page::Spaces) | View::Note(_) => None,
+        }
+    }
+
+    /// Opens the command palette over what applies where the keys are, or
+    /// closes it and gives the keys back to what had them.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.palette.take() {
+            Some(palette) => restore_focus(palette.read(cx).restore(), window, cx),
+            None => {
+                if let Some(search) = self.search.take() {
+                    restore_focus(search.read(cx).restore(), window, cx);
+                }
+                let note = match self.settings.is_some() {
+                    true => None,
+                    false => crate::palette::Note::shown(self.library.read(cx)),
+                };
+                let restore = window.focused(cx);
+                let entries = crate::palette::entries(note, restore.as_ref(), window, cx);
+                let palette =
+                    cx.new(|cx| crate::palette::Palette::new(entries, restore, window, cx));
+                cx.subscribe_in(&palette, window, Self::palette_event)
+                    .detach();
+                self.palette = Some(palette);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The palette closed: the keys go back, and a picked action runs there.
+    fn palette_event(
+        &mut self,
+        palette: &Entity<crate::palette::Palette>,
+        event: &crate::palette::PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette.as_ref() != Some(palette) {
+            return;
+        }
+        let restore = palette.read(cx).restore();
+        self.palette = None;
+        restore_focus(restore, window, cx);
+        if let crate::palette::PaletteEvent::Run(action) = event {
+            if crate::replay::probing(cx) {
+                println!("palette-run action={}", action.name());
+            }
+            window.dispatch_action(action.boxed_clone(), cx);
+        }
+        cx.notify();
+    }
+
+    /// A new note page or note space, as the notes bar's `+` makes one.
+    fn new_note(&mut self, layout: flumen_model::Layout, cx: &mut Context<Self>) {
+        self.close_settings_for_view(cx);
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            library.new_note(layout, now);
+            cx.notify();
+        });
+    }
+
+    /// Opens the search with the keys in its field, or closes it and gives
+    /// the keys back to what had them.
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.search.take() {
+            Some(search) => restore_focus(search.read(cx).restore(), window, cx),
+            None => {
+                let (library, store) = (self.library.clone(), self.store.clone());
+                let restore = window.focused(cx);
+                let search = cx.new(|cx| SearchOverlay::new(library, store, restore, window, cx));
+                cx.subscribe_in(&search, window, Self::search_event)
+                    .detach();
+                self.search = Some(search);
+            }
+        }
+        cx.notify();
+    }
+
+    fn search_event(
+        &mut self,
+        search: &Entity<SearchOverlay>,
+        event: &SearchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search.as_ref() != Some(search) {
+            return;
+        }
+        self.search = None;
+        cx.notify();
+        // A task or a note opened from the search takes the content area,
+        // even the note Settings covered.
+        if !matches!(event, SearchEvent::Dismissed) {
+            self.close_settings_for_view(cx);
+        }
+        match event {
+            SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
+            SearchEvent::Open(Target::Browse, _) => {
+                crate::open_file::pick_and_open(self.library.clone(), window, cx);
+            }
+            SearchEvent::Open(Target::BrowseFolder, _) => {
+                crate::open_file::pick_folder_and_open(self.library.clone(), window, cx);
+            }
+            SearchEvent::Open(Target::Task(task), _) => {
+                self.tasks.update(cx, |page, cx| page.show_task(*task, cx));
+                window.focus(&self.tasks.focus_handle(cx), cx);
+            }
+            SearchEvent::Open(Target::Space { space, at }, query) => {
+                let landing = match at {
+                    HitAt::Title => Landing::Open,
+                    HitAt::Page(page) => Landing::Page(*page),
+
+                    HitAt::Block(block) => Landing::Match {
+                        block: *block,
+                        query: query.clone(),
+                    },
+                };
+                self.spaces
+                    .update(cx, |page, cx| page.open_at(*space, landing, cx));
+            }
+        }
+    }
+
+    /// What the app keeps and lets go of before it quits: scratch notes
+    /// left empty go, where an open canvas is viewed is kept, then the
+    /// companion's tray icon and hotkey.
+    pub fn before_quit(&self, cx: &mut App) {
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.discard_empty_scratches(cx);
+            workspace.before_quit(cx)
+        });
+        self.float.update(cx, |float, cx| float.before_quit(cx));
+    }
+
+    /// The editor of the pane that holds the keys, while a note shows.
+    pub fn open_editor(&self, cx: &App) -> Option<Entity<DocumentEditor>> {
+        self.workspace.read(cx).keyed_editor(cx)
+    }
+
+    /// The PDF pane that holds the keys, while a PDF note shows.
+    pub fn keyed_pdf(&self, cx: &App) -> Option<Entity<crate::pdf::PdfView>> {
+        self.workspace.read(cx).keyed_pdf(cx)
+    }
+
+    pub fn library(&self) -> Entity<AppLibrary> {
+        self.library.clone()
+    }
+
+    /// A tab key's handler, which acts on the tabs.
+    fn with_tabs(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+    ) {
+        self.workspace.update(cx, act);
+    }
+
+    /// Hands the notes bar what a replayed `export` step answers, as the
+    /// save picker would.
+    pub fn answer_export(
+        &self,
+        picked: PathAnswer,
+        backdrop: Option<crate::editor::CanvasBackground>,
+        cx: &mut App,
+    ) {
+        self.spaces
+            .update(cx, |page, _| page.answer_export(picked, backdrop));
+    }
+
+    /// The gear and `Ctrl+,`: Settings opens in the content area with the
+    /// keys, or, open already, closes and gives them back to what had them.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings.is_some() {
+            true => self.close_settings(window, cx),
+            false => {
+                let from = window.focused(cx);
+                self.fold_notes(cx);
+                self.open_settings(Section::General, window, cx);
+                self.settings_keys_from = from;
+                if let Some(page) = &self.settings {
+                    window.focus(&page.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Closes Settings the way it opened, by the gear, `Ctrl+,`, or
+    /// `Escape`: the page or note it covered shows again, with the keys
+    /// back where they were.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A restore is preparing; until the restart is decided the page
+        // stays so the prepared restore is not left behind.
+        if self.settings_jobs.read(cx).restoring() || self.settings.take().is_none() {
+            return;
+        }
+        match self.settings_keys_from.take() {
+            Some(from) => window.focus(&from, cx),
+            None => cx.defer_in(window, Self::keys_to_page),
+        }
+        cx.notify();
+    }
+
+    /// Closes Settings for another page, note, or tab, which takes the
+    /// content area and the keys.
+    fn close_settings_for_view(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_none() || self.settings_jobs.read(cx).restoring() {
+            return;
+        }
+        self.settings = None;
+        self.settings_keys_from = None;
+        cx.notify();
+    }
+
+    /// Settings in the content area, open already or opening on `section`.
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            page.update(cx, |page, cx| page.show(section, cx));
+            return;
+        }
+        self.settings_keys_from = None;
+        self.settings_switches = self.workspace.read(cx).switches();
+        let (library, float, jobs) = (
+            self.library.clone(),
+            self.float.clone(),
+            self.settings_jobs.clone(),
+        );
+        let page = cx.new(|cx| SettingsPage::new(library, float, jobs, section, window, cx));
+        cx.subscribe_in(&page, window, |shell, _, _: &Dismissed, window, cx| {
+            shell.close_settings(window, cx)
+        })
+        .detach();
+        self.settings = Some(page);
+        cx.notify();
+    }
+
+    /// Answers the picker the next Back up now or Restore click would open.
+    /// A replay uses this so no real dialog waits for a person.
+    pub fn answer_picker(&mut self, picked: PathAnswer, cx: &mut Context<Self>) {
+        self.settings_jobs
+            .update(cx, |jobs, _| jobs.answer_picker(picked));
+    }
+
+    /// Scratch, Focus, Tasks, and the gear fold the notes bar away.
+    fn fold_notes(&mut self, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_bar_open(false, cx));
+    }
+
+    /// The gear at the rail's foot, lit while Settings shows.
+    fn rail_foot(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = theme.hover;
+        let open = self.settings.is_some();
+        div()
+            .relative()
+            .children((!open).then(|| replay::probe("settings-closed", 0)))
+            .child(
+                div()
+                    .id("rail-gear")
+                    .role(Role::Button)
+                    .aria_label("Settings")
+                    .aria_expanded(open)
+                    .relative()
+                    .child(replay::probe("rail-gear", 0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.))
+                    .rounded(px(9.))
+                    .font_family(CAPTION_FONT)
+                    .text_size(px(15.))
+                    .when(open, |gear| {
+                        gear.bg(theme.selected)
+                            .text_color(theme.accent)
+                            .child(rail_pip(theme))
+                    })
+                    .when(!open, |gear| {
+                        gear.text_color(theme.muted).hover(move |s| s.bg(hover))
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
+                    .child(GLYPH_SETTINGS),
+            )
+    }
+
+    /// **Scratch**, `Ctrl+1`, and `Ctrl+N` from wherever the keys are: a
+    /// study session in front closes first.
+    fn scratch_from_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces
+            .update(cx, |page, cx| page.close_multi_review(window, cx));
+        self.new_scratch(window, cx)
+    }
+
+    /// The gear and `Ctrl+,` from wherever the keys are: a study session in
+    /// front closes first.
+    fn settings_from_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces
+            .update(cx, |page, cx| page.close_multi_review(window, cx));
+        self.toggle_settings(window, cx)
+    }
+
+    /// `Ctrl+1` and `Ctrl+N`: a new note page tagged scratch, in a new tab,
+    /// with the caret in it. If an empty scratch tab is already open, focuses
+    /// it rather than leaving duplicate empty `Untitled` scratch notes behind.
+    fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings_for_view(cx);
+        self.fold_notes(cx);
+        if let Some(ix) = self.workspace.read(cx).open_empty_scratch(cx) {
+            self.workspace
+                .update(cx, |workspace, cx| workspace.activate(ix, window, cx));
+            return;
+        }
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            library.create_scratch(now);
+            cx.notify();
+        });
+        // Once the tabs and the note's page have followed the library.
+        cx.defer_in(window, |shell, window, cx| {
+            if let Some(editor) = shell.spaces.read(cx).open_editor(cx) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        });
+    }
+
+    /// `Ctrl+2` and Notes on the rail. While a note or the new tab page
+    /// shows, it opens the notes bar, or folds it away while it is open.
+    /// From the Focus or Tasks page it shows the active tab again, with the
+    /// bar as it was when the notes were left. A bar `Ctrl+2` opens takes
+    /// the keys; a click on Notes leaves them where they are.
+    fn toggle_notes(&mut self, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings_for_view(cx);
+        let was_open = self.workspace.read(cx).bar_open();
+        let on_page = matches!(
+            self.workspace.read(cx).view(cx),
+            View::Page(Page::Focus | Page::Tasks)
+        );
+        self.workspace.update(cx, |workspace, cx| {
+            if on_page {
+                workspace.back_to_tabs(window, cx);
+            } else {
+                let open = workspace.bar_open();
+                workspace.set_bar_open(!open, cx);
+            }
+        });
+        if by_key && !was_open && !on_page {
+            // Once the bar has drawn, so its focus handle is in the tree.
+            cx.defer_in(window, |shell, window, cx| {
+                let keys = shell.spaces.read(cx).bar_keys();
+                window.focus(&keys, cx);
+            });
+        }
+    }
+
+    /// The rail, under the app mark. Where you are is in the accent colour:
+    /// Notes while a note or the new tab page shows, else the page's entry.
+    /// While Settings shows, only the gear is lit.
+    fn rail(
+        &self,
+        current: Option<Option<Page>>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover = theme.hover;
+        let bar_open = self.workspace.read(cx).bar_open();
+        let in_session = self.library.read(cx).timer().run().is_some();
+        let ring = rail_ring(self.library.read(cx), Clock::now(cx));
+        let paused = matches!(self.library.read(cx).timer().state(), State::Paused { .. });
+        div()
+            .id("rail")
+            .role(Role::TabList)
+            .aria_label("Pages")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .w(px(52.))
+            .h_full()
+            .gap(px(6.))
+            .pt(px(6.))
+            .pb(px(10.))
+            .bg(theme.chrome)
+            .children(
+                RAIL.into_iter()
+                    .enumerate()
+                    .map(|(ix, (entry, id, label, hint, glyph))| {
+                        let selected = match entry {
+                            Rail::Scratch => false,
+                            Rail::Notes => current == Some(None),
+                            Rail::Page(page) => current == Some(Some(page)),
+                        };
+                        div()
+                            .id(id)
+                            .role(Role::Tab)
+                            .aria_label(format!("{label} ({hint})"))
+                            .aria_selected(selected)
+                            .when(entry == Rail::Notes, |item| item.aria_expanded(bar_open))
+                            .relative()
+                            .child(replay::probe("rail", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(36.))
+                            .rounded(px(9.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(16.))
+                            .when(selected, |item| {
+                                item.bg(theme.selected)
+                                    .text_color(theme.accent)
+                                    .child(rail_pip(theme))
+                            })
+                            .when(!selected, |item| {
+                                item.text_color(theme.muted).hover(move |s| s.bg(hover))
+                            })
+                            // A running session shows on Focus in the link
+                            // blue, with its ring, so it never reads as
+                            // where you are.
+                            .when(
+                                entry == Rail::Page(Page::Focus) && in_session && !selected,
+                                |item| item.text_color(theme.link),
+                            )
+                            // Straight to the shell, not through an action,
+                            // which starts from the control that last had
+                            // the keys and is lost once that control has
+                            // left the screen.
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |shell, _, window, cx| match entry {
+                                Rail::Scratch => shell.scratch_from_anywhere(window, cx),
+                                Rail::Notes => shell.toggle_notes(false, window, cx),
+                                Rail::Page(page) => {
+                                    window.dispatch_action(Navigate(page).boxed_clone(), cx)
+                                }
+                            }))
+                            .map(|item| {
+                                if entry == Rail::Page(Page::Focus) {
+                                    let color = if selected {
+                                        theme.accent
+                                    } else if in_session {
+                                        theme.link
+                                    } else {
+                                        theme.muted
+                                    };
+                                    item.child(rail_focus_mark(color, ring, paused, theme))
+                                } else {
+                                    item.child(glyph)
+                                }
+                            })
+                    }),
+            )
+            .child(div().flex_1())
+            .child(self.rail_foot(theme, cx))
+    }
+
+    /// The content area while the tabs show: each pane's note, new tab
+    /// page, or recent notes, which the workspace lays out side by side.
+    /// The notes bar's page draws a note, as it reads the workspace, so each
+    /// is drawn here rather than from inside the workspace.
+    fn panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.ensure_shown(window, cx));
+        let (panes, keyed) = {
+            let workspace = self.workspace.read(cx);
+            (workspace.panes(), workspace.tabs().keyed())
+        };
+        let drawn: Vec<(Pane, gpui::AnyElement)> = panes
+            .into_iter()
+            .map(|(pane, shows)| {
+                let element = match shows {
+                    Shows::Tab(Tab::Note(id)) => self
+                        .spaces
+                        .update(cx, |page, cx| page.note_pane(id, pane == keyed, window, cx)),
+                    Shows::Tab(Tab::New) => self
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
+                    Shows::Recent => self
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.recent_page(cx)),
+                };
+                (pane, element)
+            })
+            .collect();
+        self.workspace
+            .update(cx, |workspace, cx| workspace.content(drawn, window, cx))
+    }
+
+    fn banner(&self, theme: &Theme) -> Option<impl IntoElement> {
+        let text: SharedString = match &self.save {
+            SaveHealth::Saving => return None,
+            SaveHealth::Failing(reason) => format!(
+                "Flumen can't save right now. It keeps your changes and keeps trying. ({reason})"
+            )
+            .into(),
+            SaveHealth::Stopped => "Flumen stopped saving. Changes from now on won't be kept. Restart Flumen to save again.".into(),
+        };
+        Some(
+            div()
+                .flex_none()
+                .px(px(16.))
+                .py(px(8.))
+                .bg(theme.warning)
+                .text_color(theme.warning_text)
+                .text_size(px(13.))
+                .child(text),
+        )
+    }
+}
+
+impl Shell {
+    /// Loads each note whose links to a renamed note wait for its new
+    /// title, which it takes as it loads. A note already loading isn't
+    /// asked for again.
+    fn load_relabels(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.library.read(cx).notes_to_relabel();
+        for note in waiting {
+            if !self.relabeling.insert(note) {
+                continue;
+            }
+            let loading = crate::loads::load(&self.store, &self.library, note, cx);
+            cx.spawn(async move |shell, cx| {
+                // One that fails stays marked, so it isn't asked for again
+                // on every frame; its links keep their old title.
+                match loading.await {
+                    Ok(()) => {
+                        let _ = shell.update(cx, |shell, _| shell.relabeling.remove(&note));
+                    }
+                    Err(reason) => {
+                        eprintln!(
+                            "flumen: a note that links to a renamed note didn't load: {reason}"
+                        )
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::report::SplitReport::frame_began(cx);
+        self.load_relabels(cx);
+        let theme = *cx.global::<Theme>();
+        if self.search.is_none() {
+            FocusReport::observe_search(cx, SearchSnapshot::default());
+        }
+        let view = self.workspace.read(cx).view(cx);
+        // A tab shown since Settings opened, even the one that showed, goes
+        // back to the tabs.
+        if self.settings.is_some() && self.workspace.read(cx).switches() != self.settings_switches {
+            self.close_settings_for_view(cx);
+        }
+        let bar = self
+            .workspace
+            .read(cx)
+            .bar_open()
+            .then(|| self.spaces.update(cx, |page, cx| page.bar(window, cx)));
+        let content = match (&self.settings, view) {
+            (Some(settings), _) => settings.clone().into_any_element(),
+            (None, View::Page(Page::Focus)) => self.focus.clone().into_any_element(),
+            (None, View::Page(Page::Tasks)) => self.tasks.clone().into_any_element(),
+            (None, View::Note(_) | View::NewTab | View::Page(Page::Spaces)) => {
+                self.panes(window, cx)
+            }
+        };
+        let title_bar = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.title_bar(window, cx));
+        let current = match view {
+            _ if self.settings.is_some() => None,
+            View::Page(page) => Some(Some(page)),
+            View::Note(_) | View::NewTab => Some(None),
+        };
+        keys::walk(div())
+            .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {
+                shell.settings_from_anywhere(window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NewScratch, window, cx| {
+                shell.scratch_from_anywhere(window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleNotes, window, cx| {
+                shell.toggle_notes(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|shell, _: &ShowNotes, window, cx| {
+                    shell.toggle_notes(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &StudyDue, window, cx| {
+                shell.close_settings_for_view(cx);
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.start_due_review(window, cx));
+            }))
+            .on_action(cx.listener(|shell, study: &StudySpaces, window, cx| {
+                shell.close_settings_for_view(cx);
+                let title = study.title.clone();
+                let spaces = study.spaces.clone();
+                shell.spaces.update(cx, |page, cx| {
+                    page.start_multi_review(title, spaces, crate::spaces::ReviewMode::Due, window, cx)
+                });
+            }))
+            .on_action(cx.listener(|shell, menu: &NoteMenu, window, cx| {
+                let (space, item) = (menu.space, menu.item);
+                if item == crate::spaces::NoteItem::Rename {
+                    shell.close_settings_for_view(cx);
+                }
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.pick_note_item(space, item, window, cx));
+            }))
+            // A page chosen from the rail or its keys takes the content
+            // area from the tabs, then the app-level handler goes there.
+            .on_action(cx.listener(|shell, _: &Navigate, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                // From Settings the bar is folded already, so the way back
+                // keeps what was kept when the notes were left.
+                let from_settings = shell.settings.is_some();
+                shell.close_settings_for_view(cx);
+                shell.workspace.update(cx, |workspace, cx| {
+                    workspace.page_chosen(cx);
+                    match from_settings {
+                        true => workspace.set_bar_open(false, cx),
+                        false => workspace.fold_bar_for_page(cx),
+                    }
+                });
+                cx.propagate();
+            }))
+            .on_action(
+                cx.listener(|shell, _: &crate::spaces::RenameNote, window, cx| {
+                    shell
+                        .spaces
+                        .update(cx, |page, cx| page.start_note_rename(window, cx));
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                shell.with_tabs(cx, |w, cx| w.close_keyed(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                shell.with_tabs(cx, |w, cx| w.cycle(false, window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::PrevTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                shell.with_tabs(cx, |w, cx| w.cycle(true, window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::ReopenTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                shell.with_tabs(cx, |w, cx| w.reopen(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::NewTab, window, cx| {
+                shell
+                    .spaces
+                    .update(cx, |page, cx| page.close_multi_review(window, cx));
+                shell.with_tabs(cx, |w, cx| w.new_tab(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::MoveTabLeft, _, cx| {
+                shell.with_tabs(cx, |w, cx| w.move_active(false, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::MoveTabRight, _, cx| {
+                shell.with_tabs(cx, |w, cx| w.move_active(true, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::SplitPane, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.split(window, cx))
+            }))
+            .on_action(cx.listener(|shell, _: &tabs::OtherPane, window, cx| {
+                shell.with_tabs(cx, |w, cx| w.other_pane(window, cx))
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .font_family(UI_FONT)
+            .on_drop(cx.listener(|shell, paths: &gpui::ExternalPaths, _, cx| {
+                let paths = paths.paths().to_vec();
+                crate::open_file::open_paths(paths, shell.library.clone(), cx);
+            }))
+            .child(replay::frame_start())
+            .child(title_bar)
+            .children(self.banner(&theme))
+            .children(crate::pdf::notice_bar(&theme, cx))
+            .children(crate::open_file::folder_ask_bar(&theme, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.rail(current, &theme, cx))
+                    // The content area, one piece with the tab you work in,
+                    // rounded where it meets the rail.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .rounded_tl(px(10.))
+                            .overflow_hidden()
+                            .bg(theme.background)
+                            .children(bar)
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(content)
+                                    .child(self.session.clone())
+                                    .children(self.spaces.update(cx, |page, cx| {
+                                        page.multi_review_overlay(&theme, window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .children(self.search.clone())
+            .children(self.palette.clone())
+            .child(frame_end())
+    }
+}
+
+/// The root's last child: under `--report-pages` it times the window's
+/// frame, from the start of the shell's render to the end of this paint.
+fn frame_end() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        |_, _, _, cx| crate::report::SplitReport::frame_painted(cx),
+    )
+    .absolute()
+    .size_0()
+}
+
+fn restore_focus(to: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
+    match to {
+        Some(handle) => window.focus(&handle, cx),
+        None => window.blur(cx),
+    }
+}

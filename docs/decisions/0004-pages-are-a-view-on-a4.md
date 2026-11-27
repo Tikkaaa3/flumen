@@ -21,4 +21,4 @@ A note is hard to find again in one endless scroll, so a Pages Space shows real 
 - Ink stays with its text across breaks, because an anchor names a character or a row and resolves through the placed frame.
 - Counting pages needs every block measured. The editor measures lazily and holds the view back from breaks that are not final.
 - The paper size, the margins, and the type are part of how every stored document looks. Changing any of them moves the breaks of every document and the place of every margin stroke, whose points are in page units from the text area's left edge.
-- A second paper size or stored manual breaks would need a new column or table, a migration, and a rewrite of placement in `crates/focus/src/editor/surface.rs`.
+- A second paper size or stored manual breaks would need a new column or table, a migration, and a rewrite of placement in `crates/flumen/src/editor/surface.rs`.

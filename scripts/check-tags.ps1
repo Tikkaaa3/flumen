@@ -18,14 +18,14 @@
 # `tag-picker-typed`, whose index is how many characters the field held in
 # the frame that painted it, so Enter picks from the rows that frame listed.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-tags')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-tags')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -51,7 +51,7 @@ function Read-Report([string[]]$lines) {
         if ($line -match "^spaces-list snapshot=\d+ view=(\w+) rows=\d+ trashed=\d+ sort=\w+ kind=\S+ favorites=(\w+) scratch=\w+ query=$q picked=\d+ popover=(.*) picker=(-|$q) notice=$q empty=(-|$q) focus=(.*) unix-ms=\d+$") {
             $bar = [pscustomobject]@{
                 Trash = $Matches[1] -eq 'trash'; Fav = $Matches[2]; Popover = $Matches[4]; Notice = Unquote $Matches[7]
-                Empty = if ($Matches[8] -eq '-') { '' } else { Unquote $Matches[9] }; Focus = $Matches[10]
+                Empty = if ($Matches[8] -eq '-') { '' } else { Unquote $Matches[9] }; Focus =$Matches[10]
                 Tags = [Collections.Generic.List[string]]::new(); Rows = [Collections.Generic.List[string]]::new()
             }
             $bars.Add($bar)
@@ -83,7 +83,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
     $path
 }
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -101,11 +101,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -160,7 +160,7 @@ $steps = @(
     RightClick 'space-row' 1; Wait 'row-menu-trash'; Click 'row-menu-trash'; Pause 300
     Click 'filter-toggle' 4; Pause 300; Click 'filter-toggle' 4; Pause 300
 )
-$run = Invoke-Focus $dir (Save-Replay 'tags' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'tags' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  last: $(Last $run)"
 
@@ -183,7 +183,7 @@ Check (Has $run "*tags=``[deep WORK teal``] rows=``[$S3 {deep WORK} | $S2``* {de
 Check (Has $run "trash=true fav=false tags=``[deep WORK teal``] rows=``[$S2``* {deep WORK}``]*") 'the Trash keeps the note''s tags and star'
 
 # A restart shows the same tags, colours, stars, and order.
-$again = Invoke-Focus $dir (Save-Replay 'again' @(Wait 'space-row' 1; Pause 300))
+$again = Invoke-Flumen $dir (Save-Replay 'again' @(Wait 'space-row' 1; Pause 300))
 $first = $again.Bars | Select-Object -First 1
 Check ($first -and (Show $first) -like "trash=false fav=false tags=``[deep WORK teal``] rows=``[$S3 {deep WORK} | $S1 {deep WORK}``]*") "after a restart the bar has the same tags, colour, and notes ($(if ($first) { Show $first }))"
 

@@ -25,8 +25,8 @@
 # also saves PrintWindow captures of the bar on Pages in the light and dark
 # themes, of the draw row, and of the bar on a canvas.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-toolbar'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-toolbar'),
     [string]$Shots,
     # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
     [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
@@ -37,7 +37,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -109,7 +109,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
@@ -127,16 +127,16 @@ function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     [Diagnostics.Process]::Start($psi)
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
-    $p = Start-Focus $dir $replay (@('--report-toolbar') + $Extra)
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+    $p = Start-Flumen $dir $replay (@('--report-toolbar') + $Extra)
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -226,7 +226,7 @@ $pages = @(
     Key 'ctrl-d'; Pause 200; Key 'escape'; Pause 200; Key 'ctrl-d'; Pause 200; Key 'ctrl-d'; Pause 300
     Click 'bar-text-tool'; Pause 200; Key 'escape'; Pause 300
 )
-$run = Invoke-Focus $dir (Save-Replay 'pages' $pages)
+$run = Invoke-Flumen $dir (Save-Replay 'pages' $pages)
 Check (Ran $run $pages) "the Pages replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 Check (Test-Rows $run) "every bar drawn shows its row's buttons in order with the table's tooltips ($($run.Bars.Count) bars)"
 
@@ -280,7 +280,7 @@ $canvas = @(
     Text 'boxed'; Click 'bar-heading'; Text '!'; Pause 200; Key 'escape'; Pause 200
     Click 'bar-done'; Pause 200; Click 'bar-hand'; Pause 200; Click 'bar-select'; Pause 200
 )
-$board = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)
+$board = Invoke-Flumen $dir (Save-Replay 'canvas' $canvas)
 Check (Ran $board $canvas) "the canvas replay ran all its steps and quit ($($board.Steps.Count) step lines)"
 Check (Test-Rows $board -Canvas) "every bar on the canvas shows the table's buttons and tooltips ($($board.Bars.Count) bars)"
 $preLit = @($board.Bars | Where-Object { $_.Row -eq 'text' -and $_.Items['bar-heading'] -and $_.Items['bar-heading'].Lit -and $_.Items['bar-bold'].Lit -and -not $_.Items['bar-heading'].Inert })
@@ -299,7 +299,7 @@ $code = @(
     Click 'bar-bold'; Text ' x'; Key 'ctrl-i'; Text 'y'; Key 'shift-home'; Hover 'bar-italic'; Pause 700
 )
 $codeDir = Join-Path $Data 'code'
-$inCode = Invoke-Focus $codeDir (Save-Replay 'code' $code)
+$inCode = Invoke-Flumen $codeDir (Save-Replay 'code' $code)
 Check (Ran $inCode $code) "the code replay ran all its steps and quit ($($inCode.Steps.Count) step lines)"
 $codeBars = @($inCode.Bars | Where-Object { $_.Row -eq 'text' -and $_.Items['bar-code'].Lit })
 $awake = @($codeBars | Where-Object { $b = $_; @($marks | Where-Object { $b.Items[$_].Lit -or -not $b.Items[$_].Inert }).Count -gt 0 })
@@ -327,7 +327,7 @@ $narrow = @(
     Hover 'pane-undo'; Hover 'pane-redo'
 )
 $narrowDir = Join-Path $Data 'narrow'
-$small = Invoke-Focus $narrowDir (Save-Replay 'narrow' $narrow) @('--window-size', '640x420')
+$small = Invoke-Flumen $narrowDir (Save-Replay 'narrow' $narrow) @('--window-size', '640x420')
 Check (Ran $small $narrow) "at the 640 by 420 minimum window every button of the three rows and the pane's column can be pointed at, Text, Draw, and Done clicked, and again with the Linked panel open ($($small.Steps.Count) step lines)"
 $smallRows = @($small.Bars | ForEach-Object { $_.Row })
 $smallSwitches = @(for ($i = 0; $i -lt $smallRows.Count; $i++) { if ($i -eq 0 -or $smallRows[$i] -ne $smallRows[$i - 1]) { $smallRows[$i] } })
@@ -342,7 +342,7 @@ $ime = @(
     Pause 200; Click 'bar-heading'; Pause 200
 )
 $imeDir = Join-Path $Data 'ime'
-$composed = Invoke-Focus $imeDir (Save-Replay 'ime' $ime)
+$composed = Invoke-Flumen $imeDir (Save-Replay 'ime' $ime)
 Check (Ran $composed $ime) "the IME replay ran all its steps and quit ($($composed.Steps.Count) step lines)"
 $imeLines = @(Space-Lines (Get-Dump $imeDir) 'Ime')
 $wantIme = "h1 [] `"ab$([char]0x304B)$([char]0x306A)`""
@@ -362,11 +362,11 @@ function All-Lines($dump, [string]$title) {
     }
 }
 function Run-Lines([string]$dir, [string]$name, [object[]]$steps, [string[]]$Extra = @()) {
-    $p = Start-Focus $dir (Save-Replay $name $steps) (@('--report-toolbar') + $Extra)
+    $p = Start-Flumen $dir (Save-Replay $name $steps) (@('--report-toolbar') + $Extra)
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
-    try { if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $name" } } finally { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${name}: $($stderr.Result)" }
+    try { if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $name" } } finally { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${name}: $($stderr.Result)" }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 $over = Join-Path $Data 'over'
@@ -424,7 +424,7 @@ if ($Shots) {
         )) {
         $shotDir = Join-Path $Data "shot-$($shot[0])"
         Copy-Item -Recurse (Join-Path $Data $shot[1]) $shotDir
-        $p = Start-Focus $shotDir (Save-Replay "shot-$($shot[0])" $shot[2] -quitAfter 9000) $shot[3]
+        $p = Start-Flumen $shotDir (Save-Replay "shot-$($shot[0])" $shot[2] -quitAfter 9000) $shot[3]
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds 5000

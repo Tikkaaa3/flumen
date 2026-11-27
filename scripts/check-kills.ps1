@@ -6,7 +6,7 @@
 #   pwsh -File scripts/check-kills.ps1 [-Runs 1000] [-Seed 1234]
 # The seed defaults to a random value and is always printed, so a failed
 # run can be repeated. Each run copies the seeded template, launches the
-# release focus.exe with --replay against its own folder, waits a random
+# release flumen.exe with --replay against its own folder, waits a random
 # 50 ms to 4 s so kills land in startup, the first edits, and steady
 # editing, and kills the process through its own handle. It then opens the
 # folder with check_db.exe, requiring SQLite's integrity check, an empty
@@ -32,8 +32,8 @@
 param(
     [int]$Runs = 1000,
     [Nullable[int]]$Seed,
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-kills')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-kills')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,13 +41,13 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 # The launch a run is holding, so Ctrl+C and a terminating error can always
-# kill it before the script leaves a focus.exe working on a folder it is
+# kill it before the script leaves a flumen.exe working on a folder it is
 # about to check.
 $script:heldLaunch = $null
 
 # A hard kill is TerminateProcess, as a crash is, not a window close. It
 # goes through the process handle, so a recycled PID can never be hit.
-function Stop-FocusHard($launch) {
+function Stop-FlumenHard($launch) {
     $proc = $launch.Process
     try {
         if (-not $proc.HasExited) { $proc.Kill() }
@@ -60,7 +60,7 @@ function Stop-HeldLaunch {
     $launch = $script:heldLaunch
     $script:heldLaunch = $null
     if ($null -eq $launch) { return }
-    Stop-FocusHard $launch | Out-Null
+    Stop-FlumenHard $launch | Out-Null
 }
 
 trap {
@@ -77,7 +77,7 @@ $masterSeed = [int]$Seed
 $rng = [Random]::new($masterSeed)
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -185,7 +185,7 @@ function Get-DbProblem([string]$dir, [switch]$Recover) {
     (Get-DbCheck $dir -Recover:$Recover).Problem
 }
 
-function Start-Focus([string]$dir, [string[]]$Extra) {
+function Start-Flumen([string]$dir, [string[]]$Extra) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -212,15 +212,15 @@ function Start-Focus([string]$dir, [string[]]$Extra) {
     $launch
 }
 
-function Wait-Focus($launch, [int]$timeoutMs) {
+function Wait-Flumen($launch, [int]$timeoutMs) {
     try {
         if (-not $launch.Process.WaitForExit($timeoutMs)) {
-            Stop-FocusHard $launch | Out-Null
-            throw "focus did not quit within $timeoutMs ms"
+            Stop-FlumenHard $launch | Out-Null
+            throw "flumen did not quit within $timeoutMs ms"
         }
     } finally {
         if (-not $launch.Process.HasExited) {
-            Stop-FocusHard $launch | Out-Null
+            Stop-FlumenHard $launch | Out-Null
         }
     }
     $code = $launch.Process.ExitCode
@@ -239,7 +239,7 @@ function Wait-Focus($launch, [int]$timeoutMs) {
 # exit 0, printing nothing on stderr.
 function Get-ReopenProblem([string]$dir) {
     try {
-        $run = Wait-Focus (Start-Focus $dir @('--exit-after-first-frame')) 15000
+        $run = Wait-Flumen (Start-Flumen $dir @('--exit-after-first-frame')) 15000
     } catch {
         return $_.Exception.Message
     }
@@ -276,7 +276,7 @@ if ($LASTEXITCODE -ne 0) { throw 'seed --tasks failed' }
 if ($LASTEXITCODE -ne 0) { throw 'seed --images failed' }
 # A clean seed leaves no WAL, and a copied -shm would describe another
 # process's shared memory.
-Remove-Item -Force (Join-Path $template 'focus.db-wal'), (Join-Path $template 'focus.db-shm') -ErrorAction SilentlyContinue
+Remove-Item -Force (Join-Path $template 'flumen.db-wal'), (Join-Path $template 'flumen.db-shm') -ErrorAction SilentlyContinue
 # The counts that show a run's replay reached the disk. check_db prints
 # them on the same line as its checks, so a killed folder and the template
 # compare as plain strings.
@@ -292,7 +292,7 @@ if ($null -eq $templateDump) { throw 'dump failed on the template' }
 if ($LASTEXITCODE -ne 0) { throw 'seed --cards failed' }
 & $seedExe $backupSource --images 2 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'seed --images failed' }
-Remove-Item -Force (Join-Path $backupSource 'focus.db-wal'), (Join-Path $backupSource 'focus.db-shm') -ErrorAction SilentlyContinue
+Remove-Item -Force (Join-Path $backupSource 'flumen.db-wal'), (Join-Path $backupSource 'flumen.db-shm') -ErrorAction SilentlyContinue
 $problem = Get-DbProblem $backupSource
 if ($problem) { throw "the backup source is not clean: $problem" }
 $backupDump = Get-DumpLines $backupSource
@@ -300,7 +300,7 @@ if ($null -eq $backupDump) { throw 'dump failed on the backup source' }
 
 $backupReplay = Join-Path $Data 'backup.json'
 Save-Replay $backupReplay @(@{ backup = $zip }) 0 | Out-Null
-$run = Wait-Focus (Start-Focus $backupSource @('--replay', $backupReplay)) 120000
+$run = Wait-Flumen (Start-Flumen $backupSource @('--replay', $backupReplay)) 120000
 if ($run.Code -ne 0 -or $run.Err.Trim() -or -not (Test-Path $zip)) {
     throw "the backup launch failed: exit $($run.Code), $($run.Err.Trim())"
 }
@@ -310,7 +310,7 @@ if ($run.Code -ne 0 -or $run.Err.Trim() -or -not (Test-Path $zip)) {
 Write-Host '==> smoke'
 $smoke = Join-Path $Data 'smoke'
 Copy-Item -Recurse $template $smoke
-$run = Wait-Focus (Start-Focus $smoke @('--replay', $replayPath)) 120000
+$run = Wait-Flumen (Start-Flumen $smoke @('--replay', $replayPath)) 120000
 if ($run.Code -ne 0 -or $run.Err.Trim()) {
     throw "the replay smoke run failed: exit $($run.Code), $($run.Err.Trim())"
 }
@@ -341,7 +341,7 @@ foreach ($marker in $markers) {
 Get-ChildItem $Data -Directory | Where-Object { $_.Name -like 'smoke-restore*' } | Remove-Item -Recurse -Force
 
 # A hard kill is TerminateProcess, as a crash is, not a window close;
-# Stop-FocusHard, at the top, goes through the process handle.
+# Stop-FlumenHard, at the top, goes through the process handle.
 
 function Get-RunSiblings([string]$leaf) {
     @(Get-ChildItem $runsDir -Directory -ErrorAction SilentlyContinue |
@@ -419,7 +419,7 @@ for ($n = 1; $n -le $Runs; $n++) {
         }
 
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        $launch = Start-Focus $dir @('--replay', $replayPath)
+        $launch = Start-Flumen $dir @('--replay', $replayPath)
         Start-Sleep -Milliseconds $delay
         # An app that left on its own is a replay that failed, not a kill;
         # counting it would let the test pass without ever killing an edit.
@@ -429,9 +429,9 @@ for ($n = 1; $n -le $Runs; $n++) {
             $script:lastCode = $launch.Process.ExitCode
             $script:heldLaunch = $null
             $launch.Process.Dispose()
-            throw "focus exited by itself after $($watch.ElapsedMilliseconds) ms, before its kill (exit $($script:lastCode)): $($err.Trim())"
+            throw "flumen exited by itself after $($watch.ElapsedMilliseconds) ms, before its kill (exit $($script:lastCode)): $($err.Trim())"
         }
-        $killed = Stop-FocusHard $launch
+        $killed = Stop-FlumenHard $launch
         $out = $launch.Out.Result
         $err = $launch.Err.Result
         $script:lastCode = $launch.Process.ExitCode
@@ -441,10 +441,10 @@ for ($n = 1; $n -le $Runs; $n++) {
         # Process.Kill ends a process with exit code -1. Any other code means
         # it left between the check and the kill, however narrow that race.
         if ($script:lastCode -ne -1) {
-            throw "focus ended by itself (exit $($script:lastCode)) instead of dying on the kill: $($err.Trim())"
+            throw "flumen ended by itself (exit $($script:lastCode)) instead of dying on the kill: $($err.Trim())"
         }
-        if ($err -match '(?m)^(focus:|replay step=\d+ .* failed)') {
-            throw "focus reported a problem before its kill: $($err.Trim())"
+        if ($err -match '(?m)^(flumen:|replay step=\d+ .* failed)') {
+            throw "flumen reported a problem before its kill: $($err.Trim())"
         }
         $killedWhileEditing = $out -match '(?m)^replay step='
         if ($killedWhileEditing) {
@@ -459,11 +459,11 @@ for ($n = 1; $n -le $Runs; $n++) {
             # launch recovers, so it is not itself a failure. A kill can also
             # land inside that launch's first open, in SQLite's switch from
             # the backup's rollback journal to WAL: it leaves a hot
-            # focus.db-journal that only a read-write open can roll back.
+            # flumen.db-journal that only a read-write open can roll back.
             # That is recovery, not damage, so the check makes and opens a
             # read-write copy instead of reading the folder as it was left;
             # every check after the relaunch still reads the folder itself.
-            if (Test-Path (Join-Path $dir 'focus.db')) {
+            if (Test-Path (Join-Path $dir 'flumen.db')) {
                 $problem = Get-DbProblem $dir -Recover
                 if ($problem) { throw "the killed folder is not clean: $problem" }
             } else {
@@ -512,8 +512,8 @@ for ($n = 1; $n -le $Runs; $n++) {
                 # The kept-aside old data is the user's way back, so it must
                 # be whole: a folder without its database or images is a
                 # failed restore, not a state to skip.
-                if (-not (Test-Path (Join-Path $sibling.FullName 'focus.db'))) {
-                    throw "the kept-aside old folder $($sibling.Name) has no focus.db"
+                if (-not (Test-Path (Join-Path $sibling.FullName 'flumen.db'))) {
+                    throw "the kept-aside old folder $($sibling.Name) has no flumen.db"
                 }
                 if ($templateImages -gt 0) {
                     $keptImages = @(Get-ChildItem (Join-Path $sibling.FullName 'images') -File -ErrorAction SilentlyContinue).Count
@@ -538,7 +538,7 @@ for ($n = 1; $n -le $Runs; $n++) {
         continue
     } finally {
         # A run that throws, or a Ctrl+C that arrives mid-run, must never
-        # leave focus.exe holding the folder the next check opens.
+        # leave flumen.exe holding the folder the next check opens.
         Stop-HeldLaunch
     }
 

@@ -2,11 +2,11 @@
 
 ## Status
 
-Accepted on 2026-11-12. That closing the main window keeps Focus in the tray, and that a second launch brings the window back, was agreed on 2026-11-12.
+Accepted on 2026-11-12. That closing the main window keeps Flumen in the tray, and that a second launch brings the window back, was agreed on 2026-11-12.
 
 ## Context
 
-With the floating companion on, closing the main window must leave Focus running in the tray, and launching Focus again must bring the window back. While it is closed, the window can be hidden with `ShowWindow`, or destroyed and built again on the way back. Both were designed and compared before the build.
+With the floating companion on, closing the main window must leave Flumen running in the tray, and launching Flumen again must bring the window back. While it is closed, the window can be hidden with `ShowWindow`, or destroyed and built again on the way back. Both were designed and compared before the build.
 
 `Shell` owns the pages, the `Ticker`, the save-health loop, and the replay runner. Each page holds view state that is not stored: the caret, the scroll position, and the verbs waiting in a load queue. Destroying the window drops that state, or moves each piece to the app level, and the replay runner loses the one window it drives. Hiding keeps all of it.
 
@@ -15,7 +15,7 @@ The measurements left little to win by destroying the window. With the seeded 20
 ## Decision
 
 - While the companion is on, `Float::main_may_close` turns the main window's Close into `MainCloseAsked`, and the controller hides the window with `Effect::Hide`. The window is never destroyed, so `Shell` and everything it owns live for the whole process.
-- A second launch, the tray's "Open Focus", and the popup's "Open Focus" show the window again with `Effect::BringBack`.
+- A second launch, the tray's "Open Flumen", and the popup's "Open Flumen" show the window again with `Effect::BringBack`.
 - With the companion off, Close destroys the window, and the app quits once no `Shell` window remains. Close does the same when nothing on screen could bring a hidden window back, with no tray icon and no companion icon showing.
 
 ## Consequences

@@ -17,14 +17,14 @@
 # know the shuffle: they grade by position, and the checks read which card
 # each step showed from the report.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-review')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-review')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -70,7 +70,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -88,11 +88,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -159,7 +159,7 @@ for ($i = 1; $i -le 10; $i++) { $steps += Key 'enter'; $steps += Wait 'review-go
 $steps += Wait 'review-restart'; $steps += Click 'review-close'
 
 $before = Get-Dump $deck
-$run = Invoke-Focus $deck (Save-Replay 'deck' $steps)
+$run = Invoke-Flumen $deck (Save-Replay 'deck' $steps)
 $after = Get-Dump $deck
 Check (Ran $run $steps) "the review replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
@@ -202,7 +202,7 @@ $drag = @(@{ down = @{ x = 400; y = 200 } }, @{ move = @{ x = 460; y = 220 } }, 
 $drawData = Join-Path $Data 'draw'
 Copy-Item -Recurse $deck $drawData
 $steps = @((Wait 'space-review'), (Key 'ctrl-d')) + $drag
-$run = Invoke-Focus $drawData (Save-Replay 'draw' $steps)
+$run = Invoke-Flumen $drawData (Save-Replay 'draw' $steps)
 $strokes = @(Get-Dump $drawData | Where-Object { $_ -clike 'stroke *' })
 Check ((Ran $run $steps) -and $strokes.Count -eq 1) "with the editor holding the keys, Ctrl+D and a drag draw a stroke ($($strokes -join '; '))"
 
@@ -215,7 +215,7 @@ $steps = @(
     (Key 'ctrl-4'), (Wait 'tasks-add'), (Click 'tab' 0), (Wait 'space-review')
 )
 $before = Get-Dump $keysData
-$run = Invoke-Focus $keysData (Save-Replay 'keys' $steps)
+$run = Invoke-Flumen $keysData (Save-Replay 'keys' $steps)
 $after = Get-Dump $keysData
 Check (Ran $run $steps) "the keys replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
@@ -235,7 +235,7 @@ $steps = @(
     (Key 'space'), (Key '1')
 )
 $before = Get-Dump $tagData
-$run = Invoke-Focus $tagData (Save-Replay 'tag' $steps)
+$run = Invoke-Flumen $tagData (Save-Replay 'tag' $steps)
 $after = Get-Dump $tagData
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
 $states = @($run.Reviews | ForEach-Object State) -join ','
@@ -251,7 +251,7 @@ $steps = @(
     (Wait 'space-review'), (Click 'space-review'), (Wait 'review-card')
     (Key 'enter'), (Repeat 'enter'), (Repeat 'enter'), (Repeat 'enter'), (Repeat '2'), (Repeat '1')
 )
-$run = Invoke-Focus $heldData (Save-Replay 'held' $steps)
+$run = Invoke-Flumen $heldData (Save-Replay 'held' $steps)
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
 $states = @($run.Reviews | ForEach-Object State) -join ','
 Check ((Ran $run $steps) -and $states -ceq 'closed,question,answer' -and $run.Reviews[-1].Left -eq 10) "a held Enter shows the answer once, and its repeats and repeated 2 and 1 do nothing ($states; $(Show-Review $run.Reviews[-1]))"
@@ -265,7 +265,7 @@ $steps = @(
     (Wait 'space-review'), (Click 'space-review'), (Wait 'review-card'), (Key 'space'), (Wait 'review-got-it'), (Key '2')
     (Wait 'review-restart'), (Key 'escape')
 )
-$run = Invoke-Focus $canvas (Save-Replay 'canvas' $steps)
+$run = Invoke-Flumen $canvas (Save-Replay 'canvas' $steps)
 Check (Ran $run $steps) "the canvas replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Review, change by change:"; $run.Reviews | ForEach-Object { "    $(Show-Review $_)" }
 Check ($run.Reviews[0].Cards -eq 0 -and $run.Reviews[0].State -eq 'closed') "a Space with no card shows no Study button ($(Show-Review $run.Reviews[0]))"

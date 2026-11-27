@@ -21,7 +21,7 @@ A checklist line in a Space can become a task on the Tasks page. Checking it in 
 
 - The Tasks page lists tracked tasks without loading any document, because the mirror holds the title and done state.
 - A check made from the Tasks page is an ordinary undo step in the line's Space.
-- Every caller that changes a joined task must handle `NeedsDocument`. The load queue in `crates/focus/src/loads.rs` exists for this.
+- Every caller that changes a joined task must handle `NeedsDocument`. The load queue in `crates/flumen/src/loads.rs` exists for this.
 - `check_db` verifies the mirror in SQL, and attaching a document repairs any difference.
 - The Tasks page shows the line's text without its marks.
 - Reversing this, to the task as the source or to one shared record, means migrating every task that has a line and rewriting the mirror, the callers of the load queue, and the rule that the writer releases a line before another task claims it.

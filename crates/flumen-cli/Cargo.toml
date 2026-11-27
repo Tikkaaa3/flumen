@@ -1,0 +1,25 @@
+[package]
+name = "flumen-cli"
+version = "1.0.0"
+edition.workspace = true
+publish.workspace = true
+
+# The `flumen` command: every Local AI tool as a console command, for AI apps
+# with a terminal. The installer puts it at `<install dir>\bin\flumen.exe`;
+# the app itself stays the window program `<install dir>\flumen.exe`.
+[[bin]]
+name = "flumen-cli"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "=0.22.1"
+flumen-mcp = { path = "../flumen-mcp" }
+serde_json = "=1.0.154"
+# Win32_Graphics_Gdi: flumen-mcp's hidden window class needs it, and gets it
+# from the app's features when the app is built; this gives it the same when
+# the command is built alone.
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Diagnostics_ToolHelp",
+] }

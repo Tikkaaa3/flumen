@@ -1,6 +1,6 @@
 # Drives the Pages editor end to end on the seeded 20-page document.
 #   pwsh -File scripts/check-pages.ps1
-# Run `cargo build --release` first. Input goes only to the Focus window
+# Run `cargo build --release` first. Input goes only to the Flumen window
 # (see win.ps1); a step that can't get the foreground stops the run.
 #
 # 1. Types every Markdown shortcut, sets marks with Ctrl+B, Ctrl+I, and
@@ -12,9 +12,9 @@
 #    prefix of what was typed that holds everything sent more than 150 ms
 #    before the kill.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-pages'),
-    [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-pages-out')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-pages'),
+    [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-pages-out')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,26 +27,26 @@ function Check([bool]$ok, [string]$what) {
     if ($ok) { "PASS $what" } else { "FAIL $what"; $script:failures++ }
 }
 
-function Start-Focus {
+function Start-Flumen {
     $p = Start-Process -FilePath $exePath -ArgumentList @('--no-companion', '--data-dir', "`"$Data`"") -PassThru
     $h = Wait-Window -ProcessId $p.Id
     Start-Sleep -Milliseconds 1500
     return $p, $h
 }
 
-function Stop-Focus($p, $h) {
+function Stop-Flumen($p, $h) {
     Send-Key $h 'Alt+F4'
-    if (-not $p.WaitForExit(10000)) { throw 'focus did not quit after Alt+F4' }
+    if (-not $p.WaitForExit(10000)) { throw 'flumen did not quit after Alt+F4' }
 }
 
 function Get-Dump {
-    $dump = cargo run --release -q -p focus-store --example dump -- $Data 2>$null
+    $dump = cargo run --release -q -p flumen-store --example dump -- $Data 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'dump failed' }
     return @($dump)
 }
 
 function Click-Middle($h) {
-    $c = [FocusWin]::ClientRect($h)
+    $c = [FlumenWin]::ClientRect($h)
     Click-Client $h ([int]($c[2] * 0.75)) ([int]($c[3] * 0.5))
 }
 
@@ -103,11 +103,11 @@ function Find-DoneCheckbox([string]$shot) {
 
 Remove-Item -Recurse -Force $Data, $Out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data, $Out | Out-Null
-cargo run --release -q -p focus-store --example seed -- $Data --document 20
+cargo run --release -q -p flumen-store --example seed -- $Data --document 20
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 $seeded = Get-Dump
 
-$p, $h = Start-Focus
+$p, $h = Start-Flumen
 try {
     Click-Middle $h
     Send-Key $h 'Ctrl+End'
@@ -150,7 +150,7 @@ try {
     Save-WindowShot $h "$Out\checkbox-clicked.png"
     Click-Middle $h
     Save-Positions $h 'first'
-    Stop-Focus $p $h
+    Stop-Flumen $p $h
 } finally {
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 }
@@ -180,11 +180,11 @@ Check ((Compare-Object $tail $expected -SyncWindow 0).Count -eq 0) 'the added bl
 if ((Compare-Object $tail $expected -SyncWindow 0).Count -ne 0) { $tail | ForEach-Object { "  got: $_" } }
 Check ((Compare-Object $first[0..($seeded.Count - 1)] $seeded -SyncWindow 0).Count -eq 0) 'the seeded blocks are unchanged'
 
-$p, $h = Start-Focus
+$p, $h = Start-Flumen
 try {
     Click-Middle $h
     Save-Positions $h 'second'
-    Stop-Focus $p $h
+    Stop-Flumen $p $h
 } finally {
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 }
@@ -199,7 +199,7 @@ Check ((Compare-Object $first $second -SyncWindow 0).Count -eq 0) 'the dump is i
 # the same QueryPerformanceCounter clock.
 $typed = -join (1..400 | ForEach-Object { [char](97 + ($_ - 1) % 26) })
 $ms = { param($ticks) $ticks * 1000.0 / [Diagnostics.Stopwatch]::Frequency }
-$p, $h = Start-Focus
+$p, $h = Start-Flumen
 $sentAt = @()
 try {
     Click-Middle $h

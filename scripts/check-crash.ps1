@@ -7,7 +7,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $expected = 5
 
 Write-Host '==> crash suite'
-$output = cargo test -p focus-store --release --test crash -- --ignored --show-output 2>&1 | ForEach-Object { "$_" }
+$output = cargo test -p flumen-store --release --test crash -- --ignored --show-output 2>&1 | ForEach-Object { "$_" }
 $code = $LASTEXITCODE
 $output | Write-Host
 if ($code -ne 0) {

@@ -8,8 +8,8 @@
 # stored from the dump. It runs alone, or dot-sourced by a runner that
 # sums its PASS and FAIL lines.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "focus-check-images-pages-$PID"),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "flumen-check-images-pages-$PID"),
     [switch]$NoBuild
 )
 
@@ -19,7 +19,7 @@ Push-Location (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
 try {
 
 if (-not $NoBuild) {
-    cargo build --release -q -p focus -p focus-store --bins --examples
+    cargo build --release -q -p flumen -p flumen-store --bins --examples
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 $exePath = (Resolve-Path $Exe).Path
@@ -149,11 +149,11 @@ function Invoke-Run([string]$name, [string[]]$Extra = @()) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $name" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $name" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${name}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${name}: $($stderr.Result)" }
     $run = Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
     $run | Add-Member -NotePropertyMembers @{ Dump = (Get-Dump $dir); Dir = $dir; Name = $name; Sent = $script:steps.Count }
     $run

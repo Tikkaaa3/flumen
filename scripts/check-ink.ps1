@@ -12,8 +12,8 @@
 # and bounds in page units on that sheet) and of the page placement. The
 # checks read those, the dump, and check_db.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-ink'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-ink'),
     # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
     [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
 )
@@ -22,7 +22,7 @@ $styleArgs = if ($Toolbar) { @('--toolbar', $Toolbar) } else { @() }
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -187,7 +187,7 @@ function Test-Landed($report, [int]$count) {
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
-function Invoke-Focus([string]$dir, [string]$replay) {
+function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-ink', '--report-pages')) { $psi.ArgumentList.Add($a) }
@@ -200,11 +200,11 @@ function Invoke-Focus([string]$dir, [string]$replay) {
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($stderr.Result.Trim()) { throw "focus complained: $($stderr.Result)" }
+    if ($stderr.Result.Trim()) { throw "flumen complained: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -236,7 +236,7 @@ Send-Key 'escape'
 Send-Click (At-Char 0 $utf8.GetByteCount($texts[0]) 0 13)
 $inserted = 1..5 | ForEach-Object { "Inserted paragraph $_" }
 foreach ($line in $inserted) { Send-Key 'enter'; Send-Text $line }
-$roadmap = Invoke-Focus (New-Data 'roadmap') (Save-Replay 'roadmap' -Quit)
+$roadmap = Invoke-Flumen (New-Data 'roadmap') (Save-Replay 'roadmap' -Quit)
 $before = Find-Snapshot $roadmap 5
 $after = $roadmap.Ink[-1]
 $afterDump = Get-Dump (Join-Path $Data 'roadmap')
@@ -264,14 +264,14 @@ Check ($after[4].X -eq 76 -and $after[4].Right -le 76) "the arrow stays in the l
 Check ($after[4].Y -eq $after[1].Y) "the arrow stays beside block 7's first row, where loop 2 sits (y $($after[4].Y))"
 Check (Test-Landed $roadmap 5) "on a note page every stroke, the first one included, paints in the frame after pen-up ($($roadmap.Landed -join '; '))"
 
-$reopen = Invoke-Focus (Join-Path $Data 'roadmap') (& { New-Replay; Save-Replay 'reopen' -Quit })
+$reopen = Invoke-Flumen (Join-Path $Data 'roadmap') (& { New-Replay; Save-Replay 'reopen' -Quit })
 $same = ($reopen.Ink[0].Line -join "`n") -ceq ($after.Line -join "`n")
 Check $same "a second launch's first ink snapshot equals the first launch's last ($($reopen.Ink[0].Count) strokes)"
 
 New-Replay
 Send-Key 'ctrl-d'
 Send-Click ([ordered]@{ page = 1; x = 400; y = 600 })
-$probe = Invoke-Focus (New-Data 'probe') (Save-Replay 'probe' -Quit)
+$probe = Invoke-Flumen (New-Data 'probe') (Save-Replay 'probe' -Quit)
 $break = $probe.Pages[0].Starts[1]
 $dot = @((Get-Dump (Join-Path $Data 'probe')) | Where-Object { $_ -like 'stroke *' })
 $dotBounds = $probe.Ink[-1][0].Rel -split ','
@@ -283,7 +283,7 @@ Send-Stroke (Get-Loop $break[0] $word[0] $word[1])
 # Letters pick tools while the draw row is open, so typing leaves it first.
 Send-Key 'ctrl-d'
 foreach ($ch in 'push push p'.ToCharArray()) { Send-Text "$ch" }
-$push = Invoke-Focus (New-Data 'push') (Save-Replay 'push' -Quit)
+$push = Invoke-Flumen (New-Data 'push') (Save-Replay 'push' -Quit)
 $was = Find-Snapshot $push 1
 $moved = @($push.Ink | Where-Object { $_.Count -eq 1 -and $_[0].Sheet -eq 2 })
 $pushedBy = @($push.Pages | Where-Object { ($_.Starts[1] -join ':') -ne ($break -join ':') }) | Select-Object -First 1
@@ -304,7 +304,7 @@ Send-Key 'escape'
 Send-Click (At-Char 2 ($word[0] + 2) 1 13) 2
 Send-Key 'backspace'
 Send-Key 'ctrl-z'
-$delete = Invoke-Focus (New-Data 'delete') (Save-Replay 'delete' -Quit)
+$delete = Invoke-Flumen (New-Data 'delete') (Save-Replay 'delete' -Quit)
 $deleteDump = Get-Dump (Join-Path $Data 'delete')
 $selected = @($delete.Pages | Where-Object { $_.Anchor -eq "2:$($word[0])" -and $_.Head -eq "2:$($word[1])" })
 "looped '$($word[2])' at $($word[0])..$($word[1])"
@@ -331,7 +331,7 @@ Send-Key 'ctrl-d'
 Send-Text 'de'
 1..4 | ForEach-Object { Send-Key 'ctrl-z' }
 1..4 | ForEach-Object { Send-Key 'ctrl-y' }
-$history = Invoke-Focus (New-Data 'history') (Save-Replay 'history' -Quit)
+$history = Invoke-Flumen (New-Data 'history') (Save-Replay 'history' -Quit)
 $historyDump = Get-Dump (Join-Path $Data 'history')
 $counts = @($history.Ink | ForEach-Object { $_.Count }) -join ','
 # The caret between undo steps; a frame may also land between two typed
@@ -366,7 +366,7 @@ Send-Stroke (Get-Vee 1 13); Send-Stroke (Get-Vee 1 39); Send-Stroke (Get-Vee 1 6
 Send-Action 'SelectStrokeEraser'
 Send-Stroke @((At-Char 1 0 20 5), (At-Char 1 0 20 25), (At-Char 1 0 20 45))
 Send-Key 'ctrl-z'
-$erase = Invoke-Focus (New-Data 'erase') (Save-Replay 'erase' -Quit)
+$erase = Invoke-Flumen (New-Data 'erase') (Save-Replay 'erase' -Quit)
 "ink snapshots by stroke count: $(Get-Counts $erase)"
 Check ((Get-Counts $erase) -eq '0,1,2,3,1,3') 'one stroke-eraser drag removed two strokes in one step, and one Ctrl+Z brought both back'
 Check ($erase.Ink[4][0].Seq -eq 2) "the stroke the drag passed 20 units from stays (seq $($erase.Ink[4][0].Seq))"
@@ -385,7 +385,7 @@ Send-Key 'ctrl-z'
 Send-Key 'ctrl-y'
 Send-Stroke @((At-Char 5 0 50 0), (At-Char 5 0 50 13), (At-Char 5 0 50 26))
 Send-Key 'ctrl-z'
-$part = Invoke-Focus (New-Data 'erase-part') (Save-Replay 'erase-part' -Quit)
+$part = Invoke-Flumen (New-Data 'erase-part') (Save-Replay 'erase-part' -Quit)
 $sorted = { param($s) (@($s | Sort-Object X, { $_.Numbers[2] } | ForEach-Object { $_.Line }) -join "`n") }
 "ink snapshots by stroke count: $(Get-Counts $part)"
 $part.Ink | Select-Object -Skip 1 | ForEach-Object { "  $(($_ | ForEach-Object { $_.Line }) -join ' | ')" }
@@ -411,8 +411,8 @@ $cutReplay = & {
     Send-Stroke @((At-Char 1 0 50 -10), (At-Char 1 0 50 13), (At-Char 1 0 50 36), (At-Char 1 0 50 40))
     Save-Replay 'erase-part-cut' -Quit
 }
-$cut = Invoke-Focus $cutDir $cutReplay
-$cutReopen = Invoke-Focus $cutDir (& { New-Replay; Save-Replay 'erase-part-cut-reopen' -Quit })
+$cut = Invoke-Flumen $cutDir $cutReplay
+$cutReopen = Invoke-Flumen $cutDir (& { New-Replay; Save-Replay 'erase-part-cut-reopen' -Quit })
 $cutDump = Read-DumpStrokes (Get-Dump $cutDir)
 Check ($cutReopen.Ink[0].Count -eq 2 -and (& $sorted $cutReopen.Ink[0]) -ceq (& $sorted $cut.Ink[-1])) "a reopen after a cut shows the same two pieces ($(($cutReopen.Ink[0] | ForEach-Object { $_.Line }) -join ' | '))"
 Check ($cutDump.Count -eq 2 -and @($cutDump | Where-Object { $_.Seq -eq 0 }).Count -eq 2) "the dump stores both pieces with the line's seq ($($cutDump.Line -join '; '))"
@@ -427,7 +427,7 @@ Send-Action 'WidthBold'
 Send-Stroke @((At-Char 1 0 50 -10), (At-Char 1 0 50 13), (At-Char 1 0 50 36), (At-Char 1 0 50 40))
 Send-Action 'SelectPen'
 Send-Stroke (Get-Vee 2 13)
-$bold = Invoke-Focus (New-Data 'erase-bold') (Save-Replay 'erase-bold' -Quit)
+$bold = Invoke-Flumen (New-Data 'erase-bold') (Save-Replay 'erase-bold' -Quit)
 "ink snapshots by stroke count: $(Get-Counts $bold)"
 Check ((Get-Counts $bold) -eq '0,1,2,3') "the bold eraser cut the line into two, and the pen drew one more ($(Get-Counts $bold))"
 if ($bold.Ink.Count -ge 3) {
@@ -449,14 +449,14 @@ Add-Step @{ move = (At-Char 1 0 30 40) } 8
 Add-Step @{ move = (At-Char 6 0 30 17) } 8
 Add-Step @{ up = (At-Char 6 0 30 17) } 300
 $moveReplay = $script:steps.ToArray()
-$move = Invoke-Focus (New-Data 'move') (Save-Replay 'move' -Quit)
+$move = Invoke-Flumen (New-Data 'move') (Save-Replay 'move' -Quit)
 $script:steps = [Collections.Generic.List[object]]::new($moveReplay); $script:t = $moveReplay[-1].at + 300
 Send-Key 'ctrl-z'
-$undo = Invoke-Focus (New-Data 'move-undo') (Save-Replay 'move-undo' -Quit)
+$undo = Invoke-Flumen (New-Data 'move-undo') (Save-Replay 'move-undo' -Quit)
 New-Replay
 Send-Key 'ctrl-d'
 Send-Stroke (Get-Vee 6 13); Send-Stroke (Get-Vee 6 39)
-$there = Invoke-Focus (New-Data 'drawn-there') (Save-Replay 'drawn-there' -Quit)
+$there = Invoke-Flumen (New-Data 'drawn-there') (Save-Replay 'drawn-there' -Quit)
 $drawn = $move.Ink[3]; $moved = $move.Ink[-1]; $control = $there.Ink[-1]
 "drawn: "; $drawn | ForEach-Object { "  $($_.Line)" }
 "moved: "; $moved | ForEach-Object { "  $($_.Line)" }
@@ -492,7 +492,7 @@ Send-Key 'escape'
 Send-Key 'delete'
 Send-Key 'escape'
 Send-Click (At-Char 2 3 0 13)
-$lassoDelete = Invoke-Focus (New-Data 'lasso-delete') (Save-Replay 'lasso-delete' -Quit)
+$lassoDelete = Invoke-Flumen (New-Data 'lasso-delete') (Save-Replay 'lasso-delete' -Quit)
 $deleteTexts = Read-Blocks (Get-Dump (Join-Path $Data 'lasso-delete'))
 "ink snapshots by stroke count: $(Get-Counts $lassoDelete)"
 Check ((Get-Counts $lassoDelete) -eq '0,1,2,3,1,3') 'Delete removed the two lassoed strokes in one step, and one Ctrl+Z brought them back'
@@ -506,7 +506,7 @@ Send-Action 'SelectLasso'
 Send-Lasso
 Send-Key 'right'
 Send-Key 'delete'
-$boundKey = Invoke-Focus (New-Data 'bound-key') (Save-Replay 'bound-key' -Quit)
+$boundKey = Invoke-Flumen (New-Data 'bound-key') (Save-Replay 'bound-key' -Quit)
 $boundTexts = Read-Blocks (Get-Dump (Join-Path $Data 'bound-key'))
 Check ($boundKey.Ink[-1].Count -eq 3) "Right dropped the selection, so the next Delete removed no stroke ($($boundKey.Ink[-1].Count) left)"
 Check ($boundTexts[0] -ceq ($texts[0].Substring(0, 1) + $texts[0].Substring(2)) -and (Compare-Object $boundTexts[1..199] $texts[1..199] -SyncWindow 0).Count -eq 0) 'and that Delete deleted the character after the moved caret'
@@ -517,11 +517,11 @@ Send-Action 'WidthFine'; Send-Action 'ColorRed'
 Send-Stroke (Get-Vee 1 13)
 Send-Action 'WidthBold'; Send-Action 'ColorBlue'
 Send-Stroke (Get-Vee 2 13)
-$styles = Invoke-Focus (New-Data 'styles') (Save-Replay 'styles' -Quit)
+$styles = Invoke-Flumen (New-Data 'styles') (Save-Replay 'styles' -Quit)
 $stylesDump = Read-DumpStrokes (Get-Dump (Join-Path $Data 'styles'))
 $kinds = @($stylesDump | ForEach-Object { ($_.Line -split ' ')[5..6] -join ' ' }) -join ', '
 Check ($kinds -eq 'fine red, bold blue') "the strokes store the chosen width and colour ($kinds)"
-$stylesReopen = Invoke-Focus (Join-Path $Data 'styles') (& { New-Replay; Save-Replay 'styles-reopen' -Quit })
+$stylesReopen = Invoke-Flumen (Join-Path $Data 'styles') (& { New-Replay; Save-Replay 'styles-reopen' -Quit })
 $reopenDump = Read-DumpStrokes (Get-Dump (Join-Path $Data 'styles'))
 Check (($stylesReopen.Ink[0].Line -join "`n") -ceq ($styles.Ink[-1].Line -join "`n") -and ($reopenDump.Line -join "`n") -ceq ($stylesDump.Line -join "`n")) 'they survive a reopen: the same ink snapshot and the same stored lines'
 
@@ -538,7 +538,7 @@ Send-Key 'ctrl-d'
 foreach ($y in 300, 400, 500) {
     Send-Stroke @([ordered]@{ x = 300; y = $y }, [ordered]@{ x = 340; y = $y + 12 }, [ordered]@{ x = 380; y = $y + 4 }, [ordered]@{ x = 420; y = $y + 20 }) 8 400
 }
-$emptyRun = Invoke-Focus $empty (Save-Replay 'empty-space' -Quit)
+$emptyRun = Invoke-Flumen $empty (Save-Replay 'empty-space' -Quit)
 Check (Test-Landed $emptyRun 3) "on an empty note space every stroke, the first one included, paints in the frame after pen-up ($($emptyRun.Landed -join '; '))"
 
 # The same on a note page after zooming in and after Split went on and off.
@@ -550,7 +550,7 @@ Add-Step @{ key = 'ctrl-\' } 400; Add-Step @{ key = 'ctrl-\' } 400
 Send-Stroke (Get-Vee 2 13) 8 400
 Add-Step @{ key = 'ctrl-\' } 400
 Send-Stroke (Get-Vee 3 13) 8 400
-$zoomed = Invoke-Focus (New-Data 'zoomed') (Save-Replay 'zoomed' -Quit)
+$zoomed = Invoke-Flumen (New-Data 'zoomed') (Save-Replay 'zoomed' -Quit)
 Check (Test-Landed $zoomed 3) "on a note page zoomed in, after Split went on and off, and in a split pane, each stroke paints in the frame after pen-up ($($zoomed.Landed -join '; '))"
 
 New-Replay

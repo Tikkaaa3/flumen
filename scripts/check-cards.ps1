@@ -18,8 +18,8 @@
 # canvas. Card pieces are reported on Pages only, so the canvas card's
 # letters are seen in its capture.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-cards'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-cards'),
     [string]$Shots,
     # The toolbar style to run in, dock or ribbon (--toolbar); the setting by default.
     [ValidateSet('', 'dock', 'ribbon')][string]$Toolbar = ''
@@ -30,7 +30,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -82,7 +82,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     foreach ($a in $styleArgs) { $psi.ArgumentList.Add($a) }
     # The notes bar starts folded since M19a. These replays click its rows, so
@@ -100,16 +100,16 @@ function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     [Diagnostics.Process]::Start($psi)
 }
 
-function Invoke-Focus([string]$dir, [string]$replay) {
-    $p = Start-Focus $dir $replay @('--report-pages')
+function Invoke-Flumen([string]$dir, [string]$replay) {
+    $p = Start-Flumen $dir $replay @('--report-pages')
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
@@ -141,7 +141,7 @@ $pages = @(
     Text '?? '; Pause 300; Key 'ctrl-z'; Pause 300
     Key 'end'; Key 'enter'; Text "?? $long"; Key 'enter'; Text 'Short answer'; Pause 600
 )
-$first = Invoke-Focus $dir (Save-Replay 'pages' $pages)
+$first = Invoke-Flumen $dir (Save-Replay 'pages' $pages)
 Check (Ran $first $pages) "the Pages replay ran all its steps and quit ($($first.Steps.Count) step lines)"
 
 $expected = @(
@@ -166,7 +166,7 @@ $cut = @($last | Where-Object { $_ -like 'block=4 *' })
 Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=2 rows=0\.\.(\d+) top=edge bottom=cut divider=false placeholder=- letters=q$' -and $cut[1] -cmatch "^block=4 page=3 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=true placeholder=- letters=a$") "a card taller than a page starts at the top of one and a page break cuts it into two framed pieces, open at the cut, with Q on the first piece and the divider and A on the second, by the answer's first row ($($cut -join ' / '))"
 Check ($last.Count -eq 2) "only the card being written draws its pieces, and the others show their faces ($($last.Count))"
 
-$again = Invoke-Focus $dir (Save-Replay 'reopen' @(Pause 1500))
+$again = Invoke-Flumen $dir (Save-Replay 'reopen' @(Pause 1500))
 Check ((Get-Dump $dir) -join "`n" -ceq ($dump -join "`n")) 'a restart shows the same dump'
 $shown = if ($again.Faces.Count) { @($again.Faces[-1]) } else { @() }
 Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=2 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=4 page=2 rows=0\.\.\d+ side=question ' }).Count -eq 1) "a restart shows every card's question as a face ($($shown -join ' / '))"
@@ -177,7 +177,7 @@ $canvas = @(
     Key 'f2'; Text 'Board'; Pause 300; Key 'enter'; Pause 300
     Press 200 160; Text '?? Canvas question'; Key 'enter'; Text 'Canvas answer'; Pause 300; Key 'escape'
 )
-$run = Invoke-Focus $dir (Save-Replay 'canvas' $canvas)
+$run = Invoke-Flumen $dir (Save-Replay 'canvas' $canvas)
 Check (Ran $run $canvas) "the canvas replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $board = @(Space-Blocks (Get-Dump $dir) 'Board')
 Check ($board.Count -eq 2 -and $board[0] -like 'box *' -and $board[1] -ceq 'card [] "Canvas question\nCanvas answer"') "a card typed on a canvas is in a box ($($board -join ' | '))"
@@ -195,7 +195,7 @@ if ($Shots) {
         )) {
         $shotDir = Join-Path $Data "shot-$($shot[0])"
         Copy-Item -Recurse (Join-Path $Data $shot[1]) $shotDir
-        $p = Start-Focus $shotDir (Save-Replay "shot-$($shot[0])" $shot[2] -quitAfter 9000) $shot[3]
+        $p = Start-Flumen $shotDir (Save-Replay "shot-$($shot[0])" $shot[2] -quitAfter 9000) $shot[3]
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds 4000

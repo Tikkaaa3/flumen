@@ -12,15 +12,15 @@
 # launch passes --no-activate and --no-companion and drives the window with
 # --replay, whose backup and restore steps answer the pickers directly.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-backup')
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-backup')
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -41,9 +41,9 @@ function Save-Replay([string]$name, [object[]]$steps, [switch]$NoQuit, [int]$gap
     $path
 }
 
-function Stop-ChildFocus([int]$parentId) {
+function Stop-ChildFlumen([int]$parentId) {
     $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentId" -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -eq 'focus.exe' })
+            Where-Object { $_.Name -eq 'flumen.exe' })
     foreach ($child in $children) {
         Stop-Process -Id $child.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -56,12 +56,12 @@ function Wait-Restored([string]$dir, [int]$timeoutMs) {
     while ([DateTime]::UtcNow -lt $deadline) {
         $before = @(Get-ChildItem $parent -Directory -Filter "$leaf-before-restore-*" -ErrorAction SilentlyContinue |
                 Where-Object {
-                    (Test-Path (Join-Path $_.FullName 'focus.db')) -and
+                    (Test-Path (Join-Path $_.FullName 'flumen.db')) -and
                     -not (Test-Path (Join-Path $_.FullName 'restore-pending'))
                 } |
                 Sort-Object Name -Descending)
         if ($before.Count -ge 1 -and
-            (Test-Path (Join-Path $dir 'focus.db')) -and
+            (Test-Path (Join-Path $dir 'flumen.db')) -and
             -not (Test-Path (Join-Path $dir 'restore-pending'))) {
             return $before[0].FullName
         }
@@ -70,7 +70,7 @@ function Wait-Restored([string]$dir, [int]$timeoutMs) {
     $null
 }
 
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Restart) {
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Restart) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -90,23 +90,23 @@ function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @(), [sw
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(120000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(120000)) { throw "flumen did not quit after $replay" }
         if ($Restart) {
-            if (-not (Wait-Restored $dir 30000)) { throw 'the restarted Focus never finished the restore' }
+            if (-not (Wait-Restored $dir 30000)) { throw 'the restarted Flumen never finished the restore' }
             # The child inherited this process's pipes, so it must close
             # them before the output below can end.
             Start-Sleep -Milliseconds 800
         }
         # Also for a run that should not restart: if it did, the child would
         # hold the pipes open and outlive the check.
-        Stop-ChildFocus $p.Id
+        Stop-ChildFlumen $p.Id
         $errorText = $stderr.Result
         if ($p.ExitCode -ne 0 -or $errorText.Trim()) {
-            throw "focus exited $($p.ExitCode) after ${replay}: $errorText"
+            throw "flumen exited $($p.ExitCode) after ${replay}: $errorText"
         }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-        Stop-ChildFocus $p.Id
+        Stop-ChildFlumen $p.Id
     }
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
@@ -180,7 +180,7 @@ Check ($images.Count -ge 4 -and @(Space-Heads $beforeDump | Where-Object { $_ -c
 # Back up through Settings. Escape closes the page mid-backup, a fresh page
 # must show the running job in its Backup section, and a second press must
 # start nothing.
-$zip = Join-Path $Data 'Focus backup test.zip'
+$zip = Join-Path $Data 'Flumen backup test.zip'
 $steps = @(
     @{ backup = $zip; nowait = $true }
     @{ key = 'escape' }
@@ -192,7 +192,7 @@ $steps = @(
     @{ click = 'settings-backup' }
     @{ wait = 'settings-backup-done' }
 )
-$run = Invoke-Focus $dir (Save-Replay 'backup' $steps -gap 0 -quitAfter 500)
+$run = Invoke-Flumen $dir (Save-Replay 'backup' $steps -gap 0 -quitAfter 500)
 $ran = @($run | Where-Object { $_ -like 'replay step=*' })
 Check ($ran.Count -eq @($steps).Count + 1) "the backup replay ran its step and quit ($($ran.Count) step lines)"
 $busyIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].wait -eq 'settings-busy' })
@@ -212,10 +212,10 @@ Check (Test-Path $zip) "the zip is at the path the picker was answered with"
 $entries = @(Get-ZipEntries $zip)
 $missing = @($images | Where-Object { $entries -notcontains "images/$_" })
 $zipImages = @($entries | Where-Object { $_ -like 'images/*' })
-Check (($entries -contains 'manifest.json') -and ($entries -contains 'focus.db') -and $missing.Count -eq 0 -and $zipImages.Count -eq $images.Count) "the zip holds manifest.json, focus.db, and every image ($($entries.Count) entries, $($zipImages.Count) images)"
+Check (($entries -contains 'manifest.json') -and ($entries -contains 'flumen.db') -and $missing.Count -eq 0 -and $zipImages.Count -eq $images.Count) "the zip holds manifest.json, flumen.db, and every image ($($entries.Count) entries, $($zipImages.Count) images)"
 $manifest = Get-ZipText $zip 'manifest.json' | ConvertFrom-Json
 $active = @(Space-Heads $beforeDump | Where-Object { $_ -notmatch '^space "Inbox"' }).Count
-Check ($manifest.app -eq 'focus' -and [int]$manifest.format -eq 1 -and [int]$manifest.spaces -eq $active -and [int]$manifest.images -eq $images.Count) "the manifest names Focus and the backup's counts ($($manifest.spaces) Spaces, $($manifest.images) images)"
+Check ($manifest.app -eq 'flumen' -and [int]$manifest.format -eq 1 -and [int]$manifest.spaces -eq $active -and [int]$manifest.images -eq $images.Count) "the manifest names Flumen and the backup's counts ($($manifest.spaces) Spaces, $($manifest.images) images)"
 
 $zipDir = Join-Path $Data 'zip-check'
 Expand-Zip $zip $zipDir
@@ -245,7 +245,7 @@ $steps = @(
     @{ wait = 'settings-restore' }
     @{ wait = 'space-row' }
 )
-$run = Invoke-Focus $dir (Save-Replay 'cancel' $steps) -Extra '--report-focus'
+$run = Invoke-Flumen $dir (Save-Replay 'cancel' $steps) -Extra '--report-focus'
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the cancel replay opened the confirm, cancelled it, kept running, and quit"
 $info = @($run | Where-Object { $_ -ceq "restore-info spaces=$backupSpaces images=$backupImages created_at=$($manifest.created_at)" })
 Check ($info.Count -eq 1) "the confirm before Cancel showed the backup's date and counts ($(@($run | Where-Object { $_ -like 'restore-info *' }) -join ', '))"
@@ -266,7 +266,7 @@ $steps = @(
     @{ wait = 'settings-restore-confirm' }
     @{ click = 'settings-restore-yes' }
 )
-$run = Invoke-Focus $dir (Save-Replay 'restore' $steps -NoQuit) -Restart
+$run = Invoke-Flumen $dir (Save-Replay 'restore' $steps -NoQuit) -Restart
 $ran = @($run | Where-Object { $_ -like 'replay step=*' })
 Check ($ran.Count -eq @($steps).Count) "the restore replay answered the picker, opened the confirm, and confirmed it ($($ran.Count) step lines)"
 $info = @($run | Where-Object { $_ -cmatch '^restore-info spaces=\d+ images=\d+ created_at=\d+$' })
@@ -304,7 +304,7 @@ $steps = @(
     @{ backup = $again }
     @{ wait = 'settings-backup-done' }
 )
-$run = Invoke-Focus $dir (Save-Replay 'reopen' $steps) -Extra '--report-focus'
+$run = Invoke-Flumen $dir (Save-Replay 'reopen' $steps) -Extra '--report-focus'
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the app opened on the restored folder, ran its steps, and quit"
 $shown = Shown-Titles $run 'spaces-list' 'spaces-row'
 Check ($shown -and $shown -ceq (Dump-Titles $beforeDump 'space')) "the reopened app lists the backup's Spaces ($($shown -replace "`n", ', '))"
@@ -315,21 +315,21 @@ $line = @($run | Where-Object { $_ -cmatch '^backup spaces=\d+ images=\d+ ' })
 Check ($line.Count -eq 1 -and $line[0] -cmatch "^backup spaces=$backupSpaces images=$($images.Count) ") "the reopened app backs up the backup's Space and image counts ($($line -replace ' zip=.*', ''))"
 
 # A zip from another app is refused, and nothing changes.
-$badDir = Join-Path $Data 'not-focus'
+$badDir = Join-Path $Data 'not-flumen'
 New-Item -ItemType Directory -Force $badDir | Out-Null
 [IO.File]::WriteAllText((Join-Path $badDir 'manifest.json'), '{"app":"other","format":1,"schema":1,"created_at":0,"spaces":0,"images":0}', $utf8)
-[IO.File]::WriteAllText((Join-Path $badDir 'focus.db'), 'not a Focus database', $utf8)
-$badZip = Join-Path $Data 'not-focus.zip'
+[IO.File]::WriteAllText((Join-Path $badDir 'flumen.db'), 'not a Flumen database', $utf8)
+$badZip = Join-Path $Data 'not-flumen.zip'
 [IO.Compression.ZipFile]::CreateFromDirectory($badDir, $badZip)
 $siblings = @(Get-ChildItem (Split-Path $dir -Parent) -Directory | ForEach-Object Name | Sort-Object)
 $steps = @(
     @{ restore = $badZip }
     @{ wait = 'settings-restore-error' }
 )
-$run = Invoke-Focus $dir (Save-Replay 'refuse' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'refuse' $steps)
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the refusal replay ran its steps and quit"
 $refused = @($run | Where-Object { $_ -cmatch '^restore-refused reason=.+$' })
-Check ($refused.Count -eq 1) "a non-Focus zip is refused and Settings says why ($(if ($refused.Count) { $refused[0] }))"
+Check ($refused.Count -eq 1) "a non-Flumen zip is refused and Settings says why ($(if ($refused.Count) { $refused[0] }))"
 $afterDump = Get-Dump $dir
 $afterSiblings = @(Get-ChildItem (Split-Path $dir -Parent) -Directory | ForEach-Object Name | Sort-Object)
 $afterImages = @(Get-ChildItem (Join-Path $dir 'images') -File | Sort-Object Name | ForEach-Object Name)
@@ -342,7 +342,7 @@ $steps = @(
     @{ restore = @{ fails = 'no open dialog for the test' } }
     @{ wait = 'settings-dialog-error' }
 )
-$run = Invoke-Focus $dir (Save-Replay 'dialogs' $steps)
+$run = Invoke-Flumen $dir (Save-Replay 'dialogs' $steps)
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the dialog replay ran its steps and quit"
 $failedDialogs = @($run | Where-Object { $_ -like 'dialog-failed *' })
 Check ($failedDialogs.Count -eq 2 -and $failedDialogs[0] -ceq 'dialog-failed text="Couldn''t open the save dialog: no save dialog for the test"') "Back up now says its save dialog failed to open ($(if ($failedDialogs.Count) { $failedDialogs[0] }))"

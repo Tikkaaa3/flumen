@@ -27,7 +27,7 @@ param(
     [int]$Notches = 480,
     [int]$GapMs = 4,
     [switch]$DryRun,
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-measure-ink')
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-measure-ink')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,9 +36,9 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-$inkExe = (Resolve-Path 'target\release\focus.exe').Path
+$inkExe = (Resolve-Path 'target\release\flumen.exe').Path
 $inkSeed = (Resolve-Path 'target\release\examples\seed.exe').Path
 
 $source = Join-Path $Data 'baseline-src'
@@ -49,10 +49,10 @@ New-Item -ItemType Directory -Force $Data | Out-Null
 git worktree add --detach $source $Baseline 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "no worktree for $Baseline" }
 $baselineCommit = (git -C $source log --oneline -1)
-cargo build --release -q -p focus -p focus-store --bins --examples --manifest-path (Join-Path $source 'Cargo.toml') --target-dir 'target\baseline'
+cargo build --release -q -p flumen -p flumen-store --bins --examples --manifest-path (Join-Path $source 'Cargo.toml') --target-dir 'target\baseline'
 if ($LASTEXITCODE -ne 0) { throw "the baseline $Baseline did not build" }
 git worktree remove --force $source
-$mainExe = (Resolve-Path 'target\baseline\release\focus.exe').Path
+$mainExe = (Resolve-Path 'target\baseline\release\flumen.exe').Path
 $mainSeed = (Resolve-Path 'target\baseline\release\examples\seed.exe').Path
 
 function New-Seed([string]$seed, [string]$name, [string[]]$extra) {
@@ -92,7 +92,7 @@ function Read-Lines([string]$text) {
     }
 }
 
-function Start-Focus([string]$exe, [string]$name, [string[]]$extra) {
+function Start-Flumen([string]$exe, [string]$name, [string[]]$extra) {
     $dir = Join-Path $Data "run-$name"
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     Copy-Item -Recurse $script:seeds[$name] $dir
@@ -108,13 +108,13 @@ function Start-Focus([string]$exe, [string]$name, [string[]]$extra) {
     [pscustomobject]@{ Process = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
 }
 
-function Stop-Focus($run, [int]$timeoutMs) {
+function Stop-Flumen($run, [int]$timeoutMs) {
     try {
-        if (-not $run.Process.WaitForExit($timeoutMs)) { throw 'focus did not quit' }
+        if (-not $run.Process.WaitForExit($timeoutMs)) { throw 'flumen did not quit' }
     } finally {
         if (-not $run.Process.HasExited) { Stop-Process -Id $run.Process.Id -Force }
     }
-    if ($run.Err.Result.Trim()) { throw "focus complained: $($run.Err.Result)" }
+    if ($run.Err.Result.Trim()) { throw "flumen complained: $($run.Err.Result)" }
     Read-Lines $run.Out.Result
 }
 
@@ -130,7 +130,7 @@ if ($DryRun) {
     Check (Test-Path $mainExe) "the baseline built: $mainExe"
     foreach ($case in @(@{ Name = 'ink'; Strokes = 10000 }, @{ Name = 'dense'; Strokes = 2000 })) {
         $name = $case.Name
-        $report = Stop-Focus (Start-Focus $inkExe $name @('--no-activate', '--report-ink', '--replay', $wheel)) 120000
+        $report = Stop-Flumen (Start-Flumen $inkExe $name @('--no-activate', '--report-ink', '--replay', $wheel)) 120000
         $report.Lines | Where-Object { $_ -notlike 'ink-stroke *' -and $_ -notlike 'replay *' -and $_ -notlike 'pages *' } | ForEach-Object { "  $name $_" }
         Check ($report.InkHeader -eq "ink snapshot=1 strokes=$($case.Strokes)") "$name loads: the first settled ink snapshot holds all $($case.Strokes) strokes ($($report.InkHeader))"
         if ($name -eq 'dense') {
@@ -152,12 +152,12 @@ if ($DryRun) {
 # The point the wheel turns over: inside the page area, right of the
 # sidebar and above the page-number strip.
 function Get-WheelPoint($h) {
-    $client = [FocusWin]::ClientRect($h)
+    $client = [FlumenWin]::ClientRect($h)
     @([int]($client[2] * 0.6), [int]($client[3] * 0.5))
 }
 
 function Invoke-Scroll([string]$exe, [string]$name) {
-    $run = Start-Focus $exe $name @()
+    $run = Start-Flumen $exe $name @()
     try {
         $h = Wait-Window -ProcessId $run.Process.Id
         Start-Sleep -Milliseconds 2500
@@ -173,7 +173,7 @@ function Invoke-Scroll([string]$exe, [string]$name) {
         Stop-Process -Id $run.Process.Id -Force -ErrorAction SilentlyContinue
         throw
     }
-    $report = Stop-Focus $run 15000
+    $report = Stop-Flumen $run 15000
     if ($name -ne 'dense' -and $report.ViewPage -ne $report.Count) { throw "$name stopped on page $($report.ViewPage) of $($report.Count); raise -Notches" }
     $report
 }

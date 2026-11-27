@@ -25,8 +25,8 @@
 # runs on one folder would be each other's second launch. A run that passes
 # removes it.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "focus-check-float-$PID"),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) "flumen-check-float-$PID"),
     [switch]$TwoMonitors,
     [string]$Only
 )
@@ -34,7 +34,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -213,21 +213,21 @@ $WS_EX_TOPMOST = 0x8L; $WS_EX_TOOLWINDOW = 0x80L; $WS_EX_NOACTIVATE = 0x08000000
 # One shown tool window of the process, as Windows describes it.
 function Get-ToolWindow($h) {
     [pscustomobject]@{
-        Handle = $h; Rect = [FocusWin]::OuterRect($h); Dpi = [int][FocusWin]::Dpi($h)
-        Style = [long][FocusWin]::Style($h) -band 0xFFFFFFFFL; ExStyle = [long][FocusWin]::ExStyle($h) -band 0xFFFFFFFFL
-        Monitor = [FocusWin]::MonitorOf($h)
+        Handle = $h; Rect = [FlumenWin]::OuterRect($h); Dpi = [int][FlumenWin]::Dpi($h)
+        Style = [long][FlumenWin]::Style($h) -band 0xFFFFFFFFL; ExStyle = [long][FlumenWin]::ExStyle($h) -band 0xFFFFFFFFL
+        Monitor = [FlumenWin]::MonitorOf($h)
     }
 }
-function Get-ToolWindows($run) { @([FocusWin]::ToolWindowsOf($run.Id) | ForEach-Object { Get-ToolWindow $_ }) }
-function Get-MainWindows($run) { @([FocusWin]::WindowsOf($run.Id)) }
+function Get-ToolWindows($run) { @([FlumenWin]::ToolWindowsOf($run.Id) | ForEach-Object { Get-ToolWindow $_ }) }
+function Get-MainWindows($run) { @([FlumenWin]::WindowsOf($run.Id)) }
 function Inside([int[]]$inner, [int[]]$outer) {
     $inner[0] -ge $outer[0] -and $inner[1] -ge $outer[1] -and
     $inner[0] + $inner[2] -le $outer[0] + $outer[2] -and $inner[1] + $inner[3] -le $outer[1] + $outer[3]
 }
 # Whether a window of the process has the foreground.
 function Test-OwnsForeground($run) {
-    $fg = [FocusWin]::GetForegroundWindow()
-    @([FocusWin]::WindowsOf($run.Id)) + @([FocusWin]::ToolWindowsOf($run.Id)) -contains $fg
+    $fg = [FlumenWin]::GetForegroundWindow()
+    @([FlumenWin]::WindowsOf($run.Id)) + @([FlumenWin]::ToolWindowsOf($run.Id)) -contains $fg
 }
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
@@ -240,7 +240,7 @@ try {
         . $section.FullName
     }
 } finally {
-    Get-Process focus -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath -and $_.CommandLine -like "*$Data*" } | Stop-Process -Force
+    Get-Process flumen -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath -and $_.CommandLine -like "*$Data*" } | Stop-Process -Force
 }
 
 $summary = "$script:passes passed, $script:failures failed, $script:notRun not run"

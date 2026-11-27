@@ -26,15 +26,15 @@
 # task button and the marks on Pages, the marks on a canvas, and the Linked
 # panel, in light and in dark.
 param(
-    [string]$Exe = 'target\release\focus.exe',
-    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'focus-check-tasks'),
+    [string]$Exe = 'target\release\flumen.exe',
+    [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-tasks'),
     [string]$Shots
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p focus -p focus-store --bins --examples
+cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
@@ -168,7 +168,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
     $path
 }
 
-function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
     # The notes bar starts folded since M19a. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
@@ -185,27 +185,27 @@ function Start-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
 }
 
 # Launches with a replay that ends in quit and returns the parsed report.
-function Invoke-Focus([string]$dir, [string]$replay, [string[]]$Extra = @()) {
-    $p = Start-Focus $dir $replay $Extra
+function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
+    $p = Start-Flumen $dir $replay $Extra
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
-    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "focus exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
+    if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
     Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 
 # Launches with a replay that must fail, and returns its exit code and the
 # reason it printed.
 function Invoke-Failing([string]$dir, [string]$replay) {
-    $p = Start-Focus $dir $replay
+    $p = Start-Flumen $dir $replay
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $stderr = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(90000)) { throw "focus did not quit after $replay" }
+        if (-not $p.WaitForExit(90000)) { throw "flumen did not quit after $replay" }
     } finally {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
@@ -281,7 +281,7 @@ $steps = @(
     Hover 'task-row' 3; Wait 'task-more' 3; Click 'task-more' 3; Wait 'task-menu-delete'; (Mark 'deleted' (Click 'task-menu-delete')); Wait 'tasks-undo'; Pause 8500
     Click 'tasks-done'; Wait 'task-check' 3; Click 'tasks-view' 1; Wait 'tasks-add'
 )
-$run = Invoke-Focus $work (Save-Replay 'work' $steps)
+$run = Invoke-Flumen $work (Save-Replay 'work' $steps)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $snaps = $run.Snapshots
 function Find-Snap([scriptblock]$where) { @($snaps | Where-Object $where)[0] }
@@ -370,7 +370,7 @@ $steps = @(
     Click 'task-check' 2; Hover 'tasks-add'; Pause 3500; Wait 'task-check' 2
     (Mark 'all-uncheck' (Click 'task-check' 2)); Pause 300
 )
-$landRun = Invoke-Focus $lands (Save-Replay 'lands' $steps)
+$landRun = Invoke-Flumen $lands (Save-Replay 'lands' $steps)
 Check ($landRun.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the lands replay ran all its steps and quit ($($landRun.Steps.Count) step lines)"
 $ls = $landRun.Snapshots
 function Land-Snaps([string]$view) { @($ls | Where-Object { $_.View -eq $view }) }
@@ -394,7 +394,7 @@ Check (($landTasks -join "`n") -ceq (@(
             'task open "Land all" due - line - links []') -join "`n")) "the file holds all three open, due today, tomorrow, and on no day ($($landTasks -join ' | '))"
 
 # A restart shows the same lists and remembers the view.
-$again = Invoke-Focus $work (Save-Replay 'again' @(
+$again = Invoke-Flumen $work (Save-Replay 'again' @(
         Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-add'; Click 'tasks-view' 0; Wait 'tasks-add'; Click 'tasks-view' 1; Wait 'tasks-add'))
 Check ($again.Snapshots[0].View -eq 'upcoming') "the page opens on the view it was left on ($($again.Snapshots[0].Line))"
 $expected = @{
@@ -408,14 +408,14 @@ foreach ($view in 'all', 'today', 'upcoming') {
 }
 
 # The clock: an offset at launch and an advance step move today.
-$clock = Invoke-Focus $work (Save-Replay 'clock' @(
+$clock = Invoke-Flumen $work (Save-Replay 'clock' @(
         Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 0; Wait 'tasks-add'
         @{ advance = "$($daysToMonday)d" }; Wait 'tasks-add'; @{ advance = '1d' }; Wait 'tasks-add'))
 $offset = ($daysToMonday + 1) * 86400000
 $clockToday = @($clock.Snapshots | Where-Object { $_.View -eq 'today' })
 Check ($clockToday.Count -eq 3 -and $clockToday[1].Rows[0].Title -eq 'Call mum and dad' -and -not $clockToday[1].Rows[0].Overdue -and $clockToday[2].Rows[0].Overdue) "advancing the clock to next Monday puts Call mum in Today, and a day more makes it overdue ($((Show-Rows $clockToday[1])) / $((Show-Rows $clockToday[2])))"
 Check ($clock.Offset -eq "clock-offset=$offset") "the app prints the offset it quit with ($($clock.Offset))"
-$later = Invoke-Focus $work (Save-Replay 'later' @(Key 'ctrl-4'; Wait 'tasks-add')) -Extra @('--clock-offset', "$offset")
+$later = Invoke-Flumen $work (Save-Replay 'later' @(Key 'ctrl-4'; Wait 'tasks-add')) -Extra @('--clock-offset', "$offset")
 Check ((Show-Rows (Last-View $later 'today')) -eq (Show-Rows $clockToday[2]) -and $later.Offset -eq "clock-offset=$offset") "a launch with --clock-offset $offset continues on that timeline ($(Show-Rows (Last-View $later 'today')))"
 
 $covered = Invoke-Failing $work (Save-Replay 'covered' @(
@@ -424,7 +424,7 @@ Check ($covered.Code -eq 3 -and $covered.Reason -match 'step=\d+ click failed: t
 
 # Opening a link, then trashing that Space, shows its chip struck through
 # with Restore.
-$trash = Invoke-Focus $work (Save-Replay 'trash' @(
+$trash = Invoke-Flumen $work (Save-Replay 'trash' @(
         Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-chip' 0; Click 'task-chip' 0
         Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Pause 300; Click 'task-chip-restore' 0; Wait 'task-chip' 1))
 $first = $final.Rows[0].Links[0].Space
@@ -436,7 +436,7 @@ Check (-not $restored.Rows[0].Links[0].Trashed -and @(Get-Dump $work | Where-Obj
 # A rename keeps its title when the view changes under it, and a click on
 # the add field keeps both the title and the field's focus.
 $renames = New-Data 'renames' 'work'
-$null = Invoke-Focus $renames (Save-Replay 'renames' @(
+$null = Invoke-Flumen $renames (Save-Replay 'renames' @(
         Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-title' 2
         Click 'task-title' 2 2; Wait 'task-rename'; Key 'ctrl-a'; Text 'Pay the rent'; Click 'tasks-view' 0; Wait 'tasks-add'
         Click 'tasks-view' 2; Wait 'task-title' 1
@@ -452,24 +452,24 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding tasks failed' }
 "seed: $seededTasks"
 $line = New-Data 'line' 'tracked'
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 1) 'the seed has a checked tracked line'
-$look = Invoke-Focus $line (Save-Replay 'look' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'tasks-add'))
+$look = Invoke-Flumen $line (Save-Replay 'look' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'tasks-add'))
 $opened = $look.Snapshots[-1]
 $lineIx = [array]::IndexOf(@($opened.Rows | ForEach-Object { $_.Title }), 'Tracked line 0')
 $openCount = @($opened.Rows | Where-Object { -not $_.Done }).Count
 Check ($lineIx -ge 0 -and $opened.Rows[$lineIx].Line -and $opened.Rows[$lineIx].Done -and $opened.Rows[$lineIx].Links[0].Space -eq '10 tasks') "the tracked line shows done in the Done group, its Space chip first ($(Show-Row $opened.Rows[$lineIx]))"
-$uncheck = Invoke-Focus $line (Save-Replay 'uncheck' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-check' $lineIx; Click 'task-check' $lineIx; Pause 500; Wait 'task-check' 0))
+$uncheck = Invoke-Flumen $line (Save-Replay 'uncheck' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-check' $lineIx; Click 'task-check' $lineIx; Pause 500; Wait 'task-check' 0))
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'check [] "Tracked line 0"' }).Count -eq 1 -and (Last-View $uncheck 'all').Rows[0].Title -eq 'Tracked line 0') 'unchecking it on the Tasks page, with its document not loaded, unchecks the line in the Space'
-$twice = Invoke-Focus $line (Save-Replay 'twice' @(Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0 2; Pause 500; Wait 'task-check' 0))
+$twice = Invoke-Flumen $line (Save-Replay 'twice' @(Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0 2; Pause 500; Wait 'task-check' 0))
 $twiceRow = (Last-View $twice 'all').Rows[0]
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'check [] "Tracked line 0"' }).Count -eq 1 -and $twiceRow.Title -eq 'Tracked line 0' -and -not $twiceRow.Done) "two clicks on its box while its document loads check it and uncheck it again ($(Show-Row $twiceRow))"
-$check = Invoke-Focus $line (Save-Replay 'check' @(
+$check = Invoke-Flumen $line (Save-Replay 'check' @(
         Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0; Pause 500
         Click 'task-chip' 0; Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount))
 $lineDump = Get-Dump $line
 Check (@($lineDump | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 0) 'the trashed Space leaves the dump of active Spaces'
 $readOnly = @($check.Snapshots | Where-Object { $_.Rows | Where-Object { $_.Title -eq 'Tracked line 0' -and $_.ReadOnly } })[0]
 Check ($readOnly -and @($readOnly.Rows | Where-Object { $_.Title -eq 'Tracked line 0' })[0].Links[0].Trashed) "in a trashed Space the tracked task is read only, its chip in the Trash ($(Show-Rows $readOnly))"
-$restore = Invoke-Focus $line (Save-Replay 'restore' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount; Click 'task-restore-space' $openCount; Pause 300; Wait 'tasks-add'))
+$restore = Invoke-Flumen $line (Save-Replay 'restore' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount; Click 'task-restore-space' $openCount; Pause 300; Wait 'tasks-add'))
 $back = @($restore.Snapshots[-1].Rows | Where-Object { $_.Title -eq 'Tracked line 0' })[0]
 $lineDump = Get-Dump $line
 Check ($back -and -not $back.ReadOnly -and $back.Done -and @($lineDump | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 1 -and @($lineDump | Where-Object { $_ -ceq 'task done "Tracked line 0" due - line joined "10 tasks" links ["10 tasks"]' }).Count -eq 1) "checking it after a restart wrote the line done, and Restore the Space brings it back editable ($(Show-Row $back))"
@@ -501,7 +501,7 @@ $steps = @(
     Key 'ctrl-2'; Wait 'note-name'; Press 1 13; Key 'ctrl-z'; Wait 'line-mark' 2; Press 2 16; Key 'ctrl-shift-enter'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'
 )
-$run = Invoke-Focus $promote (Save-Replay 'promote' $steps)
+$run = Invoke-Flumen $promote (Save-Replay 'promote' $steps)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the promotion replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $lines = @($run.Lines | Where-Object { $_.Space -eq 'Seeded Space 1' })
 function Find-Lines([scriptblock]$where) { @($lines | Where-Object $where)[0] }
@@ -546,26 +546,26 @@ Check (($promoteTasks -join "`n") -ceq (@(
             'task deleted "Water the plants" due - line left "Seeded Space 1" links ["Seeded Space 1"]') -join "`n")) 'the file holds the tracked tasks, and the untracked one deleted'
 Check ((Get-Db $promote) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $promote))"
 
-$again = Invoke-Focus $promote (Save-Replay 'promote-again' @(
+$again = Invoke-Flumen $promote (Save-Replay 'promote-again' @(
         Key 'ctrl-2'; Wait 'line-mark' 0; Wait 'space-linked'; Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-done'; Wait 'task-check' 2))
 $againLines = @($again.Lines | Where-Object { $_.Space -eq 'Seeded Space 1' })[-1]
 $againPanel = @($again.Linked | Where-Object { $_.Space -eq 'Seeded Space 1' })[-1]
 Check ((Show-Marks $againLines) -eq '0:Buy bread+ | 1:Call the bank+' -and $againPanel.Count -eq 3 -and -not $againPanel.Open) "after a restart the Space shows its marks, and Linked counts 3 with its panel closed ($(Show-Marks $againLines); $($againPanel.Line))"
 Check ((Show-Rows (Last-View $again 'all')) -eq '[Done] Post the letter {done+line} - (Seeded Space 1) | [Done] Call the bank {done+line} - (Seeded Space 1) | [Done] Buy bread {done+line} - (Seeded Space 1)') "after a restart Tasks shows the three tracked tasks done ($(Show-Rows (Last-View $again 'all')))"
 
-$mark = Invoke-Focus (New-Data 'mark' 'promote') (Save-Replay 'mark' @(Key 'ctrl-2'; Wait 'line-mark' 1; Click 'line-mark' 1; Wait 'tasks-view' 2; Pause 300))
+$mark = Invoke-Flumen (New-Data 'mark' 'promote') (Save-Replay 'mark' @(Key 'ctrl-2'; Wait 'line-mark' 1; Click 'line-mark' 1; Wait 'tasks-view' 2; Pause 300))
 $marked = @($mark.Snapshots | Where-Object { $_.Highlight -ne '-' })
 $markedTitles = @($marked | ForEach-Object { $_.Rows[[int]$_.Highlight].Title }) | Select-Object -Unique
 Check ($marked.Count -ge 1 -and $marked[0].View -eq 'all' -and $marked[0].Group -eq 'open:3' -and ($markedTitles -join ',') -ceq 'Call the bank') "a click on a tracked line's mark opens Tasks with exactly its task highlighted, in the opened Done group ($($marked[0].Line); highlighted $($markedTitles -join ','))"
 
-$other = Invoke-Focus (New-Data 'other' 'promote') (Save-Replay 'other' @(Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'))
+$other = Invoke-Flumen (New-Data 'other' 'promote') (Save-Replay 'other' @(Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'))
 $otherPanel = @($other.Linked)[-1]
 Check ($otherPanel.Space -eq 'Seeded Space 2' -and $otherPanel.Count -eq 0) "a Space nothing links to hides Linked ($($otherPanel.Line))"
 
 # A press on the Linked panel's controls leaves the keys with the editor.
 $panel = New-Data 'panel' 'promote'
 $steps = @(Key 'ctrl-2'; Wait 'note-name'; Click 'space-linked'; Wait 'linked-check' 0; Click 'linked-check' 0; Pause 200; Text 'zq'; Click 'linked-close'; Pause 200; Text 'xy'; Pause 300)
-$run = Invoke-Focus $panel (Save-Replay 'panel' $steps)
+$run = Invoke-Flumen $panel (Save-Replay 'panel' $steps)
 $typed = @(Get-Dump $panel | Where-Object { $_ -cmatch '^(check|done) \[\] "zqxyBuy bread"$' })
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1 -and $typed.Count -eq 1) "after a click on a Linked task's box, and after one on Close, what is typed goes into the Space ($($typed -join ' / '))"
 
@@ -579,7 +579,7 @@ $manySessions = @(Get-Dump (Join-Path $Data 'many') | Where-Object { $_ -match '
 $openPanel = @(Wait 'space-row' 0; Click 'space-row' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task' 0)
 $unscrolled = Invoke-Failing (Join-Path $Data 'many') (Save-Replay 'linked-unscrolled' @($openPanel; Wait 'linked-task' $lastRow))
 Check ($manyLinked -ge 15 -and $unscrolled.Code -eq 3 -and $unscrolled.Reason -match "wait failed: linked-task $lastRow did not paint") "the last of Linked Space 5's $manyLinked tasks is past the bottom of its panel (exit $($unscrolled.Code): $($unscrolled.Reason))"
-$scrolled = Invoke-Focus (Join-Path $Data 'many') (Save-Replay 'linked-scrolled' @($openPanel; @{ scroll = 'linked-task'; nth = 0; notches = 5 }; Wait 'linked-task' $lastRow; Click 'linked-task' $lastRow; Wait 'tasks-view' 2))
+$scrolled = Invoke-Flumen (Join-Path $Data 'many') (Save-Replay 'linked-scrolled' @($openPanel; @{ scroll = 'linked-task'; nth = 0; notches = 5 }; Wait 'linked-task' $lastRow; Click 'linked-task' $lastRow; Wait 'tasks-view' 2))
 $scrolledPanel = @($scrolled.Linked | Where-Object { $_.Open })[-1]
 $shownLast = @($scrolled.Snapshots | Where-Object { $_.Highlight -ne '-' })[0]
 Check ($scrolledPanel.Space -eq 'Linked Space 5' -and $scrolledPanel.Count -eq $manyLinked + $manySessions -and $shownLast -and $shownLast.Rows[[int]$shownLast.Highlight].Title -eq $scrolledPanel.Tasks[$lastRow].Title) "a wheel turn over the panel scrolls its rows, and the last one, $($scrolledPanel.Tasks[$lastRow].Title), takes a click that goes to it on Tasks, and Linked counts the tasks and the $manySessions sessions ($($scrolledPanel.Line))"
@@ -593,7 +593,7 @@ $canvasSteps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-check' 0; Click 'task-check' 0; Hover 'tasks-add'; Pause 3300
     Key 'ctrl-2'; Wait 'line-mark' 1
 )
-$canvasRun = Invoke-Focus $canvas (Save-Replay 'canvas' $canvasSteps)
+$canvasRun = Invoke-Flumen $canvas (Save-Replay 'canvas' $canvasSteps)
 $canvasLines = @($canvasRun.Lines | Where-Object { $_.Space -eq 'Seeded Space 3' })
 Check ([bool](@($canvasLines | Where-Object { (Show-Marks $_) -eq '0:Feed the cat' })[0])) 'on a canvas a click on the hover button tracks the line'
 Check ((Show-Marks $canvasLines[-1]) -eq '0:Feed the cat+ | 1:Fix the tap+') "on a canvas Ctrl+Shift+Enter tracks the caret's line, its box checks its task, and a check on Tasks checks the line ($(Show-Marks $canvasLines[-1]))"
@@ -606,7 +606,7 @@ Check (($canvasDump -join "`n") -ceq (@('done [] "Feed the cat"', 'done [] "Fix 
 # was doing before: a box picked by a rectangle, which Delete would
 # remove, and a click on empty canvas, where typing would start a box.
 $reveal = New-Data 'canvas-reveal' 'canvas'
-$null = Invoke-Focus $reveal (Save-Replay 'canvas-reveal' @(
+$null = Invoke-Flumen $reveal (Save-Replay 'canvas-reveal' @(
         Wait 'note-name'; Press-View 240 400; Text 'Box A'; Key 'escape'
         @{ down = [ordered]@{ x = 200; y = 370 } }; @{ move = [ordered]@{ x = 400; y = 405 } }; @{ move = [ordered]@{ x = 600; y = 440 } }; @{ up = [ordered]@{ x = 600; y = 440 } }
         Click 'rail' 3; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'line-mark' 1; Key 'delete'; Pause 200
@@ -622,7 +622,7 @@ if ($Shots) {
     function Save-Shot([string]$from, [string]$name, [string]$theme, [object[]]$shotSteps) {
         $dir = New-Data "shot-$theme-$name" $from
         $replay = Save-Replay "shot-$theme-$name" $shotSteps -gap 80 -quitAfter 6000
-        $p = Start-Focus $dir $replay @('--theme', $theme, '--clock-offset', "$($daysToMonday * 86400000)")
+        $p = Start-Flumen $dir $replay @('--theme', $theme, '--clock-offset', "$($daysToMonday * 86400000)")
         try {
             $h = Wait-Window -ProcessId $p.Id
             Start-Sleep -Milliseconds (2500 + 80 * @($shotSteps).Count)
