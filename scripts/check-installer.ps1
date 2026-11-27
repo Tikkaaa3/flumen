@@ -115,12 +115,18 @@ function Assert-Quit($run, [string]$by) {
 }
 
 $before = Get-Entries
+# The test install leaves out the addtopath task, so the real user PATH never
+# holds its folder; the checks below prove it stays as it was.
+function Get-UserPath { (Get-Item 'HKCU:\Environment').GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
+$pathBefore = Get-UserPath
 $focus = $null
 try {
-    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\install.log`""
+    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', '/MERGETASKS="!addtopath"', "/DIR=`"$app`"", "/LOG=`"$Data\install.log`""
     Check ($p.ExitCode -eq 0) "setup exits 0 ($($p.ExitCode))"
     $files = @(Get-ChildItem $app -Name | Sort-Object)
-    Check (($files -join ',') -eq 'focus.exe,notices,pdfium.dll,unins000.dat,unins000.exe') "the install folder holds the exe, PDFium, its notices, and the uninstaller ($($files -join ','))"
+    Check (($files -join ',') -eq 'bin,focus.exe,notices,pdfium.dll,unins000.dat,unins000.exe') "the install folder holds the exe, the command's folder, PDFium, its notices, and the uninstaller ($($files -join ','))"
+    Check ((@(Get-ChildItem "$app\bin" -Name) -join ',') -eq 'focus.exe') 'bin holds only the focus command'
+    Check ((Get-UserPath) -eq $pathBefore) 'a setup without the addtopath task leaves the user PATH as it was'
     Check ((Get-FileHash "$app\pdfium.dll").Hash -eq (Get-FileHash 'target\pdfium\bin\pdfium.dll').Hash) 'the installed pdfium.dll is the pinned one'
     Check (Test-Path "$app\notices\pdfium\pdfium.txt") "PDFium's licence notice is installed"
     $listed = (Test-Path $openWith) -and ((Get-Item $openWith).GetValueNames() -contains $progId)
@@ -143,7 +149,7 @@ try {
     $focus = Start-HiddenFocus $true
     Check (-not $focus.Process.HasExited) "the installed Focus runs hidden to the tray with its icon off"
 
-    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\upgrade.log`""
+    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', '/MERGETASKS="!addtopath"', "/DIR=`"$app`"", "/LOG=`"$Data\upgrade.log`""
     Check ($p.ExitCode -eq 0) "setup over the running Focus exits 0 ($($p.ExitCode))"
     Assert-Quit $focus 'setup'
     $homeLine = @($focus.Lines | Where-Object { $_ -like 'space-tags snapshot=*' })[0]
@@ -169,6 +175,7 @@ try {
     $left = @(Get-Entries | Where-Object { $_ -notin $before })
     Check ($left.Count -eq 0) "the uninstall leaves nothing in the Start menu, on the desktop, or among uninstall entries ($($left -join ','))"
     Check (Test-Path (Join-Path $dataDir 'focus.db')) 'the data folder is kept'
+    Check ((Get-UserPath) -eq $pathBefore) 'the upgrade and the uninstall leave the user PATH as it was'
     $stillListed = (Test-Path $openWith) -and ((Get-Item $openWith).GetValueNames() -contains $progId)
     Check (-not $stillListed -and -not (Test-Path $progKey)) 'the uninstall takes Focus out of the Open with list and removes its ProgID'
     Check ((Test-Path $openWith) -eq $hadOpenWith) "the uninstall leaves the .pdf Open with key as it found it (there before: $hadOpenWith)"

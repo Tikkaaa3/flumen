@@ -24,6 +24,19 @@ use serde_json::{Value, json};
 
 use crate::platform::{PipeClient, mcp_pipe_name, spawn_focus_in_tray};
 
+/// The `focus` command (`crates/focus-cli`) reaches Focus the same way the
+/// bridge does: the same pipe, the same tray launcher, and the same check of
+/// `mcp.json` before it starts Focus.
+pub mod pipe {
+    pub use crate::platform::{MAX_FRAME_BYTES, PipeClient, mcp_pipe_name, spawn_focus_in_tray};
+
+    /// Whether Local AI is on in `<data_dir>/mcp.json`. A missing or broken
+    /// file is off, so nothing starts Focus for a folder that never turned it on.
+    pub fn local_ai_enabled(data_dir: &std::path::Path) -> bool {
+        super::read_mcp_prefs(data_dir).enabled
+    }
+}
+
 const SUPPORTED_PROTOCOL_VERSION: &str = "2025-03-26";
 const SERVER_NAME: &str = "focus-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -37,12 +37,21 @@ SolidCompression=yes
 WizardStyle=modern
 ; Explorer reads the Open with list again once setup or uninstall ends.
 ChangesAssociations=yes
+; Running programs, Explorer among them, read the user PATH again once setup or
+; uninstall ends, so a new terminal finds the focus command.
+ChangesEnvironment=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+; On by default. A test install passes /MERGETASKS="!addtopath" so it never changes
+; the real PATH.
+Name: addtopath; Description: "Add the focus command to PATH, for AI apps with a terminal"
 
 [Files]
 Source: "{#SourcePath}..\target\release\focus.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The focus command, a console program, in its own folder so only it goes on PATH.
+; The app beside it stays a window program.
+Source: "{#SourcePath}..\target\release\focus-cli.exe"; DestDir: "{app}\bin"; DestName: "focus.exe"; Flags: ignoreversion
 ; The pinned PDFium that scripts\fetch-pdfium.ps1 fetched, and its licence notices.
 Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
@@ -119,7 +128,7 @@ end;
 function TryCloseFocus(): Boolean;
 var
   Session, Code: Cardinal;
-  Exe, McpExe: String;
+  Exe, McpExe, CommandExe: String;
 begin
   Result := False;
   Code := RmStartSession(Session, 0, StringOfChar(' ', 64));
@@ -128,10 +137,15 @@ begin
   try
     Exe := ExpandConstant('{app}\focus.exe');
     McpExe := ExpandConstant('{app}\focus-mcp.exe');
+    CommandExe := ExpandConstant('{app}\bin\focus.exe');
     if RmFailed('RmRegisterResources(focus)', RmRegisterResources(Session, 1, Exe, 0, 0, 0, 0)) then
       Exit;
     if FileExists(McpExe) then
       RmRegisterResources(Session, 1, McpExe, 0, 0, 0, 0);
+    // A focus command still running holds its file; it keeps nothing, so
+    // ending it loses nothing.
+    if FileExists(CommandExe) then
+      RmRegisterResources(Session, 1, CommandExe, 0, 0, 0, 0);
     Result := not RmFailed('RmShutdown', RmShutdown(Session, 0, 0));
   finally
     RmEndSession(Session);
@@ -151,6 +165,109 @@ begin
     end;
 end;
 
+// The focus command's folder on the per-user PATH (HKCU\Environment). Only
+// that one entry is ever added or removed: every other entry, its order, and
+// the value's REG_EXPAND_SZ type (which keeps %USERPROFILE% and the like
+// working) stay as they were.
+const
+  EnvironmentKey = 'Environment';
+
+function CommandDir(): String;
+begin
+  Result := ExpandConstant('{app}\bin');
+end;
+
+// An entry names Dir when it matches without case, quotes, or a trailing backslash.
+function IsEntryFor(Entry, Dir: String): Boolean;
+begin
+  Entry := Trim(Entry);
+  if (Length(Entry) >= 2) and (Entry[1] = '"') and (Entry[Length(Entry)] = '"') then
+    Entry := Copy(Entry, 2, Length(Entry) - 2);
+  Result := (Entry <> '') and
+    (CompareText(RemoveBackslashUnlessRoot(Entry), RemoveBackslashUnlessRoot(Dir)) = 0);
+end;
+
+// Paths without the entries for Dir; Found says whether there were any.
+function WithoutEntry(Paths, Dir: String; var Found: Boolean): String;
+var
+  Rest, Entry: String;
+  P: Integer;
+  First: Boolean;
+begin
+  Result := '';
+  Found := False;
+  First := True;
+  Rest := Paths + ';';
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    Entry := Copy(Rest, 1, P - 1);
+    Rest := Copy(Rest, P + 1, Length(Rest));
+    if IsEntryFor(Entry, Dir) then
+      Found := True
+    else
+    begin
+      if First then
+        Result := Entry
+      else
+        Result := Result + ';' + Entry;
+      First := False;
+    end;
+  end;
+end;
+
+procedure AddToUserPath(Dir: String);
+var
+  Paths: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Paths) then
+  begin
+    // A Path that is there but isn't text can't be read back, so writing
+    // ours would replace it: leave it alone.
+    if RegValueExists(HKCU, EnvironmentKey, 'Path') then
+    begin
+      Log('The user PATH is not text, so ' + Dir + ' was not added');
+      Exit;
+    end;
+    Paths := '';
+  end;
+  WithoutEntry(Paths, Dir, Found);
+  if Found then
+    Exit;
+  if (Paths <> '') and (Paths[Length(Paths)] <> ';') then
+    Paths := Paths + ';';
+  if not RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Paths + Dir) then
+    Log('Could not add ' + Dir + ' to the user PATH');
+end;
+
+procedure RemoveFromUserPath(Dir: String);
+var
+  Paths, Kept: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Paths) then
+    Exit;
+  Kept := WithoutEntry(Paths, Dir, Found);
+  if not Found then
+    Exit;
+  if Kept = '' then
+    RegDeleteValue(HKCU, EnvironmentKey, 'Path')
+  else if not RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Kept) then
+    Log('Could not remove ' + Dir + ' from the user PATH');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('addtopath') then
+      AddToUserPath(CommandDir())
+    else
+      RemoveFromUserPath(CommandDir());
+  end;
+end;
+
 // After the "remove Focus?" prompt, so answering No leaves Focus running.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
@@ -160,4 +277,6 @@ begin
       mbError, MB_OK, IDOK);
     Abort;
   end;
+  if CurUninstallStep = usUninstall then
+    RemoveFromUserPath(CommandDir());
 end;

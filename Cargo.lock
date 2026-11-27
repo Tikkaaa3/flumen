@@ -1605,6 +1605,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "focus-cli"
+version = "1.0.0"
+dependencies = [
+ "base64",
+ "focus-mcp",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "focus-mcp"
 version = "1.0.0"
 dependencies = [

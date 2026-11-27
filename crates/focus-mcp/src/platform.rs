@@ -1,10 +1,10 @@
 //! Windows-only Named Pipe client and silent tray launcher for `focus-mcp`.
 
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::windows::process::CommandExt;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Pipes::WaitNamedPipeW;
@@ -12,9 +12,6 @@ use windows::core::HSTRING;
 
 /// Maximum IPC frame size (16 MiB, matching Focus's `PipeServer`).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 /// Canonical folder identity matching `focus`'s `platform::desk::folder_identity`.
 pub fn folder_identity(data_dir: &Path) -> String {
@@ -98,24 +95,159 @@ impl PipeClient {
     }
 }
 
-/// Spawns `focus.exe --tray --data-dir <data_dir>` detached with null stdio so
-/// Focus starts silently in the system tray without popping up a window or
-/// stealing focus. The bridge's own stdin, stdout, and stderr are the AI
-/// app's pipes, and a child inherits every inheritable handle whatever its
-/// stdio, so they are made private first: otherwise the tray Focus would
-/// hold the app's pipes open after the bridge exits.
+/// Spawns `focus.exe --tray --data-dir <data_dir>` detached, so Focus
+/// starts silently in the system tray without popping up a window or
+/// stealing focus.
 pub fn spawn_focus_in_tray(focus_exe: &Path, data_dir: &Path) -> io::Result<()> {
-    keep_std_handles_private();
-    Command::new(focus_exe)
-        .arg("--tray")
-        .arg("--data-dir")
-        .arg(data_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn()?;
-    Ok(())
+    let args = [
+        OsStr::new("--tray"),
+        OsStr::new("--data-dir"),
+        data_dir.as_os_str(),
+    ];
+    spawn_detached(focus_exe, &args).map(|_| ())
+}
+
+/// Starts `exe` with `args`, with no console and no window, holding none
+/// of this process's handles: the NUL device is its standard input,
+/// output, and error, and the only handle it gets. A child started the
+/// usual way inherits every inheritable handle, whatever its stdio. The
+/// command's and the bridge's callers own those handles (an AI app's
+/// pipes, or a second copy of the output pipe Windows PowerShell 5.1
+/// hands down), and a tray Focus that kept one would keep the caller
+/// waiting for the end of the output until Focus quits. Returns the
+/// child's process id.
+fn spawn_detached(exe: &Path, args: &[&OsStr]) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    };
+    use windows::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    let win = |e: windows::core::Error| io::Error::from_raw_os_error(e.code().0 & 0xFFFF);
+    // Closed when it drops at the end, after the child has its own copy.
+    let nul_file = OpenOptions::new().read(true).write(true).open("NUL")?;
+    let nul = HANDLE(nul_file.as_raw_handle());
+    // SAFETY: `nul` is this process's open handle, kept until the end.
+    unsafe { SetHandleInformation(nul, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+        .map_err(win)?;
+
+    // A list of the handles the child may inherit: only `nul`.
+    let mut size = 0usize;
+    // SAFETY: with no list, this only reports the size a list needs.
+    let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+    let mut buffer = vec![0u64; size.div_ceil(8).max(1)];
+    let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+    // SAFETY: `buffer` is at least `size` bytes and outlives the list.
+    unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut size) }.map_err(win)?;
+    struct Delete(LPPROC_THREAD_ATTRIBUTE_LIST);
+    impl Drop for Delete {
+        fn drop(&mut self) {
+            // SAFETY: the list was initialized and is deleted once.
+            unsafe { DeleteProcThreadAttributeList(self.0) };
+        }
+    }
+    let _delete = Delete(list);
+    let handles = [nul];
+    // SAFETY: `handles` outlives the list's use in CreateProcessW below.
+    unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            Some(handles.as_ptr().cast()),
+            std::mem::size_of_val(&handles),
+            None,
+            None,
+        )
+    }
+    .map_err(win)?;
+
+    let mut info = STARTUPINFOEXW::default();
+    info.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    info.StartupInfo.hStdInput = nul;
+    info.StartupInfo.hStdOutput = nul;
+    info.StartupInfo.hStdError = nul;
+    info.lpAttributeList = list;
+    let app: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut line = command_line(exe, args);
+    let mut process = PROCESS_INFORMATION::default();
+    // SAFETY: every pointer is to a live, NUL-terminated buffer or struct
+    // above; `line` is writable, as CreateProcessW needs.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(app.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            CREATE_NO_WINDOW | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
+            None,
+            PCWSTR::null(),
+            &info.StartupInfo,
+            &mut process,
+        )
+    }
+    .map_err(win)?;
+    // SAFETY: both handles are the new process's, closed once.
+    unsafe {
+        let _ = CloseHandle(process.hThread);
+        let _ = CloseHandle(process.hProcess);
+    }
+    drop(nul_file);
+    Ok(process.dwProcessId)
+}
+
+/// A Windows command line for `exe` and `args`, NUL-terminated, quoted as
+/// the C runtime and Rust read it back.
+fn command_line(exe: &Path, args: &[&OsStr]) -> Vec<u16> {
+    let mut line: Vec<u16> = Vec::new();
+    // A program name can't hold a quote, so quoting it whole is enough.
+    line.push(u16::from(b'"'));
+    line.extend(exe.as_os_str().encode_wide());
+    line.push(u16::from(b'"'));
+    for arg in args {
+        line.push(u16::from(b' '));
+        push_quoted(&mut line, arg);
+    }
+    line.push(0);
+    line
+}
+
+fn push_quoted(line: &mut Vec<u16>, arg: &OsStr) {
+    let (quote, backslash) = (u16::from(b'"'), u16::from(b'\\'));
+    let wide: Vec<u16> = arg.encode_wide().collect();
+    let plain = !wide.is_empty()
+        && !wide
+            .iter()
+            .any(|&c| c == quote || c == u16::from(b' ') || c == u16::from(b'\t'));
+    if plain {
+        line.extend(wide);
+        return;
+    }
+    line.push(quote);
+    let mut backslashes = 0;
+    for c in wide {
+        if c == backslash {
+            backslashes += 1;
+        } else {
+            if c == quote {
+                // Each backslash before a quote doubles, and the quote is escaped.
+                line.extend(std::iter::repeat_n(backslash, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        line.push(c);
+    }
+    // Backslashes before the closing quote double too.
+    line.extend(std::iter::repeat_n(backslash, backslashes));
+    line.push(quote);
 }
 
 /// Gives the bridge a hidden window that ends the process when Windows or
@@ -198,28 +330,150 @@ unsafe extern "system" fn close_requests(
     }
 }
 
-/// Stops this process's standard handles from passing to children.
-fn keep_std_handles_private() {
-    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
-    use windows::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        // SAFETY: both calls only read or flag this process's own handles; a
-        // missing or invalid handle is skipped.
-        unsafe {
-            if let Ok(handle) = GetStdHandle(which)
-                && !handle.is_invalid()
-            {
-                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_lines_quote_as_windows_reads_them() {
+        let line = |args: &[&str]| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            let mut wide = command_line(Path::new(r"C:\Program Files\Focus\focus.exe"), &args);
+            assert_eq!(wide.pop(), Some(0), "NUL-terminated");
+            String::from_utf16(&wide).unwrap()
+        };
+        let exe = r#""C:\Program Files\Focus\focus.exe""#;
+        assert_eq!(
+            line(&["--tray", "--data-dir", r"C:\Users\me\AppData\Roaming\Focus"]),
+            format!(r"{exe} --tray --data-dir C:\Users\me\AppData\Roaming\Focus")
+        );
+        assert_eq!(line(&[r"C:\my data\"]), format!(r#"{exe} "C:\my data\\""#));
+        assert_eq!(line(&[""]), format!(r#"{exe} """#));
+        assert_eq!(
+            line(&[r#"say "hi" \"there\""#]),
+            format!(r#"{exe} "say \"hi\" \\\"there\\\"""#)
+        );
+        assert_eq!(line(&[r"a\b"]), format!(r"{exe} a\b"));
+    }
+
+    /// Set only for the helper processes of the test below.
+    const ROLE: &str = "FOCUS_MCP_TRAY_TEST_PID_FILE";
+
+    /// The caller: starts a long-running "Focus" the way the command and
+    /// the bridge do, writes its id, and ends.
+    #[test]
+    #[ignore = "a helper process of a_tray_start_keeps_none_of_the_callers_handles"]
+    fn tray_test_caller() {
+        let Some(pid_file) = std::env::var_os(ROLE) else {
+            return;
+        };
+        let exe = std::env::current_exe().unwrap();
+        let args = [
+            "--exact",
+            "platform::tests::tray_test_focus",
+            "--ignored",
+            "--test-threads=1",
+        ]
+        .map(OsStr::new);
+        let pid = spawn_detached(&exe, &args).unwrap();
+        std::fs::write(pid_file, pid.to_string()).unwrap();
+        println!("started the tray Focus");
+    }
+
+    /// The "Focus" in the tray: runs a minute, unless the test ends it.
+    #[test]
+    #[ignore = "a helper process of a_tray_start_keeps_none_of_the_callers_handles"]
+    fn tray_test_focus() {
+        if std::env::var_os(ROLE).is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    fn a_tray_start_keeps_none_of_the_callers_handles() {
+        use std::os::windows::io::AsRawHandle;
+        use std::process::{Command, Stdio};
+        use windows::Win32::Foundation::{
+            CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE, SetHandleInformation,
+        };
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            TerminateProcess,
+        };
+
+        let pid_file = std::env::temp_dir().join(format!(
+            "focus-mcp-tray-test-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        // A second copy of the output pipe that children inherit, as
+        // Windows PowerShell 5.1 hands one down beside the standard handles.
+        let extra = writer.try_clone().unwrap();
+        // SAFETY: `extra` is an open handle this test owns.
+        unsafe {
+            SetHandleInformation(
+                HANDLE(extra.as_raw_handle()),
+                HANDLE_FLAG_INHERIT.0,
+                HANDLE_FLAG_INHERIT,
+            )
+        }
+        .unwrap();
+        let mut caller = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::tests::tray_test_caller",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ROLE, &pid_file)
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(extra);
+        assert!(caller.wait().unwrap().success());
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&pid_file);
+
+        // The caller has ended, so its output must end too.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = reader.read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+        let ended = rx.recv_timeout(Duration::from_secs(15));
+
+        // SAFETY: the handle is this test's own, closed once; only the
+        // helper this test started is ended.
+        let running = unsafe {
+            let process = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                false,
+                pid,
+            )
+            .unwrap();
+            let mut code = 0u32;
+            GetExitCodeProcess(process, &mut code).unwrap();
+            let running = code == STILL_ACTIVE.0 as u32;
+            let _ = TerminateProcess(process, 1);
+            let _ = CloseHandle(process);
+            running
+        };
+        let text = ended.expect("the output never ended while the started Focus ran");
+        assert!(text.contains("started the tray Focus"), "{text}");
+        assert!(running, "the started Focus kept running");
+    }
 
     #[test]
     fn pipe_name_normalizes_case_slashes_and_trailing_separator() {

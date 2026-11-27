@@ -37,10 +37,11 @@ if ($running) {
 & "$PSScriptRoot/fetch-pdfium.ps1"
 
 # The installer's build opens %APPDATA%\Focus. Every other build opens
-# %APPDATA%\Focus-dev, so work in progress never touches real notes.
+# %APPDATA%\Focus-dev, so work in progress never touches real notes. The focus
+# command (focus-cli) is built the same way, so it reaches the same folder.
 $env:FOCUS_INSTALLER_BUILD = '1'
 try {
-    cargo build --release -q -p focus -p focus-store --bins --examples
+    cargo build --release -q -p focus -p focus-store -p focus-cli --bins --examples
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 } finally {
     Remove-Item Env:FOCUS_INSTALLER_BUILD -ErrorAction SilentlyContinue

@@ -12,8 +12,11 @@ path = "src/lib.rs"
 serde_json = "=1.0.154"
 windows = { version = "=0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
