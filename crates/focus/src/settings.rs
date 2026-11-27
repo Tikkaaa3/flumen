@@ -1524,7 +1524,7 @@ pub(crate) fn detail_tip(
 }
 
 /// The tooltip that holds a setting's whole description.
-pub(crate) struct SettingTip(SharedString);
+pub(crate) struct SettingTip(pub(crate) SharedString);
 
 impl Render for SettingTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

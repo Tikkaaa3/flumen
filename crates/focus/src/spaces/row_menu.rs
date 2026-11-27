@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
-use super::{SpacesPage, listed};
+use super::SpacesPage;
 use crate::picker::popup_frame_keyed;
 use crate::platform::{CAPTION_FONT, GLYPH_MORE};
 use crate::replay::probe;
@@ -194,7 +194,7 @@ impl SpacesPage {
     /// that its `...` can take the keys.
     pub(super) fn row_shows(&self, space: SpaceId, cx: &App) -> bool {
         let library = self.library.read(cx);
-        self.drawn.contains(&space) && listed(&self.filter, library).contains(&space)
+        self.drawn.contains(&space) && self.listed(library).contains(&space)
     }
 
     /// Hands the keys to the list when a row's popover or `...` holds

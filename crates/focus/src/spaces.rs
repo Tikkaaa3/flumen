@@ -44,6 +44,7 @@ use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::{mode_key, task_titles};
 
+mod ai_share;
 mod bar_tree;
 mod export;
 mod filter_strip;
@@ -269,6 +270,16 @@ pub struct SpacesPage {
     pressed_open: bool,
     /// What the line under the bar's top row says.
     notice: Option<Notice>,
+    /// A move that waits on "Share ... with AI apps?", which it would make
+    /// a private note visible to.
+    share_ask: Option<ai_share::ShareAsk>,
+    /// The filter panel's **Changed by AI**, while it is on: the notes with
+    /// a version an AI app's change kept. Empty until the store answers.
+    changed_by_ai: Option<HashSet<SpaceId>>,
+    /// Whether the store is reading `changed_by_ai`, and whether the
+    /// library changed since the read began, so it reads again.
+    ai_reading: bool,
+    ai_reread: bool,
     /// What a replayed export step answers the save dialog with: the path,
     /// whose extension picks the format, and the background picked.
     answered_export: Option<PathAnswer>,
@@ -321,7 +332,7 @@ pub enum Landing {
 }
 
 /// The filter panel's toggles, with their labels and report keys.
-pub(crate) const TOGGLES: [(&str, &str); 6] = [
+pub(crate) const TOGGLES: [(&str, &str); 7] = [
     ("Note pages", "pages"),
     ("Note spaces", "spaces"),
     ("Favorites", "favorites"),
@@ -329,6 +340,7 @@ pub(crate) const TOGGLES: [(&str, &str); 6] = [
     ("Trash", "trash"),
     // Last, so the toggles before it keep their places.
     ("PDFs", "pdfs"),
+    ("Changed by AI", "changed-by-ai"),
 ];
 
 impl SpacesPage {
@@ -371,6 +383,9 @@ impl SpacesPage {
         .detach();
         cx.observe_in(&library, window, |page, _, window, cx| {
             page.sync(window, cx);
+            if page.changed_by_ai.is_some() {
+                page.read_changed_by_ai(cx);
+            }
         })
         .detach();
         let search = cx.new(|cx| {
@@ -395,7 +410,7 @@ impl SpacesPage {
         })
         .detach();
         cx.subscribe_in(&search, window, |page, _, _: &Submitted, window, cx| {
-            let first = listed(&page.filter, page.library.read(cx)).first().copied();
+            let first = page.listed(page.library.read(cx)).first().copied();
             if let Some(first) = first
                 && !page.filter.trash
             {
@@ -451,6 +466,10 @@ impl SpacesPage {
             auto: None,
             pressed_open: false,
             notice: None,
+            share_ask: None,
+            changed_by_ai: None,
+            ai_reading: false,
+            ai_reread: false,
             answered_export: None,
             answered_backdrop: None,
             exporting: false,
@@ -777,7 +796,7 @@ impl SpacesPage {
         self.filter
             .tags
             .retain(|tag| carried.on(*tag, trash) || library.tag(*tag).is_some());
-        let ids = listed(&self.filter, library);
+        let ids = self.listed(library);
         self.sync_text_search(&ids, cx);
         let library = self.library.read(cx);
         let drawn = &self.drawn;
@@ -838,6 +857,7 @@ impl SpacesPage {
             )
         };
         let starred = self.starred_row(&theme, cx);
+        let share_ask = self.share_ask_card(&theme, cx);
         let foot = self.bar_foot(trashed_count, &theme, cx);
         div()
             .id("notes-bar")
@@ -879,6 +899,7 @@ impl SpacesPage {
             .children(panel)
             .child(list_head)
             .child(starred)
+            .children(share_ask)
             .children(notice)
             .child(list)
             .children(trash_rule)
@@ -922,7 +943,8 @@ impl SpacesPage {
             || !self.filter.tags.is_empty()
             || self.filter.favorites
             || self.filter.scratch
-            || self.filter.trash;
+            || self.filter.trash
+            || self.changed_by_ai.is_some();
         let query_non_empty = !self.filter.query.is_empty();
         let search_focused = self.search.focus_handle(cx).is_focused(window);
         let (hover, accent) = (theme.hover, theme.accent);
@@ -1418,7 +1440,7 @@ impl SpacesPage {
                 .child(probe("notice-undo", 0))
                 .on_click(cx.listener(|page, _, window, cx| {
                     if let Some(Notice::Undo { undo, .. }) = page.notice.take() {
-                        page.undo_tree(undo, cx);
+                        page.undo_tree(undo, window, cx);
                     }
                     if page.controls.focused(window) == Some(Control::Undo) {
                         window.focus(&page.list_focus, cx);
@@ -1802,7 +1824,7 @@ impl SpacesPage {
                 .into_any_element();
         }
         if let Some(empty) = empty {
-            let clear = self.filter.narrows().then(|| {
+            let clear = self.narrows().then(|| {
                 text_button("filter-clear", "Clear the filters".to_owned(), theme)
                     .relative()
                     .child(probe("filter-clear", 0))
@@ -1877,6 +1899,7 @@ impl SpacesPage {
             query,
             ..NoteFilter::default()
         };
+        self.changed_by_ai = None;
     }
 
     fn row(
@@ -4190,9 +4213,65 @@ impl RowData {
     }
 }
 
-/// The notes the bar lists for `filter`.
-fn listed(filter: &NoteFilter, library: &AppLibrary) -> Rc<[SpaceId]> {
-    library.notes(filter).into_iter().map(Space::id).collect()
+/// The notes the bar lists for `filter`, and of them only the ones in
+/// `changed_by_ai` while **Changed by AI** is on.
+fn listed<P: focus_model::Persist>(
+    filter: &NoteFilter,
+    changed_by_ai: Option<&HashSet<SpaceId>>,
+    library: &focus_model::Library<P>,
+) -> Rc<[SpaceId]> {
+    library
+        .notes(filter)
+        .into_iter()
+        .map(Space::id)
+        .filter(|id| changed_by_ai.is_none_or(|ids| ids.contains(id)))
+        .collect()
+}
+
+impl SpacesPage {
+    /// The notes the bar lists now.
+    fn listed(&self, library: &AppLibrary) -> Rc<[SpaceId]> {
+        listed(&self.filter, self.changed_by_ai.as_ref(), library)
+    }
+
+    /// Whether anything but the order narrows what the bar lists.
+    fn narrows(&self) -> bool {
+        self.filter.narrows() || self.changed_by_ai.is_some()
+    }
+
+    /// Turns **Changed by AI** on or off; on, it asks the store which notes
+    /// an AI app changed.
+    fn set_changed_by_ai(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.changed_by_ai = on.then(HashSet::new);
+        if on {
+            self.read_changed_by_ai(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the notes an AI app changed again, one read at a time.
+    fn read_changed_by_ai(&mut self, cx: &mut Context<Self>) {
+        if self.ai_reading {
+            self.ai_reread = true;
+            return;
+        }
+        self.ai_reading = true;
+        let read = self.store.spaces_changed_by_ai();
+        cx.spawn(async move |page, cx| {
+            let read = read.await;
+            let _ = page.update(cx, |page, cx| {
+                page.ai_reading = false;
+                if let (Some(ids), Ok(read)) = (page.changed_by_ai.as_mut(), read) {
+                    *ids = read.into_iter().collect();
+                    cx.notify();
+                }
+                if std::mem::take(&mut page.ai_reread) && page.changed_by_ai.is_some() {
+                    page.read_changed_by_ai(cx);
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 trait NarrowsBeyondTrash {
@@ -4280,7 +4359,7 @@ impl SpacesPage {
         {
             return;
         }
-        let ids = listed(&self.filter, self.library.read(cx));
+        let ids = self.listed(self.library.read(cx));
         let Some(ix) = ids.iter().position(|id| *id == edge).and_then(|ix| {
             if forward {
                 ix.checked_add(1)
@@ -4576,5 +4655,43 @@ mod count_tests {
         assert_eq!(thousands(1234567), "1,234,567");
         assert_eq!(count_line("One line\ntwo, three."), "4 words \u{b7} 19 characters");
         assert_eq!(count_line("Hi"), "1 word \u{b7} 2 characters");
+    }
+
+    #[test]
+    fn changed_by_ai_lists_only_the_notes_an_ai_app_changed() {
+        use focus_model::{Change, Library, Snapshot, UiState};
+        let mut library: Library<Vec<Vec<Change>>> = Library::open(
+            Snapshot {
+                ui: UiState::new(Page::Spaces, None),
+                ..Snapshot::default()
+            },
+            vec![],
+            Timestamp::from_millis(0),
+        );
+        let at = Timestamp::from_millis;
+        let mine = library.new_note(Layout::Pages, at(1)).unwrap();
+        let theirs = library.new_note(Layout::Pages, at(2)).unwrap();
+        let space = library.new_note(Layout::Canvas, at(3)).unwrap();
+        let gone = library.new_note(Layout::Pages, at(4)).unwrap();
+        library.trash_space(gone, at(5));
+        let filter = NoteFilter::default();
+        let all = listed(&filter, None, &library);
+        assert_eq!(all.len(), 3, "off, it lists every note");
+        let changed: HashSet<SpaceId> = [theirs, space, gone].into();
+        let only = listed(&filter, Some(&changed), &library);
+        assert!(only.contains(&theirs) && only.contains(&space));
+        assert!(!only.contains(&mine));
+        assert!(!only.contains(&gone), "a trashed note stays in the Trash");
+        let pages = NoteFilter {
+            kind: Some(Layout::Pages),
+            ..NoteFilter::default()
+        };
+        assert_eq!(
+            &*listed(&pages, Some(&changed), &library),
+            &[theirs],
+            "it narrows the other filters"
+        );
+        let none = listed(&filter, Some(&HashSet::new()), &library);
+        assert!(none.is_empty(), "while it loads, it lists nothing");
     }
 }

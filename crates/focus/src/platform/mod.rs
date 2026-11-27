@@ -170,6 +170,8 @@ pub const GLYPH_REPEAT: &str = "\u{E8EE}";
 pub const GLYPH_ADD: &str = "\u{E710}";
 pub const GLYPH_STAR: &str = "\u{E734}";
 pub const GLYPH_STAR_FILLED: &str = "\u{E735}";
+/// The sparkle that marks what AI apps see or changed.
+pub const GLYPH_AI: &str = "\u{F4A5}";
 /// The bell glyph for task reminders.
 pub const GLYPH_BELL: &str = "\u{EA8F}";
 /// The clock glyph for timer and task estimates.

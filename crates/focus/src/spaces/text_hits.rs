@@ -144,9 +144,16 @@ impl SpacesPage {
             sort: Default::default(),
             ..self.filter.clone()
         };
-        let allowed: Option<HashSet<SpaceId>> = others
+        let mut allowed: Option<HashSet<SpaceId>> = others
             .narrows()
             .then(|| library.notes(&others).into_iter().map(|s| s.id()).collect());
+        if let Some(changed) = &self.changed_by_ai {
+            let changed = changed.iter().copied();
+            allowed = Some(match allowed {
+                Some(ids) => changed.filter(|id| ids.contains(id)).collect(),
+                None => changed.collect(),
+            });
+        }
         self.text
             .shown
             .iter()
@@ -185,7 +192,7 @@ impl SpacesPage {
     /// note's name matched. Says whether one opened.
     pub(super) fn open_first_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let library = self.library.read(cx);
-        let listed = super::listed(&self.filter, library);
+        let listed = self.listed(library);
         let Some(hit) = self.text_hits(&listed, library).first().cloned() else {
             return false;
         };

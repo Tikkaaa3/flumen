@@ -340,28 +340,35 @@ impl Workspace {
     fn history_list(&self, now: Timestamp, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let history = self.history.as_ref().expect("History is open");
         let picked = history.picked;
+        // A version an AI app's change kept shows the AI mark, and its
+        // tooltip names the app, the model, and the time.
         let row =
             |id: SharedString,
              label: String,
+             ai: Option<String>,
              on: bool,
              pick: Option<VersionId>,
              nth: usize,
              cx: &mut Context<Self>| {
                 let hover = theme.hover;
+                let name = match &ai {
+                    Some(tip) => format!("{label}, by {tip}"),
+                    None => label.clone(),
+                };
                 keys::keep_keys_on_click(keys::tab_stop(
                     div().id(id),
                     Role::ListBoxOption,
-                    label.clone(),
+                    name,
                     theme,
                 ))
                 .aria_selected(on)
                 .flex()
                 .flex_none()
                 .items_center()
+                .gap(px(6.))
                 .h(px(ROW_HEIGHT))
                 .px(px(12.))
                 .text_size(px(12.))
-                .truncate()
                 .map(|row| match on {
                     true => row.bg(theme.selected),
                     false => row.hover(move |s| s.bg(hover)),
@@ -369,13 +376,29 @@ impl Workspace {
                 .on_click(cx.listener(move |workspace, _: &ClickEvent, _, cx| {
                     workspace.pick_version(pick, cx)
                 }))
-                .child(label)
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when_some(ai, |row, tip| {
+                    let tip = SharedString::from(tip);
+                    row.child(
+                        div()
+                            .flex_none()
+                            .font_family(platform::CAPTION_FONT)
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .child(platform::GLYPH_AI),
+                    )
+                    .tooltip(move |_, cx| {
+                        let tip = tip.clone();
+                        cx.new(|_| crate::settings::SettingTip(tip)).into()
+                    })
+                })
                 .child(probe("history-row", nth))
                 .into_any_element()
             };
         let mut rows = vec![row(
             "history-now".into(),
             "Now".into(),
+            None,
             picked.is_none(),
             None,
             0,
@@ -391,9 +414,14 @@ impl Workspace {
             Some(Ok(versions)) => {
                 let labels = distinct_labels(versions, now);
                 for (ix, (version, label)) in versions.iter().zip(labels).enumerate() {
+                    let ai = version.ai_app.as_deref().map(|app| {
+                        let local = platform::local_time(version.at);
+                        ai_version_tip(app, version.ai_model.as_deref(), local.hour, local.minute)
+                    });
                     rows.push(row(
                         format!("history-version-{ix}").into(),
                         label,
+                        ai,
                         picked == Some(version.id),
                         Some(version.id),
                         ix + 1,
@@ -465,6 +493,16 @@ fn distinct_labels(versions: &[VersionInfo], now: Timestamp) -> Vec<String> {
         .collect()
 }
 
+/// What an AI version's tooltip says: the app, the model when the agent
+/// gave one, and the time, as "Codex · GPT-6 Luna · 10:42".
+pub fn ai_version_tip(app: &str, model: Option<&str>, hour: u16, minute: u16) -> String {
+    let time = format!("{hour:02}:{minute:02}");
+    match model.map(str::trim).filter(|model| !model.is_empty()) {
+        Some(model) => format!("{app} \u{b7} {model} \u{b7} {time}"),
+        None => format!("{app} \u{b7} {time}"),
+    }
+}
+
 fn label_of(day: Day, hour: u16, minute: u16, today: Day) -> String {
     let time = format!("{hour:02}:{minute:02}");
     let (year, ..) = day.civil();
@@ -480,6 +518,23 @@ fn label_of(day: Day, hour: u16, minute: u16, today: Day) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ai_version_tip_names_the_app_the_model_and_the_time() {
+        assert_eq!(
+            ai_version_tip("Codex", Some("GPT-6 Luna"), 10, 42),
+            "Codex \u{b7} GPT-6 Luna \u{b7} 10:42"
+        );
+        assert_eq!(
+            ai_version_tip("Claude Code", None, 9, 5),
+            "Claude Code \u{b7} 09:05"
+        );
+        assert_eq!(
+            ai_version_tip("Claude Code", Some("  "), 9, 5),
+            "Claude Code \u{b7} 09:05",
+            "a blank model is no model"
+        );
+    }
 
     #[test]
     fn a_label_says_the_day_and_the_time_while_it_keeps_more_than_one_a_day() {

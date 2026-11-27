@@ -50,6 +50,7 @@ impl SpacesPage {
         // clears it as it sets it, so it needs no chip here.
         let has_any = self.filter.kind.is_some()
             || self.filter.scratch
+            || self.changed_by_ai.is_some()
             || !tags.is_empty();
         if self.filter.trash || !has_any {
             return None;
@@ -100,6 +101,24 @@ impl SpacesPage {
                         page.filter.scratch = false;
                         cx.notify();
                     }))
+                    .into_any_element(),
+            );
+        }
+        if self.changed_by_ai.is_some() {
+            chips.push(
+                div()
+                    .id("active-chip-changed-by-ai")
+                    .flex()
+                    .items_center()
+                    .h(px(20.))
+                    .px(px(7.))
+                    .rounded(px(10.))
+                    .bg(theme.selected)
+                    .text_size(px(10.5))
+                    .text_color(theme.text)
+                    .cursor_pointer()
+                    .child("Changed by AI \u{00d7}")
+                    .on_click(cx.listener(|page, _, _, cx| page.set_changed_by_ai(false, cx)))
                     .into_any_element(),
             );
         }

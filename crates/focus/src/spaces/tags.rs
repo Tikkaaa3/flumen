@@ -114,6 +114,10 @@ pub(super) enum Control {
     EmptyTrash,
     /// Cancels an armed Empty Trash confirmation.
     EmptyTrashCancel,
+    /// The buttons of "Share ... with AI apps?", which a move into a
+    /// shared folder asks.
+    ShareCancel,
+    ShareConfirm,
 }
 
 impl Control {
@@ -201,6 +205,8 @@ impl Control {
             Control::StudyDue => "study-due".into(),
             Control::EmptyTrash => "empty-trash".into(),
             Control::EmptyTrashCancel => "empty-trash-cancel".into(),
+            Control::ShareCancel => "share-cancel".into(),
+            Control::ShareConfirm => "share-confirm".into(),
         }
     }
 }
@@ -597,7 +603,7 @@ pub(super) fn menu_item(
 }
 
 /// A button of a popover, such as the delete confirm's.
-fn popover_button(
+pub(super) fn popover_button(
     id: impl Into<SharedString>,
     label: &'static str,
     handle: &FocusHandle,
@@ -758,7 +764,9 @@ impl SpacesPage {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popover.is_some() {
+        if self.share_ask.is_some() {
+            self.answer_share(false, window, cx);
+        } else if self.popover.is_some() {
             self.close_popover(true, window, cx);
         } else if self.filter_open {
             self.filter_open = false;
@@ -955,11 +963,13 @@ impl SpacesPage {
             .bg(theme.selected)
             .children(seg_buttons);
 
-        // 3. What else to show: Scratch (toggle 3), Trash (toggle 4).
-        // Favorites (toggle 2) is the Starred row at the top of the tree.
-        let flag_items: [(usize, &'static str, bool); 2] = [
+        // 3. What else to show: Scratch (toggle 3), Trash (toggle 4), and
+        // Changed by AI (toggle 6). Favorites (toggle 2) is the Starred row
+        // at the top of the tree.
+        let flag_items: [(usize, &'static str, bool); 3] = [
             (3, "Scratch", self.filter.scratch),
             (4, "Trash", self.filter.trash),
+            (6, "Changed by AI", self.changed_by_ai.is_some()),
         ];
         let flag_buttons: Vec<AnyElement> = flag_items
             .into_iter()
@@ -973,13 +983,15 @@ impl SpacesPage {
                     .aria_toggled(if picked { Toggled::True } else { Toggled::False })
                     .relative()
                     .flex()
-                    .flex_1()
+                    // Changed by AI keeps its whole name; the short ones share
+                    // what is left.
+                    .map(|b| if k == 6 { b.flex_none() } else { b.flex_1() })
                     .min_w_0()
                     .items_center()
                     .justify_center()
                     .gap(px(4.))
                     .h(px(24.))
-                    .px(px(6.))
+                    .px(px(if k == 6 { 9. } else { 6. }))
                     .rounded(px(12.))
                     .border_1()
                     .border_color(if picked { accent } else { theme.border })
@@ -994,6 +1006,7 @@ impl SpacesPage {
                     .on_click(cx.listener(move |page, _, _, cx| {
                         match k {
                             3 => page.filter.scratch = !page.filter.scratch,
+                            6 => page.set_changed_by_ai(!picked, cx),
                             _ => page.filter.trash = !page.filter.trash,
                         }
                         page.notice = None;

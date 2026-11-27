@@ -1,7 +1,8 @@
 //! The notes bar's tree: the folders people make with the notes in them.
 //! A note or a folder drags onto a folder to move into it, or onto the
 //! line over the tree to move to the top level. A folder's menu makes notes and folders in it,
-//! renames it, and deletes it, which moves what it holds up a level.
+//! renames it, shares it with AI apps, and deletes it, which moves what it holds up a level.
+//! A move that would let AI apps see a private note asks first.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -13,6 +14,7 @@ use gpui::{
     MouseButton, Role, SharedString, Toggled, Window, div, prelude::*, px, uniform_list,
 };
 
+use super::ai_share::{self, ShareMove};
 use super::tags::{self, Control, Popover};
 use super::text_hits::HitRow;
 use super::tree::{self, Row};
@@ -152,6 +154,8 @@ pub(super) enum TreeUndo {
     },
     /// A note just brought back from the Trash.
     Restore { space: SpaceId },
+    /// A folder just shared with AI apps from its menu.
+    Share { folder: FolderId },
 }
 
 /// Where a drop lands: in a folder, or at the top level.
@@ -248,8 +252,38 @@ impl SpacesPage {
         }
     }
 
-    /// Puts note `id` in `target`, and offers Undo.
-    fn move_note_to(&mut self, id: SpaceId, target: Target, cx: &mut Context<Self>) {
+    /// Puts note `id` in `target`, and offers Undo. Into a shared folder,
+    /// a note AI apps don't see asks first.
+    fn move_note_to(
+        &mut self,
+        id: SpaceId,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = ai_share::bar_scope(cx);
+        let library = self.library.read(cx);
+        if let Some(folder) = target
+            && ai_share::note_move_shares(library, id, target, &scope)
+        {
+            let title = library
+                .space(id)
+                .map(super::display_title)
+                .unwrap_or_default();
+            let folder = library
+                .folder(folder)
+                .map(|f| f.name().to_owned())
+                .unwrap_or_default();
+            let question = ai_share::question(&title, &folder, true);
+            let act = ShareMove::Note { space: id, target };
+            self.ask_share(question, act, window, cx);
+            return;
+        }
+        self.move_note_now(id, target, cx);
+    }
+
+    /// `move_note_to` once it may.
+    pub(super) fn move_note_now(&mut self, id: SpaceId, target: Target, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let before = library.space_folder(id);
         if before == target {
@@ -275,8 +309,48 @@ impl SpacesPage {
     }
 
     /// Puts folder `id` in `target`, and offers Undo. A folder can't go into
-    /// itself or a folder inside it, nor beside one of its name.
-    fn move_folder_to(&mut self, id: FolderId, target: Target, cx: &mut Context<Self>) {
+    /// itself or a folder inside it, nor beside one of its name. Into a
+    /// shared folder, a folder that holds a note AI apps don't see asks
+    /// first.
+    fn move_folder_to(
+        &mut self,
+        id: FolderId,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = ai_share::bar_scope(cx);
+        let library = self.library.read(cx);
+        let Some(folder) = library.folder(id) else {
+            return;
+        };
+        // A move the library refuses says why on its own, without asking.
+        let movable = folder.parent() != target
+            && target.is_none_or(|t| !library.folder_within(t, id))
+            && !library.folders().any(|f| {
+                f.id() != id
+                    && f.parent() == target
+                    && f.name().to_lowercase() == folder.name().to_lowercase()
+            });
+        if let Some(into) = target
+            && movable
+            && !ai_share::folder_move_shares(library, id, target, &scope).is_empty()
+        {
+            let name = folder.name().to_owned();
+            let into = library
+                .folder(into)
+                .map(|f| f.name().to_owned())
+                .unwrap_or_default();
+            let question = ai_share::question(&name, &into, false);
+            let act = ShareMove::Folder { folder: id, target };
+            self.ask_share(question, act, window, cx);
+            return;
+        }
+        self.move_folder_now(id, target, cx);
+    }
+
+    /// `move_folder_to` once it may.
+    pub(super) fn move_folder_now(&mut self, id: FolderId, target: Target, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let Some(folder) = library.folder(id) else {
             return;
@@ -327,7 +401,7 @@ impl SpacesPage {
         self.offer_undo(text, TreeUndo::Restore { space: id }, cx);
     }
 
-    fn offer_undo(&mut self, text: String, undo: TreeUndo, cx: &mut Context<Self>) {
+    pub(super) fn offer_undo(&mut self, text: String, undo: TreeUndo, cx: &mut Context<Self>) {
         self.undo_token += 1;
         let token = self.undo_token;
         self.notice = Some(Notice::Undo { text, undo, token });
@@ -344,8 +418,50 @@ impl SpacesPage {
         cx.notify();
     }
 
-    /// What Undo on the notice line does.
-    pub(super) fn undo_tree(&mut self, undo: TreeUndo, cx: &mut Context<Self>) {
+    /// What Undo on the notice line does. Putting a note or folder back
+    /// into a shared folder asks first when AI apps would see a note they
+    /// don't see now, as a drag does, even one they saw before the move:
+    /// its tag may have come off since.
+    pub(super) fn undo_tree(
+        &mut self,
+        undo: TreeUndo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = ai_share::bar_scope(cx);
+        let library = self.library.read(cx);
+        let asks = match &undo {
+            TreeUndo::Note { space, before }
+                if ai_share::note_move_shares(library, *space, *before, &scope) =>
+            {
+                library
+                    .space(*space)
+                    .map(super::display_title)
+                    .map(|title| (title.to_string(), *before, true))
+            }
+            TreeUndo::Folder { folder, before }
+                if !ai_share::folder_move_shares(library, *folder, *before, &scope).is_empty() =>
+            {
+                library
+                    .folder(*folder)
+                    .map(|f| (f.name().to_owned(), *before, false))
+            }
+            _ => None,
+        };
+        if let Some((name, Some(into), note)) = asks {
+            let into = library
+                .folder(into)
+                .map(|f| f.name().to_owned())
+                .unwrap_or_default();
+            let question = ai_share::question(&name, &into, note);
+            self.ask_share(question, ShareMove::Undo(undo), window, cx);
+            return;
+        }
+        self.undo_tree_now(undo, cx);
+    }
+
+    /// `undo_tree` once it may.
+    pub(super) fn undo_tree_now(&mut self, undo: TreeUndo, cx: &mut Context<Self>) {
         match undo {
             TreeUndo::Note { space, before } => {
                 self.edit(cx, |library, _| {
@@ -363,6 +479,11 @@ impl SpacesPage {
             }
             TreeUndo::Restore { space } => {
                 self.edit(cx, |library, now| library.trash_space(space, now));
+            }
+            TreeUndo::Share { folder } => {
+                self.edit(cx, |library, now| {
+                    let _ = library.set_folder_shared(folder, false, now);
+                });
             }
         }
         cx.notify();
@@ -474,7 +595,8 @@ impl SpacesPage {
         cx.notify();
     }
 
-    /// A folder's menu: new notes and folders in it, Rename, and Delete.
+    /// A folder's menu: new notes and folders in it, Rename, Share with AI,
+    /// and Delete.
     fn folder_menu(
         &mut self,
         id: FolderId,
@@ -516,6 +638,30 @@ impl SpacesPage {
         let rename_item = item(self, 3, "folder-rename", "Rename".into(), cx).cursor_pointer().on_click(
             cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)),
         );
+        // Share with AI, or Stop sharing for a folder shared itself; a
+        // folder shared by one it sits in says so instead.
+        let share_item = match ai_share::folder_mark(self.library.read(cx), id) {
+            Some(ai_share::Shared::Through(through)) => super::row_menu::menu_text(
+                format!("Shared with AI through \u{201c}{through}\u{201d}"),
+                "folder-shared-through",
+                theme,
+            ),
+            mark => {
+                let shared = mark.is_some();
+                let (key, label) = if shared {
+                    ("folder-unshare", "Stop sharing with AI")
+                } else {
+                    ("folder-share", "Share with AI")
+                };
+                item(self, 5, key, label.into(), cx)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.close_popover(false, window, cx);
+                        page.set_shared(id, !shared, cx);
+                    }))
+                    .into_any_element()
+            }
+        };
         let delete_label = if armed {
             "Delete? Its notes move up a level".to_owned()
         } else {
@@ -563,6 +709,7 @@ impl SpacesPage {
             .child(space_item)
             .child(folder_item)
             .child(rename_item)
+            .child(share_item)
             .child(delete_item)
             .into_any_element()
     }
@@ -740,15 +887,15 @@ impl SpacesPage {
     /// comes first and ends there.
     fn drops_to_top<E: InteractiveElement>(&self, element: E, cx: &mut Context<Self>) -> E {
         element
-            .on_drop(cx.listener(|page, drag: &NoteDrag, _, cx| {
+            .on_drop(cx.listener(|page, drag: &NoteDrag, window, cx| {
                 if let Tab::Note(id) = drag.tab
                     && drag.from_row
                 {
-                    page.move_note_to(id, None, cx);
+                    page.move_note_to(id, None, window, cx);
                 }
             }))
-            .on_drop(cx.listener(|page, drag: &FolderDrag, _, cx| {
-                page.move_folder_to(drag.id, None, cx);
+            .on_drop(cx.listener(|page, drag: &FolderDrag, window, cx| {
+                page.move_folder_to(drag.id, None, window, cx);
             }))
     }
 
@@ -763,7 +910,7 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement) {
         self.reveal_open(cx);
-        let filtered = self.filter.narrows();
+        let filtered = self.narrows();
         let (folders, notes) = {
             let library = self.library.read(cx);
             // Folders by name beside each other: a parent's children come
@@ -916,7 +1063,13 @@ impl SpacesPage {
                 .child(name.clone())
                 .into_any_element(),
         };
-        let label = format!("{name}, {}", notes_word(count));
+        let shared = ai_share::folder_mark(self.library.read(cx), id);
+        let label = match shared {
+            Some(_) => format!("{name}, {}, shared with AI apps", notes_word(count)),
+            None => format!("{name}, {}", notes_word(count)),
+        };
+        let mark = shared
+            .map(|shared| ai_share::mark(format!("tree-folder-ai-{id}").into(), &shared, theme));
         let drag = FolderDrag {
             id,
             name: name.clone(),
@@ -966,6 +1119,7 @@ impl SpacesPage {
                 }),
         )
         .child(title)
+        .children(mark)
         .child(
             div()
                 .flex_none()
@@ -981,13 +1135,13 @@ impl SpacesPage {
                 style.bg(accent_soft).border_color(accent)
             }
         })
-        .on_drop(cx.listener(move |page, drag: &NoteDrag, _, cx| {
+        .on_drop(cx.listener(move |page, drag: &NoteDrag, window, cx| {
             if let Tab::Note(note) = drag.tab {
-                page.move_note_to(note, Some(id), cx);
+                page.move_note_to(note, Some(id), window, cx);
             }
         }))
-        .on_drop(cx.listener(move |page, drag: &FolderDrag, _, cx| {
-            page.move_folder_to(drag.id, Some(id), cx);
+        .on_drop(cx.listener(move |page, drag: &FolderDrag, window, cx| {
+            page.move_folder_to(drag.id, Some(id), window, cx);
         }))
         .when(renaming.is_none(), |line| {
             line.on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
@@ -1026,6 +1180,7 @@ impl SpacesPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let scope = ai_share::bar_scope(cx);
         let library = self.library.read(cx);
         let Some(space) = library.space(id) else {
             return div().h(px(TREE_ROW)).into_any_element();
@@ -1050,7 +1205,13 @@ impl SpacesPage {
             star: row.star,
             tags: row.tags.clone(),
         };
-        let name = format!("{}, {kind}", row.title);
+        let shared = ai_share::note_mark(library, id, &scope);
+        let name = match shared {
+            Some(_) => format!("{}, {kind}, shared with AI apps", row.title),
+            None => format!("{}, {kind}", row.title),
+        };
+        let mark = shared
+            .map(|shared| ai_share::mark(format!("tree-note-ai-{id}").into(), &shared, theme));
         let drag_name = row.title.clone();
         let keys = self.row_keys(id, cx);
         let renaming = self.row_rename_field(id);
@@ -1121,6 +1282,7 @@ impl SpacesPage {
                     .child(layout_glyph(row.layout)),
             )
             .child(title)
+            .children(mark)
             .children(tag_text)
             .child(self.row_more(ix, id, star, theme, window, cx))
             // A drop on a note lands beside it, in its folder; on one at
@@ -1140,15 +1302,15 @@ impl SpacesPage {
                     style.border_color(accent)
                 }
             })
-            .on_drop(cx.listener(move |page, drag: &NoteDrag, _, cx| {
+            .on_drop(cx.listener(move |page, drag: &NoteDrag, window, cx| {
                 if let Tab::Note(note) = drag.tab
                     && note != id
                 {
-                    page.move_note_to(note, folder, cx);
+                    page.move_note_to(note, folder, window, cx);
                 }
             }))
-            .on_drop(cx.listener(move |page, drag: &FolderDrag, _, cx| {
-                page.move_folder_to(drag.id, folder, cx);
+            .on_drop(cx.listener(move |page, drag: &FolderDrag, window, cx| {
+                page.move_folder_to(drag.id, folder, window, cx);
             }));
         let line = match renaming {
             Some(_) => line,
