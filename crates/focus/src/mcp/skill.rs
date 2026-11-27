@@ -1,0 +1,1018 @@
+//! The `focus` skill: `SKILL.md` and its rulebooks, written once as
+//! templates in `crates/focus/skill/focus/`, and rendered for each
+//! connection.
+//!
+//! A connection reaches Focus by the `focus` command or by MCP tools, and
+//! may have editing, tasks, the timer, or the Trash off. The templates carry
+//! marks the renderer turns into that connection's form and leaves out what
+//! it can't use:
+//!
+//! - `{{t:search}}` is a tool's name: `focus search`, or `search`.
+//! - `{{call:search query="pdf export" folder="Projects/Focus"}}` is a whole
+//!   call: `focus search query="pdf export" folder=Projects/Focus`, or
+//!   `search {"query": "pdf export", "folder": "Projects/Focus"}`. A value is
+//!   a quoted string (`\"`, `\\`, and `\n` escape), a bare word (`true`,
+//!   `false`, and numbers stay JSON literals), or JSON that starts with `[`
+//!   or `{`. A list of plain strings is `a,b` in the command form; other JSON
+//!   goes in single quotes.
+//! - `{{cmd}}` is the command itself, for text inside a command block.
+//! - A line `<!-- only command -->` (or `mcp`, `write`, `tasks`, `timer`,
+//!   `trash`) starts a block that is kept or dropped as a whole, up to its
+//!   line `<!-- end -->`. Blocks nest.
+//!
+//! Every other `{{`, such as a cloze `{{c1::Paris}}`, is text.
+
+use serde_json::Value;
+
+use super::settings::McpSettings;
+
+/// How a connection reaches Focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillVia {
+    /// The `focus` command, for apps with a terminal.
+    Command,
+    /// MCP tools, for chat apps.
+    Mcp,
+}
+
+/// What one connection can use, which decides how the skill reads for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillFlavor {
+    pub via: SkillVia,
+    /// Notes can be made and changed (Read & Edit).
+    pub can_write: bool,
+    pub tasks: bool,
+    pub timer: bool,
+    pub trash: bool,
+    /// The command the skill tells the app to run: `focus`, or a full path.
+    pub command: String,
+}
+
+impl SkillFlavor {
+    /// The flavor for a connection with these settings.
+    pub fn for_settings(via: SkillVia, settings: &McpSettings, command: &str) -> SkillFlavor {
+        SkillFlavor {
+            via,
+            can_write: settings.notes_access.can_write(),
+            tasks: settings.allow_tasks,
+            timer: settings.allow_timer,
+            trash: settings.can_trash(),
+            command: command.to_owned(),
+        }
+    }
+
+    fn keeps(&self, block: Block) -> bool {
+        match block {
+            Block::Command => self.via == SkillVia::Command,
+            Block::Mcp => self.via == SkillVia::Mcp,
+            Block::Write => self.can_write,
+            Block::Tasks => self.tasks,
+            Block::Timer => self.timer,
+            Block::Trash => self.trash,
+        }
+    }
+}
+
+/// The 20 tools the skill may name, in the order the contract lists them.
+pub const SKILL_TOOLS: [&str; 20] = [
+    "browse",
+    "search",
+    "read",
+    "view",
+    "context",
+    "create_page",
+    "create_canvas",
+    "edit_page",
+    "edit_canvas",
+    "organize",
+    "trash",
+    "restore",
+    "tasks",
+    "create_task",
+    "update_task",
+    "timer",
+    "note",
+    "log",
+    "decide",
+    "tick",
+];
+
+/// What a file needs from a connection to be worth writing for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
+    Write,
+    TasksOrTimer,
+}
+
+/// Every file of the skill: its path inside the skill's folder, its
+/// template, and what it needs.
+const FILES: [(&str, &str, Needs); 9] = [
+    (
+        "SKILL.md",
+        include_str!("../../skill/focus/SKILL.md"),
+        Needs::Nothing,
+    ),
+    (
+        "rulebooks/setup.md",
+        include_str!("../../skill/focus/rulebooks/setup.md"),
+        Needs::Write,
+    ),
+    (
+        "rulebooks/preferences.md",
+        include_str!("../../skill/focus/rulebooks/preferences.md"),
+        Needs::Nothing,
+    ),
+    (
+        "rulebooks/skills.md",
+        include_str!("../../skill/focus/rulebooks/skills.md"),
+        Needs::Write,
+    ),
+    (
+        "rulebooks/projects.md",
+        include_str!("../../skill/focus/rulebooks/projects.md"),
+        Needs::Nothing,
+    ),
+    (
+        "rulebooks/pages.md",
+        include_str!("../../skill/focus/rulebooks/pages.md"),
+        Needs::Write,
+    ),
+    (
+        "rulebooks/canvas.md",
+        include_str!("../../skill/focus/rulebooks/canvas.md"),
+        Needs::Write,
+    ),
+    (
+        "rulebooks/tidy.md",
+        include_str!("../../skill/focus/rulebooks/tidy.md"),
+        Needs::Write,
+    ),
+    (
+        "rulebooks/tasks.md",
+        include_str!("../../skill/focus/rulebooks/tasks.md"),
+        Needs::TasksOrTimer,
+    ),
+];
+
+/// Every file of the skill as a template: its path inside the skill's
+/// folder (`SKILL.md`, `rulebooks/setup.md`, ...) and its text.
+pub fn skill_files() -> Vec<(&'static str, &'static str)> {
+    FILES.iter().map(|&(path, text, _)| (path, text)).collect()
+}
+
+/// The skill as one connection gets it: each file it can use, rendered.
+/// A rulebook about what the connection can't do is left out, and so is
+/// every line of `SKILL.md` that points to it.
+pub fn rendered_skill_files(flavor: &SkillFlavor) -> Vec<(&'static str, String)> {
+    FILES
+        .iter()
+        .filter(|(_, _, needs)| match needs {
+            Needs::Nothing => true,
+            Needs::Write => flavor.can_write,
+            Needs::TasksOrTimer => flavor.tasks || flavor.timer,
+        })
+        .map(|&(path, text, _)| (path, render_skill(text, flavor)))
+        .collect()
+}
+
+/// Renders one template for `flavor`: blocks it can't use dropped, every
+/// mark written out, runs of blank lines outside code made one, and line
+/// ends `\n`. A mark that doesn't parse stays as written, which the tests
+/// catch.
+pub fn render_skill(text: &str, flavor: &SkillFlavor) -> String {
+    let text = text.replace("\r\n", "\n");
+    let mut out = String::with_capacity(text.len());
+    let mut in_code = false;
+    let mut blank_before = false;
+    for line in kept_lines(&text, flavor) {
+        let line = match pieces(line) {
+            Ok(pieces) => pieces
+                .iter()
+                .map(|piece| match piece {
+                    Piece::Text(text) => (*text).to_owned(),
+                    Piece::Mark(mark) => mark.render(flavor),
+                })
+                .collect(),
+            Err(_) => line.to_owned(),
+        };
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+        }
+        let blank = line.trim().is_empty();
+        if blank && blank_before && !in_code {
+            continue;
+        }
+        blank_before = blank;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let end = out.trim_end().len();
+    out.truncate(end);
+    out.push('\n');
+    out
+}
+
+/// A block a template line can start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    Command,
+    Mcp,
+    Write,
+    Tasks,
+    Timer,
+    Trash,
+}
+
+const BLOCK_END: &str = "<!-- end -->";
+
+/// What a template line is to the block structure.
+enum LineKind<'a> {
+    Text,
+    Start(Block),
+    End,
+    /// A line that looks like a block start but names no block.
+    Unknown(&'a str),
+}
+
+fn line_kind(line: &str) -> LineKind<'_> {
+    let trimmed = line.trim();
+    if trimmed == BLOCK_END {
+        return LineKind::End;
+    }
+    let Some(name) = trimmed
+        .strip_prefix("<!-- only ")
+        .and_then(|rest| rest.strip_suffix(" -->"))
+    else {
+        return LineKind::Text;
+    };
+    match name {
+        "command" => LineKind::Start(Block::Command),
+        "mcp" => LineKind::Start(Block::Mcp),
+        "write" => LineKind::Start(Block::Write),
+        "tasks" => LineKind::Start(Block::Tasks),
+        "timer" => LineKind::Start(Block::Timer),
+        "trash" => LineKind::Start(Block::Trash),
+        other => LineKind::Unknown(other),
+    }
+}
+
+/// The lines of `text` that `flavor` keeps, without the block lines.
+fn kept_lines<'a>(text: &'a str, flavor: &SkillFlavor) -> Vec<&'a str> {
+    let mut open: Vec<bool> = Vec::new();
+    let mut kept = Vec::new();
+    for line in text.lines() {
+        match line_kind(line) {
+            LineKind::Start(block) => open.push(flavor.keeps(block)),
+            LineKind::End => {
+                open.pop();
+            }
+            LineKind::Text | LineKind::Unknown(_) => {
+                if open.iter().all(|&keep| keep) {
+                    kept.push(line);
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// One argument value of a `{{call:..}}` mark.
+#[derive(Debug, PartialEq)]
+enum Arg {
+    /// A quoted string, or a bare word that isn't a literal.
+    Str(String),
+    /// `true`, `false`, or a number, written as it is.
+    Literal(String),
+    /// JSON as written in the template, starting with `[` or `{`.
+    Json(String),
+}
+
+/// A mark in a template line.
+#[derive(Debug, PartialEq)]
+enum Mark<'a> {
+    Tool(&'a str),
+    Call(&'a str, Vec<(&'a str, Arg)>),
+    Cmd,
+}
+
+enum Piece<'a> {
+    Text(&'a str),
+    Mark(Mark<'a>),
+}
+
+/// Splits a line into text and marks. An error names the first mark that
+/// doesn't parse.
+fn pieces(line: &str) -> Result<Vec<Piece<'_>>, String> {
+    let mut pieces = Vec::new();
+    let mut rest = line;
+    let mut text_start = 0;
+    let mut at = 0;
+    while let Some(found) = rest[at..].find("{{") {
+        let start = at + found;
+        let candidate = &rest[start..];
+        let parsed = if let Some(after) = candidate.strip_prefix("{{t:") {
+            Some(parse_tool_mark(after).map(|(name, len)| (Mark::Tool(name), 4 + len)))
+        } else if let Some(after) = candidate.strip_prefix("{{call:") {
+            Some(parse_call_mark(after).map(|(mark, len)| (mark, 7 + len)))
+        } else if candidate.starts_with("{{cmd}}") {
+            Some(Ok((Mark::Cmd, 7)))
+        } else {
+            None
+        };
+        match parsed {
+            Some(Ok((mark, len))) => {
+                if start > text_start {
+                    pieces.push(Piece::Text(&rest[text_start..start]));
+                }
+                pieces.push(Piece::Mark(mark));
+                rest = &rest[start + len..];
+                text_start = 0;
+                at = 0;
+            }
+            Some(Err(error)) => return Err(format!("{error} in `{candidate}`")),
+            None => at = start + 2,
+        }
+    }
+    if !rest[text_start..].is_empty() {
+        pieces.push(Piece::Text(&rest[text_start..]));
+    }
+    Ok(pieces)
+}
+
+/// A tool name: lowercase letters and `_`.
+fn tool_name(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// `name}}` after `{{t:`: the name and the length used.
+fn parse_tool_mark(after: &str) -> Result<(&str, usize), String> {
+    let name = tool_name(after);
+    match after[name.len()..].starts_with("}}") {
+        true if !name.is_empty() => Ok((name, name.len() + 2)),
+        _ => Err("a tool mark is {{t:name}}".to_owned()),
+    }
+}
+
+/// `name key=value ...}}` after `{{call:`: the mark and the length used.
+fn parse_call_mark(after: &str) -> Result<(Mark<'_>, usize), String> {
+    let name = tool_name(after);
+    if name.is_empty() {
+        return Err("a call mark starts with a tool name".to_owned());
+    }
+    let mut at = name.len();
+    let mut args = Vec::new();
+    loop {
+        let spaces = after[at..].len() - after[at..].trim_start_matches(' ').len();
+        at += spaces;
+        if after[at..].starts_with("}}") {
+            return Ok((Mark::Call(name, args), at + 2));
+        }
+        if spaces == 0 {
+            return Err(
+                "a call mark's arguments are key=value, apart by spaces, then }}".to_owned(),
+            );
+        }
+        let key_len = after[at..]
+            .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+            .unwrap_or(after.len() - at);
+        let key = &after[at..at + key_len];
+        if key.is_empty() || !after[at + key_len..].starts_with('=') {
+            return Err("an argument is key=value".to_owned());
+        }
+        at += key_len + 1;
+        let (value, len) = parse_value(&after[at..])?;
+        args.push((key, value));
+        at += len;
+    }
+}
+
+/// One value at the start of `text`, and its length.
+fn parse_value(text: &str) -> Result<(Arg, usize), String> {
+    match text.chars().next() {
+        Some('"') => {
+            let mut value = String::new();
+            let mut chars = text.char_indices().skip(1);
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '"' => return Ok((Arg::Str(value), i + 1)),
+                    '\\' => match chars.next() {
+                        Some((_, 'n')) => value.push('\n'),
+                        Some((_, c @ ('"' | '\\'))) => value.push(c),
+                        _ => {
+                            return Err(
+                                "a quoted value escapes only \\\", \\\\, and \\n".to_owned()
+                            );
+                        }
+                    },
+                    c => value.push(c),
+                }
+            }
+            Err("a quoted value has no closing quote".to_owned())
+        }
+        Some('[' | '{') => {
+            let len = json_len(text).ok_or("a JSON value isn't closed")?;
+            let raw = &text[..len];
+            serde_json::from_str::<Value>(raw)
+                .map_err(|error| format!("a JSON value doesn't parse ({error})"))?;
+            Ok((Arg::Json(raw.to_owned()), len))
+        }
+        Some(_) => {
+            let len = text
+                .find(|c: char| c.is_whitespace() || c == '}')
+                .unwrap_or(text.len());
+            if len == 0 {
+                return Err("a value is missing".to_owned());
+            }
+            let word = &text[..len];
+            // Only what JSON itself takes as a literal: `inf` or `+1` stay text.
+            let literal = serde_json::from_str::<Value>(word)
+                .is_ok_and(|value| value.is_boolean() || value.is_number());
+            Ok((
+                match literal {
+                    true => Arg::Literal(word.to_owned()),
+                    false => Arg::Str(word.to_owned()),
+                },
+                len,
+            ))
+        }
+        None => Err("a value is missing".to_owned()),
+    }
+}
+
+/// The length of the JSON array or object at the start of `text`: up to
+/// the bracket that closes the first, outside strings.
+fn json_len(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '[' | '{' => depth += 1,
+            ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+impl Mark<'_> {
+    fn render(&self, flavor: &SkillFlavor) -> String {
+        match (self, flavor.via) {
+            (Mark::Cmd, _) => command_word(&flavor.command),
+            (Mark::Tool(name), SkillVia::Command) => {
+                format!("{} {name}", command_word(&flavor.command))
+            }
+            (Mark::Tool(name), SkillVia::Mcp) => (*name).to_owned(),
+            (Mark::Call(name, args), SkillVia::Command) => {
+                let mut out = format!("{} {name}", command_word(&flavor.command));
+                for (key, value) in args {
+                    out.push(' ');
+                    out.push_str(key);
+                    out.push('=');
+                    out.push_str(&command_value(value));
+                }
+                out
+            }
+            (Mark::Call(name, args), SkillVia::Mcp) => {
+                let fields: Vec<String> = args
+                    .iter()
+                    .map(|(key, value)| {
+                        let value = match value {
+                            Arg::Str(text) => Value::String(text.clone()).to_string(),
+                            Arg::Literal(raw) | Arg::Json(raw) => raw.clone(),
+                        };
+                        format!("\"{key}\": {value}")
+                    })
+                    .collect();
+                format!("{name} {{{}}}", fields.join(", "))
+            }
+        }
+    }
+}
+
+/// Whether `text` can go on a command line as it is, in bash and in
+/// PowerShell alike.
+fn is_plain_word(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | ',' | '+' | '@')
+        })
+}
+
+/// A string on the command line: as it is when plain, else in double quotes.
+fn command_string(text: &str) -> String {
+    match is_plain_word(text) {
+        true => text.to_owned(),
+        false => format!("\"{text}\""),
+    }
+}
+
+/// The command to run. A path is written with `/`, which bash and
+/// PowerShell both take (bash would eat a bare `\`), and quoted only when
+/// it holds a space.
+fn command_word(command: &str) -> String {
+    match is_plain_word(command) {
+        true => command.to_owned(),
+        false => command_string(&command.replace('\\', "/")),
+    }
+}
+
+fn command_value(value: &Arg) -> String {
+    match value {
+        Arg::Str(text) => command_string(text),
+        Arg::Literal(raw) => raw.clone(),
+        Arg::Json(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Array(items)) if !items.is_empty() && items.iter().all(is_list_item) => {
+                let items: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                command_string(&items.join(","))
+            }
+            _ => format!("'{raw}'"),
+        },
+    }
+}
+
+/// A list item the command's `a,b,c` form can carry.
+fn is_list_item(item: &Value) -> bool {
+    item.as_str()
+        .is_some_and(|text| !text.is_empty() && !text.contains([',', '"']))
+}
+
+/// Checks a template: blocks open and close in pairs and name a known
+/// block; every mark parses and names one of [`SKILL_TOOLS`]; `{{cmd}}`
+/// sits in a command block; and a call the command form can reach has no
+/// value the command line can't carry (a line break, a `"`, `$`, or a
+/// backtick in a string, or a `'` in JSON). An error names the line.
+pub fn check_template(text: &str) -> Result<(), String> {
+    let text = text.replace("\r\n", "\n");
+    let mut open: Vec<Block> = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        match line_kind(line) {
+            LineKind::Start(block) => {
+                open.push(block);
+                continue;
+            }
+            LineKind::End => {
+                open.pop()
+                    .ok_or_else(|| format!("line {number}: {BLOCK_END} with no block open"))?;
+                continue;
+            }
+            LineKind::Unknown(name) => {
+                return Err(format!("line {number}: no block is named \"{name}\""));
+            }
+            LineKind::Text => {}
+        }
+        let in_command = open.contains(&Block::Command);
+        let in_mcp = open.contains(&Block::Mcp);
+        for piece in pieces(line).map_err(|error| format!("line {number}: {error}"))? {
+            let Piece::Mark(mark) = piece else { continue };
+            match &mark {
+                Mark::Cmd if !in_command => {
+                    return Err(format!(
+                        "line {number}: {{{{cmd}}}} outside a command block"
+                    ));
+                }
+                Mark::Cmd => {}
+                Mark::Tool(name) | Mark::Call(name, _) if !SKILL_TOOLS.contains(name) => {
+                    return Err(format!("line {number}: no tool is named \"{name}\""));
+                }
+                Mark::Tool(_) => {}
+                Mark::Call(_, args) => {
+                    if !in_mcp {
+                        for (key, value) in args {
+                            check_command_value(key, value)
+                                .map_err(|error| format!("line {number}: {error}"))?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match open.last() {
+        Some(block) => Err(format!("a {block:?} block is never closed")),
+        None => Ok(()),
+    }
+}
+
+fn check_command_value(key: &str, value: &Arg) -> Result<(), String> {
+    match value {
+        Arg::Str(text) if text.contains(['\n', '"', '$', '`']) => Err(format!(
+            "{key}: the command form can't carry a line break, \", $, or ` (put it in an mcp block)"
+        )),
+        // Git Bash rewrites a word that starts with `/` into a Windows path.
+        Arg::Str(text) if text.starts_with('/') => Err(format!(
+            "{key}: Git Bash rewrites a value that starts with / (use \"\" for the top level)"
+        )),
+        Arg::Json(raw) if raw.contains('\'') => Err(format!(
+            "{key}: JSON in the command form goes in single quotes, so it can't hold one"
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flavor(via: SkillVia) -> SkillFlavor {
+        SkillFlavor {
+            via,
+            can_write: true,
+            tasks: true,
+            timer: true,
+            trash: true,
+            command: "focus".to_owned(),
+        }
+    }
+
+    /// Every flavor: both ways in, each switch on and off, and a command
+    /// given as a full path as well as `focus`.
+    fn every_flavor() -> Vec<SkillFlavor> {
+        let mut all = Vec::new();
+        for via in [SkillVia::Command, SkillVia::Mcp] {
+            for bits in 0..16u8 {
+                for command in [
+                    "focus",
+                    r"C:\Users\me\AppData\Local\Programs\Focus\bin\focus.exe",
+                ] {
+                    all.push(SkillFlavor {
+                        via,
+                        can_write: bits & 1 != 0,
+                        tasks: bits & 2 != 0,
+                        timer: bits & 4 != 0,
+                        trash: bits & 8 != 0 && bits & 1 != 0,
+                        command: command.to_owned(),
+                    });
+                }
+            }
+        }
+        all
+    }
+
+    /// The tool names in the marks `flavor` keeps.
+    fn tools_kept(text: &str, flavor: &SkillFlavor) -> Vec<String> {
+        let text = text.replace("\r\n", "\n");
+        let mut tools = Vec::new();
+        for line in kept_lines(&text, flavor) {
+            for piece in pieces(line).unwrap() {
+                if let Piece::Mark(Mark::Tool(name) | Mark::Call(name, _)) = piece {
+                    tools.push(name.to_owned());
+                }
+            }
+        }
+        tools
+    }
+
+    fn render_line(line: &str, flavor: &SkillFlavor) -> String {
+        render_skill(line, flavor).trim_end().to_owned()
+    }
+
+    #[test]
+    fn every_template_checks_out() {
+        for (path, text) in skill_files() {
+            if let Err(error) = check_template(text) {
+                panic!("{path}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_file_renders_in_every_flavor_with_no_mark_left() {
+        for flavor in every_flavor() {
+            for (path, text) in skill_files() {
+                let out = render_skill(text, &flavor);
+                for left in ["{{t:", "{{call:", "{{cmd}}"] {
+                    assert!(!out.contains(left), "{path} keeps {left} in {flavor:?}");
+                }
+                for line in out.lines() {
+                    let line = line.trim();
+                    assert!(
+                        !line.starts_with("<!-- only") && line != BLOCK_END,
+                        "{path} keeps the block line {line:?} in {flavor:?}"
+                    );
+                }
+                assert!(!out.contains('\r'), "{path} keeps a \\r");
+                assert!(
+                    !out.contains("\n\n\n"),
+                    "{path} keeps two blank lines in a row"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_mark_names_one_of_the_twenty_tools_and_every_tool_is_taught() {
+        let all_on = flavor(SkillVia::Mcp);
+        let mut taught = Vec::new();
+        for (path, text) in skill_files() {
+            for via in [SkillVia::Command, SkillVia::Mcp] {
+                for name in tools_kept(
+                    text,
+                    &SkillFlavor {
+                        via,
+                        ..all_on.clone()
+                    },
+                ) {
+                    assert!(SKILL_TOOLS.contains(&name.as_str()), "{path} names {name}");
+                    taught.push(name);
+                }
+            }
+        }
+        for tool in SKILL_TOOLS {
+            assert!(
+                taught.iter().any(|name| name == tool),
+                "no file teaches {tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_connection_is_shown_no_tool_it_cannot_use() {
+        const WRITES: [&str; 11] = [
+            "note",
+            "log",
+            "decide",
+            "tick",
+            "create_page",
+            "create_canvas",
+            "edit_page",
+            "edit_canvas",
+            "organize",
+            "trash",
+            "restore",
+        ];
+        for flavor in every_flavor() {
+            for (path, text) in FILES
+                .iter()
+                .filter(|(path, _, _)| rendered_skill_files(&flavor).iter().any(|(p, _)| p == path))
+                .map(|&(path, text, _)| (path, text))
+            {
+                for name in tools_kept(text, &flavor) {
+                    let usable = match name.as_str() {
+                        "trash" | "restore" => flavor.trash,
+                        name if WRITES.contains(&name) => flavor.can_write,
+                        "tasks" | "create_task" | "update_task" => flavor.tasks,
+                        "timer" => flavor.timer,
+                        _ => true,
+                    };
+                    assert!(usable, "{path} shows {name} to {flavor:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_rulebook_named_is_there_and_skill_md_names_every_one() {
+        for flavor in every_flavor() {
+            let files = rendered_skill_files(&flavor);
+            let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+            for (path, text) in &files {
+                for (at, _) in text.match_indices("rulebooks/") {
+                    let name = &text[at..];
+                    let end = name.find(".md").expect("a rulebook path ends in .md") + 3;
+                    assert!(
+                        paths.contains(&&name[..end]),
+                        "{path} names {} for {flavor:?}, which doesn't get it",
+                        &name[..end]
+                    );
+                }
+            }
+            let skill = &files[0].1;
+            for path in &paths[1..] {
+                assert!(
+                    skill.contains(path),
+                    "SKILL.md doesn't name {path} for {flavor:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_connection_gets_the_rulebooks_it_can_use() {
+        let mut read_only = flavor(SkillVia::Command);
+        read_only.can_write = false;
+        read_only.trash = false;
+        read_only.tasks = false;
+        read_only.timer = false;
+        let paths: Vec<&str> = rendered_skill_files(&read_only)
+            .iter()
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "SKILL.md",
+                "rulebooks/preferences.md",
+                "rulebooks/projects.md"
+            ]
+        );
+        read_only.timer = true;
+        let paths: Vec<&str> = rendered_skill_files(&read_only)
+            .iter()
+            .map(|(p, _)| *p)
+            .collect();
+        assert!(paths.contains(&"rulebooks/tasks.md"));
+        assert_eq!(rendered_skill_files(&flavor(SkillVia::Mcp)).len(), 9);
+    }
+
+    #[test]
+    fn the_command_flavor_uses_the_given_command_path() {
+        let mut flavor = flavor(SkillVia::Command);
+        flavor.command = r"C:\Tools\Focus\bin\focus.exe".to_owned();
+        let files = rendered_skill_files(&flavor);
+        let skill = &files[0].1;
+        assert!(skill.contains(
+            "`C:/Tools/Focus/bin/focus.exe search query=\"pdf export\" folder=Projects/Focus`"
+        ));
+        assert!(skill.contains("`C:/Tools/Focus/bin/focus.exe help`"));
+        for (path, text) in &files {
+            assert!(!text.contains("`focus "), "{path} runs plain `focus`");
+        }
+        flavor.command = r"C:\Program Files\Focus\bin\focus.exe".to_owned();
+        assert_eq!(
+            render_line("{{t:browse}}", &flavor),
+            "\"C:/Program Files/Focus/bin/focus.exe\" browse"
+        );
+    }
+
+    #[test]
+    fn calls_render_as_the_contract_shows() {
+        let command = flavor(SkillVia::Command);
+        let mcp = flavor(SkillVia::Mcp);
+        let call = r#"{{call:search query="pdf export" folder="Projects/Focus"}}"#;
+        assert_eq!(
+            render_line(call, &command),
+            r#"focus search query="pdf export" folder=Projects/Focus"#
+        );
+        assert_eq!(
+            render_line(call, &mcp),
+            r#"search {"query": "pdf export", "folder": "Projects/Focus"}"#
+        );
+        assert_eq!(render_line("{{t:search}}", &command), "focus search");
+        assert_eq!(render_line("{{t:search}}", &mcp), "search");
+        assert_eq!(render_line("{{call:context}}", &command), "focus context");
+        assert_eq!(render_line("{{call:context}}", &mcp), "context {}");
+    }
+
+    #[test]
+    fn values_take_the_form_each_way_in_needs() {
+        let command = flavor(SkillVia::Command);
+        let mcp = flavor(SkillVia::Mcp);
+        let call = r#"{{call:create_task title="Write notes" labels=["work", "home"] done=true depth=2 checklist=["A, then B"]}}"#;
+        assert_eq!(
+            render_line(call, &command),
+            r#"focus create_task title="Write notes" labels=work,home done=true depth=2 checklist='["A, then B"]'"#
+        );
+        assert_eq!(
+            render_line(call, &mcp),
+            r#"create_task {"title": "Write notes", "labels": ["work", "home"], "done": true, "depth": 2, "checklist": ["A, then B"]}"#
+        );
+        let ops = r#"{{call:edit_page note="Topics/Rust/Cards" ops=[{"op": "cards", "cards": [{"cloze": "A {{c1::Result}}."}]}]}}"#;
+        assert_eq!(
+            render_line(ops, &command),
+            r#"focus edit_page note=Topics/Rust/Cards ops='[{"op": "cards", "cards": [{"cloze": "A {{c1::Result}}."}]}]'"#
+        );
+        assert_eq!(
+            render_line(ops, &mcp),
+            r#"edit_page {"note": "Topics/Rust/Cards", "ops": [{"op": "cards", "cards": [{"cloze": "A {{c1::Result}}."}]}]}"#
+        );
+        let path = r#"{{call:create_page file="C:\\Users\\me\\a.md" markdown="Line 1\nLine 2"}}"#;
+        assert_eq!(
+            render_line(path, &mcp),
+            r#"create_page {"file": "C:\\Users\\me\\a.md", "markdown": "Line 1\nLine 2"}"#
+        );
+        assert_eq!(
+            render_line(
+                r#"{{call:create_page markdown="@plan.md" folder=""}}"#,
+                &command
+            ),
+            r#"focus create_page markdown=@plan.md folder="""#
+        );
+        assert_eq!(
+            render_line("{{call:browse depth=inf folder=+1}}", &mcp),
+            r#"browse {"depth": "inf", "folder": "+1"}"#
+        );
+    }
+
+    #[test]
+    fn blocks_are_kept_or_dropped_whole_and_nest() {
+        let text = "a\n<!-- only write -->\nb\n<!-- only trash -->\nc\n<!-- end -->\nd\n<!-- end -->\n\n<!-- only mcp -->\ne\n<!-- end -->\n\nf\r\n";
+        let mut flavor = flavor(SkillVia::Command);
+        assert_eq!(render_skill(text, &flavor), "a\nb\nc\nd\n\nf\n");
+        flavor.trash = false;
+        assert_eq!(render_skill(text, &flavor), "a\nb\nd\n\nf\n");
+        flavor.can_write = false;
+        assert_eq!(render_skill(text, &flavor), "a\n\nf\n");
+        flavor.via = SkillVia::Mcp;
+        assert_eq!(render_skill(text, &flavor), "a\n\ne\n\nf\n");
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_mark_is_left_alone() {
+        let flavor = flavor(SkillVia::Mcp);
+        let line = "?? The capital of France is {{c1::Paris::a city}}, see `<!-- focus:start -->`.";
+        assert_eq!(render_line(line, &flavor), line);
+        let pages = render_skill(
+            include_str!("../../skill/focus/rulebooks/pages.md"),
+            &flavor,
+        );
+        assert!(pages.contains("`?? The capital of France is {{c1::Paris}}.`"));
+        let setup = render_skill(
+            include_str!("../../skill/focus/rulebooks/setup.md"),
+            &flavor,
+        );
+        assert!(setup.contains("`<!-- focus:start -->`"));
+    }
+
+    #[test]
+    fn a_bad_template_is_refused_with_its_line() {
+        for (text, error) in [
+            (
+                "{{t:delete_note}}",
+                "line 1: no tool is named \"delete_note\"",
+            ),
+            (
+                "{{call:read}}\n{{call:remove note=x}}",
+                "line 2: no tool is named \"remove\"",
+            ),
+            ("<!-- only write -->\nx", "a Write block is never closed"),
+            ("x\n<!-- end -->", "line 2: <!-- end --> with no block open"),
+            ("<!-- only admin -->", "line 1: no block is named \"admin\""),
+            ("{{cmd}} help", "line 1: {{cmd}} outside a command block"),
+            (
+                "{{call:read note=\"a\\nb\"}}",
+                "line 1: note: the command form",
+            ),
+            (
+                "{{call:edit_page ops=[{\"with\": \"don't\"}]}}",
+                "line 1: ops: JSON in the command form",
+            ),
+            ("{{call:read note=\"x\"", "line 1: a call mark's arguments"),
+            (
+                "{{call:read ops=[{\"a\": }]}}",
+                "line 1: a JSON value doesn't parse",
+            ),
+            (
+                "{{call:create_page folder=\"/\"}}",
+                "line 1: folder: Git Bash rewrites",
+            ),
+        ] {
+            let got = check_template(text).unwrap_err();
+            assert!(got.starts_with(error), "{text:?} gave {got:?}");
+        }
+        assert!(
+            check_template("<!-- only mcp -->\n{{call:read note=\"a\\nb\"}}\n<!-- end -->").is_ok()
+        );
+        assert!(check_template("<!-- only command -->\n{{cmd}} help\n<!-- end -->").is_ok());
+    }
+
+    #[test]
+    fn skill_md_has_what_apps_need_to_load_it() {
+        let template = skill_files()[0].1.replace("\r\n", "\n");
+        let lines = template.lines().count();
+        assert!((60..=110).contains(&lines), "SKILL.md is {lines} lines");
+        for flavor in every_flavor() {
+            let skill = &rendered_skill_files(&flavor)[0].1;
+            let front = skill
+                .strip_prefix("---\nname: focus\ndescription: ")
+                .expect("frontmatter");
+            let description = &front[..front.find('\n').unwrap()];
+            assert!(description.len() <= 1024);
+            assert!(!description.contains(['<', '>']));
+            assert!(front[description.len()..].starts_with("\n---\n"));
+        }
+    }
+
+    #[test]
+    fn a_flavor_follows_the_settings() {
+        let settings = McpSettings {
+            notes_access: super::super::NotesAccess::ReadWrite,
+            allow_tasks: true,
+            allow_timer: false,
+            allow_trash: true,
+            ..McpSettings::default()
+        };
+        let flavor = SkillFlavor::for_settings(SkillVia::Mcp, &settings, "focus");
+        assert!(flavor.can_write && flavor.tasks && !flavor.timer);
+        assert_eq!(flavor.trash, settings.can_trash());
+    }
+}

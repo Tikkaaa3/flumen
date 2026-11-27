@@ -10,6 +10,10 @@ mod clients;
 mod images;
 mod settings;
 mod settings_ui;
+// Connect (M31) writes the rendered skill into each app; until then only
+// the tests call it.
+#[allow(dead_code)]
+mod skill;
 mod tools;
 mod validate;
 
