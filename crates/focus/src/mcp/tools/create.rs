@@ -10,6 +10,7 @@ use focus_model::{
 use focus_store::ImageStore;
 use serde_json::{Map, Value, json};
 
+use super::auto_layout;
 use super::cards::{cards_without_answers, check_markdown_cards};
 use super::read::PAGE_BLOCKS;
 use super::{
@@ -415,9 +416,21 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
     let canvas = args.get("canvas").cloned().unwrap_or_else(|| json!({}));
     let canvas = resolve_node_images(host, canvas, "nodes", "canvas.nodes").await?;
     let spec = parse_canvas_spec(&canvas).map_err(|why| format!("canvas: {why}"))?;
+    let wanted = auto_layout::Wanted::for_create(args, &canvas)?;
     let widths: Vec<f32> = spec.nodes.iter().map(|node| node.width).collect();
     let now = host.now();
     let wts = host.text();
+    // Laid out from the sizes a dry run measures, then made once.
+    let spec = match wanted.runs() {
+        false => spec,
+        true => {
+            let dry = auto_layout::dry_create(&spec, &wts, now)?;
+            let mut ops = auto_layout::spec_as_ops(spec);
+            // A new note space has nothing locked.
+            auto_layout::lay_out_ops(host, &wanted, dry, &mut ops).await?;
+            auto_layout::ops_as_spec(ops)
+        }
+    };
     let (id, out) = host.lib_mut(|lib| -> Result<(SpaceId, Value), String> {
         let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
         let folder = folder_for_new(lib, call, args, now)?;
@@ -469,7 +482,10 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
         Ok((id, Value::Object(out)))
     })?;
     keep_after(host, call, id);
-    Ok(text(out))
+    match wanted.args.render {
+        true => Ok(auto_layout::with_picture(host, call, id, text(out)).await),
+        false => Ok(text(out)),
+    }
 }
 
 #[cfg(test)]

@@ -69,9 +69,41 @@ fn node_schema() -> Value {
             "color": { "type": "string", "description": "Border colour" },
             "background": { "type": "string" },
             "gradient": gradient(),
-            "layer": layer()
+            "layer": layer(),
+            "below": beside(),
+            "rightOf": beside(),
+            "above": beside(),
+            "leftOf": beside(),
+            "gap": { "type": "number", "minimum": 0, "maximum": 10000 }
         }
     })
+}
+
+/// `below`, `rightOf`, `above`, `leftOf`: a key from the call or an id.
+fn beside() -> Value {
+    json!({ "type": "string" })
+}
+
+/// The fields that place one box or shape beside another, which the list
+/// gives in words on `nodes` instead of on every item.
+const BESIDE: [&str; 5] = ["below", "rightOf", "above", "leftOf", "gap"];
+
+/// The fields that lay a note space out, on create_canvas and
+/// edit_canvas.
+/// The list says them once, on create_canvas.
+fn layout_fields(props: &mut Value, said: bool) {
+    match said {
+        false => {
+            props["layout"] = json!({ "type": "string", "enum": ["auto", "manual"], "description": "Default auto: Focus places what has no x and y" });
+            props["direction"] = json!({ "type": "string", "enum": ["down", "right", "up", "left"] });
+            props["render"] = json!({ "type": "boolean", "description": "Send a picture too" });
+        }
+        true => {
+            props["layout"] = json!({ "type": "string" });
+            props["direction"] = json!({ "type": "string" });
+            props["render"] = json!({ "type": "boolean" });
+        }
+    }
 }
 
 fn shape_schema() -> Value {
@@ -97,7 +129,12 @@ fn shape_schema() -> Value {
             "layer": layer(),
             "label": { "type": "string" },
             "labelPosition": { "type": "string", "enum": ["middle", "top"] },
-            "title": { "type": "string" }
+            "title": { "type": "string" },
+            "below": beside(),
+            "rightOf": beside(),
+            "above": beside(),
+            "leftOf": beside(),
+            "gap": { "type": "number", "minimum": 0, "maximum": 10000 }
         }
     })
 }
@@ -145,7 +182,7 @@ pub(super) fn canvas_schema() -> Value {
             "nodes": {
                 "type": "array",
                 "items": node_schema(),
-                "description": format!("Boxes: id (a key lines in this call use), text (Markdown) or image (a full file path), x and y (top-left, +y down), color (border) and background ({COLORS})")
+                "description": format!("Boxes: id (a key lines in this call use), text (Markdown) or image (a full file path), x and y (top-left, +y down), color (border) and background ({COLORS}). Boxes and shapes take below, rightOf, above, or leftOf (a key or id) with gap")
             },
             "shapes": {
                 "type": "array",
@@ -475,23 +512,43 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     listed["properties"]["edges"]["items"]["properties"][said] =
                         json!({ "type": "string" });
                 }
+                for list in ["nodes", "shapes"] {
+                    if let Some(fields) =
+                        listed["properties"][list]["items"]["properties"].as_object_mut()
+                    {
+                        for key in BESIDE {
+                            fields.remove(key);
+                        }
+                    }
+                }
+                // The shapes' own line says these, and the boxes' list
+                // gives layer's values.
+                let shape = &mut listed["properties"]["shapes"]["items"]["properties"];
+                shape["gradient"] = json!({ "type": "object" });
+                shape["layer"] = json!({ "type": "string" });
+                // The edges' line names its ends.
+                if let Some(fields) =
+                    listed["properties"]["edges"]["items"]["properties"].as_object_mut()
+                {
+                    for end in ["fromNode", "fromShape", "fromPoint", "toNode", "toShape", "toPoint"] {
+                        fields.remove(end);
+                    }
+                }
                 listed
             }
         };
+        let mut create = json!({
+            "canvas": canvas,
+            "title": { "type": "string" },
+            "folder": { "type": "string" },
+            "tags": strings()
+        });
+        layout_fields(&mut create, false);
         tools.push(json!({
             "name": "create_canvas",
-            "description": "Make a note space: a diagram of boxes, shapes, and lines. The reply gives each item's id, place, and size, and the lists overlaps, hidden, crossings, and warnings to fix.",
+            "description": "Make a note space: a diagram of boxes, shapes, and lines. The reply gives each item's id, place, and size, and overlaps, hidden, crossings, and warnings to fix.",
             "annotations": writes(),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "canvas": canvas,
-                    "title": { "type": "string" },
-                    "folder": { "type": "string" },
-                    "tags": strings()
-                },
-                "required": ["canvas"]
-            }
+            "inputSchema": { "type": "object", "properties": create, "required": ["canvas"] }
         }));
         tools.push(json!({
             "name": "edit_page",
@@ -528,24 +585,32 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             update_of(shape_schema(), &["label"], &["kind"]),
         );
         let (edge, edge_update) = items(edge_schema(), update_of(edge_schema(), &["label"], &[]));
+        let mut edit = json!({
+            "note": { "type": "string" },
+            "add_nodes": { "type": "array", "items": node, "description": "As in create_canvas" },
+            "add_shapes": { "type": "array", "items": shape },
+            "add_edges": { "type": "array", "items": edge },
+            "update_nodes": { "type": "array", "items": node_update, "description": "Each an id and the fields to change; null clears color, background, or alt" },
+            "update_shapes": { "type": "array", "items": shape_update, "description": "Not kind; null label removes it" },
+            "update_edges": { "type": "array", "items": edge_update, "description": "A new from*/to* or side moves that end" },
+            "remove": { "type": "array", "items": { "type": "string" }, "description": "Ids of boxes, shapes, and lines; lines to a removed item go too" },
+            "relayout": { "type": "array", "items": { "type": "string" }, "description": "Ids to lay out again; the rest stay" },
+            "pinned": { "type": "array", "items": { "type": "string" }, "description": "Or ids to keep; the rest is laid out" }
+        });
+        layout_fields(&mut edit, !full);
+        if !full {
+            // Their items are said in create_canvas and in each line.
+            for list in ["add_nodes", "add_shapes", "add_edges", "relayout", "pinned"] {
+                if let Some(fields) = edit[list].as_object_mut() {
+                    fields.remove("items");
+                }
+            }
+        }
         tools.push(json!({
             "name": "edit_canvas",
-            "description": "Change a note space as one undo step: add boxes, shapes, and lines, update them by id, and remove them. Replies as create_canvas does, for what it touched.",
+            "description": "Change a note space as one undo step: add boxes, shapes, and lines, update them by id, remove them. Replies as create_canvas does, for what it touched.",
             "annotations": removes(),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "note": { "type": "string" },
-                    "add_nodes": { "type": "array", "items": node, "description": "As in create_canvas" },
-                    "add_shapes": { "type": "array", "items": shape },
-                    "add_edges": { "type": "array", "items": edge },
-                    "update_nodes": { "type": "array", "items": node_update, "description": "Each an id and the fields to change; null clears color, background, or alt" },
-                    "update_shapes": { "type": "array", "items": shape_update, "description": "Not kind; null label removes it" },
-                    "update_edges": { "type": "array", "items": edge_update, "description": "A new from*/to* or side moves that end" },
-                    "remove": { "type": "array", "items": { "type": "string" }, "description": "Ids of boxes, shapes, and lines; lines to a removed item go too" }
-                },
-                "required": ["note"]
-            }
+            "inputSchema": { "type": "object", "properties": edit, "required": ["note"] }
         }));
         tools.push(json!({
             "name": "organize",

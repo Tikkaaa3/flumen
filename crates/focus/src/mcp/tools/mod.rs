@@ -9,6 +9,7 @@
 //! The tools are written against [`Host`], which hides GPUI: the app runs
 //! them on its `App`, and the tests on a real library with no window.
 
+mod auto_layout;
 mod browse;
 mod caller;
 mod cards;

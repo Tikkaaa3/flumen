@@ -113,6 +113,27 @@ pub fn check_canvas(document: &Document, text_system: &WindowTextSystem) -> Canv
     }
 }
 
+/// Each box's outer height, as `check_canvas` gives it, without the
+/// crossing checks, which cost far more on a big canvas.
+pub fn box_heights(document: &Document, text_system: &WindowTextSystem) -> HashMap<BoxId, f32> {
+    place_document(document, text_system)
+        .boxes()
+        .iter()
+        .map(|column| (column.id, f32::from(column.outline().size.height)))
+        .collect()
+}
+
+/// How wide and tall a line's label shows, as `check_canvas` counts it, or
+/// `None` for a line with no label.
+pub fn line_label_size(label: &str, text_system: &WindowTextSystem) -> Option<(f32, f32)> {
+    (!label.is_empty()).then(|| {
+        (
+            measure_label_width(label, text_system) + f32::from(LINE_LABEL_PAD) * 2.,
+            f32::from(LINE_LABEL_HEIGHT),
+        )
+    })
+}
+
 /// How wide box `id`'s widest row runs and how tall its text is, as the
 /// editor lays it out. Zero when the box isn't on the canvas.
 pub fn measure_box(document: &Document, id: BoxId, text_system: &WindowTextSystem) -> [f32; 2] {

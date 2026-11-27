@@ -8,12 +8,13 @@ use focus_model::{
 };
 use serde_json::{Map, Value, json};
 
+use super::auto_layout;
 use super::create::{clamp_warnings, nodes_without_alt, note_error, resolve_node_images};
 use super::{Call, Host, Reply, keep_after, note_ref, open_note, require_write, str_arg, text};
 use crate::editor::{check_canvas, measure_box};
 use crate::mcp::canvas_json::{
-    Linked, edge_summary, layout_lists, names_of, node_summary, parse_canvas_ops, removed_json,
-    shape_summary,
+    Linked, edge_summary, layout_lists, names_of, node_name, node_summary, parse_canvas_ops,
+    removed_json, shape_name, shape_summary,
 };
 
 /// The lists of the call that change the note.
@@ -29,6 +30,7 @@ const LISTS: [&str; 7] = [
 
 pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
+    let wanted = auto_layout::Wanted::for_edit(args)?;
     let scope = &call.scope;
     let note = open_note(host, call, "note", str_arg(args, "note").unwrap_or("")).await?;
     let asks = LISTS.iter().any(|key| {
@@ -36,9 +38,9 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty())
     });
-    if !asks {
+    if !asks && !wanted.args.asks_relayout() {
         return Err(format!(
-            "nothing to change: give at least one of {}",
+            "nothing to change: give at least one of {}, relayout, or pinned",
             LISTS.join(", ")
         ));
     }
@@ -64,9 +66,20 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     ops.remove_nodes = removals.nodes;
     ops.remove_shapes = removals.shapes;
     ops.remove_edges = removals.edges;
+    let mut kept = host.lib(|lib| {
+        lib.document(note)
+            .map(|doc| keep_what_stays(doc, &mut ops, &ops_json))
+            .unwrap_or_default()
+    });
 
     let now = host.now();
     let wts = host.text();
+    // Laid out from the sizes a dry run on a copy measures, then applied
+    // once, as one undo step.
+    if wanted.runs() {
+        let dry = host.lib(|lib| auto_layout::dry_edit(lib, note, &ops, &wts, now))?;
+        kept.extend(auto_layout::lay_out_ops(host, &wanted, dry, &mut ops).await?);
+    }
     let out = host.lib_mut(|lib| -> Result<Value, String> {
         let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
         let asked = Asked::of(&ops);
@@ -110,6 +123,7 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
                 .zip(asked.added_widths.iter().copied()),
         );
         let mut warnings = clamp_warnings(Some(doc), &requested, &ops_json);
+        warnings.extend(kept);
         warnings.extend(linked.lost_on(doc));
         warnings.extend(nodes_without_alt(
             doc,
@@ -138,7 +152,49 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
         Ok(Value::Object(out))
     })?;
     keep_after(host, call, note);
-    Ok(text(out))
+    match wanted.args.render {
+        true => Ok(auto_layout::with_picture(host, call, note, text(out)).await),
+        false => Ok(text(out)),
+    }
+}
+
+/// What the note holds that the call's updates keep: a box or shape
+/// locked in Focus stays where it is, and a new `background` alone keeps
+/// the box's gradient (`gradient: null` takes it off). Says which locked
+/// items stayed.
+fn keep_what_stays(doc: &Document, ops: &mut CanvasOps, ops_json: &Value) -> Vec<String> {
+    let mut stayed = Vec::new();
+    let raw = |key: &str| {
+        ops_json
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Each update was parsed from its item, in order.
+    for (upd, item) in ops.update_nodes.iter_mut().zip(raw("update_nodes")) {
+        let Some(tb) = doc.textbox(upd.id) else {
+            continue;
+        };
+        if tb.locked() && (upd.x.is_some() || upd.y.is_some()) {
+            (upd.x, upd.y) = (None, None);
+            stayed.push(node_name(doc, upd.id));
+        }
+        if item.get("gradient").is_none()
+            && let Some(Some(fill)) = upd.fill.as_mut()
+        {
+            fill.gradient = tb.fill().and_then(|was| was.gradient);
+        }
+    }
+    for upd in &mut ops.update_shapes {
+        if doc.shape(upd.id).is_some_and(|shape| shape.locked())
+            && (upd.x.is_some() || upd.y.is_some())
+        {
+            (upd.x, upd.y) = (None, None);
+            stayed.push(shape_name(doc, upd.id));
+        }
+    }
+    stayed.into_iter().map(auto_layout::locked_warning).collect()
 }
 
 /// What `remove` names, each id as the kind of item it is.

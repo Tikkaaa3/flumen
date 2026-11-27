@@ -1350,7 +1350,7 @@ fn is_minor(crossing: &Crossing) -> bool {
 const TIP_MAJOR: usize = 5;
 const TIP_ALL: usize = 10;
 
-const LAYOUT_TIP: &str = "this many crossings usually means the layout fights the flow, so moving items one at a time rarely clears them: place the boxes again in rows by tier (for example clients, then the gateway, then services, then stores), each row in the order its lines run; join each row to the next with elbow edges from bottom to top; give a box with many edges more than one side (fromSide/toSide); then fix the items that aren't minor first, since minor ones can often stay";
+const LAYOUT_TIP: &str = "this many crossings usually means the layout fights the flow, so moving items one at a time rarely clears them: lay it all out again with edit_canvas, relayout naming every box and shape, in another direction; else take out a line that isn't needed, or split the diagram in two; fix the items that aren't minor first, since minor ones can often stay";
 
 fn crossing_json(doc: &Document, crossing: &Crossing) -> Value {
     match *crossing {

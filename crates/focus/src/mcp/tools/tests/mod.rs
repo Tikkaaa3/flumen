@@ -3,6 +3,7 @@
 //! `handle_request` the app calls, on a host without GPUI.
 
 mod jobs;
+mod layout;
 mod notes;
 mod privacy;
 mod rest;

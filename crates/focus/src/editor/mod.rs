@@ -68,7 +68,9 @@ use crate::report::{CanvasPaint, InkLine, InkReport, Measured, PageReport, PageS
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
 use canvas::Canvas;
-pub use canvas_check::{ALONG, Crossing, NEAR, check_canvas, measure_box};
+pub use canvas_check::{
+    ALONG, Crossing, NEAR, box_heights, check_canvas, line_label_size, measure_box,
+};
 pub use canvas_export::{CanvasBackground, canvas_png, canvas_png_fit, canvas_svg};
 use capture::Captures;
 pub use capture::MoveCapture;
