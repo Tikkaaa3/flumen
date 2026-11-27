@@ -321,7 +321,17 @@ fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
         let rest = std::env::args_os().skip(2).collect();
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("focus.exe"));
-        std::process::exit(focus_mcp::run(rest, platform::default_data_dir(), exe));
+        // The bridge serves the `focus` skill, rendered here, where the
+        // skill's templates live.
+        let hooks = focus_mcp::Hooks {
+            skill_files: Box::new(mcp::mcp_skill_files),
+        };
+        std::process::exit(focus_mcp::run_with(
+            rest,
+            platform::default_data_dir(),
+            exe,
+            hooks,
+        ));
     }
     let started = Instant::now();
     let mut args = Args::from_env().unwrap_or_else(|problem| {

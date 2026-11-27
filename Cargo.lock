@@ -1619,6 +1619,7 @@ name = "focus-mcp"
 version = "1.0.0"
 dependencies = [
  "serde_json",
+ "sha2",
  "windows 0.62.2",
 ]
 

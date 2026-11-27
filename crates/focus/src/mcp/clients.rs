@@ -1,10 +1,12 @@
-//! One-click detection and safe config merging for local AI harnesses
-//! (Claude Code and the Claude desktop app, Codex, Antigravity, OpenCode,
-//! Pi, Cursor, Windsurf). A harness shows only when one of its programs is
+//! Detection of the AI apps on this PC (Claude Code, the Claude app, Codex,
+//! Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, and VS Code
+//! with Copilot), the files Connect writes for each, and safe merging of
+//! their MCP configs. An app shows only when one of its programs is
 //! installed, and it names just the parts of it that are.
 //!
-//! Each harness's global MCP configuration is merged atomically without
-//! clobbering existing servers, settings, or TOML comments.
+//! Each MCP config is merged atomically without clobbering existing
+//! servers, settings, or TOML comments. The skill folders and the
+//! instructions block are written by `publish`.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::McpCommand;
+use super::settings::{McpSettings, WayIn};
 
 /// What an AI app's config holds for Focus: the program and its arguments.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -20,76 +23,115 @@ struct Entry {
     args: Vec<String>,
 }
 
-/// Supported local AI harnesses that can connect to `focus.exe --mcp`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// The AI apps Connect knows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum ClientKind {
-    /// Claude Code (CLI, IDE, T3 Code) and the Claude desktop app, whose
-    /// Code tab reads Claude Code's config and whose Chat tab reads its own.
-    Claude,
+    /// Claude Code: the CLI, the IDE extension, T3 Code, and the Claude
+    /// app's Code tab, which all read Claude Code's files.
+    ClaudeCode,
+    /// The Claude app's Chat tab, which reads its own MCP config.
+    ClaudeDesktop,
     Codex,
     Antigravity,
+    GeminiCli,
     OpenCode,
     Pi,
     Cursor,
     Windsurf,
+    /// GitHub Copilot's agent in VS Code.
+    Copilot,
 }
 
 impl ClientKind {
-    pub const ALL: [ClientKind; 7] = [
-        ClientKind::Claude,
+    pub const ALL: [ClientKind; 10] = [
+        ClientKind::ClaudeCode,
+        ClientKind::ClaudeDesktop,
         ClientKind::Codex,
         ClientKind::Antigravity,
+        ClientKind::GeminiCli,
         ClientKind::OpenCode,
         ClientKind::Pi,
         ClientKind::Cursor,
         ClientKind::Windsurf,
+        ClientKind::Copilot,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            ClientKind::Claude => "Claude",
+            ClientKind::ClaudeCode => "Claude Code",
+            ClientKind::ClaudeDesktop => "Claude app",
             ClientKind::Codex => "Codex",
             ClientKind::Antigravity => "Antigravity",
+            ClientKind::GeminiCli => "Gemini CLI",
             ClientKind::OpenCode => "OpenCode",
             ClientKind::Pi => "Pi",
             ClientKind::Cursor => "Cursor",
             ClientKind::Windsurf => "Windsurf",
+            ClientKind::Copilot => "VS Code Copilot",
         }
+    }
+
+    /// The app's key in `mcp.json` and in `--app`.
+    pub fn key(self) -> &'static str {
+        match self {
+            ClientKind::ClaudeCode => "claude",
+            ClientKind::ClaudeDesktop => "claude-desktop",
+            ClientKind::Codex => "codex",
+            ClientKind::Antigravity => "antigravity",
+            ClientKind::GeminiCli => "gemini-cli",
+            ClientKind::OpenCode => "opencode",
+            ClientKind::Pi => "pi",
+            ClientKind::Cursor => "cursor",
+            ClientKind::Windsurf => "windsurf",
+            ClientKind::Copilot => "copilot",
+        }
+    }
+
+    /// The ways in the app can use: the command needs a terminal, so the
+    /// Claude app's Chat tab has only MCP; Pi has no MCP.
+    pub fn ways(self) -> &'static [WayIn] {
+        match self {
+            ClientKind::ClaudeDesktop => &[WayIn::Mcp],
+            ClientKind::Pi => &[WayIn::Command],
+            _ => &[WayIn::Command, WayIn::Mcp],
+        }
+    }
+
+    /// The way in an app gets unless Settings picks the other.
+    pub fn default_way(self) -> WayIn {
+        self.ways()[0]
     }
 
     fn format(self) -> ConfigFormat {
         match self {
             ClientKind::Codex => ConfigFormat::CodexToml,
             ClientKind::OpenCode => ConfigFormat::OpenCodeJson,
-            ClientKind::Claude
-            | ClientKind::Antigravity
-            | ClientKind::Pi
-            | ClientKind::Cursor
-            | ClientKind::Windsurf => ConfigFormat::McpServersJson,
+            ClientKind::Copilot => ConfigFormat::VsCodeJson,
+            _ => ConfigFormat::McpServersJson,
         }
     }
 
-    /// The key T3 Code's settings give this harness's provider.
+    /// The key T3 Code's settings give this app's provider.
     fn t3_provider(self) -> Option<&'static str> {
         match self {
-            ClientKind::Claude => Some("claudeAgent"),
+            ClientKind::ClaudeCode => Some("claudeAgent"),
             ClientKind::Codex => Some("codex"),
             ClientKind::Antigravity => Some("antigravity"),
             ClientKind::OpenCode => Some("opencode"),
             ClientKind::Pi => Some("pi"),
-            ClientKind::Cursor | ClientKind::Windsurf => None,
+            _ => None,
         }
     }
 }
 
-/// A way of running a harness that Focus found on this PC.
+/// A way of running an app that Focus found on this PC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
     Cli,
     Desktop,
     /// An extension in VS Code or a VS Code-based editor.
     Ide,
-    /// T3 Code, with this harness's provider turned on.
+    /// T3 Code, with this app's provider turned on.
     T3,
 }
 
@@ -97,9 +139,12 @@ impl Surface {
     fn name(self, kind: ClientKind) -> &'static str {
         match (self, kind) {
             (Surface::Cli, _) => "CLI",
+            (Surface::Desktop, ClientKind::ClaudeCode) => "Claude app's Code tab",
+            (Surface::Desktop, ClientKind::ClaudeDesktop) => "Chat tab",
             (Surface::Desktop, ClientKind::Antigravity) => "desktop IDE",
             (Surface::Desktop, ClientKind::Cursor | ClientKind::Windsurf) => "editor",
             (Surface::Desktop, _) => "desktop app",
+            (Surface::Ide, ClientKind::Copilot) => "VS Code extension",
             (Surface::Ide, _) => "IDE extension",
             (Surface::T3, _) => "T3 Code",
         }
@@ -114,33 +159,66 @@ enum ConfigFormat {
     OpenCodeJson,
     /// `[mcp_servers.focus]\ncommand = "..."\nargs = ["--mcp"]`
     CodexToml,
+    /// `{ "servers": { "focus": { "type": "stdio", "command": "...", "args": ["--mcp"] } } }`
+    VsCodeJson,
 }
 
-/// Connection state of one detected harness.
+/// Where an app reads its global instructions.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Instructions {
+    /// The user's own file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`): Focus
+    /// keeps a marked block in it and never touches the rest.
+    Block(PathBuf),
+    /// A file of Focus's own in a folder of instruction files, which
+    /// Focus writes whole and deletes on disconnect.
+    OwnFile(PathBuf),
+}
+
+impl Instructions {
+    pub fn path(&self) -> &Path {
+        match self {
+            Instructions::Block(path) | Instructions::OwnFile(path) => path,
+        }
+    }
+}
+
+/// Every file and folder Connect may write for one app.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct AppFiles {
+    /// The MCP configs the app reads, for the MCP way in.
+    pub mcp_configs: Vec<PathBuf>,
+    /// The folder of the app's user skills, where Connect writes the
+    /// `focus` skill and the user's own.
+    pub skills_dir: Option<PathBuf>,
+    /// The app's global instructions, for the command way in.
+    pub instructions: Option<Instructions>,
+}
+
+/// Connection state of one detected app.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ClientStatus {
-    /// Not yet registered in this harness's config.
+    /// Focus isn't set up in it.
     NotConnected,
-    /// Registered and running this `focus.exe --mcp`.
+    /// Set up, with every file Focus writes in place.
     Connected,
-    /// Registered, but running something else: a moved Focus, or the old
-    /// `focus-mcp.exe` an earlier version installed. Also when only some of
-    /// its config files have Focus.
+    /// Set up, but a file is missing or out of date: an MCP config that
+    /// runs another `focus.exe` or carries no `--app` (as before M31), a
+    /// way in Settings no longer picks, or a file the user removed.
     NeedsUpdate,
-    /// Existing config file could not be safely parsed; Focus refuses to overwrite it.
+    /// A config file can't be parsed safely; Focus refuses to overwrite it.
     ConfigError(String),
 }
 
-/// One detected local AI harness on this machine.
+/// One detected AI app on this machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DetectedClient {
     pub kind: ClientKind,
     /// What of it Focus found, in the order its description names them.
     pub surfaces: Vec<Surface>,
-    /// Every config file Connect writes, each read by one or more of its
-    /// surfaces.
-    pub config_paths: Vec<PathBuf>,
+    pub files: AppFiles,
     pub status: ClientStatus,
+    /// The way in it uses when connected, else the one it would get.
+    pub way: WayIn,
     /// Its home folder, which the file list shortens to `~`.
     home: Option<PathBuf>,
 }
@@ -162,31 +240,50 @@ impl DetectedClient {
         }
     }
 
-    /// The files Connect writes, home shortened to `~`.
-    pub fn files(&self) -> String {
-        let shown: Vec<String> = self
-            .config_paths
-            .iter()
-            .map(
-                |path| match self.home.as_ref().and_then(|h| path.strip_prefix(h).ok()) {
-                    Some(rest) => format!("~\\{}", rest.display()),
-                    None => path.display().to_string(),
-                },
-            )
-            .collect();
+    /// `path` with the home folder shortened to `~`.
+    pub fn short(&self, path: &Path) -> String {
+        match self.home.as_ref().and_then(|h| path.strip_prefix(h).ok()) {
+            Some(rest) => format!("~\\{}", rest.display()),
+            None => path.display().to_string(),
+        }
+    }
+
+    /// The places Connect writes for `way`, home shortened to `~`.
+    pub fn files_for(&self, way: WayIn) -> String {
+        let mut shown: Vec<String> = Vec::new();
+        if let Some(dir) = &self.files.skills_dir {
+            shown.push(format!("{}\\focus", self.short(dir)));
+        }
+        match way {
+            WayIn::Command => {
+                shown.extend(
+                    self.files
+                        .instructions
+                        .as_ref()
+                        .map(|i| self.short(i.path())),
+                );
+            }
+            WayIn::Mcp => shown.extend(self.files.mcp_configs.iter().map(|p| self.short(p))),
+        }
         format!("Writes {}", shown.join(", "))
     }
 
-    /// What to do after connecting so the harness loads Focus.
+    /// What to do after connecting so the app loads Focus.
     pub fn restart_hint(&self) -> String {
-        match (self.kind, self.surfaces.contains(&Surface::Desktop)) {
-            (ClientKind::Claude, true) => "Restart the CLI or open a new thread; quit Claude Desktop from the tray and reopen it to use Focus in Chat.".to_owned(),
-            _ => format!("Restart {} (or open a new thread) to use Focus tools.", self.kind.name()),
+        match self.kind {
+            ClientKind::ClaudeDesktop => {
+                "Quit the Claude app from the tray and reopen it to use Focus in Chat.".to_owned()
+            }
+            kind => format!(
+                "Restart {} (or open a new thread) to use Focus.",
+                kind.name()
+            ),
         }
     }
 }
 
-struct EnvDirs {
+#[derive(Clone, Debug)]
+pub struct EnvDirs {
     home: Option<PathBuf>,
     appdata: Option<PathBuf>,
     local_appdata: Option<PathBuf>,
@@ -194,7 +291,12 @@ struct EnvDirs {
 }
 
 impl EnvDirs {
-    fn from_system() -> EnvDirs {
+    /// The user's home folder.
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    pub fn from_system() -> EnvDirs {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from);
@@ -208,6 +310,18 @@ impl EnvDirs {
             appdata,
             local_appdata,
             path_dirs,
+        }
+    }
+
+    /// Folders under `root` in place of the real ones: `home`, `appdata`,
+    /// `local`, and `bin` on `PATH`.
+    #[cfg(test)]
+    pub fn for_test(root: &Path) -> EnvDirs {
+        EnvDirs {
+            home: Some(root.join("home")),
+            appdata: Some(root.join("appdata")),
+            local_appdata: Some(root.join("local")),
+            path_dirs: vec![root.join("bin")],
         }
     }
 
@@ -237,6 +351,14 @@ impl EnvDirs {
         )
     }
 
+    fn appdata_join(&self, parts: &[&str]) -> Option<PathBuf> {
+        Some(
+            parts
+                .iter()
+                .fold(self.appdata.clone()?, |p, part| p.join(part)),
+        )
+    }
+
     /// The folders in `dir` whose names start with `prefix`, sorted.
     fn dirs_starting(dir: Option<PathBuf>, prefix: &str) -> Vec<PathBuf> {
         let Some(dir) = dir else {
@@ -260,13 +382,20 @@ impl EnvDirs {
     }
 
     /// Whether an editor extension whose id starts with `prefix` is
+    /// installed in one of `editors` (folders in home, as `.vscode`).
+    fn has_extension_in(&self, editors: &[&str], prefix: &str) -> bool {
+        editors.iter().any(|editor| {
+            !EnvDirs::dirs_starting(self.home_join(&[editor, "extensions"]), prefix).is_empty()
+        })
+    }
+
+    /// Whether an editor extension whose id starts with `prefix` is
     /// installed in VS Code or an editor built on it.
     fn has_extension(&self, prefix: &str) -> bool {
-        [".vscode", ".vscode-insiders", ".cursor", ".windsurf"]
-            .iter()
-            .any(|editor| {
-                !EnvDirs::dirs_starting(self.home_join(&[editor, "extensions"]), prefix).is_empty()
-            })
+        self.has_extension_in(
+            &[".vscode", ".vscode-insiders", ".cursor", ".windsurf"],
+            prefix,
+        )
     }
 
     fn is_file(path: Option<PathBuf>) -> bool {
@@ -334,22 +463,25 @@ fn claude_desktop_config(dirs: &EnvDirs) -> Option<PathBuf> {
     Some(dir.join(FILE))
 }
 
-/// Scans standard global config/install locations and returns every detected
-/// AI harness along with its live connection status against `command`.
-pub fn detect_clients(command: &McpCommand) -> Vec<DetectedClient> {
-    let dirs = EnvDirs::from_system();
-    detect_clients_in(&dirs, command)
+/// Scans standard install and config locations and returns every detected
+/// AI app with its connection status.
+pub fn detect_clients(command: &McpCommand, settings: &McpSettings) -> Vec<DetectedClient> {
+    detect_clients_in(&EnvDirs::from_system(), command, settings)
 }
 
-fn detect_clients_in(dirs: &EnvDirs, command: &McpCommand) -> Vec<DetectedClient> {
+pub fn detect_clients_in(
+    dirs: &EnvDirs,
+    command: &McpCommand,
+    settings: &McpSettings,
+) -> Vec<DetectedClient> {
     let mut found = Vec::new();
     for kind in ClientKind::ALL {
-        let Some((mut surfaces, config_paths)) = probe_client(kind, dirs) else {
+        let Some((mut surfaces, files)) = probe_client(kind, dirs) else {
             continue;
         };
-        // A harness shows only when one of its own programs is installed: a
+        // An app shows only when one of its own programs is installed: a
         // config folder left behind, or T3 Code alone, isn't one.
-        if surfaces.is_empty() || config_paths.is_empty() {
+        if surfaces.is_empty() {
             continue;
         }
         if kind
@@ -358,44 +490,121 @@ fn detect_clients_in(dirs: &EnvDirs, command: &McpCommand) -> Vec<DetectedClient
         {
             surfaces.push(Surface::T3);
         }
-        let status = inspect_statuses(kind.format(), &config_paths, command);
+        let connected = settings.connected.get(kind.key()).copied();
+        let way = connected.unwrap_or_else(|| wanted_way(kind, settings));
+        let status = status_of(kind, &files, connected, command, settings);
         found.push(DetectedClient {
             kind,
             surfaces,
-            config_paths,
+            files,
             status,
+            way,
             home: dirs.home.clone(),
         });
     }
     found
 }
 
-/// The programs of `kind` installed here, apart from T3 Code, and the config
-/// files they read.
-fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, Vec<PathBuf>)> {
+/// The way in Settings picks for `kind`, or its default.
+pub fn wanted_way(kind: ClientKind, settings: &McpSettings) -> WayIn {
+    settings
+        .connections
+        .get(kind.key())
+        .and_then(|c| c.way)
+        .filter(|way| kind.ways().contains(way))
+        .unwrap_or_else(|| kind.default_way())
+}
+
+fn status_of(
+    kind: ClientKind,
+    files: &AppFiles,
+    connected: Option<WayIn>,
+    command: &McpCommand,
+    settings: &McpSettings,
+) -> ClientStatus {
+    let mcp = inspect_statuses(kind.format(), &files.mcp_configs, &entry_of(command, kind));
+    if let ClientStatus::ConfigError(err) = mcp {
+        return ClientStatus::ConfigError(err);
+    }
+    let has_mcp_entry = matches!(mcp, ClientStatus::Connected | ClientStatus::NeedsUpdate);
+    let Some(way) = connected else {
+        // Focus is in its MCP config, but Connect hasn't set the app up
+        // since M31: an update gives it its way in.
+        return match has_mcp_entry {
+            true => ClientStatus::NeedsUpdate,
+            false => ClientStatus::NotConnected,
+        };
+    };
+    if way != wanted_way(kind, settings) {
+        return ClientStatus::NeedsUpdate;
+    }
+    if way == WayIn::Mcp && settings.adopted.contains(kind.key()) {
+        // Taken as connected from before M31, with none of Focus's files
+        // written: its own MCP entry is all it has.
+        return match holds_own_entry(kind, files, command) {
+            true => ClientStatus::Connected,
+            false => ClientStatus::NeedsUpdate,
+        };
+    }
+    let skill_ok = || {
+        !settings.notes_access.can_read()
+            || files
+                .skills_dir
+                .as_ref()
+                .is_none_or(|dir| dir.join("focus").join(super::publish::MARKER).is_file())
+    };
+    let ok = match way {
+        WayIn::Mcp => mcp == ClientStatus::Connected && skill_ok(),
+        WayIn::Command => {
+            !has_mcp_entry
+                && skill_ok()
+                && files
+                    .instructions
+                    .as_ref()
+                    .is_none_or(|i| super::block::file_has_block(i.path()))
+        }
+    };
+    match ok {
+        true => ClientStatus::Connected,
+        false => ClientStatus::NeedsUpdate,
+    }
+}
+
+/// The programs of `kind` installed here, apart from T3 Code, and the files
+/// Connect writes for it.
+fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFiles)> {
     let mut surfaces = Vec::new();
     let mut found = |surface: Surface, yes: bool| {
         if yes {
             surfaces.push(surface);
         }
     };
-    let paths = match kind {
-        ClientKind::Claude => {
+    let home = |parts: &[&str]| dirs.home_join(parts);
+    let files = match kind {
+        ClientKind::ClaudeCode => {
             found(
                 Surface::Cli,
-                EnvDirs::is_file(dirs.home_join(&[".local", "bin", "claude.exe"]))
-                    || dirs.on_path("claude"),
+                EnvDirs::is_file(home(&[".local", "bin", "claude.exe"])) || dirs.on_path("claude"),
             );
-            let desktop = claude_desktop_installed(dirs);
-            found(Surface::Desktop, desktop);
+            found(Surface::Desktop, claude_desktop_installed(dirs));
             found(Surface::Ide, dirs.has_extension("anthropic.claude-code"));
-            // The CLI, the IDE extension, T3 Code, and the desktop app's Code
-            // tab read Claude Code's config; the Chat tab reads its own.
-            let mut paths = vec![dirs.home_join(&[".claude.json"])?];
-            if desktop {
-                paths.extend(claude_desktop_config(dirs));
+            // The CLI, the IDE extension, T3 Code, and the desktop app's
+            // Code tab read Claude Code's files.
+            AppFiles {
+                mcp_configs: vec![home(&[".claude.json"])?],
+                skills_dir: home(&[".claude", "skills"]),
+                instructions: home(&[".claude", "CLAUDE.md"]).map(Instructions::Block),
             }
-            paths
+        }
+        ClientKind::ClaudeDesktop => {
+            found(Surface::Desktop, claude_desktop_installed(dirs));
+            // The Chat tab has no skills folder of its own: it gets the
+            // skill over MCP.
+            AppFiles {
+                mcp_configs: claude_desktop_config(dirs).into_iter().collect(),
+                skills_dir: None,
+                instructions: None,
+            }
         }
         ClientKind::Codex => {
             found(
@@ -413,7 +622,11 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, Vec<P
                 !EnvDirs::dirs_starting(dirs.local_join(&["Packages"]), "OpenAI.Codex_").is_empty(),
             );
             found(Surface::Ide, dirs.has_extension("openai.chatgpt"));
-            vec![dirs.home_join(&[".codex", "config.toml"])?]
+            AppFiles {
+                mcp_configs: vec![home(&[".codex", "config.toml"])?],
+                skills_dir: home(&[".agents", "skills"]),
+                instructions: home(&[".codex", "AGENTS.md"]).map(Instructions::Block),
+            }
         }
         ClientKind::Antigravity => {
             found(
@@ -425,26 +638,48 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, Vec<P
                 EnvDirs::is_file(dirs.local_join(&["agy", "bin", "agy.exe"]))
                     || dirs.on_path("agy"),
             );
-            let mut paths = vec![dirs.home_join(&[".gemini", "config", "mcp_config.json"])?];
+            let mut mcp = vec![home(&[".gemini", "config", "mcp_config.json"])?];
             // T3 Code keeps its Antigravity provider's config apart, under
             // `~/.t3/userdata/providers/antigravity/<hash>/config/`.
             if dirs.t3_runs("antigravity") {
-                let t3_agy = dirs.home_join(&[".t3", "userdata", "providers", "antigravity"]);
-                paths.extend(
+                let t3_agy = home(&[".t3", "userdata", "providers", "antigravity"]);
+                mcp.extend(
                     EnvDirs::dirs_starting(t3_agy, "")
                         .into_iter()
                         .map(|inst| inst.join("config").join("mcp_config.json")),
                 );
             }
-            paths
+            AppFiles {
+                mcp_configs: mcp,
+                skills_dir: home(&[".gemini", "config", "skills"]),
+                instructions: home(&[".gemini", "GEMINI.md"]).map(Instructions::Block),
+            }
+        }
+        ClientKind::GeminiCli => {
+            found(Surface::Cli, dirs.on_path("gemini"));
+            AppFiles {
+                mcp_configs: vec![home(&[".gemini", "settings.json"])?],
+                skills_dir: home(&[".gemini", "skills"]),
+                instructions: home(&[".gemini", "GEMINI.md"]).map(Instructions::Block),
+            }
         }
         ClientKind::OpenCode => {
             found(Surface::Cli, dirs.on_path("opencode"));
-            vec![dirs.home_join(&[".config", "opencode", "opencode.json"])?]
+            AppFiles {
+                mcp_configs: vec![home(&[".config", "opencode", "opencode.json"])?],
+                skills_dir: home(&[".config", "opencode", "skills"]),
+                instructions: home(&[".config", "opencode", "AGENTS.md"]).map(Instructions::Block),
+            }
         }
         ClientKind::Pi => {
             found(Surface::Cli, dirs.on_path("pi"));
-            vec![dirs.home_join(&[".pi", "agent", "mcp.json"])?]
+            // Pi has no MCP of its own; this is the file an MCP extension
+            // read, which Connect wrote before M31 and now only removes.
+            AppFiles {
+                mcp_configs: vec![home(&[".pi", "agent", "mcp.json"])?],
+                skills_dir: home(&[".pi", "agent", "skills"]),
+                instructions: home(&[".pi", "agent", "AGENTS.md"]).map(Instructions::Block),
+            }
         }
         ClientKind::Cursor => {
             found(
@@ -452,7 +687,12 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, Vec<P
                 EnvDirs::is_file(dirs.local_join(&["Programs", "cursor", "Cursor.exe"]))
                     || dirs.on_path("cursor"),
             );
-            vec![dirs.home_join(&[".cursor", "mcp.json"])?]
+            // Cursor's user rules live in its settings, not in a file.
+            AppFiles {
+                mcp_configs: vec![home(&[".cursor", "mcp.json"])?],
+                skills_dir: home(&[".cursor", "skills"]),
+                instructions: None,
+            }
         }
         ClientKind::Windsurf => {
             found(
@@ -460,52 +700,76 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, Vec<P
                 EnvDirs::is_file(dirs.local_join(&["Programs", "Windsurf", "Windsurf.exe"]))
                     || dirs.on_path("windsurf"),
             );
-            vec![dirs.home_join(&[".codeium", "windsurf", "mcp_config.json"])?]
+            AppFiles {
+                mcp_configs: vec![home(&[".codeium", "windsurf", "mcp_config.json"])?],
+                skills_dir: home(&[".codeium", "windsurf", "skills"]),
+                instructions: home(&[".codeium", "windsurf", "memories", "global_rules.md"])
+                    .map(Instructions::Block),
+            }
+        }
+        ClientKind::Copilot => {
+            found(
+                Surface::Ide,
+                dirs.has_extension_in(&[".vscode", ".vscode-insiders"], "github.copilot"),
+            );
+            AppFiles {
+                mcp_configs: vec![dirs.appdata_join(&["Code", "User", "mcp.json"])?],
+                skills_dir: home(&[".copilot", "skills"]),
+                instructions: home(&[".copilot", "instructions", "focus.instructions.md"])
+                    .map(Instructions::OwnFile),
+            }
         }
     };
-    Some((surfaces, paths))
+    Some((surfaces, files))
 }
 
-/// Merges Focus's `focus.exe --mcp` entry into every config path for
-/// `client` atomically.
-pub fn connect_client(client: &DetectedClient, command: &McpCommand) -> Result<(), String> {
-    let entry = entry_of(command);
-    for path in &client.config_paths {
+/// Merges Focus's `focus.exe --mcp --app <key>` entry into every MCP config
+/// of `client` atomically.
+pub fn write_mcp_entries(client: &DetectedClient, command: &McpCommand) -> Result<(), String> {
+    let entry = entry_of(command, client.kind);
+    for path in &client.files.mcp_configs {
         match client.kind.format() {
             ConfigFormat::McpServersJson => merge_json_file(path, &entry)?,
             ConfigFormat::OpenCodeJson => merge_opencode_file(path, &entry)?,
             ConfigFormat::CodexToml => merge_toml_file(path, &entry)?,
+            ConfigFormat::VsCodeJson => merge_vscode_file(path, &entry)?,
         }
     }
     Ok(())
 }
 
-fn entry_of(command: &McpCommand) -> Entry {
+/// The entry an app's MCP config gets: this `focus.exe --mcp`, naming the
+/// app so Focus knows who calls.
+fn entry_of(command: &McpCommand, kind: ClientKind) -> Entry {
+    let mut args = command.args.clone();
+    args.push("--app".to_owned());
+    args.push(kind.key().to_owned());
     Entry {
         command: command.exe.to_string_lossy().into_owned(),
-        args: command.args.clone(),
+        args,
     }
 }
 
-/// Removes Focus's `focus` MCP entry from every config path for `client`
+/// Removes Focus's `focus` MCP entry from every config of `client`
 /// atomically, leaving all other MCP servers and settings untouched.
-pub fn disconnect_client(client: &DetectedClient) -> Result<(), String> {
-    for path in &client.config_paths {
+pub fn remove_mcp_entries(client: &DetectedClient) -> Result<(), String> {
+    for path in &client.files.mcp_configs {
         match client.kind.format() {
             ConfigFormat::McpServersJson => remove_json_file(path)?,
             ConfigFormat::OpenCodeJson => remove_opencode_file(path)?,
             ConfigFormat::CodexToml => remove_toml_file(path)?,
+            ConfigFormat::VsCodeJson => remove_vscode_file(path)?,
         }
     }
     Ok(())
 }
 
-fn inspect_statuses(format: ConfigFormat, paths: &[PathBuf], command: &McpCommand) -> ClientStatus {
+fn inspect_statuses(format: ConfigFormat, paths: &[PathBuf], expected: &Entry) -> ClientStatus {
     let mut any_connected = false;
     let mut all_connected = !paths.is_empty();
     let mut any_needs_update = false;
     for path in paths {
-        match inspect_status(format, path, command) {
+        match inspect_status(format, path, expected) {
             ClientStatus::ConfigError(err) => return ClientStatus::ConfigError(err),
             ClientStatus::Connected => {
                 any_connected = true;
@@ -528,21 +792,98 @@ fn inspect_statuses(format: ConfigFormat, paths: &[PathBuf], command: &McpComman
     }
 }
 
-fn inspect_status(format: ConfigFormat, path: &Path, command: &McpCommand) -> ClientStatus {
+/// The `focus` entry in the MCP config at `path`, if it has one.
+fn read_entry(format: ConfigFormat, path: &Path) -> Result<Option<Entry>, String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return ClientStatus::NotConnected;
-        }
-        Err(err) => return ClientStatus::ConfigError(format!("Couldn't read config: {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Couldn't read config: {err}")),
     };
-    let expected = entry_of(command);
-    let parsed = match format {
+    match format {
         ConfigFormat::McpServersJson => read_json_focus_command(&raw),
         ConfigFormat::OpenCodeJson => read_opencode_focus_command(&raw),
         ConfigFormat::CodexToml => Ok(read_toml_focus_command(&raw)),
+        ConfigFormat::VsCodeJson => read_vscode_focus_command(&raw),
+    }
+}
+
+/// Whether `found` is this Focus's own bridge: this `focus.exe --mcp`,
+/// with nothing after it but `--app <key>` or the `--project <tag>` that
+/// Connect wrote before M31.
+fn is_own_entry(found: &Entry, command: &McpCommand) -> bool {
+    if !same_command_path(&found.command, &command.exe.to_string_lossy()) {
+        return false;
+    }
+    let Some(rest) = found.args.strip_prefix(command.args.as_slice()) else {
+        return false;
     };
-    match parsed {
+    rest.chunks(2)
+        .all(|pair| matches!(pair, [flag, _] if flag == "--app" || flag == "--project"))
+}
+
+/// Whether `kind`'s MCP configs hold this Focus's own entry: at least one
+/// does, and none holds another `focus` entry or can't be read.
+fn holds_own_entry(kind: ClientKind, files: &AppFiles, command: &McpCommand) -> bool {
+    let mut any = false;
+    for path in &files.mcp_configs {
+        match read_entry(kind.format(), path) {
+            Ok(None) => {}
+            Ok(Some(found)) if is_own_entry(&found, command) => any = true,
+            _ => return false,
+        }
+    }
+    any
+}
+
+/// Takes the apps set up by MCP before M31 as connected by MCP, in
+/// `settings` only: no app file is written or removed. An app is taken
+/// when its MCP configs hold this Focus's own entry and `connected` doesn't
+/// name it, and only under the home folder Connect set apps up in (or when
+/// it set none up yet). Its way in becomes MCP, and `adopted` keeps Connect
+/// off its files until the user switches, updates, or disconnects it.
+/// Returns whether `settings` changed.
+pub fn adopt_old_connections(
+    dirs: &EnvDirs,
+    command: &McpCommand,
+    settings: &mut McpSettings,
+) -> bool {
+    let Some(home) = dirs.home() else {
+        return false;
+    };
+    let unset = settings.connected.is_empty() && settings.connected_home.is_none();
+    if !unset && !super::publish::home_matches(settings, Some(home)) {
+        return false;
+    }
+    let mut changed = false;
+    for kind in ClientKind::ALL {
+        if !kind.ways().contains(&WayIn::Mcp) || settings.connected.contains_key(kind.key()) {
+            continue;
+        }
+        let Some((surfaces, files)) = probe_client(kind, dirs) else {
+            continue;
+        };
+        if surfaces.is_empty() || !holds_own_entry(kind, &files, command) {
+            continue;
+        }
+        settings.connected.insert(kind.key().to_owned(), WayIn::Mcp);
+        settings.adopted.insert(kind.key().to_owned());
+        if kind.default_way() != WayIn::Mcp {
+            settings
+                .connections
+                .entry(kind.key().to_owned())
+                .or_default()
+                .way = Some(WayIn::Mcp);
+        }
+        changed = true;
+    }
+    if changed && settings.connected_home.is_none() {
+        settings.connected_home = Some(home.to_string_lossy().into_owned());
+    }
+    changed
+}
+
+fn inspect_status(format: ConfigFormat, path: &Path, expected: &Entry) -> ClientStatus {
+    match read_entry(format, path) {
         Ok(None) => ClientStatus::NotConnected,
         Ok(Some(found))
             if same_command_path(&found.command, &expected.command)
@@ -580,6 +921,134 @@ fn normalize_path_str(raw: &str) -> String {
         unified.to_ascii_lowercase()
     } else {
         unified
+    }
+}
+
+// ---------------------------------------------------------------------------
+// VS Code JSON (`servers.focus = { type: "stdio", command, args }`)
+// ---------------------------------------------------------------------------
+
+fn read_vscode_focus_command(raw: &str) -> Result<Option<Entry>, String> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let val: Value =
+        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+    let Some(servers_val) = obj.get("servers") else {
+        return Ok(None);
+    };
+    let servers = servers_val
+        .as_object()
+        .ok_or_else(|| "\"servers\" must be a JSON object".to_owned())?;
+    let Some(focus) = servers.get("focus") else {
+        return Ok(None);
+    };
+    let command = focus
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Ok(Some(Entry {
+        command,
+        args: string_list(focus.get("args")),
+    }))
+}
+
+fn merge_vscode_str(raw: &str, entry: &Entry) -> Result<String, String> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    let mut root = if clean.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str::<Value>(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+    let servers = obj
+        .entry("servers".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "\"servers\" must be a JSON object".to_owned())?;
+    match servers.get_mut("focus").and_then(Value::as_object_mut) {
+        Some(existing) => {
+            existing.insert("type".to_owned(), json!("stdio"));
+            existing.insert("command".to_owned(), json!(entry.command));
+            existing.insert("args".to_owned(), json!(entry.args));
+        }
+        None => {
+            servers.insert(
+                "focus".to_owned(),
+                json!({ "type": "stdio", "command": entry.command, "args": entry.args }),
+            );
+        }
+    }
+    let mut out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+    out.push('\n');
+    Ok(out)
+}
+
+fn remove_vscode_str(raw: &str) -> Result<Option<String>, String> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let mut root: Value =
+        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+    let Some(servers_val) = obj.get_mut("servers") else {
+        return Ok(None);
+    };
+    let servers = servers_val
+        .as_object_mut()
+        .ok_or_else(|| "\"servers\" must be a JSON object".to_owned())?;
+    if servers.remove("focus").is_none() {
+        return Ok(None);
+    }
+    let mut out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+    out.push('\n');
+    Ok(Some(out))
+}
+
+fn merge_vscode_file(path: &Path, entry: &Entry) -> Result<(), String> {
+    let raw = read_config(path)?.unwrap_or_default();
+    if holds_entry(read_vscode_focus_command(&raw), entry) {
+        return Ok(());
+    }
+    let updated = merge_vscode_str(&raw, entry)?;
+    write_config_atomic(path, updated.as_bytes())
+}
+
+fn remove_vscode_file(path: &Path) -> Result<(), String> {
+    let Some(raw) = read_config(path)? else {
+        return Ok(());
+    };
+    let Some(updated) = remove_vscode_str(&raw)? else {
+        return Ok(());
+    };
+    write_config_atomic(path, updated.as_bytes())
+}
+
+/// Whether a config already holds exactly Focus's entry, so writing it
+/// again would change nothing. An app may write its own config at any
+/// moment; Focus writes it only when it must.
+fn holds_entry(found: Result<Option<Entry>, String>, entry: &Entry) -> bool {
+    matches!(found, Ok(Some(found)) if same_command_path(&found.command, &entry.command) && found.args == entry.args)
+}
+
+/// A config's text, or `None` when there is no file.
+fn read_config(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("Couldn't read {}: {err}", file_label(path))),
     }
 }
 
@@ -678,6 +1147,9 @@ fn merge_json_file(path: &Path, entry: &Entry) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
     };
+    if holds_entry(read_json_focus_command(&raw), entry) {
+        return Ok(());
+    }
     let updated = merge_json_str(&raw, entry)?;
     write_config_atomic(path, updated.as_bytes())
 }
@@ -802,6 +1274,9 @@ fn merge_opencode_file(path: &Path, entry: &Entry) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
     };
+    if holds_entry(read_opencode_focus_command(&raw), entry) {
+        return Ok(());
+    }
     let updated = merge_opencode_str(&raw, entry)?;
     write_config_atomic(path, updated.as_bytes())
 }
@@ -1019,7 +1494,7 @@ fn read_toml_focus_command(raw: &str) -> Option<Entry> {
     command.map(|command| Entry { command, args })
 }
 
-fn merge_toml_str(raw: &str, entry: &Entry) -> String {
+fn merge_toml_str(raw: &str, entry: &Entry) -> Result<String, String> {
     let clean = raw.trim_start_matches('\u{feff}');
     let nl = if clean.contains("\r\n") { "\r\n" } else { "\n" };
     let cmd_line = format!("command = \"{}\"", escape_toml_basic_string(&entry.command));
@@ -1049,6 +1524,17 @@ fn merge_toml_str(raw: &str, entry: &Entry) -> String {
         }
     }
 
+    // Focus rewrites `command` and `args` one line each. A value that goes
+    // on over more lines would be left half there, so it is refused.
+    let one_line =
+        |idx: Option<usize>, parse: &dyn Fn(&str) -> bool| idx.is_none_or(|idx| parse(lines[idx]));
+    if !one_line(focus_args_idx, &|line| {
+        parse_toml_args_assignment(line).is_some()
+    }) || !one_line(focus_cmd_idx, &|line| {
+        parse_toml_command_assignment(line).is_some()
+    }) {
+        return Err("Focus's entry in config.toml spans several lines, so Focus left the file alone. Put its command and args on one line each, or remove [mcp_servers.focus].".to_owned());
+    }
     let mut out_lines: Vec<String> = lines.into_iter().map(str::to_owned).collect();
     if let Some(cmd_idx) = focus_cmd_idx {
         out_lines[cmd_idx] = cmd_line;
@@ -1077,7 +1563,7 @@ fn merge_toml_str(raw: &str, entry: &Entry) -> String {
 
     let mut out = out_lines.join(nl);
     out.push_str(nl);
-    out
+    Ok(out)
 }
 
 fn remove_toml_str(raw: &str) -> Option<String> {
@@ -1126,7 +1612,10 @@ fn merge_toml_file(path: &Path, entry: &Entry) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
     };
-    let updated = merge_toml_str(&raw, entry);
+    if holds_entry(Ok(read_toml_focus_command(&raw)), entry) {
+        return Ok(());
+    }
+    let updated = merge_toml_str(&raw, entry)?;
     write_config_atomic(path, updated.as_bytes())
 }
 
@@ -1170,7 +1659,10 @@ mod tests {
     }
 
     fn entry(exe: &str) -> Entry {
-        entry_of(&focus_cmd(exe))
+        Entry {
+            command: exe.to_owned(),
+            args: vec!["--mcp".to_owned()],
+        }
     }
 
     #[test]
@@ -1209,7 +1701,7 @@ mod tests {
     fn toml_merge_updates_and_removes_while_preserving_comments_and_other_servers() {
         let existing = "# User Codex config\nmodel = \"gpt-5\"\n\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n";
         let exe = r"C:\Users\alice\AppData\Local\Programs\Focus\focus.exe";
-        let merged = merge_toml_str(existing, &entry(exe));
+        let merged = merge_toml_str(existing, &entry(exe)).unwrap();
         assert!(merged.contains("# User Codex config"));
         assert!(merged.contains("[mcp_servers.github]"));
         assert!(merged.contains("args = [\"--mcp\"]"));
@@ -1219,7 +1711,7 @@ mod tests {
         // `args` and preserves extra keys.
         let with_extra = format!("{merged}startup_timeout_sec = 20\n");
         let new_exe = r"D:\Focus\focus.exe";
-        let updated = merge_toml_str(&with_extra, &entry(new_exe));
+        let updated = merge_toml_str(&with_extra, &entry(new_exe)).unwrap();
         assert_eq!(read_toml_focus_command(&updated), Some(entry(new_exe)));
         assert_eq!(updated.matches("args = ").count(), 1);
         assert!(updated.contains("startup_timeout_sec = 20"));
@@ -1237,7 +1729,7 @@ mod tests {
         let old = "[mcp_servers.focus]\ncommand = \"C:\\\\Focus\\\\focus-mcp.exe\"\n";
         let found = read_toml_focus_command(old).unwrap();
         assert!(found.args.is_empty(), "the old bridge took no arguments");
-        let updated = merge_toml_str(old, &entry(r"C:\Focus\focus.exe"));
+        let updated = merge_toml_str(old, &entry(r"C:\Focus\focus.exe")).unwrap();
         assert_eq!(
             read_toml_focus_command(&updated),
             Some(entry(r"C:\Focus\focus.exe"))
@@ -1335,32 +1827,57 @@ mod tests {
     }
 
     #[test]
-    fn detect_and_connect_end_to_end_in_temp_dirs() {
-        let root = temp_root("clients");
+    fn a_focus_entry_over_several_lines_is_refused_and_a_right_one_is_not_rewritten() {
+        let multi =
+            "[mcp_servers.focus]\ncommand = \"C:\\\\F\\\\focus.exe\"\nargs = [\n  \"--mcp\",\n]\n";
+        assert!(merge_toml_str(multi, &entry(r"C:\F\focus.exe")).is_err());
+        let root = temp_root("unchanged");
+        let path = root.join("config.toml");
+        touch(&path, multi);
+        assert!(merge_toml_file(&path, &entry(r"D:\F\focus.exe")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), multi, "left alone");
+        // A config that already holds Focus's entry, in the app's own
+        // layout, isn't written again.
+        let json = root.join("mcp.json");
+        let compact =
+            r#"{"mcpServers":{"focus":{"command":"C:\\F\\focus.exe","args":["--mcp"]}},"x":1}"#;
+        touch(&json, compact);
+        merge_json_file(&json, &entry(r"C:\F\focus.exe")).unwrap();
+        assert_eq!(std::fs::read_to_string(&json).unwrap(), compact);
+        merge_json_file(&json, &entry(r"D:\F\focus.exe")).unwrap();
+        assert_ne!(std::fs::read_to_string(&json).unwrap(), compact);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vscode_merge_uses_servers_with_stdio_and_keeps_the_rest() {
+        let existing =
+            r#"{"inputs":[{"id":"x"}],"servers":{"github":{"type":"http","url":"https://x"}}}"#;
+        let merged = merge_vscode_str(existing, &entry(r"C:\F\focus.exe")).unwrap();
+        let val: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(val["inputs"][0]["id"], "x");
+        assert_eq!(val["servers"]["github"]["type"], "http");
+        assert_eq!(val["servers"]["focus"]["type"], "stdio");
+        assert_eq!(
+            read_vscode_focus_command(&merged).unwrap(),
+            Some(entry(r"C:\F\focus.exe"))
+        );
+        let removed = remove_vscode_str(&merged).unwrap().unwrap();
+        let val: Value = serde_json::from_str(&removed).unwrap();
+        assert!(val["servers"].get("focus").is_none());
+        assert_eq!(val["servers"]["github"]["type"], "http");
+        assert!(merge_vscode_str("[1]", &entry("f")).is_err());
+    }
+
+    #[test]
+    fn every_app_is_found_with_its_own_files() {
+        let root = temp_root("detect");
         let home = root.join("home");
         let local = root.join("local");
         let bin = root.join("bin");
-        // Claude: the CLI and the Store desktop app, with an entry an
-        // earlier version wrote for the separate `focus-mcp.exe`.
         touch(&home.join(".local").join("bin").join("claude.exe"), "");
-        touch(
-            &home.join(".claude.json"),
-            r#"{"mcpServers":{"focus":{"command":"C:\\Focus\\focus-mcp.exe"}}}"#,
-        );
         std::fs::create_dir_all(local.join("Packages").join("Claude_abc")).unwrap();
-        let desktop_config = local
-            .join("Claude-Data")
-            .join("claude_abc")
-            .join("claude_desktop_config.json");
-        touch(&desktop_config, r#"{"preferences":{"sidebarMode":"chat"}}"#);
-        // Codex: the CLI and the desktop app.
-        let codex = ["Programs", "OpenAI", "Codex", "bin", "codex.exe"];
-        touch(
-            &codex.iter().fold(local.clone(), |p, part| p.join(part)),
-            "",
-        );
-        std::fs::create_dir_all(local.join("Packages").join("OpenAI.Codex_xyz")).unwrap();
-        // Antigravity: the desktop IDE, with T3 Code's own copy of its config.
+        touch(&bin.join("codex.cmd"), "");
         touch(
             &local
                 .join("Programs")
@@ -1368,113 +1885,85 @@ mod tests {
                 .join("Antigravity.exe"),
             "",
         );
-        let t3_agy = home
-            .join(".t3")
-            .join("userdata")
-            .join("providers")
-            .join("antigravity")
-            .join("abc123")
-            .join("config");
-        touch(&t3_agy.join("mcp_config.json"), "");
-        // OpenCode and Pi: npm CLIs only.
+        touch(&bin.join("gemini.cmd"), "");
         touch(&bin.join("opencode.cmd"), "");
         touch(&bin.join("pi.ps1"), "");
-        // Cursor: only a folder left behind.
+        std::fs::create_dir_all(
+            home.join(".vscode")
+                .join("extensions")
+                .join("github.copilot-chat-1.0"),
+        )
+        .unwrap();
+        // Cursor: only a folder left behind, so it doesn't show.
         std::fs::create_dir_all(home.join(".cursor")).unwrap();
-        // T3 Code, with its Pi provider off.
-        std::fs::create_dir_all(local.join("Programs").join("t3code")).unwrap();
-        touch(
-            &home.join(".t3").join("userdata").join("settings.json"),
-            r#"{"providerInstances":{"pi":{"enabled":false},"opencode":{"enabled":true}}}"#,
-        );
-
         let command = focus_cmd(&root.join("focus.exe").to_string_lossy());
         let dirs = dirs_in(&root);
-        let found = detect_clients_in(&dirs, &command);
-        let rows: Vec<(ClientKind, String)> = found.iter().map(|c| (c.kind, c.detail())).collect();
-        let row = |kind, detail: &str| (kind, detail.to_owned());
+        let found = detect_clients_in(&dirs, &command, &McpSettings::default());
+        let kinds: Vec<ClientKind> = found.iter().map(|c| c.kind).collect();
         assert_eq!(
-            rows,
+            kinds,
             vec![
-                row(ClientKind::Claude, "CLI, desktop app, and T3 Code"),
-                row(ClientKind::Codex, "CLI, desktop app, and T3 Code"),
-                row(ClientKind::Antigravity, "Desktop IDE and T3 Code"),
-                row(ClientKind::OpenCode, "CLI and T3 Code"),
-                row(ClientKind::Pi, "CLI"),
+                ClientKind::ClaudeCode,
+                ClientKind::ClaudeDesktop,
+                ClientKind::Codex,
+                ClientKind::Antigravity,
+                ClientKind::GeminiCli,
+                ClientKind::OpenCode,
+                ClientKind::Pi,
+                ClientKind::Copilot,
             ]
         );
+        let by = |kind| found.iter().find(|c| c.kind == kind).unwrap();
         assert_eq!(
-            found[0].config_paths,
-            vec![home.join(".claude.json"), desktop_config.clone()]
-        );
-        assert!(found[0].files().contains(r"~\.claude.json"));
-        assert!(found[0].restart_hint().contains("Claude Desktop"));
-        assert_eq!(
-            found[2].config_paths.len(),
-            2,
-            "T3 Code's Antigravity config too"
+            by(ClientKind::ClaudeCode).detail(),
+            "CLI and Claude app's Code tab"
         );
         assert_eq!(
-            found[0].status,
-            ClientStatus::NeedsUpdate,
-            "the old focus-mcp.exe entry asks for an update"
+            by(ClientKind::ClaudeCode).files.skills_dir,
+            Some(home.join(".claude").join("skills"))
         );
+        assert_eq!(by(ClientKind::ClaudeDesktop).way, WayIn::Mcp);
+        assert_eq!(by(ClientKind::ClaudeDesktop).files.skills_dir, None);
+        assert_eq!(by(ClientKind::Codex).way, WayIn::Command);
+        assert_eq!(
+            by(ClientKind::Codex).files.skills_dir,
+            Some(home.join(".agents").join("skills"))
+        );
+        assert_eq!(
+            by(ClientKind::GeminiCli).files.instructions,
+            by(ClientKind::Antigravity).files.instructions,
+            "both read ~/.gemini/GEMINI.md"
+        );
+        assert_eq!(
+            by(ClientKind::Copilot).files.mcp_configs,
+            vec![
+                root.join("appdata")
+                    .join("Code")
+                    .join("User")
+                    .join("mcp.json")
+            ]
+        );
+        assert!(matches!(
+            by(ClientKind::Copilot).files.instructions,
+            Some(Instructions::OwnFile(_))
+        ));
         assert!(
-            found[1..]
-                .iter()
-                .all(|c| c.status == ClientStatus::NotConnected)
+            by(ClientKind::ClaudeCode)
+                .files_for(WayIn::Command)
+                .contains(r"~\.claude\CLAUDE.md")
         );
+        assert!(found.iter().all(|c| c.status == ClientStatus::NotConnected));
 
-        for client in &found {
-            connect_client(client, &command).unwrap();
-        }
-        let after_connect = detect_clients_in(&dirs, &command);
-        assert!(
-            after_connect
-                .iter()
-                .all(|c| c.status == ClientStatus::Connected)
+        // An MCP entry from before M31, without `--app`, asks for an update.
+        touch(
+            &home.join(".claude.json"),
+            r#"{"mcpServers":{"focus":{"command":"C:\\Focus\\focus.exe","args":["--mcp","--project","x"]}}}"#,
         );
-        let read = |path: &Path| -> Value {
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-        };
-        let desktop = read(&desktop_config);
-        assert_eq!(desktop["preferences"]["sidebarMode"], "chat");
-        assert_eq!(desktop["mcpServers"]["focus"]["args"], json!(["--mcp"]));
-        let agy_t3_raw = std::fs::read_to_string(t3_agy.join("mcp_config.json")).unwrap();
-        assert!(agy_t3_raw.contains("focus.exe") && agy_t3_raw.contains("--mcp"));
-
-        // If the desktop app's Chat config loses Focus while Claude Code's
-        // keeps it, Claude asks for an update, which repairs it.
-        touch(&desktop_config, r#"{"preferences":{"sidebarMode":"chat"}}"#);
-        let partial = detect_clients_in(&dirs, &command);
-        assert_eq!(partial[0].status, ClientStatus::NeedsUpdate);
-        connect_client(&partial[0], &command).unwrap();
-        let repaired = detect_clients_in(&dirs, &command);
-        assert!(repaired.iter().all(|c| c.status == ClientStatus::Connected));
-
-        for client in &repaired {
-            disconnect_client(client).unwrap();
-        }
-        let after_disconnect = detect_clients_in(&dirs, &command);
-        assert!(
-            after_disconnect
-                .iter()
-                .all(|c| c.status == ClientStatus::NotConnected)
-        );
-        let desktop = read(&desktop_config);
-        assert!(desktop["mcpServers"].get("focus").is_none());
-        assert_eq!(desktop["preferences"]["sidebarMode"], "chat");
-
-        // Without T3 Code installed, no row names it and its Antigravity
-        // config is left alone.
-        std::fs::remove_dir_all(local.join("Programs").join("t3code")).unwrap();
-        let without_t3 = detect_clients_in(&dirs, &command);
-        assert!(
-            without_t3
-                .iter()
-                .all(|c| !c.surfaces.contains(&Surface::T3))
-        );
-        assert_eq!(without_t3[2].config_paths.len(), 1);
+        let found = detect_clients_in(&dirs, &command, &McpSettings::default());
+        assert_eq!(found[0].status, ClientStatus::NeedsUpdate);
+        touch(&home.join(".claude.json"), "{ broken");
+        let found = detect_clients_in(&dirs, &command, &McpSettings::default());
+        assert!(matches!(found[0].status, ClientStatus::ConfigError(_)));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

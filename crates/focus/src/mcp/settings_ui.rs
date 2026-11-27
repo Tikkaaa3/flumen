@@ -4,31 +4,35 @@
 //! access for allowlist-tagged notes (never permanent delete), let AI apps
 //! move those notes to the Trash (off by default), customize the
 //! allowlist tag (default `#ai`), toggle Tasks and Focus timer tools, and
-//! connect detected local AI harnesses (Claude Code, Codex, Antigravity,
-//! OpenCode, Pi, Claude Desktop, Cursor, Windsurf) with one click.
+//! connect detected AI apps (Claude Code, the Claude app, Codex,
+//! Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code
+//! Copilot) with one click, each by the `focus` command or by MCP, with
+//! its project folder and Strict.
 
-use focus_model::parse_allowlist_tag;
+use focus_model::{AiScope, parse_allowlist_tag};
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, Role, SharedString, Subscription, Toggled, Window,
-    div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, Focusable, Role, SharedString, Subscription, Toggled,
+    Window, div, prelude::*, px,
 };
 
-use super::clients::{
-    ClientKind, ClientStatus, DetectedClient, Surface, connect_client, detect_clients,
-    disconnect_client,
-};
+use super::clients::{ClientKind, ClientStatus, DetectedClient, detect_clients, wanted_way};
+use super::settings::{ConnectionSettings, WayIn};
 use super::{McpBridge, NotesAccess, mcp_command};
+use crate::keys;
+use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
+use crate::platform::CAPTION_FONT;
+use crate::replay::probe;
 use crate::settings::{
     button_frame, detail_text, detail_tip, group_heading, group_rule, nested, segment, segments,
     setting_row,
 };
-use crate::keys;
-use crate::platform::CAPTION_FONT;
-use crate::replay::probe;
 use crate::text_field::{Submitted, TextField};
 use crate::theme::Theme;
 
 const GLYPH_REFRESH: &str = "\u{E72C}";
+/// The project row's choice that takes the project from the folder an app
+/// works in.
+const FROM_REPO: &str = "From the repo folder name";
 
 pub struct LocalAiSettings {
     mcp: Entity<McpBridge>,
@@ -37,6 +41,10 @@ pub struct LocalAiSettings {
     clients: Vec<DetectedClient>,
     client_notice: Option<String>,
     client_error: Option<String>,
+    /// Whether the `focus` command is installed beside this Focus.
+    command_ready: bool,
+    /// The project picker open for an app.
+    project_picker: Option<(ClientKind, Entity<Picker>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -53,12 +61,16 @@ impl LocalAiSettings {
             field
         });
         let subscriptions = vec![
-            cx.observe(&mcp, |_, _, cx| cx.notify()),
+            // A publish that finished changes what the apps hold.
+            cx.observe(&mcp, |this, _, cx| {
+                this.redetect(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&tag_field, window, |this, _, _: &Submitted, _, cx| {
                 this.apply_tag(cx);
             }),
         ];
-        let clients = detect_clients(&mcp_command());
+        let clients = detect_clients(&mcp_command(), mcp.read(cx).settings());
         LocalAiSettings {
             mcp,
             tag_field,
@@ -66,8 +78,14 @@ impl LocalAiSettings {
             clients,
             client_notice: None,
             client_error: None,
+            command_ready: super::connect::focus_command().is_some(),
+            project_picker: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn redetect(&mut self, cx: &App) {
+        self.clients = detect_clients(&mcp_command(), self.mcp.read(cx).settings());
     }
 
     /// True while the allowlist tag text field has focus so `Escape` stays in
@@ -81,42 +99,34 @@ impl LocalAiSettings {
     /// app's config, so nothing is left registered while it is off.
     fn toggle_enabled(&mut self, cx: &mut Context<Self>) {
         let turning_off = self.mcp.read(cx).settings().enabled;
+        if turning_off {
+            // Off takes Focus out of every app, so nothing is left set up.
+            let registered: Vec<ClientKind> = self
+                .clients
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c.status,
+                        ClientStatus::Connected | ClientStatus::NeedsUpdate
+                    )
+                })
+                .map(|c| c.kind)
+                .collect();
+            self.mcp
+                .update(cx, |bridge, cx| bridge.disconnect_apps(&registered, cx));
+            let names: Vec<&str> = registered.iter().map(|k| k.name()).collect();
+            self.client_notice =
+                (!names.is_empty()).then(|| format!("Removed Focus from {}.", names.join(", ")));
+        } else {
+            self.client_notice = None;
+        }
+        self.client_error = None;
         self.mcp.update(cx, |bridge, cx| {
             let mut next = bridge.settings().clone();
             next.enabled = !next.enabled;
             bridge.update_settings(next, cx);
         });
-        let command = mcp_command();
-        self.clients = detect_clients(&command);
-        if !turning_off {
-            self.client_notice = None;
-            self.client_error = None;
-            cx.notify();
-            return;
-        }
-        let registered: Vec<DetectedClient> = self
-            .clients
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c.status,
-                    ClientStatus::Connected | ClientStatus::NeedsUpdate
-                )
-            })
-            .cloned()
-            .collect();
-        let mut removed = Vec::new();
-        let mut errors = Vec::new();
-        for client in registered {
-            match disconnect_client(&client) {
-                Ok(()) => removed.push(client.kind.name()),
-                Err(err) => errors.push(format!("{}: {err}", client.kind.name())),
-            }
-        }
-        self.clients = detect_clients(&command);
-        self.client_notice =
-            (!removed.is_empty()).then(|| format!("Removed Focus from {}.", removed.join(", ")));
-        self.client_error = (!errors.is_empty()).then(|| errors.join(" · "));
+        self.redetect(cx);
         cx.notify();
     }
 
@@ -173,57 +183,164 @@ impl LocalAiSettings {
     }
 
     fn refresh_clients(&mut self, cx: &mut Context<Self>) {
-        self.clients = detect_clients(&mcp_command());
+        self.command_ready = super::connect::focus_command().is_some();
+        self.redetect(cx);
         self.client_notice = None;
         self.client_error = None;
         cx.notify();
     }
 
+    /// The way in `kind` gets now: the one Settings picks, else its
+    /// default, and MCP when the command it needs isn't installed.
+    fn way_for(&self, kind: ClientKind, cx: &App) -> WayIn {
+        let way = wanted_way(kind, self.mcp.read(cx).settings());
+        match (way, self.command_ready) {
+            (WayIn::Command, false) if kind.ways().contains(&WayIn::Mcp) => WayIn::Mcp,
+            _ => way,
+        }
+    }
+
+    /// Changes one app's connection settings, and its files when connected.
+    fn edit_connection(
+        &mut self,
+        kind: ClientKind,
+        edit: impl FnOnce(&mut ConnectionSettings),
+        cx: &mut Context<Self>,
+    ) {
+        self.mcp.update(cx, |bridge, cx| {
+            let mut next = bridge.settings().clone();
+            let connection = next.connections.entry(kind.key().to_owned()).or_default();
+            edit(connection);
+            if *connection == ConnectionSettings::default() {
+                next.connections.remove(kind.key());
+            }
+            bridge.update_settings(next, cx);
+        });
+    }
+
+    /// Switches `kind` to `way`; a connected app is set up again, and the
+    /// other way's files are removed.
+    fn set_way(&mut self, kind: ClientKind, way: WayIn, cx: &mut Context<Self>) {
+        self.edit_connection(
+            kind,
+            |c| c.way = (way != kind.default_way()).then_some(way),
+            cx,
+        );
+        let connected = self
+            .mcp
+            .read(cx)
+            .settings()
+            .connected
+            .contains_key(kind.key());
+        if connected {
+            self.mcp
+                .update(cx, |bridge, cx| bridge.connect_app(kind, way, cx));
+        }
+        self.redetect(cx);
+        cx.notify();
+    }
+
+    fn toggle_strict(&mut self, kind: ClientKind, cx: &mut Context<Self>) {
+        self.edit_connection(kind, |c| c.strict = !c.strict, cx);
+    }
+
+    fn open_project_picker(
+        &mut self,
+        kind: ClientKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mcp = self.mcp.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                "Find a folder",
+                "No shared folder matches.",
+                ("settings-mcp-project-field", "settings-mcp-project-item"),
+                move |query, cx| {
+                    let bridge = mcp.read(cx);
+                    let current = bridge
+                        .settings()
+                        .connections
+                        .get(kind.key())
+                        .and_then(|c| c.project.clone());
+                    let query = query.trim().to_lowercase();
+                    let mut rows = vec![PickRow {
+                        key: PickKey::Command(0),
+                        title: FROM_REPO.into(),
+                        detail: Some(
+                            "A folder in a top-level folder, named like the app's folder".into(),
+                        ),
+                        checked: current.is_none(),
+                    }];
+                    for (ix, path) in project_paths(bridge, cx).into_iter().enumerate() {
+                        if !query.is_empty() && !path.to_lowercase().contains(&query) {
+                            continue;
+                        }
+                        let checked = current
+                            .as_deref()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(&path));
+                        rows.push(PickRow {
+                            key: PickKey::Command(ix + 1),
+                            title: path.into(),
+                            detail: None,
+                            checked,
+                        });
+                    }
+                    rows
+                },
+                window,
+                cx,
+            )
+            .wide(340.)
+        });
+        cx.subscribe(&picker, move |this, _, picked: &Picked, cx| {
+            if let PickKey::Command(ix) = picked.key {
+                let path = match ix {
+                    0 => None,
+                    ix => project_paths(this.mcp.read(cx), cx).get(ix - 1).cloned(),
+                };
+                this.edit_connection(kind, |c| c.project = path, cx);
+            }
+            this.project_picker = None;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&picker, |this, _, _: &Dismissed, cx| {
+            this.project_picker = None;
+            cx.notify();
+        })
+        .detach();
+        self.project_picker = Some((kind, picker));
+        cx.notify();
+    }
+
     fn connect_one(&mut self, kind: ClientKind, cx: &mut Context<Self>) {
-        let mcp_exe = mcp_command();
         let Some(client) = self.clients.iter().find(|c| c.kind == kind).cloned() else {
             return;
         };
-        match connect_client(&client, &mcp_exe) {
-            Ok(()) => {
-                self.clients = detect_clients(&mcp_exe);
-                self.client_error = None;
-                self.client_notice = Some(format!(
-                    "Connected {}. {}",
-                    kind.name(),
-                    client.restart_hint()
-                ));
-            }
-            Err(err) => {
-                self.client_notice = None;
-                self.client_error = Some(format!("{}: {err}", kind.name()));
-            }
-        }
+        let way = self.way_for(kind, cx);
+        self.mcp
+            .update(cx, |bridge, cx| bridge.connect_app(kind, way, cx));
+        self.client_error = None;
+        self.client_notice = Some(format!(
+            "Connected {}. {}",
+            kind.name(),
+            client.restart_hint()
+        ));
         cx.notify();
     }
 
     fn disconnect_one(&mut self, kind: ClientKind, cx: &mut Context<Self>) {
-        let mcp_exe = mcp_command();
-        let Some(client) = self.clients.iter().find(|c| c.kind == kind).cloned() else {
-            return;
-        };
-        match disconnect_client(&client) {
-            Ok(()) => {
-                self.clients = detect_clients(&mcp_exe);
-                self.client_error = None;
-                self.client_notice = Some(format!("Disconnected {}.", kind.name()));
-            }
-            Err(err) => {
-                self.client_notice = None;
-                self.client_error = Some(format!("{}: {err}", kind.name()));
-            }
-        }
+        self.mcp
+            .update(cx, |bridge, cx| bridge.disconnect_apps(&[kind], cx));
+        self.redetect(cx);
+        self.client_error = None;
+        self.client_notice = Some(format!("Disconnected {}.", kind.name()));
         cx.notify();
     }
 
     fn connect_all(&mut self, cx: &mut Context<Self>) {
-        let mcp_exe = mcp_command();
-        let targets: Vec<DetectedClient> = self
+        let targets: Vec<ClientKind> = self
             .clients
             .iter()
             .filter(|c| {
@@ -232,41 +349,37 @@ impl LocalAiSettings {
                     ClientStatus::NotConnected | ClientStatus::NeedsUpdate
                 )
             })
-            .cloned()
+            .map(|c| c.kind)
             .collect();
-        let mut connected = Vec::new();
-        let mut errors = Vec::new();
-        let mut chat = false;
-        for client in targets {
-            match connect_client(&client, &mcp_exe) {
-                Ok(()) => {
-                    connected.push(client.kind.name());
-                    chat |= client.kind == ClientKind::Claude
-                        && client.surfaces.contains(&Surface::Desktop);
-                }
-                Err(err) => errors.push(format!("{}: {err}", client.kind.name())),
-            }
+        for kind in &targets {
+            let way = self.way_for(*kind, cx);
+            self.mcp
+                .update(cx, |bridge, cx| bridge.connect_app(*kind, way, cx));
         }
-        self.clients = detect_clients(&mcp_exe);
-        self.client_notice = if connected.is_empty() {
-            None
-        } else {
-            let desktop = match chat {
-                true => " Quit Claude Desktop from the tray and reopen it to use Focus in Chat.",
-                false => "",
-            };
-            Some(format!(
-                "Connected {}. Restart those apps (or open a new thread) to use Focus tools.{desktop}",
-                connected.join(", ")
-            ))
+        let names: Vec<&str> = targets.iter().map(|k| k.name()).collect();
+        let chat = match targets.contains(&ClientKind::ClaudeDesktop) {
+            true => " Quit the Claude app from the tray and reopen it to use Focus in Chat.",
+            false => "",
         };
-        self.client_error = if errors.is_empty() {
-            None
-        } else {
-            Some(errors.join(" · "))
-        };
+        self.client_error = None;
+        self.client_notice = (!names.is_empty()).then(|| {
+            format!(
+                "Connected {}. Restart those apps (or open a new thread) to use Focus.{chat}",
+                names.join(", ")
+            )
+        });
         cx.notify();
     }
+}
+
+/// The folders an app's project can be: every folder AI apps see, by path.
+fn project_paths(bridge: &McpBridge, cx: &App) -> Vec<String> {
+    let lib = bridge.library().read(cx);
+    let scope = AiScope::new(bridge.settings().allowlist_tag.clone());
+    lib.ai_visible_folders(&scope)
+        .into_iter()
+        .filter_map(|id| lib.ai_folder_path(id, &scope))
+        .collect()
 }
 
 /// A row with its line under the name, dimmed while `dim`.
@@ -578,100 +691,249 @@ impl Render for LocalAiSettings {
             )
             .child(header_actions);
 
-        let client_rows: Vec<AnyElement> = self
-            .clients
-            .iter()
-            .enumerate()
-            .map(|(idx, client)| {
-                let kind = client.kind;
-                let connected = matches!(client.status, ClientStatus::Connected);
-                let problem = matches!(client.status, ClientStatus::ConfigError(_));
-                let detail: SharedString = match &client.status {
-                    ClientStatus::Connected => client.detail().into(),
-                    ClientStatus::NotConnected => client.detail().into(),
-                    ClientStatus::NeedsUpdate => {
-                        format!("Outdated path · {}", client.detail()).into()
-                    }
-                    ClientStatus::ConfigError(msg) => msg.clone().into(),
-                };
-                let action_el: AnyElement = match &client.status {
-                    ClientStatus::Connected => {
-                        row_button(("settings-mcp-disconnect", idx), "Disconnect", true, &theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.disconnect_one(kind, cx);
-                            }))
-                            .into_any_element()
-                    }
-                    ClientStatus::NotConnected => {
-                        row_button(("settings-mcp-connect", idx), "Connect", false, &theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.connect_one(kind, cx);
-                            }))
-                            .into_any_element()
-                    }
-                    ClientStatus::NeedsUpdate => {
-                        row_button(("settings-mcp-update", idx), "Update", false, &theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.connect_one(kind, cx);
-                            }))
-                            .into_any_element()
-                    }
-                    ClientStatus::ConfigError(_) => div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .min_w(px(88.))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .rounded(px(7.))
-                        .bg(theme.warning)
-                        .text_size(px(12.5))
-                        .text_color(theme.warning_text)
-                        .child("Fix config")
-                        .into_any_element(),
-                };
-
-                let title_line = div()
+        let mut client_rows: Vec<AnyElement> = Vec::new();
+        let clients = self.clients.clone();
+        for (idx, client) in clients.iter().enumerate() {
+            let kind = client.kind;
+            let connected = matches!(client.status, ClientStatus::Connected);
+            let set_up = settings.connected.contains_key(kind.key());
+            let problem = matches!(client.status, ClientStatus::ConfigError(_));
+            // The way it uses when set up, else the one Connect would give it.
+            let way = if set_up {
+                client.way
+            } else {
+                self.way_for(kind, cx)
+            };
+            let way_word = match way {
+                WayIn::Command => "Command",
+                WayIn::Mcp => "MCP",
+            };
+            let detail: SharedString = match &client.status {
+                ClientStatus::Connected | ClientStatus::NotConnected => {
+                    format!("{way_word} · {}", client.detail()).into()
+                }
+                ClientStatus::NeedsUpdate => {
+                    format!("Needs an update · {way_word} · {}", client.detail()).into()
+                }
+                ClientStatus::ConfigError(msg) => msg.clone().into(),
+            };
+            let action_el: AnyElement = match &client.status {
+                ClientStatus::Connected => {
+                    row_button(("settings-mcp-disconnect", idx), "Disconnect", true, &theme)
+                        .child(probe("settings-mcp-disconnect", idx))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.disconnect_one(kind, cx);
+                        }))
+                        .into_any_element()
+                }
+                ClientStatus::NotConnected => {
+                    row_button(("settings-mcp-connect", idx), "Connect", false, &theme)
+                        .child(probe("settings-mcp-connect", idx))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_one(kind, cx);
+                        }))
+                        .into_any_element()
+                }
+                ClientStatus::NeedsUpdate => {
+                    row_button(("settings-mcp-update", idx), "Update", false, &theme)
+                        .child(probe("settings-mcp-update", idx))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_one(kind, cx);
+                        }))
+                        .into_any_element()
+                }
+                ClientStatus::ConfigError(_) => div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(px(8.))
-                    .child(kind.name())
-                    .when(connected, |line| {
-                        line.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .text_size(px(11.5))
-                                .text_color(theme.muted)
-                                .child(div().size(px(6.)).rounded(px(999.)).bg(theme.accent))
-                                .child("Connected"),
+                    .justify_center()
+                    .min_w(px(88.))
+                    .h(px(30.))
+                    .px(px(12.))
+                    .rounded(px(7.))
+                    .bg(theme.warning)
+                    .text_size(px(12.5))
+                    .text_color(theme.warning_text)
+                    .child("Fix config")
+                    .into_any_element(),
+            };
+            // The way-in switch, for an app that can use both.
+            let ways = kind.ways();
+            let mut way_switch = None;
+            if ways.len() > 1 {
+                let mut group = segments("settings-mcp-ways", "Way in", &theme);
+                for (k, each) in ways.iter().copied().enumerate() {
+                    let label = match each {
+                        WayIn::Command => "Command",
+                        WayIn::Mcp => "MCP",
+                    };
+                    let live = enabled && (each == WayIn::Mcp || self.command_ready);
+                    let option = segment(
+                        keys::disabled(
+                            keys::tab_stop(
+                                div().id(("settings-mcp-way", idx * 2 + k)),
+                                Role::RadioButton,
+                                label,
+                                &theme,
+                            ),
+                            !live,
+                        ),
+                        each == way,
+                        live,
+                        &theme,
+                    )
+                    .child(label)
+                    .when(live && each != way, |el| {
+                        el.cursor_pointer().on_click(
+                            cx.listener(move |this, _, _, cx| this.set_way(kind, each, cx)),
                         )
                     });
-                let lines = div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        detail_text(detail, &theme)
-                            .max_w_full()
-                            .truncate()
-                            .when(problem, |line| line.text_color(theme.warning_text)),
-                    )
-                    .child(
+                    group = group.child(option);
+                }
+                way_switch = Some(group);
+            }
+            let controls = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .children(way_switch)
+                .child(action_el);
+
+            let title_line = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(kind.name())
+                .when(connected, |line| {
+                    line.child(
                         div()
-                            .text_size(px(11.))
-                            .truncate()
-                            .text_color(theme.faint)
-                            .child(client.files()),
-                    );
-                setting_row(title_line, Some(lines.into_any_element()), action_el)
-                    .into_any_element()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(11.5))
+                            .text_color(theme.muted)
+                            .child(div().size(px(6.)).rounded(px(999.)).bg(theme.accent))
+                            .child("Connected"),
+                    )
+                });
+            let lines = div()
+                .flex()
+                .flex_col()
+                .child(
+                    detail_text(detail, &theme)
+                        .max_w_full()
+                        .truncate()
+                        .when(problem, |line| line.text_color(theme.warning_text)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .truncate()
+                        .text_color(theme.faint)
+                        .child(client.files_for(way)),
+                );
+            client_rows.push(
+                setting_row(title_line, Some(lines.into_any_element()), controls)
+                    .into_any_element(),
+            );
+
+            // A set-up app's project and Strict, nested under it.
+            if !set_up {
+                continue;
+            }
+            let connection = settings
+                .connections
+                .get(kind.key())
+                .cloned()
+                .unwrap_or_default();
+            let project_label: SharedString = connection
+                .project
+                .clone()
+                .unwrap_or_else(|| FROM_REPO.to_owned())
+                .into();
+            let picker_open = self
+                .project_picker
+                .as_ref()
+                .filter(|(open, _)| *open == kind)
+                .map(|(_, picker)| picker.clone());
+            let project_button = button_frame(
+                keys::tab_stop(
+                    div().id(("settings-mcp-project", idx)),
+                    Role::Button,
+                    "Project folder",
+                    &theme,
+                ),
+                true,
+                &theme,
+            )
+            .max_w(px(260.))
+            .child(div().truncate().child(project_label))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_project_picker(kind, window, cx);
+            }));
+            let mut project_control = div().relative().flex_none().child(project_button);
+            if let Some(picker) = picker_open {
+                project_control = project_control.child(popup_frame(
+                    picker.into_any_element(),
+                    Anchor::TopRight,
+                    &theme,
+                    cx,
+                    |this: &mut LocalAiSettings, _, cx| {
+                        this.project_picker = None;
+                        cx.notify();
+                    },
+                ));
+            }
+            client_rows.push(nested(
+                setting_row(
+                    "Project",
+                    Some(detail_tip(
+                        ("settings-mcp-project-detail", idx),
+                        "New notes go here; browse and search start here.",
+                        "The folder this app works in. New notes go there, and browse and search start there. From the repo folder name: the shared folder named like the folder the app works in, such as Projects/Focus for a repo named Focus.",
+                        &theme,
+                    )),
+                    project_control,
+                ),
+                false,
+                true,
+                &theme,
+            ));
+            let strict_switch = keys::tab_stop(
+                div().id(("settings-mcp-strict", idx)),
+                Role::Switch,
+                "Strict: nothing outside the project",
+                &theme,
+            )
+            .aria_toggled(if connection.strict {
+                Toggled::True
+            } else {
+                Toggled::False
             })
-            .collect();
+            .relative()
+            .flex_none()
+            .child(crate::focus_page::switch(connection.strict, &theme))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_strict(kind, cx)));
+            client_rows.push(nested(
+                setting_row(
+                    "Strict",
+                    Some(
+                        detail_text("The app sees nothing outside its project.", &theme)
+                            .into_any_element(),
+                    ),
+                    strict_switch,
+                ),
+                false,
+                false,
+                &theme,
+            ));
+        }
 
         let mut container = div()
             .id("settings-local-ai")
@@ -778,7 +1040,7 @@ impl Render for LocalAiSettings {
                     .py(px(12.))
                     .text_size(px(12.))
                     .text_color(theme.faint)
-                    .child("No supported AI apps detected yet (Claude Code, Codex, Antigravity, OpenCode, Pi, Claude Desktop, Cursor, Windsurf)."),
+                    .child("No supported AI apps detected yet (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot)."),
             );
         } else {
             container = container.child(div().h(px(6.))).children(client_rows);
@@ -802,6 +1064,19 @@ impl Render for LocalAiSettings {
 
         if let Some(err) = &self.client_error {
             container = container.child(message(err.clone(), true, &theme));
+        }
+
+        // What the last publish into the apps did: problems, then what it
+        // left alone on purpose.
+        let (problems, notes) = {
+            let report = self.mcp.read(cx).report();
+            (report.problems.clone(), report.notes.clone())
+        };
+        if !problems.is_empty() {
+            container = container.child(message(problems.join(" · "), true, &theme));
+        }
+        if !notes.is_empty() {
+            container = container.child(message(notes.join(" · "), false, &theme));
         }
 
         container

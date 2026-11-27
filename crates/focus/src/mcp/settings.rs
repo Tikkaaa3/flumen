@@ -5,7 +5,7 @@
 //! launch Focus silently in the tray, without touching the `EXCLUSIVE` SQLite
 //! database.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use focus_model::{DEFAULT_AI_TAG, parse_allowlist_tag};
@@ -83,8 +83,6 @@ impl WayIn {
 }
 
 /// The keys of the apps a connection can be for, as `mcp.json` names them.
-/// Connect and Settings read it; until they land only the tests do.
-#[allow(dead_code)]
 pub const APP_KEYS: [&str; 12] = [
     "claude",
     "claude-desktop",
@@ -164,6 +162,18 @@ pub struct McpSettings {
     pub allowlist_tag: String,
     /// Each AI app's connection, by its key in [`APP_KEYS`].
     pub connections: BTreeMap<String, ConnectionSettings>,
+    /// The apps Connect set up, by key, and the way in it wrote for each.
+    /// Connect keeps their files current and removes exactly these on
+    /// disconnect.
+    pub connected: BTreeMap<String, WayIn>,
+    /// The home folder Connect set those apps up in. Focus writes into the
+    /// apps only under this folder, so a data folder copied to another
+    /// user, or one whose `mcp.json` was written by hand, writes nothing.
+    pub connected_home: Option<String>,
+    /// Apps in `connected` that Focus found set up by MCP before M31 and
+    /// took as connected without writing a file. Connect leaves their files
+    /// as they are until the user switches, updates, or disconnects one.
+    pub adopted: BTreeSet<String>,
 }
 
 impl Default for McpSettings {
@@ -176,6 +186,9 @@ impl Default for McpSettings {
             allow_trash: false,
             allowlist_tag: DEFAULT_AI_TAG.to_owned(),
             connections: BTreeMap::new(),
+            connected: BTreeMap::new(),
+            connected_home: None,
+            adopted: BTreeSet::new(),
         }
     }
 }
@@ -198,6 +211,17 @@ impl McpSettings {
             return McpSettings::default();
         };
         Self::from_json_bytes(&bytes)
+    }
+
+    /// Whether `mcp.json` in `data_dir` is missing or holds a JSON object,
+    /// so that saving what [`McpSettings::load`] gave loses nothing: a
+    /// file that couldn't be read or parsed loads as the defaults, and
+    /// saving those would overwrite the user's settings.
+    pub fn safe_to_save_loaded(data_dir: &Path) -> bool {
+        match std::fs::read(Self::file_path(data_dir)) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.is_object()),
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        }
     }
 
     pub fn from_json_bytes(bytes: &[u8]) -> McpSettings {
@@ -241,6 +265,29 @@ impl McpSettings {
                     .collect()
             })
             .unwrap_or_default();
+        let connected: BTreeMap<String, WayIn> = value
+            .get("connected")
+            .and_then(Value::as_object)
+            .map(|apps| {
+                apps.iter()
+                    .filter(|(key, _)| APP_KEYS.contains(&key.as_str()))
+                    .filter_map(|(key, way)| {
+                        Some((key.clone(), way.as_str().and_then(WayIn::from_key)?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let adopted = value
+            .get("adopted")
+            .and_then(Value::as_array)
+            .map(|keys| {
+                keys.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|key| connected.get(*key) == Some(&WayIn::Mcp))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         McpSettings {
             enabled,
             notes_access,
@@ -249,6 +296,13 @@ impl McpSettings {
             allow_trash,
             allowlist_tag,
             connections,
+            connected,
+            connected_home: value
+                .get("connected_home")
+                .and_then(Value::as_str)
+                .filter(|home| !home.trim().is_empty())
+                .map(str::to_owned),
+            adopted,
         }
     }
 
@@ -265,6 +319,13 @@ impl McpSettings {
                 .iter()
                 .map(|(key, connection)| (key.clone(), connection.to_json()))
                 .collect::<serde_json::Map<String, Value>>(),
+            "connected": self
+                .connected
+                .iter()
+                .map(|(key, way)| (key.clone(), json!(way.key())))
+                .collect::<serde_json::Map<String, Value>>(),
+            "connected_home": self.connected_home,
+            "adopted": self.adopted,
         })
     }
 
@@ -312,6 +373,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_missing_or_whole_file_is_safe_to_save_over() {
+        let dir = std::env::temp_dir().join(format!(
+            "focus-mcp-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(McpSettings::safe_to_save_loaded(&dir), "missing");
+        let file = McpSettings::file_path(&dir);
+        std::fs::write(&file, br#"{"enabled": true, "notes_access": "read_write""#).unwrap();
+        assert!(!McpSettings::safe_to_save_loaded(&dir), "a typo");
+        assert_eq!(McpSettings::load(&dir), McpSettings::default());
+        std::fs::write(&file, b"[1]").unwrap();
+        assert!(!McpSettings::safe_to_save_loaded(&dir), "not an object");
+        std::fs::write(&file, br#"{"enabled": true}"#).unwrap();
+        assert!(McpSettings::safe_to_save_loaded(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn json_round_trip_and_invalid_tag_fallback() {
         let original = McpSettings {
             enabled: true,
@@ -331,6 +415,12 @@ mod tests {
                 ),
                 ("claude-desktop".to_owned(), ConnectionSettings::default()),
             ]),
+            connected: BTreeMap::from([
+                ("claude".to_owned(), WayIn::Command),
+                ("claude-desktop".to_owned(), WayIn::Mcp),
+            ]),
+            connected_home: Some(r"C:\Users\me".into()),
+            adopted: BTreeSet::from(["claude-desktop".to_owned()]),
         };
         let bytes = serde_json::to_vec(&original.to_json_value()).unwrap();
         assert_eq!(McpSettings::from_json_bytes(&bytes), original);
