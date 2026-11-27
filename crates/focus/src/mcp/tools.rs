@@ -4422,6 +4422,7 @@ mod tests {
             allow_timer: true,
             allow_trash: true,
             allowlist_tag: "ai".into(),
+            ..McpSettings::default()
         }
     }
 
@@ -4686,6 +4687,7 @@ mod tests {
             allow_timer: true,
             allow_trash: false,
             allowlist_tag: "ai".into(),
+            ..McpSettings::default()
         };
         let tools = tool_definitions(&settings);
         assert_eq!(tools.len(), 15);
@@ -4945,6 +4947,7 @@ mod tests {
             allow_timer: false,
             allow_trash: false,
             allowlist_tag: "shared".into(),
+            ..McpSettings::default()
         };
         let ro_prompts = prompt_definitions(&read_only);
         assert_eq!(ro_prompts.len(), 1);
@@ -4963,6 +4966,7 @@ mod tests {
             allow_timer: false,
             allow_trash: false,
             allowlist_tag: "ai".into(),
+            ..McpSettings::default()
         };
         assert_eq!(prompt_definitions(&rw).len(), 4);
         let diagram_prompt = get_prompt(

@@ -3,6 +3,8 @@
 
 mod backup;
 #[cfg(test)]
+mod ai_versions_tests;
+#[cfg(test)]
 mod connections_tests;
 pub mod export;
 mod images;
@@ -59,7 +61,8 @@ pub use search::{
     typing_tag,
 };
 use search::{Parsed, Query};
-pub use versions::{HISTORY_CAP, VersionId, VersionInfo};
+pub use focus_model::AiAuthor;
+pub use versions::{AI_COALESCE_MS, AI_NAME_MAX, HISTORY_CAP, VersionId, VersionInfo};
 use writer::Msg;
 
 /// The longest a change waits in memory before its commit starts. A killed
@@ -416,7 +419,36 @@ impl Writer {
     /// Called as a note closes, and before a restore, an import, or an AI
     /// app changes it.
     pub fn keep_version(&self, space: SpaceId) {
-        let _ = self.send(Msg::KeepVersion(space));
+        self.keep_version_by(space, None);
+    }
+
+    /// `keep_version`, naming the AI app whose change the note now holds.
+    /// An AI app's write keeps `keep_version(space)` first, makes its
+    /// change, then calls this with its author: messages are served in
+    /// order, so this one reads the changed note. When the newest version
+    /// is by the same app and model and under five minutes old, this one
+    /// takes its place, so a burst of edits is one version.
+    pub fn keep_version_by(&self, space: SpaceId, author: Option<AiAuthor>) {
+        let _ = self.send(Msg::KeepVersion(space, author));
+    }
+
+    /// The notes with a version an AI app's change kept, read on the
+    /// storage thread, for the Filter panel's **Changed by AI**. Never
+    /// blocks the caller.
+    pub fn spaces_changed_by_ai(
+        &self,
+    ) -> impl Future<Output = Result<Vec<SpaceId>, String>> + 'static {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self.send(Msg::ChangedByAi(reply)).is_ok();
+        async move {
+            if !sent {
+                return Err("the storage thread stopped".into());
+            }
+            result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the storage thread stopped".into()))
+        }
     }
 
     /// `keep_version` for every note changed since its newest version. The
@@ -496,6 +528,10 @@ impl Persist for Writer {
     fn keep_version(&mut self, space: SpaceId) {
         Writer::keep_version(self, space);
     }
+
+    fn keep_version_by(&mut self, space: SpaceId, author: Option<AiAuthor>) {
+        Writer::keep_version_by(self, space, author);
+    }
 }
 
 impl Drop for Inner {
@@ -531,6 +567,10 @@ impl Writer {
 
     pub(crate) fn set_version_idle(&self, idle: Duration) {
         let _ = self.send(Msg::Test(writer::Hook::VersionIdle(idle)));
+    }
+
+    pub(crate) fn set_clock_ahead(&self, ahead: Duration) {
+        let _ = self.send(Msg::Test(writer::Hook::ClockAhead(ahead)));
     }
 
     /// The writer serves nothing until the returned sender drops.

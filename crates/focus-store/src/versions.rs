@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use focus_model::{Document, Layout, SpaceId, Timestamp};
+use focus_model::{AiAuthor, Document, Layout, SpaceId, Timestamp};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -21,12 +21,48 @@ use sha2::{Digest, Sha256};
 use crate::rows::load_document;
 
 /// One earlier version of a note, as History lists it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VersionInfo {
     pub id: VersionId,
     pub at: Timestamp,
     /// The version's stored size, compressed.
     pub size: u64,
+    /// The AI app whose change this version holds, as "Claude Code", or
+    /// `None` for your own.
+    pub ai_app: Option<String>,
+    /// The model the AI app said it runs, when it said one.
+    pub ai_model: Option<String>,
+}
+
+/// An AI app's change made less than this after the first change the newest
+/// version holds, by the same app and model, takes that version's place
+/// instead of adding one, so a burst of edits is one version. The window
+/// counts from the burst's first change and never moves, so at most this
+/// much of one app's work folds into one version.
+pub const AI_COALESCE_MS: i64 = 5 * 60 * 1000;
+
+/// The most characters of an app's or a model's name a version keeps.
+pub const AI_NAME_MAX: usize = 80;
+
+/// An agent's name for itself, as a version keeps it: on one line, trimmed,
+/// at most [`AI_NAME_MAX`] characters. `None` when nothing is left.
+fn ai_name(raw: &str) -> Option<String> {
+    let name: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(AI_NAME_MAX)
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// `author` as a version keeps it; an app with no name is "AI app".
+fn stored_author(author: &AiAuthor) -> AiAuthor {
+    AiAuthor {
+        app: ai_name(&author.app).unwrap_or_else(|| "AI app".to_owned()),
+        model: author.model.as_deref().and_then(ai_name),
+    }
 }
 
 /// A version's row in the file.
@@ -162,14 +198,32 @@ pub(crate) fn dump(conn: &Connection, space: SpaceId) -> rusqlite::Result<Dump> 
     })
 }
 
-/// The hash of `space`'s newest version, if it has one.
-pub(crate) fn latest_hash(conn: &Connection, space: SpaceId) -> rusqlite::Result<Option<[u8; 32]>> {
+/// `space`'s newest version, as `keep` compares it.
+struct Newest {
+    version: i64,
+    at: i64,
+    hash: Option<[u8; 32]>,
+    ai_app: Option<String>,
+    ai_model: Option<String>,
+    /// When the burst this version holds began: its first change.
+    ai_since: Option<i64>,
+}
+
+fn newest(conn: &Connection, space: SpaceId) -> rusqlite::Result<Option<Newest>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT hash FROM note_version WHERE space = ?1 ORDER BY at DESC, version DESC LIMIT 1",
+        "SELECT version, at, hash, ai_app, ai_model, ai_since FROM note_version WHERE space = ?1
+         ORDER BY at DESC, version DESC LIMIT 1",
     )?;
     let mut rows = stmt.query(params![space.to_bytes()])?;
     Ok(match rows.next()? {
-        Some(row) => row.get::<_, Vec<u8>>(0)?.try_into().ok(),
+        Some(row) => Some(Newest {
+            version: row.get(0)?,
+            at: row.get(1)?,
+            hash: row.get::<_, Vec<u8>>(2)?.try_into().ok(),
+            ai_app: row.get(3)?,
+            ai_model: row.get(4)?,
+            ai_since: row.get(5)?,
+        }),
         None => None,
     })
 }
@@ -178,15 +232,40 @@ pub(crate) fn latest_hash(conn: &Connection, space: SpaceId) -> rusqlite::Result
 /// version already or holds nothing, then thins `space`'s history. Returns
 /// whether a version was stored. One transaction, so a kill keeps both or
 /// neither.
+///
+/// `author` names the AI app whose change the dump holds. When the newest
+/// version is that app's, with the same model, and its first change was
+/// kept less than [`AI_COALESCE_MS`] ago, the dump takes its place, with `at`
+/// as its time, instead of adding a version. The burst keeps its start, so
+/// later changes never stretch it. The version before the app's first change
+/// of the burst stays, so restoring it still undoes the whole burst.
 pub(crate) fn keep(
     conn: &mut Connection,
     space: SpaceId,
     dump: Dump,
     at: Timestamp,
+    author: Option<&AiAuthor>,
 ) -> rusqlite::Result<bool> {
-    if dump.is_empty() || latest_hash(conn, space)? == Some(dump.hash) {
+    if dump.is_empty() {
         return Ok(false);
     }
+    let author = author.map(stored_author);
+    let author = author.as_ref();
+    let newest = newest(conn, space)?;
+    if newest.as_ref().and_then(|n| n.hash) == Some(dump.hash) {
+        return Ok(false);
+    }
+    let replaces = match (&newest, author) {
+        (Some(newest), Some(author))
+            if newest.ai_app.as_deref() == Some(author.app.as_str())
+                && newest.ai_model == author.model
+                && (0..AI_COALESCE_MS)
+                    .contains(&(at.as_millis() - newest.ai_since.unwrap_or(newest.at))) =>
+        {
+            Some(newest.version)
+        }
+        _ => None,
+    };
     let schema: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder
@@ -205,19 +284,46 @@ pub(crate) fn keep(
     if !exists {
         return Ok(false);
     }
-    tx.execute(
-        "INSERT INTO note_version (space, at, schema, hash, size, body)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            space.to_bytes(),
-            at.as_millis(),
-            schema,
-            dump.hash.to_vec(),
-            body.len() as i64,
-            body
-        ],
-    )?;
-    let version = tx.last_insert_rowid();
+    let version = match replaces {
+        Some(version) => {
+            tx.execute(
+                "UPDATE note_version SET at = ?2, schema = ?3, hash = ?4, size = ?5, body = ?6
+                 WHERE version = ?1",
+                params![
+                    version,
+                    at.as_millis(),
+                    schema,
+                    dump.hash.to_vec(),
+                    body.len() as i64,
+                    body
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM note_version_image WHERE version = ?1",
+                params![version],
+            )?;
+            version
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO note_version
+                     (space, at, schema, hash, size, body, ai_app, ai_model, ai_since)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    space.to_bytes(),
+                    at.as_millis(),
+                    schema,
+                    dump.hash.to_vec(),
+                    body.len() as i64,
+                    body,
+                    author.map(|a| a.app.as_str()),
+                    author.and_then(|a| a.model.as_deref()),
+                    author.map(|_| at.as_millis()),
+                ],
+            )?;
+            tx.last_insert_rowid()
+        }
+    };
     for image in &dump.images {
         tx.execute(
             "INSERT OR IGNORE INTO note_version_image (version, image) VALUES (?1, ?2)",
@@ -232,7 +338,7 @@ pub(crate) fn keep(
 /// `space`'s versions, newest first.
 pub(crate) fn list(conn: &Connection, space: SpaceId) -> rusqlite::Result<Vec<VersionInfo>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT version, at, size FROM note_version WHERE space = ?1
+        "SELECT version, at, size, ai_app, ai_model FROM note_version WHERE space = ?1
          ORDER BY at DESC, version DESC",
     )?;
     let rows = stmt.query_map(params![space.to_bytes()], |row| {
@@ -240,9 +346,27 @@ pub(crate) fn list(conn: &Connection, space: SpaceId) -> rusqlite::Result<Vec<Ve
             id: VersionId(row.get(0)?),
             at: Timestamp::from_millis(row.get(1)?),
             size: row.get::<_, i64>(2)?.max(0) as u64,
+            ai_app: row.get(3)?,
+            ai_model: row.get(4)?,
         })
     })?;
     rows.collect()
+}
+
+/// The notes with a version an AI app's change kept, for the Filter panel's
+/// **Changed by AI**. A note whose AI versions thinning removed drops out.
+pub(crate) fn changed_by_ai(conn: &Connection) -> rusqlite::Result<Vec<SpaceId>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT space FROM note_version WHERE ai_app IS NOT NULL ORDER BY space",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut spaces = vec![];
+    for raw in rows {
+        if let Some(space) = SpaceId::from_bytes(&raw?) {
+            spaces.push(space);
+        }
+    }
+    Ok(spaces)
 }
 
 /// Reads version `id` of `space` back as a document built for `layout`.

@@ -62,7 +62,7 @@ impl<P: Persist> Library<P> {
             .filter(|id| self.folder(*id).is_some())
     }
 
-    fn sibling_named(
+    pub(super) fn sibling_named(
         &self,
         parent: Option<FolderId>,
         name: &str,

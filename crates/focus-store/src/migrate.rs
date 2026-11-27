@@ -44,6 +44,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0036_richer_pages.sql"),
     include_str!("../migrations/0037_note_links.sql"),
     include_str!("../migrations/0038_note_history.sql"),
+    include_str!("../migrations/0039_local_ai.sql"),
 ];
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
@@ -284,7 +285,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=38 => {
+            11..=39 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -372,7 +373,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=38 => {
+            11..=39 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -394,7 +395,7 @@ mod tests {
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
             0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=38 => vec![
+            6..=39 => vec![
                 (
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
@@ -771,6 +772,9 @@ mod tests {
             37 => expected(36),
             // Migration 38 adds note history, and no seeded note has a version.
             38 => expected(37),
+            // Migration 39 shares folders with AI apps and names the app on
+            // a version, and no seeded folder or version has either.
+            39 => expected(38),
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {

@@ -190,6 +190,13 @@ pub trait Persist {
     /// an import, or an AI app's edit. A sink with no history has nothing to
     /// do.
     fn keep_version(&mut self, _space: SpaceId) {}
+
+    /// `keep_version`, naming the AI app whose change the note now holds,
+    /// after it made it. A sink with no history keeps it as `keep_version`.
+    fn keep_version_by(&mut self, space: SpaceId, author: Option<AiAuthor>) {
+        let _ = author;
+        self.keep_version(space);
+    }
 }
 
 impl Persist for Vec<Vec<Change>> {
@@ -1070,6 +1077,7 @@ fn touch(
 }
 
 mod ai;
+mod ai_scope;
 mod board;
 mod calendars;
 mod capture;
@@ -1089,6 +1097,10 @@ mod vault;
 mod versions;
 
 pub(crate) use ai::label_room;
+pub use ai_scope::{
+    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER,
+    PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
+};
 pub use ai::{
     AiNoteError, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch,
     CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec,
@@ -1114,6 +1126,8 @@ pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;
 pub use vault::{KnownTitles, VaultBody, VaultBuild, VaultFile, VaultImported};
 
+#[cfg(test)]
+mod ai_scope_tests;
 #[cfg(test)]
 mod board_tests;
 #[cfg(test)]

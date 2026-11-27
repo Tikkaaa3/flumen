@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use super::ai_scope::AiGate;
 use super::note_links::NoteNames;
 use super::{Change, Library, Loaded, Persist, changes, notes, prune_card_study, touch};
 use crate::code_lang::CodeLang;
@@ -532,7 +533,7 @@ impl<P: Persist> Library<P> {
 
     /// A new note page holding `blocks`, with one undo step, and the
     /// changes that store it, not yet committed.
-    fn build_page(
+    pub(super) fn build_page(
         &mut self,
         title: Option<&str>,
         blocks: Vec<ParsedBlock>,
@@ -620,7 +621,7 @@ impl<P: Persist> Library<P> {
     /// A new note space built from `spec`, with one undo step, and the
     /// changes that store it, not yet committed. Nothing is added when the
     /// spec is refused.
-    fn build_canvas(
+    pub(super) fn build_canvas(
         &mut self,
         title: Option<&str>,
         spec: CanvasSpec,
@@ -670,7 +671,11 @@ impl<P: Persist> Library<P> {
     /// Marks an allowlist-tagged note changed at `now`, as a Local AI tag
     /// change does.
     pub fn touch_ai_note(&mut self, space: SpaceId, allowlist_tag: &str, now: Timestamp) {
-        if !self.is_ai_note(space, allowlist_tag) {
+        self.touch_gated(AiGate::Tag(allowlist_tag), space, now);
+    }
+
+    pub(super) fn touch_gated(&mut self, gate: AiGate<'_>, space: SpaceId, now: Timestamp) {
+        if !self.gate_allows(gate, space) {
             return;
         }
         let mut batch = Vec::new();
@@ -688,7 +693,18 @@ impl<P: Persist> Library<P> {
         ops: Vec<PageOp>,
         now: Timestamp,
     ) -> Result<PageEdits, AiNoteError> {
-        if !self.is_ai_note(space, allowlist_tag) {
+        self.page_ops_gated(AiGate::Tag(allowlist_tag), space, rename, ops, now)
+    }
+
+    pub(super) fn page_ops_gated(
+        &mut self,
+        gate: AiGate<'_>,
+        space: SpaceId,
+        rename: Option<&str>,
+        ops: Vec<PageOp>,
+        now: Timestamp,
+    ) -> Result<PageEdits, AiNoteError> {
+        if !self.gate_allows(gate, space) {
             return Err(AiNoteError::NotFound);
         }
         let layout = self.spaces.get(&space).map(Space::layout);
@@ -809,7 +825,7 @@ impl<P: Persist> Library<P> {
         // `[[Title]]` links a note the bridge may see, or one this note
         // already links by that text, so a note that goes out as Markdown
         // and comes back keeps its links. Any other stays text.
-        let names = NoteNames::of(self.ai_notes(allowlist_tag).into_iter())
+        let names = NoteNames::of(self.gate_notes(gate).into_iter())
             .holding(&self.documents[&space].document);
         let resolve = |title: &str| names.find(title);
 
@@ -1182,7 +1198,16 @@ impl<P: Persist> Library<P> {
         allowlist_tag: &str,
         find: &str,
     ) -> Result<BlockId, AiNoteError> {
-        if !self.is_ai_note(space, allowlist_tag) {
+        self.find_block_gated(AiGate::Tag(allowlist_tag), space, find)
+    }
+
+    pub(super) fn find_block_gated(
+        &self,
+        gate: AiGate<'_>,
+        space: SpaceId,
+        find: &str,
+    ) -> Result<BlockId, AiNoteError> {
+        if !self.gate_allows(gate, space) {
             return Err(AiNoteError::NotFound);
         }
         if self.spaces.get(&space).map(Space::layout) != Some(Layout::Pages) {
@@ -1236,7 +1261,19 @@ impl<P: Persist> Library<P> {
         measure: MeasureBox<'_>,
         now: Timestamp,
     ) -> Result<UpdatedCanvas, AiNoteError> {
-        if !self.is_ai_note(space, allowlist_tag) {
+        self.canvas_ops_gated(AiGate::Tag(allowlist_tag), space, rename, ops, measure, now)
+    }
+
+    pub(super) fn canvas_ops_gated(
+        &mut self,
+        gate: AiGate<'_>,
+        space: SpaceId,
+        rename: Option<&str>,
+        ops: CanvasOps,
+        measure: MeasureBox<'_>,
+        now: Timestamp,
+    ) -> Result<UpdatedCanvas, AiNoteError> {
+        if !self.gate_allows(gate, space) {
             return Err(AiNoteError::NotFound);
         }
         let layout = self.spaces.get(&space).map(Space::layout);
@@ -1625,7 +1662,17 @@ impl<P: Persist> Library<P> {
         cards: Vec<(String, Marks)>,
         now: Timestamp,
     ) -> Result<AddedCards, AiNoteError> {
-        if !self.is_ai_note(space, allowlist_tag) {
+        self.flashcards_gated(AiGate::Tag(allowlist_tag), space, cards, now)
+    }
+
+    pub(super) fn flashcards_gated(
+        &mut self,
+        gate: AiGate<'_>,
+        space: SpaceId,
+        cards: Vec<(String, Marks)>,
+        now: Timestamp,
+    ) -> Result<AddedCards, AiNoteError> {
+        if !self.gate_allows(gate, space) {
             return Err(AiNoteError::NotFound);
         }
         let layout = self.spaces.get(&space).map(Space::layout);
@@ -1702,7 +1749,7 @@ impl<P: Persist> Library<P> {
         })
     }
 
-    fn apply_ai_tags(
+    pub(super) fn apply_ai_tags(
         &mut self,
         space: SpaceId,
         allow_name: &TagName,

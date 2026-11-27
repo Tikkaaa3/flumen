@@ -5,6 +5,7 @@
 //! launch Focus silently in the tray, without touching the `EXCLUSIVE` SQLite
 //! database.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use focus_model::{DEFAULT_AI_TAG, parse_allowlist_tag};
@@ -58,6 +59,93 @@ impl NotesAccess {
     }
 }
 
+/// How an AI app reaches Focus: the `focus` command, for apps with a
+/// terminal, or the MCP tools, for chat apps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WayIn {
+    Command,
+    Mcp,
+}
+
+impl WayIn {
+    pub fn key(self) -> &'static str {
+        match self {
+            WayIn::Command => "command",
+            WayIn::Mcp => "mcp",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<WayIn> {
+        [WayIn::Command, WayIn::Mcp]
+            .into_iter()
+            .find(|way| way.key() == key)
+    }
+}
+
+/// The keys of the apps a connection can be for, as `mcp.json` names them.
+/// Connect and Settings read it; until they land only the tests do.
+#[allow(dead_code)]
+pub const APP_KEYS: [&str; 12] = [
+    "claude",
+    "claude-desktop",
+    "codex",
+    "antigravity",
+    "opencode",
+    "pi",
+    "cursor",
+    "windsurf",
+    "gemini-cli",
+    "copilot",
+    "terminal",
+    "unknown",
+];
+
+/// One AI app's connection, as Settings sets it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ConnectionSettings {
+    /// `None`: the app's default way in.
+    pub way: Option<WayIn>,
+    /// The project folder's path, as `Projects/Focus`. `None`: taken from
+    /// the name of the folder the app works in.
+    pub project: Option<String>,
+    /// The app sees nothing outside its project.
+    pub strict: bool,
+}
+
+impl ConnectionSettings {
+    /// A connection from its `mcp.json` value; a field that is missing or
+    /// of the wrong kind takes its default, except `strict`, which a value
+    /// that isn't `true` or `false` turns on, so a damaged file never
+    /// widens what an app sees.
+    fn from_json(value: &Value) -> ConnectionSettings {
+        ConnectionSettings {
+            way: value
+                .get("way")
+                .and_then(Value::as_str)
+                .and_then(WayIn::from_key),
+            project: value
+                .get("project")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned),
+            strict: match value.get("strict") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(strict)) => *strict,
+                Some(_) => true,
+            },
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "way": self.way.map(WayIn::key),
+            "project": self.project,
+            "strict": self.strict,
+        })
+    }
+}
+
 /// Opt-in Local AI (MCP) settings. Off by default.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct McpSettings {
@@ -74,6 +162,8 @@ pub struct McpSettings {
     pub allow_trash: bool,
     /// Tag name (without leading `#`) that opts a note into AI access.
     pub allowlist_tag: String,
+    /// Each AI app's connection, by its key in [`APP_KEYS`].
+    pub connections: BTreeMap<String, ConnectionSettings>,
 }
 
 impl Default for McpSettings {
@@ -85,6 +175,7 @@ impl Default for McpSettings {
             allow_timer: false,
             allow_trash: false,
             allowlist_tag: DEFAULT_AI_TAG.to_owned(),
+            connections: BTreeMap::new(),
         }
     }
 }
@@ -140,6 +231,16 @@ impl McpSettings {
             .and_then(parse_allowlist_tag)
             .map(|t| t.as_str().to_owned())
             .unwrap_or_else(|| DEFAULT_AI_TAG.to_owned());
+        let connections = value
+            .get("connections")
+            .and_then(Value::as_object)
+            .map(|apps| {
+                apps.iter()
+                    .filter(|(key, value)| !key.trim().is_empty() && value.is_object())
+                    .map(|(key, value)| (key.clone(), ConnectionSettings::from_json(value)))
+                    .collect()
+            })
+            .unwrap_or_default();
         McpSettings {
             enabled,
             notes_access,
@@ -147,6 +248,7 @@ impl McpSettings {
             allow_timer,
             allow_trash,
             allowlist_tag,
+            connections,
         }
     }
 
@@ -158,6 +260,11 @@ impl McpSettings {
             "allow_timer": self.allow_timer,
             "allow_trash": self.allow_trash,
             "allowlist_tag": self.allowlist_tag,
+            "connections": self
+                .connections
+                .iter()
+                .map(|(key, connection)| (key.clone(), connection.to_json()))
+                .collect::<serde_json::Map<String, Value>>(),
         })
     }
 
@@ -213,6 +320,17 @@ mod tests {
             allow_timer: true,
             allow_trash: true,
             allowlist_tag: "llm-shared".into(),
+            connections: BTreeMap::from([
+                (
+                    "claude".to_owned(),
+                    ConnectionSettings {
+                        way: Some(WayIn::Command),
+                        project: Some("Projects/Focus".into()),
+                        strict: true,
+                    },
+                ),
+                ("claude-desktop".to_owned(), ConnectionSettings::default()),
+            ]),
         };
         let bytes = serde_json::to_vec(&original.to_json_value()).unwrap();
         assert_eq!(McpSettings::from_json_bytes(&bytes), original);
@@ -231,5 +349,40 @@ mod tests {
         let parsed = McpSettings::from_json_bytes(blank_tag);
         assert_eq!(parsed.allowlist_tag, "ai");
         assert!(parsed.enabled);
+    }
+
+    #[test]
+    fn connections_load_empty_from_an_older_file_and_take_defaults_for_bad_fields() {
+        let older = br#"{"enabled":true,"notes_access":"read_write"}"#;
+        assert!(McpSettings::from_json_bytes(older).connections.is_empty());
+
+        let odd = br#"{"enabled":true,"future":1,"connections":{
+            "codex":{"way":"carrier pigeon","project":"   ","strict":"yes","later":[1]},
+            "cursor":{"way":"mcp","project":" Projects/Focus "},
+            "pi":"not an object",
+            "":{"strict":true}
+        }}"#;
+        let parsed = McpSettings::from_json_bytes(odd);
+        assert!(parsed.enabled, "unknown keys are no error");
+        assert_eq!(parsed.connections.len(), 2);
+        assert_eq!(
+            parsed.connections["codex"],
+            ConnectionSettings {
+                strict: true,
+                ..ConnectionSettings::default()
+            },
+            "a strict that isn't a bool fails closed"
+        );
+        assert_eq!(
+            parsed.connections["cursor"],
+            ConnectionSettings {
+                way: Some(WayIn::Mcp),
+                project: Some("Projects/Focus".into()),
+                strict: false,
+            }
+        );
+        let saved = serde_json::to_vec(&parsed.to_json_value()).unwrap();
+        assert_eq!(McpSettings::from_json_bytes(&saved), parsed);
+        assert!(APP_KEYS.contains(&"gemini-cli") && APP_KEYS.contains(&"copilot"));
     }
 }

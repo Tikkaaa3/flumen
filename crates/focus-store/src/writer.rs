@@ -8,7 +8,7 @@ use focus_model::{
     BlockId, BoxId, Change, ConnectionId, Document, Layout, LinkId, MonitorKey, SessionId, ShapeId,
     SpaceId, StrokeId, TagId, TaskId, Timestamp,
 };
-use focus_model::{CalendarId, ColumnId, CompletionId, FolderId, LabelId};
+use focus_model::{AiAuthor, CalendarId, ColumnId, CompletionId, FolderId, LabelId};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::backup::{BackupError, DbCopy, copy_database, used_images_set};
@@ -71,8 +71,11 @@ pub(crate) enum Msg {
     /// stored blocks.
     UsedImages(SyncSender<Result<BTreeSet<String>, String>>),
     /// Commit what is pending, then keep a version of the note when it
-    /// changed since its newest one.
-    KeepVersion(SpaceId),
+    /// changed since its newest one, naming the AI app whose change it
+    /// holds, if one made it.
+    KeepVersion(SpaceId, Option<AiAuthor>),
+    /// The notes with a version an AI app's change kept.
+    ChangedByAi(async_channel::Sender<Result<Vec<SpaceId>, String>>),
     /// `KeepVersion` for every note changed since its newest version, as
     /// Focus quits.
     KeepVersions,
@@ -103,6 +106,8 @@ pub(crate) enum Hook {
     Idle(Duration),
     /// Replaces `VERSION_IDLE`.
     VersionIdle(Duration),
+    /// Moves the clock versions are kept by this far ahead.
+    ClockAhead(Duration),
     /// Stops reading messages until the sender drops, so a test can queue
     /// several before any is served.
     Hold(Receiver<()>),
@@ -351,6 +356,8 @@ struct Storage {
     fail_commits: u32,
     #[cfg(test)]
     commit_log: Option<std::sync::mpsc::Sender<Committed>>,
+    #[cfg(test)]
+    clock_ahead: Duration,
 }
 
 /// The write loop. It owns the connection until every `Writer` is dropped,
@@ -382,6 +389,8 @@ pub(crate) fn run(
         fail_commits: 0,
         #[cfg(test)]
         commit_log: None,
+        #[cfg(test)]
+        clock_ahead: Duration::ZERO,
     };
     loop {
         // While clean and checkpointed, block with no timer, so an idle
@@ -584,10 +593,14 @@ impl Storage {
                 };
                 let _ = reply.send(result);
             }
-            Msg::KeepVersion(space) => {
+            Msg::KeepVersion(space, author) => {
                 if self.changed.contains_key(&space) || !self.settled.contains(&space) {
-                    self.keep_version(space);
+                    self.keep_version(space, author.as_ref());
                 }
+            }
+            Msg::ChangedByAi(reply) => {
+                let listed = versions::changed_by_ai(&self.conn).map_err(|e| e.to_string());
+                let _ = reply.try_send(listed);
             }
             Msg::KeepVersions => self.keep_all_versions(),
             Msg::Versions { space, reply } => {
@@ -605,6 +618,8 @@ impl Storage {
             }
             #[cfg(test)]
             Msg::Test(Hook::VersionIdle(idle)) => self.version_idle = idle,
+            #[cfg(test)]
+            Msg::Test(Hook::ClockAhead(ahead)) => self.clock_ahead = ahead,
             #[cfg(test)]
             Msg::Test(Hook::FailCommits(count)) => self.fail_commits = count,
             #[cfg(test)]
@@ -635,7 +650,7 @@ impl Storage {
             if !self.changed.contains_key(&space) && self.settled.insert(space) {
                 // Nothing of this note is pending, or it would be marked
                 // changed, so the file holds all of it.
-                let _ = self.keep_dump(space);
+                let _ = self.keep_dump(space, None);
             }
             self.changed.insert(space, now);
         }
@@ -658,21 +673,22 @@ impl Storage {
             .map(|(space, _)| *space)
             .collect();
         for space in due {
-            self.keep_version(space);
+            self.keep_version(space, None);
         }
     }
 
     fn keep_all_versions(&mut self) {
         let spaces: Vec<SpaceId> = self.changed.keys().copied().collect();
         for space in spaces {
-            self.keep_version(space);
+            self.keep_version(space, None);
         }
     }
 
     /// Commits what is pending, then keeps a version of `space` when it
     /// changed since its newest one. While saves fail it waits, so a version
-    /// never misses a change the note shows.
-    fn keep_version(&mut self, space: SpaceId) {
+    /// never misses a change the note shows. `author` names the AI app
+    /// whose change it holds, if one made it.
+    fn keep_version(&mut self, space: SpaceId, author: Option<&AiAuthor>) {
         if self.removed_spaces.contains(&space) {
             self.changed.remove(&space);
             return;
@@ -685,7 +701,7 @@ impl Storage {
             return;
         }
         self.changed.remove(&space);
-        if self.keep_dump(space) {
+        if self.keep_dump(space, author) {
             self.settled.insert(space);
         } else {
             // Tried again once the note has been idle once more, and by the
@@ -697,9 +713,10 @@ impl Storage {
     /// Keeps what the file holds of `space` as a version, unless it is the
     /// newest one already. A failure loses only this version, and leaves the
     /// note unsettled, so the next ask for a version tries again.
-    fn keep_dump(&mut self, space: SpaceId) -> bool {
+    fn keep_dump(&mut self, space: SpaceId, author: Option<&AiAuthor>) -> bool {
+        let now = self.now();
         let kept = versions::dump(&self.conn, space)
-            .and_then(|dump| versions::keep(&mut self.conn, space, dump, Timestamp::now()));
+            .and_then(|dump| versions::keep(&mut self.conn, space, dump, now, author));
         match kept {
             Ok(true) => {
                 self.checkpoint_at
@@ -713,6 +730,18 @@ impl Storage {
                 false
             }
         }
+    }
+
+    /// The time versions are kept at.
+    fn now(&self) -> Timestamp {
+        #[cfg(test)]
+        {
+            Timestamp::from_millis(
+                Timestamp::now().as_millis() + self.clock_ahead.as_millis() as i64,
+            )
+        }
+        #[cfg(not(test))]
+        Timestamp::now()
     }
 
     /// Thins every note's history once a session, the first time the

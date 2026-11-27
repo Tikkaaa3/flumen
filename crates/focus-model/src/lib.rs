@@ -96,7 +96,8 @@ pub use ink::{
     parse_hex,
 };
 pub use library::{
-    AI_FOLDER,
+    AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, INDEX_LINE_MAX, INDEX_TITLE,
+    PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
     Added, AddedCards, AiNoteError, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
     CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,

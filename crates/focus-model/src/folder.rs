@@ -16,6 +16,9 @@ pub struct Folder {
     created_at: Timestamp,
     updated_at: Timestamp,
     deleted_at: Option<Timestamp>,
+    /// Shared with AI apps: they see the notes in it and in the folders
+    /// inside it. Only the Focus UI changes it.
+    shared_with_ai: bool,
 }
 
 /// Why a stored folder doesn't load.
@@ -67,7 +70,16 @@ impl Folder {
             created_at,
             updated_at,
             deleted_at,
+            shared_with_ai: false,
         })
+    }
+
+    /// The folder as stored, shared with AI apps or not.
+    pub fn with_shared_with_ai(self, shared_with_ai: bool) -> Folder {
+        Folder {
+            shared_with_ai,
+            ..self
+        }
     }
 
     pub(crate) fn new(name: String, parent: Option<FolderId>, now: Timestamp) -> Folder {
@@ -78,7 +90,19 @@ impl Folder {
             created_at: now,
             updated_at: now,
             deleted_at: None,
+            shared_with_ai: false,
         }
+    }
+
+    /// Whether this folder itself is shared with AI apps. A folder inside a
+    /// shared one is shared too; `Library::folder_shared` says so.
+    pub fn shared_with_ai(&self) -> bool {
+        self.shared_with_ai
+    }
+
+    pub(crate) fn set_shared_with_ai(&mut self, shared: bool, now: Timestamp) {
+        self.shared_with_ai = shared;
+        self.touch(now);
     }
 
     pub fn id(&self) -> FolderId {

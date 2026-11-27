@@ -446,13 +446,15 @@ commit_statements! {
                      favorite = excluded.favorite,
                      auto_title = excluded.auto_title,
                      folder = excluded.folder";
-    FOLDER_UPSERT = "INSERT INTO folder (id, name, parent, created_at, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    FOLDER_UPSERT = "INSERT INTO folder (id, name, parent, created_at, updated_at, deleted_at,
+                         shared_with_ai)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET
                      name = excluded.name,
                      parent = excluded.parent,
                      updated_at = excluded.updated_at,
-                     deleted_at = excluded.deleted_at";
+                     deleted_at = excluded.deleted_at,
+                     shared_with_ai = excluded.shared_with_ai";
     SPACE_DELETE = "DELETE FROM space WHERE id = ?1";
     SPACE_TAGS_CLEAR = "DELETE FROM space_tag WHERE space = ?1";
     SPACE_TAG_INSERT = "INSERT INTO space_tag (space, tag) VALUES (?1, ?2)";
@@ -1128,6 +1130,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 folder.created_at().as_millis(),
                 folder.updated_at().as_millis(),
                 folder.deleted_at().map(Timestamp::as_millis),
+                folder.shared_with_ai(),
             ])?;
         }
         Change::Label(label) => {
@@ -1505,7 +1508,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         )?,
         folders: rows_of(
             conn,
-            "SELECT id, name, parent, created_at, updated_at, deleted_at
+            "SELECT id, name, parent, created_at, updated_at, deleted_at, shared_with_ai
              FROM folder ORDER BY id",
             folder_from_row,
         )?,
@@ -2078,6 +2081,7 @@ fn folder_from_row(row: &Row) -> Result<Folder, OpenError> {
     };
     let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
     let deleted_at: Option<i64> = row.get(5).map_err(column)?;
+    let shared_with_ai: bool = row.get(6).map_err(column)?;
     Folder::from_stored(
         id,
         name,
@@ -2086,6 +2090,7 @@ fn folder_from_row(row: &Row) -> Result<Folder, OpenError> {
         time(4).map_err(column)?,
         deleted_at.map(Timestamp::from_millis),
     )
+    .map(|folder| folder.with_shared_with_ai(shared_with_ai))
     .map_err(|e| bad(format!("{e:?}")))
 }
 
