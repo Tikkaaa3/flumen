@@ -19,6 +19,7 @@ mod history;
 mod id;
 mod image;
 mod ink;
+pub mod layout;
 mod library;
 mod link;
 mod markdown_import;
@@ -94,6 +95,10 @@ pub use image::{Image, ImageFit, ImageHash, ImageWidth, PixelSize};
 pub use ink::{
     InkAnchor, InkColor, InkWidth, OPACITY, PenKind, Stroke, StrokeError, StrokeLook, cut, hex,
     parse_hex,
+};
+pub use layout::{
+    Beside, CHECKED_LINES, Direction, GAP_ACROSS, GAP_LAYERS, LayoutEdge, LayoutNode,
+    LayoutRequest, LayoutResult, RELATIVE_GAP, Relative, lay_out,
 };
 pub use library::{
     AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, INDEX_LINE_MAX, INDEX_TITLE,
