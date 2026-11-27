@@ -926,19 +926,24 @@ mod tests {
 
     #[test]
     fn a_label_too_big_for_its_diamond_overflows() {
+        // The AI tools grow a shape to fit its label, so a diamond given too
+        // small grows, and only a label longer than a box may be wide still
+        // runs past its shape.
+        let long = "Payment".repeat(40);
         let (_, created, crossings) = checked(CanvasSpec {
             shapes: vec![
+                shape_spec("long", ShapeKind::Diamond, [0., 0.], [120., 70.], &long),
                 shape_spec(
                     "small",
                     ShapeKind::Diamond,
-                    [0., 0.],
+                    [6000., 0.],
                     [120., 70.],
                     "Payment accepted?",
                 ),
                 shape_spec(
                     "roomy",
                     ShapeKind::Diamond,
-                    [400., 0.],
+                    [7000., 0.],
                     [240., 140.],
                     "Paid?",
                 ),

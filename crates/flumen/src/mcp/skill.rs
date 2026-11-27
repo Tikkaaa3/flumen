@@ -73,12 +73,12 @@ impl SkillFlavor {
     }
 }
 
-/// The 20 tools the skill may name, in the order the contract lists them.
+/// The 21 tools the skill may name, in the order the contract lists them,
+/// and setup.
 pub const SKILL_TOOLS: [&str; 20] = [
     "browse",
     "search",
     "read",
-    "view",
     "context",
     "create_page",
     "create_canvas",
@@ -95,6 +95,7 @@ pub const SKILL_TOOLS: [&str; 20] = [
     "log",
     "decide",
     "tick",
+    "setup",
 ];
 
 /// What a file needs from a connection to be worth writing for it.
@@ -154,6 +155,122 @@ const FILES: [(&str, &str, Needs); 9] = [
         Needs::TasksOrTimer,
     ),
 ];
+
+/// The one-call jobs an app does without the skill, `context`, or `help`,
+/// each with its example, as templates: what it needs, and its line.
+const JOBS: [(Job, &str); 11] = [
+    (
+        Job::Write,
+        r#"- A quick note: `{{call:note text="Ask about conflict colours"}}`"#,
+    ),
+    (
+        Job::Write,
+        r#"- A Log line after you change project files: `{{call:log text="Built the sync prototype."}}`"#,
+    ),
+    (
+        Job::Write,
+        r#"- A decision: `{{call:decide title="Use SQLite" context="Need history." options=["Files", "SQLite"] decision="Use SQLite." consequences=["One file."]}}`"#,
+    ),
+    (
+        Job::Write,
+        r#"- A Roadmap milestone (a plan: `kind=plan`, goal, steps, open_questions): `{{call:create_page kind="roadmap" milestone="M2" steps=["[x] Design", "Ship"]}}`; a step done: `{{call:tick step="Ship"}}`"#,
+    ),
+    (
+        Job::Write,
+        r#"- A diagram: `create_canvas` (rulebooks/canvas.md), not text art."#,
+    ),
+    (
+        Job::Write,
+        r#"- A preference the user states (no topic: every task): `{{call:create_page kind="preference" topic="Rust" rule="Use anyhow in binaries."}}`"#,
+    ),
+    (
+        Job::Read,
+        r#"- Find: `{{call:search query="sync plan"}}`"#,
+    ),
+    (
+        Job::Read,
+        r#"- Read up to 10 notes: `{{call:read note=["Projects/Flumen/Log", "Index"]}}`"#,
+    ),
+    (
+        Job::Tasks,
+        r#"- A task: `{{call:create_task title="Renew my passport" due="2026-12-01" checklist=["Find the form"]}}`"#,
+    ),
+    (
+        Job::TimerForTask,
+        r#"- The timer: `{{call:timer action="start" minutes=25 task="Renew my passport"}}`"#,
+    ),
+    (
+        Job::TimerAlone,
+        r#"- The timer: `{{call:timer action="start" minutes=25}}`"#,
+    ),
+];
+
+/// What a one-call job needs from a connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Read,
+    Write,
+    Tasks,
+    /// The timer with the task it runs for: the timer and tasks.
+    TimerForTask,
+    /// The timer with tasks off.
+    TimerAlone,
+}
+
+/// The one-call jobs `flavor` can do, one line each with its example, for
+/// the instructions Connect writes and the MCP server's: an app does these
+/// without loading the skill. `reads` is whether notes can be read at all.
+pub fn one_call_jobs(flavor: &SkillFlavor, reads: bool) -> String {
+    let lines: Vec<&str> = JOBS
+        .iter()
+        .filter(|(job, _)| match job {
+            Job::Read => reads,
+            Job::Write => reads && flavor.can_write,
+            Job::Tasks => flavor.tasks,
+            Job::TimerForTask => flavor.timer && flavor.tasks,
+            Job::TimerAlone => flavor.timer && !flavor.tasks,
+        })
+        .map(|(_, line)| *line)
+        .collect();
+    match lines.is_empty() {
+        true => String::new(),
+        false => render_skill(&lines.join("\n"), flavor).trim_end().to_owned(),
+    }
+}
+
+/// Every call `text` shows, as its tool and its arguments, in order: what
+/// the tests check and run against today's tools.
+#[cfg(test)]
+pub(crate) fn template_calls(text: &str) -> Vec<(String, Value)> {
+    let text = text.replace("\r\n", "\n");
+    let mut calls = Vec::new();
+    for line in text.lines() {
+        let Ok(pieces) = pieces(line) else { continue };
+        for piece in pieces {
+            let Piece::Mark(Mark::Call(name, args)) = piece else {
+                continue;
+            };
+            let mut out = serde_json::Map::new();
+            for (key, value) in args {
+                let value = match value {
+                    Arg::Str(text) => Value::String(text),
+                    Arg::Literal(raw) | Arg::Json(raw) => {
+                        serde_json::from_str(&raw).unwrap_or(Value::Null)
+                    }
+                };
+                out.insert(key.to_owned(), value);
+            }
+            calls.push((name.to_owned(), Value::Object(out)));
+        }
+    }
+    calls
+}
+
+/// The one-call jobs' templates, every one.
+#[cfg(test)]
+pub(crate) fn job_templates() -> Vec<&'static str> {
+    JOBS.iter().map(|(_, line)| *line).collect()
+}
 
 /// Every file of the skill as a template: its path inside the skill's
 /// folder (`SKILL.md`, `rulebooks/setup.md`, ...) and its text.
@@ -550,10 +667,11 @@ fn command_value(value: &Arg) -> String {
     }
 }
 
-/// A list item the command's `a,b,c` form can carry.
+/// A list item the command's `a,b,c` form shows: a plain word. A list of
+/// words with spaces is shown as JSON, the form that keeps its commas.
 fn is_list_item(item: &Value) -> bool {
     item.as_str()
-        .is_some_and(|text| !text.is_empty() && !text.contains([',', '"']))
+        .is_some_and(|text| is_plain_word(text) && !text.contains(','))
 }
 
 /// Checks a template: blocks open and close in pairs and name a known
@@ -747,7 +865,8 @@ mod tests {
 
     #[test]
     fn a_connection_is_shown_no_tool_it_cannot_use() {
-        const WRITES: [&str; 11] = [
+        const WRITES: [&str; 12] = [
+            "setup",
             "note",
             "log",
             "decide",
@@ -843,7 +962,7 @@ mod tests {
         assert!(skill.contains(
             "`C:/Tools/Flumen/bin/flumen.exe search query=\"pdf export\" folder=Projects/Flumen`"
         ));
-        assert!(skill.contains("`C:/Tools/Flumen/bin/flumen.exe help`"));
+        assert!(skill.contains("`C:/Tools/Flumen/bin/flumen.exe help <tool>`"));
         for (path, text) in &files {
             assert!(!text.contains("`flumen "), "{path} runs plain `flumen`");
         }
@@ -885,6 +1004,12 @@ mod tests {
         assert_eq!(
             render_line(call, &mcp),
             r#"create_task {"title": "Write notes", "labels": ["work", "home"], "done": true, "depth": 2, "checklist": ["A, then B"]}"#
+        );
+        // Items with spaces show as JSON, the form that keeps their commas.
+        let spaced = r#"{{call:decide title="X" options=["Files", "SQLite"] consequences=["One file."]}}"#;
+        assert_eq!(
+            render_line(spaced, &command),
+            r#"flumen decide title=X options=Files,SQLite consequences='["One file."]'"#
         );
         let ops = r#"{{call:edit_page note="Topics/Rust/Cards" ops=[{"op": "cards", "cards": [{"cloze": "A {{c1::Result}}."}]}]}}"#;
         assert_eq!(
@@ -985,11 +1110,112 @@ mod tests {
         assert!(check_template("<!-- only command -->\n{{cmd}} help\n<!-- end -->").is_ok());
     }
 
+    /// What each file may take as served (M31b): `SKILL.md` and each
+    /// rulebook 5,000 characters, the setup rulebook 3,000, with the
+    /// command as Connect writes it when it is on `PATH`, `flumen`. A full
+    /// path, when it isn't, adds its length to every call; that size is
+    /// printed too.
+    #[test]
+    fn every_file_fits_its_budget_as_served_in_every_flavor() {
+        // Each file's largest size: by `flumen`, by MCP, and by a full path.
+        let mut largest: Vec<(&str, [usize; 3])> = Vec::new();
+        for flavor in every_flavor() {
+            for (path, text) in rendered_skill_files(&flavor) {
+                let size = text.chars().count();
+                let way = match (flavor.via, flavor.command.as_str()) {
+                    (SkillVia::Mcp, _) => 1,
+                    (SkillVia::Command, "flumen") => 0,
+                    (SkillVia::Command, _) => 2,
+                };
+                let most = match path {
+                    "rulebooks/setup.md" => 3_000,
+                    _ => 5_000,
+                };
+                assert!(
+                    way == 2 || size <= most,
+                    "{path} is {size} characters in {flavor:?}"
+                );
+                let index = match largest.iter().position(|(p, _)| *p == path) {
+                    Some(index) => index,
+                    None => {
+                        largest.push((path, [0; 3]));
+                        largest.len() - 1
+                    }
+                };
+                let sizes = &mut largest[index].1;
+                sizes[way] = sizes[way].max(size);
+            }
+        }
+        for (path, [command, mcp, full]) in largest {
+            eprintln!("{path}: command {command}, mcp {mcp}, command by full path {full}");
+        }
+    }
+
+    /// Rules the tools keep now, and calls that are gone, are in no file.
+    #[test]
+    fn no_file_teaches_what_the_tools_keep_or_a_call_that_is_gone() {
+        for flavor in every_flavor() {
+            for (path, text) in rendered_skill_files(&flavor) {
+                for gone in [
+                    "root_index",
+                    "At the start of each task",
+                    "first Flumen call",
+                    "context first",
+                    "flumen view",
+                    "`view`",
+                    "`view {",
+                    "Look before you write",
+                    "at least 200 wide",
+                ] {
+                    assert!(!text.contains(gone), "{path} says {gone:?} in {flavor:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_one_call_jobs_follow_the_switches() {
+        let all = flavor(SkillVia::Command);
+        let jobs = one_call_jobs(&all, true);
+        assert_eq!(jobs.lines().count(), 10, "{jobs}");
+        assert!(jobs.contains(
+            "- Read up to 10 notes: `flumen read note=Projects/Flumen/Log,Index`"
+        ));
+        let mcp = one_call_jobs(&flavor(SkillVia::Mcp), true);
+        assert!(mcp.contains(
+            r#"- The timer: `timer {"action": "start", "minutes": 25, "task": "Renew my passport"}`"#
+        ));
+        assert!(mcp.contains(
+            r#"`create_page {"kind": "preference", "topic": "Rust", "rule": "Use anyhow in binaries."}`"#
+        ));
+        assert!(jobs.contains("- A Log line after you change project files:"));
+        // The MCP instructions hold this list and stay within 4,096.
+        eprintln!("MCP jobs: {} characters", mcp.chars().count());
+        assert!(mcp.chars().count() <= 1_500, "{mcp}");
+        let read_only = SkillFlavor {
+            can_write: false,
+            trash: false,
+            tasks: false,
+            ..all.clone()
+        };
+        let jobs = one_call_jobs(&read_only, true);
+        assert!(
+            !jobs.contains("note text=") && !jobs.contains("task="),
+            "{jobs}"
+        );
+        assert!(jobs.contains("`flumen timer action=start minutes=25`"));
+        let none = SkillFlavor {
+            timer: false,
+            ..read_only
+        };
+        assert_eq!(one_call_jobs(&none, false), "");
+    }
+
     #[test]
     fn skill_md_has_what_apps_need_to_load_it() {
         let template = skill_files()[0].1.replace("\r\n", "\n");
         let lines = template.lines().count();
-        assert!((60..=110).contains(&lines), "SKILL.md is {lines} lines");
+        assert!((40..=110).contains(&lines), "SKILL.md is {lines} lines");
         for flavor in every_flavor() {
             let skill = &rendered_skill_files(&flavor)[0].1;
             let front = skill

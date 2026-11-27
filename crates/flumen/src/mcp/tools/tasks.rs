@@ -51,7 +51,21 @@ pub(super) fn tasks<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
                 .filter(|task| task_shows(lib, call, task))
                 .map(|task| task_entry(lib, call, task, detail))
                 .collect();
-            return Ok(json!({ "view": view, "tasks": tasks }));
+            // Board cards stay off the list, as in the app, but a list says how
+            // many open ones there are, so an agent knows to ask for the board.
+            let columns = lib.board_columns();
+            let cards = columns
+                .iter()
+                .filter(|col| !col.is_done())
+                .flat_map(|col| lib.column_cards(col.id()))
+                .filter(|card| task_shows(lib, call, card))
+                .count();
+            let mut out = json!({ "view": view, "tasks": tasks });
+            if cards > 0 {
+                out["board_cards"] = json!(cards);
+                out["see_board"] = json!("view: \"board\" lists them");
+            }
+            return Ok(out);
         }
         let columns = lib.board_columns();
         let wanted = match column {
@@ -413,7 +427,7 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
 
 /// The live task `raw` names: by its id, or by its exact title when one
 /// task has it.
-fn task_named(lib: &AppLibrary, call: &Call, raw: &str) -> Result<TaskId, String> {
+pub(super) fn task_named(lib: &AppLibrary, call: &Call, raw: &str) -> Result<TaskId, String> {
     let raw = raw.trim();
     if let Some(id) = TaskId::parse_str(raw)
         && lib
@@ -428,11 +442,16 @@ fn task_named(lib: &AppLibrary, call: &Call, raw: &str) -> Result<TaskId, String
     for column in lib.board_columns() {
         all.extend(lib.column_cards(column.id()));
     }
-    let found: Vec<&&Task> = all
+    let mut found: Vec<&&Task> = all
         .iter()
         .filter(|task| task_shows(lib, call, task))
         .filter(|task| task.display_title().to_lowercase() == wanted)
         .collect();
+    // An open task wins over a done one of the same title; a done one is
+    // named only when no open one has it.
+    if found.iter().any(|task| !task.is_done()) {
+        found.retain(|task| !task.is_done());
+    }
     match found.as_slice() {
         [only] => Ok(only.id()),
         [] => Err(format!(

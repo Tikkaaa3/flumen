@@ -125,23 +125,34 @@ fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path() {
     assert_eq!(paths(&start["recent"]).len(), 5);
     bench.ok("browse", json!({ "folder": "Diary" }));
     bench.ok("browse", json!({ "filter": "plans" }));
-    // A private folder reads as one that isn't there.
-    let private = bench.err("browse", json!({ "folder": "Projects/Secret stuff" }));
-    let missing = bench.err("browse", json!({ "folder": "Projects/No such folder" }));
+    // A private folder reads as one that isn't there: made on the first
+    // save, with its visible parent listed.
+    let private = bench
+        .ok("browse", json!({ "folder": "Projects/Secret stuff" }))
+        .to_string();
+    let missing = bench.ok("browse", json!({ "folder": "Projects/No such folder" }));
     assert_eq!(
         private.replace("Secret stuff", "X"),
-        missing.replace("No such folder", "X")
+        missing.to_string().replace("No such folder", "X")
     );
-    assert!(
-        missing.starts_with("folder: no visible folder"),
-        "{missing}"
+    assert_eq!(
+        (missing["exists"].clone(), missing["parent"].clone()),
+        (json!(false), json!("Projects"))
     );
-    let private = bench.err("browse", json!({ "folder": "Vault/Inner" }));
-    let missing = bench.err("browse", json!({ "folder": "Nowhere/Inner" }));
+    let private = bench
+        .ok("browse", json!({ "folder": "Vault/Inner" }))
+        .to_string();
+    let missing = bench
+        .ok("browse", json!({ "folder": "Nowhere/Inner" }))
+        .to_string();
     assert_eq!(
         private.replace("Vault", "X"),
         missing.replace("Nowhere", "X")
     );
+    bench.said = bench
+        .said
+        .replace("Secret stuff", "")
+        .replace("Vault/Inner", "");
     let filter = bench.err("browse", json!({ "filter": "Hidden things" }));
     assert_eq!(
         filter.replace("Hidden things", "X"),
@@ -176,27 +187,43 @@ fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path() {
         by_id.replace(&hidden_idea, "X"),
         no_id.replace(made_up, "X")
     );
-    let by_path = bench.err(
+    // By path it answers as a note not made yet. The nearest titles come
+    // from the name asked and the visible notes alone, so they are left
+    // out of the comparison.
+    let bare = |mut answer: Value| {
+        answer.as_object_mut().unwrap().remove("nearest");
+        answer.to_string()
+    };
+    let by_path = bench.ok(
         "read",
         json!({ "note": "Projects/Secret stuff/Hidden idea" }),
     );
-    let no_path = bench.err(
+    let no_path = bench.ok(
         "read",
         json!({ "note": "Projects/Secret stuff/No such note" }),
     );
+    assert_eq!(by_path["exists"], json!(false), "{by_path}");
     assert_eq!(
-        by_path.replace("Hidden idea", "X"),
-        no_path.replace("No such note", "X")
+        bare(by_path).replace("Hidden idea", "X"),
+        bare(no_path).replace("No such note", "X")
     );
-    assert!(by_path.contains("Projects holds 0 notes"), "{by_path}");
-    let by_path = bench.err("read", json!({ "note": "Hidden loose" }));
+    // A private note is never offered as the nearest.
+    let near = bench.ok("read", json!({ "note": "Hidden ide" }));
+    assert!(!near.to_string().to_lowercase().contains("hidden idea"), "{near}");
+    let by_path = bench.ok("read", json!({ "note": "Hidden loose" }));
     assert_eq!(
-        by_path.replace("Hidden loose", "X"),
-        bench
-            .err("read", json!({ "note": "No such" }))
-            .replace("No such", "X")
+        bare(by_path).replace("Hidden loose", "X"),
+        bare(bench.ok("read", json!({ "note": "No such" }))).replace("No such", "X")
     );
-    bench.err("read", json!({ "note": "Diary/Hidden day" }));
+    let day = bench.ok("read", json!({ "note": "Diary/Hidden day" }));
+    assert_eq!(day["exists"], json!(false), "{day}");
+    // In a read of several, each answers in its place, the same way.
+    let both = bench.ok(
+        "read",
+        json!({ "note": ["Projects/Flumen/Plans/Sync plan", "Diary/Hidden day"] }),
+    );
+    assert_eq!(both["notes"][0]["path"], "Projects/Flumen/Plans/Sync plan");
+    assert_eq!(both["notes"][1], day);
     // Links to and from private notes are left out.
     let linking_read = bench.ok(
         "read",
@@ -220,8 +247,8 @@ fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path() {
 
     // Every other tool that takes a note refuses a private one the same way.
     for (tool, args) in [
-        ("view", json!({ "note": hidden_idea })),
-        ("view", json!({ "note": "Hidden loose" })),
+        ("read", json!({ "note": hidden_idea, "render": true })),
+        ("read", json!({ "note": "Hidden loose", "render": true })),
         (
             "edit_page",
             json!({ "note": hidden_loose, "ops": [{ "op": "append", "markdown": "x" }] }),
@@ -232,7 +259,7 @@ fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path() {
         ),
         (
             "edit_canvas",
-            json!({ "note": hidden_idea, "remove": ["x"] }),
+            json!({ "detail": "full", "note": hidden_idea, "remove": ["x"] }),
         ),
         (
             "organize",
@@ -487,7 +514,7 @@ fn a_strict_connection_sees_and_changes_only_its_project() {
     assert_eq!(context["project"]["strict"], true);
     assert_eq!(context["project"]["index"], "Flumen is a notes app.");
     assert_eq!(context["always"], json!(["Use PowerShell, not bash."]));
-    assert_eq!(context["topics"], json!([]));
+    assert!(context.get("topics").is_none(), "{context}");
     assert_eq!(context["save_to"], "Projects/Flumen");
 
     // Strict with a project that doesn't show, or with none, sees nothing.
@@ -544,7 +571,7 @@ fn access_that_is_off_refuses_and_isnt_listed() {
         ("create_page", json!({ "title": "x", "markdown": "x" })),
         (
             "create_canvas",
-            json!({ "canvas": { "nodes": [{ "text": "x" }] } }),
+            json!({ "detail": "full", "canvas": { "nodes": [{ "text": "x" }] } }),
         ),
         (
             "edit_page",
@@ -552,7 +579,7 @@ fn access_that_is_off_refuses_and_isnt_listed() {
         ),
         (
             "edit_canvas",
-            json!({ "note": "Loose note", "remove": ["x"] }),
+            json!({ "detail": "full", "note": "Loose note", "remove": ["x"] }),
         ),
         (
             "organize",
@@ -598,7 +625,7 @@ fn access_that_is_off_refuses_and_isnt_listed() {
         ("browse", json!({})),
         ("search", json!({ "query": "sync" })),
         ("read", json!({ "note": "Loose note" })),
-        ("view", json!({ "note": "Loose note" })),
+        ("read", json!({ "note": "Loose note", "render": true })),
     ] {
         let err = bench.err(tool, args);
         assert!(err.contains("notes are off"), "{tool}: {err}");

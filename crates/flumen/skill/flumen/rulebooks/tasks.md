@@ -1,5 +1,7 @@
 # Tasks and the timer
 
+Calls are written as `SKILL.md` says.
+
 <!-- only tasks -->
 Flumen keeps the user's tasks, on a list and on a board with columns. Tasks are not notes: they have no folder and no path.
 
@@ -27,13 +29,13 @@ Make one when the user asks, or when they agree to your offer. Don't turn every 
 
 ## Changing a task
 
-Name the task by the `id` that `{{t:tasks}}` gave.
+Name the task by its title, or by the `id` that `{{t:tasks}}` gave when two share a title.
 
-- Done: `{{call:update_task task="<id>" done=true}}`
-- Tick a checklist item, by its text: `{{call:update_task task="<id>" tick="List the changes"}}`
-- Move it on the board: `{{call:update_task task="<id>" column="Doing"}}`
-- A new date: `{{call:update_task task="<id>" due="2026-11-30"}}`
-- Add checklist items: `{{call:update_task task="<id>" add_checklist=["Post the notes"]}}`
+- Done: `{{call:update_task task="Write the release notes" done=true}}`
+- Tick a checklist item, by its text: `{{call:update_task task="Write the release notes" tick="List the changes"}}`
+- Move it on the board: `{{call:update_task task="Write the release notes" column="Doing"}}`
+- A new date: `{{call:update_task task="Write the release notes" due="2026-11-30"}}`
+- Add checklist items: `{{call:update_task task="Write the release notes" add_checklist=["Post the notes"]}}`
 
 A task that repeats comes back on its next date when it is marked done.
 <!-- end -->
@@ -41,7 +43,11 @@ A task that repeats comes back on its next date when it is marked done.
 <!-- only timer -->
 ## The timer
 
-- See it: `{{call:timer}}` gives its state: running or not, the mode, and the time left.
-- Start, pause, go on, stop: `{{call:timer action="start"}}`, then `pause`, `resume`, `stop`, or `reset`. `start_next` starts the next part of the session.
+- See it: `{{call:timer}}` gives its state: running or not, the mode, the time left, and its tasks.
+- Start it: `{{call:timer action="start"}}`. `minutes` makes it a countdown of that length: `{{call:timer action="start" minutes=25}}`
+<!-- only tasks -->
+- `task` (a title or id) is the task it runs for, so "focus on the release notes for 25 minutes" is one call: `{{call:timer action="start" minutes=25 task="Write the release notes"}}`
+<!-- end -->
+- Then `pause`, `resume`, `stop`, or `reset`; `start_next` starts the next part of the session. `minutes` changes only a timer that isn't running.
 - Start or stop the timer only when the user asks.
 <!-- end -->

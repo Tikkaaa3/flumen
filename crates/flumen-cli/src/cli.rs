@@ -95,6 +95,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
         None if version => Command::Version,
         None => Command::Help(None),
         Some(first) if first == "help" => {
+            // Extra `name=value` arguments, such as the `model` an agent
+            // gives every call, are no reason to fail.
+            let mut words = words.filter(|word| !word.contains('='));
             let tool = words.next();
             if let Some(extra) = words.next() {
                 return Err(format!("help takes one tool name, not also \"{extra}\""));
@@ -139,6 +142,19 @@ mod tests {
             Command::Help(Some("search".into()))
         );
         assert!(parse_words(&["help", "a", "b"]).is_err());
+        // Agents add `model` to every call; help ignores it.
+        assert_eq!(
+            parse_words(&["help", "create_page", "model=claude-opus-5-5"])
+                .unwrap()
+                .command,
+            Command::Help(Some("create_page".into()))
+        );
+        assert_eq!(
+            parse_words(&["help", "model=claude-haiku-5-5"])
+                .unwrap()
+                .command,
+            Command::Help(None)
+        );
         assert_eq!(
             parse_words(&["--version"]).unwrap().command,
             Command::Version

@@ -713,8 +713,10 @@ pub fn edge_summary(doc: &Document, key: Option<&str>, id: ConnectionId) -> Valu
     Value::Object(obj)
 }
 
-/// The four lists every Space response carries, each empty when there is
-/// nothing to fix: `overlaps`, `hidden`, `crossings`, and `warnings`.
+/// The lists every Space response carries with `detail: "full"`, each
+/// empty when there is nothing to fix: `overlaps`, `hidden`, `crossings`,
+/// and `warnings`, and `tight` when a shape's label is longer than the
+/// shape grows to fit.
 pub fn layout_lists(
     doc: &Document,
     heights: &HashMap<BoxId, f32>,
@@ -722,6 +724,10 @@ pub fn layout_lists(
     warnings: Vec<String>,
 ) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
+    let (tight, rest): (Vec<Crossing>, Vec<Crossing>) = crossings
+        .iter()
+        .partition(|crossing| matches!(crossing, Crossing::LabelOverflow { .. }));
+    let crossings = rest.as_slice();
     out.insert(
         "overlaps".into(),
         Value::Array(detect_node_overlaps(doc, heights)),
@@ -744,6 +750,13 @@ pub fn layout_lists(
         if major >= TIP_MAJOR || crossings.len() >= TIP_ALL {
             out.insert("layout_tip".into(), json!(LAYOUT_TIP));
         }
+    }
+    if !tight.is_empty() {
+        let tight: Vec<Value> = tight
+            .iter()
+            .map(|crossing| crossing_json(doc, crossing))
+            .collect();
+        out.insert("tight".into(), Value::Array(tight));
     }
     out.insert("warnings".into(), json!(warnings));
     out
@@ -842,6 +855,24 @@ pub fn parse_canvas_spec(value: &Value) -> Result<CanvasSpec, String> {
     let obj = value
         .as_object()
         .ok_or_else(|| "canvas must be a JSON object".to_owned())?;
+    // One key names one item, across the boxes, shapes, and lines.
+    let mut keys: Vec<(String, &str)> = Vec::new();
+    for list in ["nodes", "shapes", "edges"] {
+        let items = obj.get(list).and_then(Value::as_array);
+        for (ix, item) in items.into_iter().flatten().enumerate() {
+            let key = item.get("id").and_then(Value::as_str).map(str::trim);
+            let Some(key) = key.filter(|key| !key.is_empty()) else {
+                continue;
+            };
+            let at = format!("{list}[{ix}].id");
+            if let Some((first, _)) = keys.iter().find(|(_, other)| *other == key) {
+                return Err(format!(
+                    "{at}: {key:?} is also {first}; give each item its own key"
+                ));
+            }
+            keys.push((at, key));
+        }
+    }
     let mut nodes = Vec::new();
     if let Some(arr) = obj.get("nodes").and_then(Value::as_array) {
         for item in arr {
@@ -1383,8 +1414,8 @@ fn crossing_json(doc: &Document, crossing: &Crossing) -> Value {
             "shape": shape.to_string(),
             "shape_name": shape_name(doc, shape),
             "node": label.to_string(),
-            "problem": "the shape's label runs out past its outline, or wraps onto another row",
-            "hint": "widen the shape (a diamond's label has half its width, an ellipse's 70%), make it taller, or shorten the label",
+            "problem": "the shape's label is longer than a shape grows to fit, so it runs out past its outline or wraps onto another row",
+            "hint": "shorten the label",
         }),
         Crossing::AlongShape { line, shape } => json!({
             "edge": line.to_string(),
@@ -2016,7 +2047,7 @@ mod tests {
                 .contains("within 6 units")
         );
         assert_eq!(out[2]["shape_name"], "Allowed?");
-        assert!(out[2]["hint"].as_str().unwrap().contains("widen"));
+        assert!(out[2]["hint"].as_str().unwrap().contains("shorten"));
         assert_eq!(out[3]["shape_name"], "an ellipse with no label");
         assert_eq!(out[4]["other_edge_name"], "Client → Allowed? (asks)");
         assert!(out[5]["problem"].as_str().unwrap().contains("30 units"));

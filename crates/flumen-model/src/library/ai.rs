@@ -1559,12 +1559,17 @@ impl<P: Persist> Library<P> {
                         }
                         (Some(new), label) => {
                             let copies = canvas_markdown_to_copies(&new.markdown, now);
-                            let id = place_label(tx, upd.id, label, Some(copies), new.at, measure);
+                            let id =
+                                place_label(tx, upd.id, label, Some(copies), new.at, measure, true);
                             labels.extend(id.map(|id| (upd.id, id)));
                         }
                         (None, Some(label)) => {
+                            // Only a new size grows the shape to its label:
+                            // a colour or a move keeps the size the user
+                            // gave it.
+                            let resized = upd.width.is_some() || upd.height.is_some();
                             let at = was_at.unwrap_or_default();
-                            place_label(tx, upd.id, Some(label), None, at, measure);
+                            place_label(tx, upd.id, Some(label), None, at, measure, resized);
                             labels.push((upd.id, label));
                         }
                         (None, None) => {}
@@ -2300,7 +2305,7 @@ fn apply_linked_additions(
     let mut labels = Vec::with_capacity(wanted_labels.len());
     for (shape, label, layer) in wanted_labels {
         let copies = canvas_markdown_to_copies(&label.markdown, now);
-        let Some(id) = place_label(tx, shape, None, Some(copies), label.at, measure) else {
+        let Some(id) = place_label(tx, shape, None, Some(copies), label.at, measure, true) else {
             continue;
         };
         // A label goes where its shape goes, and stays just above it.
@@ -2411,10 +2416,77 @@ fn label_at(doc: &Document, shape: ShapeId, label: BoxId, measure: MeasureBox<'_
     }
 }
 
+/// How much room a shape grown to fit its label leaves around it, each way.
+const LABEL_PAD: f32 = 6.;
+/// The most a shape grows to, each way, to fit its label. A label too long
+/// for that wraps, and the check reports it.
+pub const GROW_MAX: f32 = 4000.;
+
+/// The size a `kind` shape `size` big needs to hold a label box `label`
+/// (its width and height) on as many rows as its text has, centred (or
+/// along the top), with `LABEL_PAD` around it: `size`, grown each way that
+/// is too small, up to `GROW_MAX`. A frame has a title, so it never grows.
+pub fn size_to_hold(kind: ShapeKind, size: [f32; 2], label: [f32; 2], at: LabelAt) -> [f32; 2] {
+    let [w, h] = size;
+    let [lw, lh] = label;
+    let [pw, ph] = [lw + 2. * LABEL_PAD, lh + 2. * LABEL_PAD];
+    let grown = match kind {
+        ShapeKind::Frame => return size,
+        ShapeKind::Rectangle => {
+            let tall = match at {
+                LabelAt::Middle => ph,
+                LabelAt::Top => LABEL_TOP + lh + LABEL_PAD,
+            };
+            [w.max(lw + 2. * LABEL_TOP), h.max(tall)]
+        }
+        // A label runs on 70% of an ellipse's width (`label_room`), and its
+        // corners stay inside: (x / W)^2 + (y / H)^2 <= 1 for the padded box.
+        ShapeKind::Ellipse => {
+            let w = w.max(lw / 0.7).max(pw / 0.9);
+            let across = pw / w;
+            [w, h.max(ph / (1. - across * across).sqrt())]
+        }
+        // Half a diamond's width, and corners inside: x / W + y / H <= 1.
+        ShapeKind::Diamond => {
+            let w = w.max(lw / 0.5).max(pw / 0.8);
+            [w, h.max(ph / (1. - pw / w))]
+        }
+    };
+    [grown[0].min(GROW_MAX.max(w)), grown[1].min(GROW_MAX.max(h))]
+}
+
+/// Grows `shape` around its middle to hold its label `id` on as many rows
+/// as the label's text has, as `size_to_hold` says. The label is measured
+/// on one row as wide as a box may be first.
+fn grow_to_label(tx: &mut Tx<'_>, shape: ShapeId, id: BoxId, at: LabelAt, measure: MeasureBox<'_>) {
+    let Some(placed) = tx.document().shape(shape) else {
+        return;
+    };
+    let (kind, anchor, [x, y], size, angle) = (
+        placed.kind(),
+        placed.anchor(),
+        placed.at(),
+        placed.size(),
+        placed.angle(),
+    );
+    tx.fit_label_box(id, TextBox::MAX_WIDTH);
+    let [wide, tall] = measure(tx.document(), id);
+    // The label's box is its widest row and 2 wide; 2 more keeps it on its
+    // rows once it is placed at the room the shape gives it.
+    let need = size_to_hold(kind, size, [wide.ceil() + 4., tall.ceil()], at);
+    if need[0] > size[0] + 0.5 || need[1] > size[1] + 0.5 {
+        let need = [need[0].max(size[0]), need[1].max(size[1])];
+        let at = [x - (need[0] - size[0]) / 2., y - (need[1] - size[1]) / 2.];
+        tx.place_shape(shape, anchor, at, need, angle);
+    }
+}
+
 /// Writes `copies` into `shape`'s label, a new text node grouped with the
 /// shape when it has none, or keeps the label's text when `copies` is
 /// `None`, then sizes it to its text and centres it across the shape, in
-/// the middle or along the top. Gives back the label's id.
+/// the middle or along the top. With `grow`, as the Local AI tools place a
+/// label, the shape first grows to fit it (`grow_to_label`). Gives back the
+/// label's id.
 fn place_label(
     tx: &mut Tx<'_>,
     shape: ShapeId,
@@ -2422,6 +2494,7 @@ fn place_label(
     copies: Option<Vec<Copied>>,
     at: LabelAt,
     measure: MeasureBox<'_>,
+    grow: bool,
 ) -> Option<BoxId> {
     let kind = tx.document().shape(shape)?.kind();
     let ([l, t], [w, h]) = shape_rect(tx.document(), shape)?;
@@ -2448,6 +2521,16 @@ fn place_label(
             id
         }
     };
+    let ([l, t], [w, h]) = match grow && !kind.is_frame() {
+        true => {
+            grow_to_label(tx, shape, id, at, measure);
+            let rect = shape_rect(tx.document(), shape)?;
+            tx.resize_box(id, label_room(kind, rect.1[0]));
+            rect
+        }
+        false => ([l, t], [w, h]),
+    };
+    let room = label_room(kind, w);
     // Wrapped at the room it has, then no wider than its widest row, which
     // keeps every row as it wrapped, so the box centres with its text.
     let [wide, tall] = measure(tx.document(), id);
@@ -2457,7 +2540,9 @@ fn place_label(
         LabelAt::Top if kind == ShapeKind::Rectangle => t + LABEL_TOP,
         LabelAt::Top => t + h * 0.2,
     };
-    tx.move_box(id, [l + (w - wide) / 2., top]);
+    // A label bigger than a shape that didn't grow (one the user sized)
+    // keeps its corner inside it, so it stays the shape's label.
+    tx.move_box(id, [(l + (w - wide) / 2.).max(l), top.max(t)]);
     Some(id)
 }
 
@@ -2492,7 +2577,7 @@ impl<P: Persist> Library<P> {
         };
         let at = label_at(&loaded.document, shape, label, measure);
         let mut tx = Tx::new(&mut loaded.document, now);
-        place_label(&mut tx, shape, Some(label), None, at, measure);
+        place_label(&mut tx, shape, Some(label), None, at, measure, false);
         let records = tx.finish();
         if records.is_empty() {
             return false;
@@ -3998,6 +4083,111 @@ mod tests {
         let doc = lib.document(space).unwrap();
         assert!(doc.textbox(lid).is_none());
         assert_eq!(doc.boxes().count(), 0);
+    }
+
+    #[test]
+    fn a_colour_or_a_move_keeps_a_shapes_size_and_a_new_size_grows_it() {
+        let now = Timestamp::from_millis(8000);
+        let mut lib = fresh_lib();
+        // Measured small when it was made, as a shape the user sized by
+        // hand: its label needs more room by the rough measure.
+        let tiny = |_: &Document, _: BoxId| [10.0_f32, 10.0];
+        let created = lib
+            .create_ai_canvas(
+                Some("Sized"),
+                CanvasSpec {
+                    shapes: vec![CanvasShapeSpec {
+                        title: String::new(),
+                        key: Some("q".into()),
+                        kind: ShapeKind::Diamond,
+                        x: 0.0,
+                        y: 0.0,
+                        width: 80.0,
+                        height: 50.0,
+                        angle: 0.0,
+                        look: Look::default(),
+                        layer: None,
+                        label: Some(ShapeLabel {
+                            markdown: "Is the whole thing valid?".into(),
+                            at: LabelAt::Middle,
+                        }),
+                    }],
+                    ..CanvasSpec::default()
+                },
+                "ai",
+                &[],
+                &tiny,
+                now,
+            )
+            .unwrap();
+        let space = created.space_id;
+        let (sid, _) = created.shape_labels[0];
+        let rect = |lib: &Library<Vec<Vec<Change>>>| {
+            let shape = lib.document(space).unwrap().shape(sid).unwrap().clone();
+            (shape.at(), shape.size())
+        };
+        let sized = rect(&lib);
+        assert_eq!(sized.1, [80.0, 50.0]);
+        // Text wraps at its box's width, as the real measure has it.
+        let wrapped = |doc: &Document, id: BoxId| {
+            let [wide, _] = rough(doc, id);
+            let room = doc.textbox(id).map_or(wide, TextBox::width);
+            [wide.min(room), (wide / room).ceil().max(1.0) * 22.0]
+        };
+        let rough = wrapped;
+        let update =
+            |width: Option<f32>, look: Option<CanvasLookPatch>, x: Option<f32>| CanvasOps {
+                update_shapes: vec![CanvasShapeUpdate {
+                    title: None,
+                    id: sid,
+                    x,
+                    y: None,
+                    width,
+                    height: None,
+                    angle: None,
+                    look,
+                    layer: None,
+                    label: None,
+                }],
+                ..CanvasOps::default()
+            };
+        let blue = CanvasLookPatch {
+            stroke: Some(InkColor::Tint(crate::Tint::ALL[6])),
+            ..CanvasLookPatch::default()
+        };
+        lib.apply_ai_canvas_ops(
+            space,
+            "ai",
+            None,
+            update(None, Some(blue), None),
+            &rough,
+            now,
+        )
+        .unwrap();
+        assert_eq!(rect(&lib), sized, "a colour keeps the size and place");
+        let doc = lib.document(space).unwrap();
+        assert!(shape_label(doc, sid).is_some(), "the label stays its label");
+        lib.apply_ai_canvas_ops(
+            space,
+            "ai",
+            None,
+            update(None, None, Some(30.0)),
+            &rough,
+            now,
+        )
+        .unwrap();
+        assert_eq!(rect(&lib).1, sized.1, "a move keeps the size");
+        // A new size is checked against the label, and grows to fit it.
+        lib.apply_ai_canvas_ops(
+            space,
+            "ai",
+            None,
+            update(Some(60.0), None, None),
+            &rough,
+            now,
+        )
+        .unwrap();
+        assert!(rect(&lib).1[0] > 80.0, "{:?}", rect(&lib));
     }
 
     #[test]

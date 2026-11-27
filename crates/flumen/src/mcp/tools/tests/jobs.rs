@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use super::Bench;
 use crate::mcp::NotesAccess;
 
-fn id_of(reply: &Value) -> SpaceId {
-    SpaceId::parse_str(reply["id"].as_str().unwrap()).unwrap()
+/// The note a reply names by its path.
+fn id_of(bench: &mut Bench, reply: &Value) -> SpaceId {
+    let read = bench.ok("read", json!({ "note": reply["path"] }));
+    SpaceId::parse_str(read["id"].as_str().unwrap()).unwrap()
 }
 
 fn markdown(bench: &mut Bench, note: &str) -> String {
@@ -82,6 +84,48 @@ fn context_gives_every_place_and_the_next_decision() {
 }
 
 #[test]
+fn context_takes_a_project_and_a_strict_connection_only_its_own() {
+    let mut bench = in_focus();
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Orbit", "markdown": "Orbit: a space game.\n\n## Places\n\n- Log: Changes" }),
+    );
+    // Another project answers with its own project and places.
+    for named in ["Projects/Orbit", "Orbit", " projects/orbit "] {
+        let context = bench.ok("context", json!({ "project": named }));
+        assert_eq!(context["project"]["path"], "Projects/Orbit", "{named}");
+        assert!(
+            context["project"]["index"].as_str().unwrap().contains("Orbit: a space game."),
+            "{context}"
+        );
+        assert_eq!(context["places"]["log"], "Projects/Orbit/Changes");
+        assert_eq!(context["save_to"], "Projects/Orbit");
+    }
+    // Its own, and none, answer as before.
+    let own = bench.ok("context", json!({ "project": "Projects/Flumen" }));
+    assert_eq!(own["project"]["path"], "Projects/Flumen");
+    assert_eq!(own["places"]["log"], "Projects/Flumen/Log");
+    assert_eq!(bench.ok("context", json!({}))["project"]["path"], "Projects/Flumen");
+    // A missing project, or a private one, answers as `log` does.
+    let missing = bench.err("context", json!({ "project": "Projects/Wordcount" }));
+    let logged = bench.err("log", json!({ "text": "Did it.", "project": "Projects/Wordcount" }));
+    assert_eq!(missing, logged);
+    assert!(missing.starts_with("project: no visible folder \"Projects/Wordcount\""), "{missing}");
+    assert!(missing.contains("this connection's project is \"Projects/Flumen\""), "{missing}");
+    let private = bench.err("context", json!({ "project": "Projects/Secret stuff" }));
+    assert!(private.starts_with("project:") && !private.contains("Hidden"), "{private}");
+    // Strict: only its own project.
+    bench.connect(Some("Projects/Flumen"), true);
+    let own = bench.ok("context", json!({ "project": "Projects/Flumen" }));
+    assert_eq!(own["project"]["path"], "Projects/Flumen");
+    for other in ["Projects/Orbit", "Projects/Flumen/Plans"] {
+        let refused = bench.err("context", json!({ "project": other }));
+        assert!(refused.contains("strict"), "{other}: {refused}");
+        assert!(!refused.contains("Orbit: a space game"), "{refused}");
+    }
+}
+
+#[test]
 fn decide_continues_the_series_and_ignores_pages_that_dont_fit() {
     let mut bench = in_focus();
     setup_index(&mut bench, PLACES);
@@ -100,7 +144,7 @@ fn decide_continues_the_series_and_ignores_pages_that_dont_fit() {
     );
     assert_eq!(made["path"], "Projects/Flumen/Decisions/D-0008 Store versions in SQLite");
     assert_eq!(made["number"], "D-0008");
-    let note = id_of(&made);
+    let note = id_of(&mut bench, &made);
     assert!(markdown(&mut bench, &note.to_string()).contains("Restores must be atomic."));
     let versions = bench.versions(note);
     assert!(versions.iter().any(|v| v.ai_app.as_deref() == Some("Claude Code")));
@@ -109,10 +153,23 @@ fn decide_continues_the_series_and_ignores_pages_that_dont_fit() {
     assert_eq!(next["number"], "D-0009");
     assert_eq!(bench.ok("context", json!({}))["next_decision"], "D-0010");
     // A title that carries a number is used as given, and the reply says so.
-    let given = bench.ok("decide", json!({ "title": "0001 Use files", "markdown": "No." }));
-    assert_eq!(given["path"], "Projects/Flumen/Decisions/0001 Use files");
+    let given = bench.ok("decide", json!({ "title": "D-0003 Use files", "markdown": "No." }));
+    assert_eq!(given["path"], "Projects/Flumen/Decisions/D-0003 Use files");
     assert!(given["numbered"].as_str().unwrap().contains("used as given"));
     assert!(given.get("number").is_none());
+    // Only the naming `## Places` gives is a number: a digit-dash or a
+    // version in the words gets the next number.
+    for (title, number) in [
+        ("UTF-8 only input", "D-0010"),
+        ("Use v2 of the API", "D-0011"),
+        ("Version 3 rollout", "D-0012"),
+        ("0001 Use files", "D-0013"),
+    ] {
+        let made = bench.ok("decide", json!({ "title": title, "markdown": "Yes." }));
+        assert_eq!(made["number"], number, "{title}");
+        assert_eq!(made["path"], format!("Projects/Flumen/Decisions/{number} {title}"));
+        assert!(made.get("numbered").is_none(), "{title}");
+    }
 }
 
 #[test]
@@ -142,15 +199,15 @@ fn log_makes_the_log_then_adds_at_the_end_or_at_the_top() {
     assert_eq!(made["path"], "Projects/Flumen/Log");
     assert_eq!(made["made"], true);
     assert_eq!(made["entry"], "2026-11-26: Saved the sync plan. (Claude Code)");
-    let log = id_of(&made);
+    let log = id_of(&mut bench, &made);
     let added = bench.ok("log", json!({ "text": "- 2026-11-27: Finished the sync prototype." }));
-    assert_eq!(added["id"], made["id"]);
-    assert_eq!(added["at"], "end");
-    assert_eq!(added["entry"], "2026-11-27: Finished the sync prototype.");
+    assert_eq!(added["path"], made["path"]);
+    assert_eq!(added.get("made"), None);
+    assert_eq!(added["entry"], "2026-11-27: Finished the sync prototype. (Claude Code)");
     let md = markdown(&mut bench, &log.to_string());
     assert_eq!(
         md.trim_end(),
-        "# Log\n\n- 2026-11-26: Saved the sync plan. (Claude Code)\n- 2026-11-27: Finished the sync prototype.",
+        "# Log\n\n- 2026-11-26: Saved the sync plan. (Claude Code)\n- 2026-11-27: Finished the sync prototype. (Claude Code)",
     );
     // Both writes are one version by the app: a burst folds into one.
     let kept = bench.versions(log);
@@ -169,10 +226,10 @@ fn log_makes_the_log_then_adds_at_the_end_or_at_the_top() {
         &[],
     );
     let top = bench.ok("log", json!({ "text": "27 Nov 2026: Third.", "project": "Flumen" }));
-    assert_eq!((top["id"].as_str(), top["at"].as_str()), (Some(newest.to_string().as_str()), Some("top")));
+    assert_eq!(top["path"], "Projects/Flumen/Log");
     let md = markdown(&mut bench, &newest.to_string());
     assert!(
-        md.contains("- 27 Nov 2026: Third.\n- 26 Nov 2026: Second.\n- 20 Nov 2026: First.\n\nKept at the end."),
+        md.contains("- 27 Nov 2026: Third. (Claude Code)\n- 26 Nov 2026: Second.\n- 20 Nov 2026: First.\n\nKept at the end."),
         "{md}"
     );
     // Oldest first, with text after the list: after the last entry.
@@ -189,10 +246,10 @@ fn log_makes_the_log_then_adds_at_the_end_or_at_the_top() {
         &[],
     );
     let end = bench.ok("log", json!({ "text": "2026-11-27: Third.", "project": "Projects/Flumen/Plans" }));
-    assert_eq!((end["at"].as_str(), end.get("made")), (Some("end"), None));
+    assert_eq!(end.get("made"), None);
     let md = markdown(&mut bench, &oldest.to_string());
     assert!(
-        md.contains("- 2026-11-26: Second.\n- 2026-11-27: Third.\n\nKept at the end."),
+        md.contains("- 2026-11-26: Second.\n- 2026-11-27: Third. (Claude Code)\n\nKept at the end."),
         "{md}"
     );
 }
@@ -263,7 +320,7 @@ fn note_is_a_scratch_note_or_goes_where_places_say() {
     setup_index(&mut bench, "- Quick notes: Inbox");
     let filed = bench.ok("note", json!({ "text": "Call the bank." }));
     assert_eq!(filed["path"], "Inbox/Call the bank.");
-    assert_eq!(filed["tags"], json!([]));
+    assert!(filed.get("tags").is_none(), "{filed}");
     // A strict connection keeps them in its project.
     bench.connect(Some("Projects/Flumen"), true);
     let strict = bench.ok("note", json!({ "text": "Strict thought." }));
@@ -335,7 +392,7 @@ fn a_private_folder_or_page_of_the_same_name_is_never_used() {
     // The private Log stays as it was, and a Log the app may see is made.
     let made = bench.ok("log", json!({ "text": "2026-11-27: Started." }));
     assert_eq!(made["made"], true);
-    assert_ne!(id_of(&made), private_log);
+    assert_ne!(id_of(&mut bench, &made), private_log);
     assert!(bench.versions(private_log).is_empty(), "the private Log is untouched");
     let roadmap = bench.err("tick", json!({ "step": "Hidden step" }));
     assert!(roadmap.contains("no Roadmap page"), "{roadmap}");
@@ -477,5 +534,117 @@ fn tick_refuses_its_own_step_as_a_new_one_and_ticks_a_twin_by_its_block_id() {
     assert!(not_item.starts_with("block: no checklist item"), "{not_item}");
     let neither = bench.err("tick", json!({ "note": note }));
     assert!(neither.starts_with("step: it is empty"), "{neither}");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn a_log_whose_newest_date_reads_both_ways_takes_its_form_from_older_lines_or_always() {
+    // November 20 settles it: month first, so today is 11/26/2026.
+    let mut bench = in_focus();
+    bench.page(
+        "Log",
+        "- 11/20/2026: Started.\n- 11/05/2026: Shipped.",
+        Some(bench.world.flumen),
+        true,
+        &[],
+    );
+    let added = bench.ok("log", json!({ "text": "Fixed the sync bug." }));
+    assert_eq!(added["entry"], "11/26/2026: Fixed the sync bug. (Claude Code)", "{added}");
+
+    // Nothing in the Log settles it: the Always line does, else ISO.
+    let mut bench = in_focus();
+    bench.page("Log", "- 11/05/2026: Shipped.", Some(bench.world.flumen), true, &[]);
+    let added = bench.ok("log", json!({ "text": "Fixed the sync bug." }));
+    assert_eq!(added["entry"], "2026-11-26: Fixed the sync bug. (Claude Code)", "{added}");
+    let mut bench = in_focus();
+    bench.page("Log", "- 11/05/2026: Shipped.", Some(bench.world.flumen), true, &[]);
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Preferences", "markdown": "- Write dates like 11/05/2026, US style." }),
+    );
+    let added = bench.ok("log", json!({ "text": "Shipped the fix." }));
+    assert_eq!(added["entry"], "11/26/2026: Shipped the fix. (Claude Code)", "{added}");
+    // Without "US style" the same line is day first.
+    let mut bench = in_focus();
+    bench.page("Log", "- 11/05/2026: Shipped.", Some(bench.world.flumen), true, &[]);
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Preferences", "markdown": "- Write dates like 11/05/2026." }),
+    );
+    let added = bench.ok("log", json!({ "text": "Shipped the fix." }));
+    assert_eq!(added["entry"], "26/11/2026: Shipped the fix. (Claude Code)", "{added}");
+}
+
+#[test]
+fn a_roadmap_milestone_is_made_added_to_and_ticked_in_one_call() {
+    let mut bench = in_focus();
+    let roadmap = bench.world.roadmap.to_string();
+    // A new milestone at the end, its steps ticked as given.
+    let made = bench.ok(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "Release", "steps": ["[x] Write the README", "Publish to crates.io"] }),
+    );
+    assert_eq!(made["path"], "Projects/Flumen/Roadmap", "{made}");
+    assert_eq!(made["added"], 2, "{made}");
+    assert_eq!(made["logged"], true, "{made}");
+    assert!(made.get("made").is_none(), "{made}");
+    let text = markdown(&mut bench, &roadmap);
+    assert!(text.starts_with("- [ ] M1 Notes\n- [ ] M2 Sync"), "{text}");
+    assert!(
+        text.trim_end()
+            .ends_with("## Release\n\n- [x] Write the README\n- [ ] Publish to crates.io"),
+        "{text}"
+    );
+    // More for it, by any case: a new step is added, one it holds given
+    // done is ticked, and none is added twice.
+    let more = bench.ok(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "release", "steps": ["[x] Publish to crates.io", "Announce it", "Announce it"] }),
+    );
+    assert_eq!((more["added"].clone(), more["ticked"].clone()), (json!(1), json!(1)), "{more}");
+    let same = bench.ok(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "Release", "steps": ["Announce it"] }),
+    );
+    assert_eq!((same["added"].clone(), same["already"].clone()), (json!(0), json!(1)), "{same}");
+    assert!(same.get("logged").is_none(), "nothing new, no Log line: {same}");
+    // Steps for a milestone before another go at the end of its section.
+    bench.ok(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "Later", "steps": ["Plugins"] }),
+    );
+    bench.ok(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "Release", "steps": ["Tag v1"] }),
+    );
+    let text = markdown(&mut bench, &roadmap);
+    assert!(
+        text.contains("- [x] Publish to crates.io\n- [ ] Announce it\n- [ ] Tag v1\n\n## Later\n\n- [ ] Plugins"),
+        "{text}"
+    );
+    let log = markdown(&mut bench, "Projects/Flumen/Log");
+    assert!(
+        log.contains("Added the milestone Release (2 steps) to [[Roadmap]].")
+            && log.contains("Added 1 step to Release in [[Roadmap]]."),
+        "{log}"
+    );
+    // A project with no Roadmap gets one.
+    bench.connect(Some("Projects/Flumen/Plans"), false);
+    let fresh = bench.ok(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "M1", "steps": ["One"] }),
+    );
+    assert_eq!(fresh["path"], "Projects/Flumen/Plans/Roadmap", "{fresh}");
+    assert_eq!(fresh["made"], true, "{fresh}");
+    // Slips name the field and show the call.
+    let unnamed = bench.err("create_page", json!({ "kind": "roadmap", "steps": ["x"] }));
+    assert!(unnamed.starts_with("milestone:") && unnamed.contains("kind=\"roadmap\" milestone="), "{unnamed}");
+    let other = bench.err(
+        "create_page",
+        json!({ "kind": "roadmap", "milestone": "M", "goal": "x" }),
+    );
+    assert!(other.starts_with("goal:"), "{other}");
+    let loose = bench.err("create_page", json!({ "title": "x", "milestone": "M" }));
+    assert!(loose.contains("kind=\"roadmap\""), "{loose}");
     bench.assert_nothing_private();
 }

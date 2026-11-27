@@ -53,15 +53,42 @@ impl Op<'_> {
 pub(super) async fn edit_page<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
     let scope = &call.scope;
+    let detail = super::full(args);
     let note = open_note(host, call, "note", str_arg(args, "note").unwrap_or("")).await?;
-    let items = args
+    let mut items = args
         .get("ops")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // `append` is the common edit without an ops list: Markdown at the
+    // end, or under a heading, done after any ops.
+    match (str_arg(args, "append"), str_arg(args, "under")) {
+        (Some(markdown), under) => {
+            let mut op = json!({ "op": "append", "markdown": markdown });
+            if let Some(under) = under {
+                op["under"] = json!(under);
+            }
+            items.push(op);
+        }
+        (None, Some(_)) => {
+            return Err(
+                "under: it goes with append, the Markdown to add under that heading".into(),
+            );
+        }
+        (None, None) if items.is_empty() => {
+            return Err(
+                "append: give append, the Markdown to add at the end (or under a heading), or ops to change the page".into(),
+            );
+        }
+        (None, None) => {}
+    }
+    let appended = str_arg(args, "append").map(|_| items.len() - 1);
     let mut ops = Vec::with_capacity(items.len());
     for (ix, item) in items.iter().enumerate() {
-        let name = format!("ops[{ix}]");
+        let name = match appended == Some(ix) {
+            true => "append".to_owned(),
+            false => format!("ops[{ix}]"),
+        };
         let fields = item.as_object().ok_or_else(|| {
             format!("{name}: an op is an object like {{\"op\": \"append\", \"markdown\": \"...\"}}")
         })?;
@@ -242,9 +269,21 @@ pub(super) async fn edit_page<H: Host>(host: &mut H, call: &Call, args: &Value) 
                 ),
                 other => note_error(other, "note"),
             })?;
+        // The path, and what changed; ids and where the new blocks are
+        // only with `detail: "full"`.
         let mut out = Map::new();
-        if let Value::Object(named) = note_ref(lib, scope, note) {
-            out.extend(named);
+        match detail {
+            true => {
+                if let Value::Object(named) = note_ref(lib, scope, note) {
+                    out.extend(named);
+                }
+            }
+            false => {
+                out.insert(
+                    "path".into(),
+                    json!(lib.ai_note_path(note, scope).unwrap_or_default()),
+                );
+            }
         }
         let after = lib.space(note).map(flumen_model::link_title);
         if before != after {
@@ -263,13 +302,13 @@ pub(super) async fn edit_page<H: Host>(host: &mut H, call: &Call, args: &Value) 
         if replaces {
             out.insert("replaced".into(), json!(edits.replaced));
         }
-        if !was.is_empty() {
+        if detail && !was.is_empty() {
             out.insert("was".into(), Value::Array(was));
         }
         let doc = lib.document(note);
         // Where what it added starts and ends on the page, for the next
         // edit to aim at.
-        if let Some(doc) = doc {
+        if let Some(doc) = doc.filter(|_| detail) {
             let mut places: Vec<usize> = edits
                 .added
                 .iter()

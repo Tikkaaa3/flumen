@@ -817,8 +817,15 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
         Some(prefs),
         false,
     );
-    page(&mut w.lib, "Rust", "x", Some(prefs), false);
-    page(&mut w.lib, "3D", "x", Some(prefs), false);
+    let rust = page(
+        &mut w.lib,
+        "Rust",
+        "- Use anyhow for errors.\n- No unwrap in library code.",
+        Some(prefs),
+        false,
+    );
+    let lines_3d: String = (1..=11).map(|n| format!("- Print {n}\n")).collect();
+    let three_d = page(&mut w.lib, "3D", &lines_3d, Some(prefs), false);
     let index = page(
         &mut w.lib,
         "Index",
@@ -835,7 +842,7 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
     let root = page(&mut w.lib, "Index", "Flumen setup 1, 2026-11-26", None, true);
     let mut wanted = w.lib.ai_context_notes(&s);
     wanted.sort();
-    let mut all = vec![root, prefs_index, index];
+    let mut all = vec![root, prefs_index, rust, three_d, index];
     all.sort();
     assert_eq!(wanted, all);
 
@@ -850,6 +857,20 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
     assert_eq!(context.always[9], "Rule 10");
     assert!(context.always_truncated);
     assert_eq!(context.topics, ["3D", "Rust"]);
+    // Each topic's lines come as the Always lines do, in the same order.
+    assert_eq!(
+        context.topic_lines[1],
+        AiTopic {
+            title: "Rust".into(),
+            lines: vec![
+                "Use anyhow for errors.".into(),
+                "No unwrap in library code.".into()
+            ],
+            truncated: false,
+        }
+    );
+    assert_eq!(context.topic_lines[0].lines.len(), ALWAYS_MAX);
+    assert!(context.topic_lines[0].truncated);
     assert_eq!(context.project.as_deref(), Some("Projects/Flumen"));
     assert_eq!(
         context.project_index.as_deref(),
@@ -863,8 +884,10 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
     assert!(context.strict && context.setup_done);
     assert_eq!(context.root_index, None, "it sits outside the project");
     assert_eq!(context.always.len(), ALWAYS_MAX);
-    assert!(context.topics.is_empty());
+    assert!(context.topics.is_empty() && context.topic_lines.is_empty());
     assert!(context.project_index.is_some());
+    let strict_notes = w.lib.ai_context_notes(&strict);
+    assert!(!strict_notes.contains(&rust) && !strict_notes.contains(&three_d));
 
     // A long project Index is cut.
     let mut w = world();

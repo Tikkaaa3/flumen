@@ -137,7 +137,7 @@ fn a_twelve_box_architecture_with_a_cycle_has_no_overlaps_or_crossings() {
     ];
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Architecture",
             "canvas": {
                 "nodes": boxes.iter().map(|(k, t)| node(k, t)).collect::<Vec<_>>(),
@@ -168,7 +168,7 @@ fn each_direction_runs_the_lines_its_way() {
     ] {
         let made = bench.ok(
             "create_canvas",
-            json!({
+            json!({ "detail": "full",
                 "title": format!("Steps {direction}"),
                 "direction": direction,
                 "canvas": {
@@ -189,7 +189,7 @@ fn each_direction_runs_the_lines_its_way() {
             along("a") < along("b") && along("b") < along("c"),
             "{direction}: {r:?}"
         );
-        let read = bench.ok("read", json!({ "note": made["id"] }));
+        let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
         for line in read["canvas"]["edges"].as_array().unwrap() {
             assert_eq!(
                 (line["fromSide"].as_str(), line["toSide"].as_str()),
@@ -201,7 +201,7 @@ fn each_direction_runs_the_lines_its_way() {
     // A side the call gives is kept.
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Kept side",
             "canvas": {
                 "nodes": [node("a", "One"), node("b", "Two")],
@@ -209,7 +209,7 @@ fn each_direction_runs_the_lines_its_way() {
             }
         }),
     );
-    let read = bench.ok("read", json!({ "note": made["id"] }));
+    let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
     let line = &read["canvas"]["edges"][0];
     assert_eq!((&line["fromSide"], &line["toSide"]), (&json!("left"), &json!("top")));
 }
@@ -219,7 +219,7 @@ fn a_box_placed_beside_another_sits_its_gap_away() {
     let mut bench = Bench::new();
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Beside",
             "canvas": {
                 "nodes": [
@@ -248,7 +248,7 @@ fn a_box_placed_beside_another_sits_its_gap_away() {
     let anchor = ids(&made)["c"].clone();
     let edited = bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": note.to_string(),
             "add_nodes": [{ "id": "e", "text": "Under the last", "below": anchor, "gap": 80 }],
             "add_edges": [{ "fromNode": anchor, "toNode": "e" }]
@@ -290,7 +290,7 @@ fn by_hand(bench: &mut Bench) -> (SpaceId, HashMap<String, String>) {
     let at = |key: &str, x: i64, y: i64| json!({ "id": key, "text": format!("## {key}\nPlaced by hand"), "x": x, "y": y, "width": 260 });
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "By hand",
             "canvas": {
                 "nodes": [at("a", 0, 0), at("b", 400, 0), at("c", 800, 0), at("d", 0, 400), at("e", 400, 400)],
@@ -310,7 +310,7 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     let moved = [ids["d"].clone(), ids["e"].clone(), ids["s"].clone()];
     let edited = bench.ok(
         "edit_canvas",
-        json!({ "note": note.to_string(), "relayout": moved, "direction": "right" }),
+        json!({ "detail": "full", "note": note.to_string(), "relayout": moved, "direction": "right" }),
     );
     assert_eq!(edited["overlaps"], json!([]), "{edited}");
     let after = corners(&mut bench, note);
@@ -326,7 +326,7 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     // Laid out right: d, then e, in one row.
     assert!(after[&d][0] < after[&e][0], "{:?} {:?}", after[&d], after[&e]);
     // The shape's label went with it.
-    let read = bench.ok("read", json!({ "note": note.to_string() }));
+    let read = bench.ok("read", json!({ "detail": "full", "note": note.to_string() }));
     assert_eq!(read["overlaps"], json!([]), "{read}");
     assert_eq!(read["hidden"], json!([]), "{read}");
 
@@ -339,7 +339,7 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     let keep = [ids["a"].clone(), ids["c"].clone()];
     let edited = bench.ok(
         "edit_canvas",
-        json!({ "note": note.to_string(), "pinned": keep }),
+        json!({ "detail": "full", "note": note.to_string(), "pinned": keep }),
     );
     assert_eq!(edited["overlaps"], json!([]), "{edited}");
     let after = corners(&mut bench, note);
@@ -354,7 +354,7 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     let all: Vec<String> = ids.values().cloned().collect();
     let edited = bench.ok(
         "edit_canvas",
-        json!({ "note": note.to_string(), "relayout": all, "direction": "down" }),
+        json!({ "detail": "full", "note": note.to_string(), "relayout": all, "direction": "down" }),
     );
     clean(&edited);
     let after = corners(&mut bench, note);
@@ -365,7 +365,7 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     for (args, says) in [
         (
             json!({ "note": note.to_string(), "relayout": ["not-an-id"] }),
-            "relayout: no box or shape in this note has the id \"not-an-id\"",
+            "relayout[0]: no box, shape, or line \"not-an-id\" in this note",
         ),
         (
             json!({ "note": note.to_string(), "relayout": [ids["a"]], "pinned": [ids["b"]] }),
@@ -381,7 +381,7 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     }
     let err = bench.err(
         "create_canvas",
-        json!({ "title": "X", "relayout": ["a"], "canvas": { "nodes": [node("a", "A")] } }),
+        json!({ "detail": "full", "title": "X", "relayout": ["a"], "canvas": { "nodes": [node("a", "A")] } }),
     );
     assert!(err.starts_with("unknown field \"relayout\" in create_canvas"), "{err}");
 }
@@ -393,7 +393,7 @@ fn boxes_added_without_places_go_around_the_ones_there() {
     let before = corners(&mut bench, note);
     let edited = bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": note.to_string(),
             "add_nodes": [node("f", "## New\nFrom c"), node("g", "## Newer\nFrom f")],
             "add_edges": [{ "fromNode": ids["c"], "toNode": "f" }, edge("f", "g")]
@@ -404,7 +404,7 @@ fn boxes_added_without_places_go_around_the_ones_there() {
     for (id, at) in &before {
         assert_eq!(after[id], *at, "a box that was there moved");
     }
-    let read = bench.ok("read", json!({ "note": note.to_string() }));
+    let read = bench.ok("read", json!({ "detail": "full", "note": note.to_string() }));
     assert_eq!(read["overlaps"], json!([]), "{read}");
 }
 
@@ -413,7 +413,7 @@ fn a_call_that_places_some_boxes_stays_manual() {
     let mut bench = Bench::new();
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Mixed",
             "canvas": {
                 "nodes": [
@@ -439,7 +439,7 @@ fn a_call_that_places_some_boxes_stays_manual() {
     // layout: "auto" with some places keeps those and lays out the rest.
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Mixed auto",
             "layout": "auto",
             "canvas": {
@@ -463,7 +463,7 @@ fn render_sends_the_picture_with_the_reply() {
     let mut bench = Bench::new();
     let (parts, failed) = bench.call_parts(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Seen",
             "render": true,
             "canvas": { "nodes": [node("a", "One"), node("b", "Two")], "edges": [edge("a", "b")] }
@@ -477,7 +477,7 @@ fn render_sends_the_picture_with_the_reply() {
     let made: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
     let (parts, failed) = bench.call_parts(
         "edit_canvas",
-        json!({ "note": made["id"], "add_nodes": [node("c", "Three")], "render": true }),
+        json!({ "detail": "full", "note": made["id"], "add_nodes": [node("c", "Three")], "render": true }),
     );
     assert!(!failed, "{parts:?}");
     assert_eq!(parts.len(), 2);
@@ -490,7 +490,7 @@ fn a_layout_too_big_to_run_is_refused_with_the_way_out() {
     let many: Vec<Value> = (0..601).map(|i| node(&format!("n{i}"), "Box")).collect();
     let err = bench.err(
         "create_canvas",
-        json!({ "title": "Huge", "canvas": { "nodes": many } }),
+        json!({ "detail": "full", "title": "Huge", "canvas": { "nodes": many } }),
     );
     assert!(
         err.starts_with("layout: automatic layout takes at most 600 boxes and shapes and 3000 lines, and this would be 601 and 0; give x and y with layout \"manual\""),
@@ -500,7 +500,7 @@ fn a_layout_too_big_to_run_is_refused_with_the_way_out() {
     let lines: Vec<Value> = (0..3001).map(|_| edge("a", "b")).collect();
     let err = bench.err(
         "create_canvas",
-        json!({ "title": "Tangled", "canvas": { "nodes": [node("a", "A"), node("b", "B")], "edges": lines } }),
+        json!({ "detail": "full", "title": "Tangled", "canvas": { "nodes": [node("a", "A"), node("b", "B")], "edges": lines } }),
     );
     assert!(err.contains("this would be 2 and 3001"), "{err}");
 }
@@ -538,7 +538,7 @@ fn a_locked_box_or_shape_stays_put_through_relayout_and_updates() {
     let all: Vec<String> = ids.values().cloned().collect();
     let edited = bench.ok(
         "edit_canvas",
-        json!({ "note": note.to_string(), "relayout": all, "direction": "right" }),
+        json!({ "detail": "full", "note": note.to_string(), "relayout": all, "direction": "right" }),
     );
     assert_eq!(edited["overlaps"], json!([]), "{edited}");
     let after = corners(&mut bench, note);
@@ -553,7 +553,7 @@ fn a_locked_box_or_shape_stays_put_through_relayout_and_updates() {
     // rest of the update applies.
     let edited = bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": note.to_string(),
             "update_nodes": [{ "id": ids["a"], "x": 2000, "y": 2000, "color": "red" }],
             "update_shapes": [{ "id": ids["s"], "x": 2000 }]
@@ -562,7 +562,7 @@ fn a_locked_box_or_shape_stays_put_through_relayout_and_updates() {
     assert_eq!(corners(&mut bench, note)[&a], before[&a]);
     assert_eq!(shape_at(&mut bench), shape_before);
     assert_eq!(edited["warnings"].as_array().unwrap().len(), 2, "{edited}");
-    let read = bench.ok("read", json!({ "note": note.to_string() }));
+    let read = bench.ok("read", json!({ "detail": "full", "note": note.to_string() }));
     let box_a = read["canvas"]["nodes"]
         .as_array()
         .unwrap()
@@ -578,7 +578,7 @@ fn a_new_background_alone_keeps_the_boxs_gradient() {
     let mut bench = Bench::new();
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Gradient",
             "canvas": { "nodes": [{ "id": "a", "text": "Fade", "background": "teal", "gradient": { "to": "purple", "direction": "right" } }] }
         }),
@@ -586,13 +586,13 @@ fn a_new_background_alone_keeps_the_boxs_gradient() {
     let id = ids(&made)["a"].clone();
     let note = made["id"].clone();
     let background = |bench: &mut Bench| {
-        let read = bench.ok("read", json!({ "note": note }));
+        let read = bench.ok("read", json!({ "detail": "full", "note": note }));
         let node = &read["canvas"]["nodes"][0];
         (node["background"].clone(), node["gradient"].clone())
     };
     bench.ok(
         "edit_canvas",
-        json!({ "note": note, "update_nodes": [{ "id": id, "background": "green" }] }),
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "background": "green" }] }),
     );
     assert_eq!(
         background(&mut bench),
@@ -601,7 +601,7 @@ fn a_new_background_alone_keeps_the_boxs_gradient() {
     // gradient: null takes it off.
     bench.ok(
         "edit_canvas",
-        json!({ "note": note, "update_nodes": [{ "id": id, "background": "blue", "gradient": null }] }),
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "background": "blue", "gradient": null }] }),
     );
     assert_eq!(background(&mut bench), (json!("blue"), Value::Null));
 }
@@ -615,11 +615,11 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
 
     // An empty pinned list asks for nothing; with an add, only the add is
     // placed.
-    let err = bench.err("edit_canvas", json!({ "note": note.to_string(), "pinned": [] }));
+    let err = bench.err("edit_canvas", json!({ "detail": "full", "note": note.to_string(), "pinned": [] }));
     assert!(err.starts_with("nothing to change"), "{err}");
     bench.ok(
         "edit_canvas",
-        json!({ "note": note.to_string(), "pinned": [], "relayout": [], "add_nodes": [node("z", "New")] }),
+        json!({ "detail": "full", "note": note.to_string(), "pinned": [], "relayout": [], "add_nodes": [node("z", "New")] }),
     );
     let after = corners(&mut bench, note);
     for (id, at) in &before {
@@ -632,7 +632,7 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
     let a = BoxId::parse_str(&ids["a"]).unwrap();
     bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": note.to_string(),
             "relayout": all,
             "update_nodes": [{ "id": ids["a"].to_uppercase(), "x": 5000, "y": 5000 }]
@@ -642,7 +642,7 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
     let c = BoxId::parse_str(&ids["c"]).unwrap();
     bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": note.to_string(),
             "update_nodes": [{ "id": ids["c"].to_uppercase(), "below": ids["a"] }]
         }),
@@ -653,7 +653,7 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
     // A frame named in relayout stays with what it holds, and says so.
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Framed",
             "canvas": {
                 "nodes": [{ "id": "in", "text": "Inside", "x": 40, "y": 60 }],
@@ -664,10 +664,10 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
     let frame = ids_of_frame(&made);
     let edited = bench.ok(
         "edit_canvas",
-        json!({ "note": made["id"], "relayout": [frame] }),
+        json!({ "detail": "full", "note": made["id"], "relayout": [frame] }),
     );
     assert!(edited["warnings"].to_string().contains("is a frame, so it stayed where it is"), "{edited}");
-    let read = bench.ok("read", json!({ "note": made["id"] }));
+    let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
     let shape = &read["canvas"]["shapes"][0];
     assert_eq!((&shape["x"], &shape["y"]), (&json!(0), &json!(0)));
 }
@@ -867,7 +867,7 @@ fn crossings_each_way(name: &str, canvas: &Value) -> Vec<(String, Vec<Value>, us
     for direction in ["down", "right", "up", "left"] {
         let (parts, failed) = bench.call_parts(
             "create_canvas",
-            json!({
+            json!({ "detail": "full",
                 "title": format!("{name} {direction}"),
                 "direction": direction,
                 "render": folder.is_some(),
@@ -979,7 +979,7 @@ fn the_labelled_architecture_laid_out_again_and_added_to_stays_clear() {
     let mut bench = Bench::new();
     let made = bench.ok(
         "create_canvas",
-        json!({ "title": "Architecture", "canvas": architecture() }),
+        json!({ "detail": "full", "title": "Architecture", "canvas": architecture() }),
     );
     assert_eq!(major_of(&made), Vec::<Value>::new());
     let note = note_of(&made);
@@ -988,7 +988,7 @@ fn the_labelled_architecture_laid_out_again_and_added_to_stays_clear() {
     let all: Vec<&String> = ids.values().collect();
     let again = bench.ok(
         "edit_canvas",
-        json!({ "note": made["id"], "relayout": all, "direction": "right" }),
+        json!({ "detail": "full", "note": made["id"], "relayout": all, "direction": "right" }),
     );
     assert_eq!(again["overlaps"], json!([]), "{again}");
     assert_eq!(major_of(&again), Vec::<Value>::new());
@@ -997,7 +997,7 @@ fn the_labelled_architecture_laid_out_again_and_added_to_stays_clear() {
     let before = corners(&mut bench, note);
     let added = bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": made["id"],
             "add_nodes": [node("cdn", "## CDN\nStatic files")],
             "add_edges": [{ "fromNode": "cdn", "toNode": ids["client"], "label": "assets" }],
@@ -1017,7 +1017,7 @@ fn the_labelled_architecture_laid_out_again_and_added_to_stays_clear() {
     let before = corners(&mut bench, note);
     let partly = bench.ok(
         "edit_canvas",
-        json!({ "note": made["id"], "relayout": some }),
+        json!({ "detail": "full", "note": made["id"], "relayout": some }),
     );
     assert_eq!(partly["overlaps"], json!([]), "{partly}");
     let after = corners(&mut bench, note);
@@ -1039,11 +1039,11 @@ fn the_same_labelled_call_is_laid_out_the_same_way_twice() {
     for title in ["One", "Two"] {
         let made = bench.ok(
             "create_canvas",
-            json!({ "title": title, "direction": "right", "canvas": architecture() }),
+            json!({ "detail": "full", "title": title, "direction": "right", "canvas": architecture() }),
         );
         let mut at: Vec<(String, [i64; 4])> = rects(&made).into_iter().collect();
         at.sort();
-        let read = bench.ok("read", json!({ "note": made["id"] }));
+        let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
         let sides: Vec<(Value, Value)> = read["canvas"]["edges"]
             .as_array()
             .unwrap()
@@ -1085,12 +1085,12 @@ fn a_box_added_to_a_note_with_many_lines_changes_no_line_that_stays() {
     assert!(edges.len() > flumen_model::CHECKED_LINES);
     let made = bench.ok(
         "create_canvas",
-        json!({ "title": "Grid", "canvas": { "nodes": nodes, "edges": edges } }),
+        json!({ "detail": "full", "title": "Grid", "canvas": { "nodes": nodes, "edges": edges } }),
     );
     let note = note_of(&made);
     let ids = ids(&made);
     let sides = |bench: &mut Bench| -> HashMap<String, (Value, Value)> {
-        let read = bench.ok("read", json!({ "note": made["id"] }));
+        let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
         read["canvas"]["edges"]
             .as_array()
             .unwrap()
@@ -1106,7 +1106,7 @@ fn a_box_added_to_a_note_with_many_lines_changes_no_line_that_stays() {
     let (corners_before, sides_before) = (corners(&mut bench, note), sides(&mut bench));
     let added = bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": made["id"],
             "add_nodes": [node("extra", "## Extra\nAdded later")],
             "add_edges": [{ "fromNode": ids["n0"], "toNode": "extra", "label": "also" }],
@@ -1321,7 +1321,7 @@ fn the_orbit_architecture_laid_out_again_in_each_direction_stays_clear() {
         let mut bench = Bench::new();
         let made = bench.ok(
             "create_canvas",
-            json!({ "title": name, "direction": "down", "canvas": canvas }),
+            json!({ "detail": "full", "title": name, "direction": "down", "canvas": canvas }),
         );
         assert_eq!(major_of(&made), Vec::<Value>::new(), "{name}");
         let note = note_of(&made);
@@ -1330,7 +1330,7 @@ fn the_orbit_architecture_laid_out_again_in_each_direction_stays_clear() {
         for direction in ["right", "down", "left", "up"] {
             let again = bench.ok(
                 "edit_canvas",
-                json!({ "note": made["id"], "relayout": all, "direction": direction }),
+                json!({ "detail": "full", "note": made["id"], "relayout": all, "direction": direction }),
             );
             assert_eq!(again["overlaps"], json!([]), "{name} {direction}: {again}");
             assert_eq!(major_of(&again), Vec::<Value>::new(), "{name} {direction}");
@@ -1339,7 +1339,7 @@ fn the_orbit_architecture_laid_out_again_in_each_direction_stays_clear() {
         // The same call again gives the same drawing.
         let twice = bench.ok(
             "create_canvas",
-            json!({ "title": format!("{name} again"), "direction": "down", "canvas": canvas }),
+            json!({ "detail": "full", "title": format!("{name} again"), "direction": "down", "canvas": canvas }),
         );
         let mut first: Vec<(String, [i64; 4])> = rects(&made).into_iter().collect();
         let mut second: Vec<(String, [i64; 4])> = rects(&twice).into_iter().collect();

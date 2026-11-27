@@ -147,7 +147,8 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
         let notes: Vec<Value> = ids
             .iter()
             .map(|id| {
-                let mut entry = super::note_ref(lib, scope, *id);
+                // Paths name notes, so the reply holds no id.
+                let mut entry = json!({ "path": lib.ai_note_path(*id, scope).unwrap_or_default() });
                 if (!add.is_empty() || !remove.is_empty())
                     && let Some(note) = lib.space(*id)
                 {
@@ -214,7 +215,7 @@ pub(super) fn trash<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
             lib.trash_space(*id, now);
         }
         ids.iter()
-            .filter_map(|id| Some(trashed_entry(lib, call, lib.space(*id)?, now, now)))
+            .filter_map(|id| Some(trashed_entry(lib, call, lib.space(*id)?, now, now, false)))
             .collect::<Vec<Value>>()
     });
     for id in &ids {

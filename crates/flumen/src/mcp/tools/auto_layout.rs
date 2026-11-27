@@ -865,12 +865,33 @@ pub(super) async fn lay_out_ops<H: Host>(
 ) -> Result<Vec<String>, String> {
     let mut stayed = Vec::new();
     let Some(dry) = dry else { return Ok(stayed) };
+    grown_shapes(ops, &dry);
     let Some((request, placing)) = prepare(wanted, &dry, ops, &mut stayed)? else {
         return Ok(stayed);
     };
     let result = host.offload(move || lay_out(&request)).await;
     place(ops, &placing, &result);
     Ok(stayed)
+}
+
+/// Each new shape at the size and place the dry run gave it: a shape grows
+/// around its middle to fit its label, so the call makes it that big where
+/// the dry run put it, and the layout places it at that size.
+fn grown_shapes(ops: &mut CanvasOps, dry: &DryRun) {
+    for (spec, id) in ops.add_shapes.iter_mut().zip(&dry.shapes) {
+        let Some(shape) = dry.doc.shape(*id) else {
+            continue;
+        };
+        let origin = match shape.anchor() {
+            InkAnchor::Canvas { origin } => origin,
+            _ => [0., 0.],
+        };
+        let ([x, y], [w, h]) = (shape.at(), shape.size());
+        if (w - spec.width).abs() > 0.01 || (h - spec.height).abs() > 0.01 {
+            (spec.x, spec.y) = (origin[0] + x, origin[1] + y);
+            (spec.width, spec.height) = (w, h);
+        }
+    }
 }
 
 /// `reply` with a picture of `note` after it, as `view` draws it, for

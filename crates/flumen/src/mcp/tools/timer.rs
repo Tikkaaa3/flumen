@@ -1,28 +1,94 @@
 //! `timer`: reads the Focus timer, and controls it when the call gives an
-//! action or a mode.
+//! action, a mode, a length in minutes, or the task it runs for, so
+//! "focus on renewing my passport for 25 minutes" is one call.
+
+use std::collections::BTreeSet;
 
 use flumen_model::{Mode, Phase, State, Timestamp};
 use serde_json::{Value, json};
 
-use super::{Call, Host, Reply, require_timer, str_arg, text};
+use super::tasks::task_named;
+use super::{Call, Host, Reply, call_text, require_tasks, require_timer, str_arg, text};
 use crate::shell::AppLibrary;
 
 pub(super) fn timer<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_timer(&call.settings)?;
     let action = str_arg(args, "action");
-    let mode = match str_arg(args, "mode") {
+    let asked_mode = match str_arg(args, "mode") {
         Some("pomodoro") => Some(Mode::Pomodoro),
         Some("countdown") => Some(Mode::Countdown),
         Some("stopwatch") => Some(Mode::Stopwatch),
         _ => None,
     };
+    let minutes = args.get("minutes").and_then(Value::as_i64);
     let now = host.now();
-    if action.is_none() && mode.is_none() {
+    if action.is_none() && asked_mode.is_none() && minutes.is_none() && args.get("task").is_none() {
         return Ok(text(host.lib(|lib| snapshot(lib, call, now))));
+    }
+    // A length is a countdown's: a Pomodoro's focus length is the user's
+    // setting, and a stopwatch has none.
+    let mode = match (minutes, asked_mode) {
+        (Some(_), None | Some(Mode::Countdown)) => Some(Mode::Countdown),
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "minutes: a length runs as a countdown; leave mode out, as in {}",
+                call_text(
+                    call,
+                    "timer",
+                    json!({ "action": "start", "minutes": minutes })
+                )
+            ));
+        }
+        (None, mode) => mode,
+    };
+    let task = match str_arg(args, "task") {
+        Some(raw) => {
+            require_tasks(&call.settings).map_err(|why| format!("task: {why}"))?;
+            let id = host.lib(|lib| task_named(lib, call, raw)).map_err(|why| {
+                format!(
+                    "{why}; or make it first with {}",
+                    call_text(call, "create_task", json!({ "title": raw.trim() }))
+                )
+            })?;
+            // A done task isn't one to focus on: say so, and how to go on.
+            if host.lib(|lib| lib.task(id).is_some_and(|task| task.is_done())) {
+                return Err(format!(
+                    "task: {:?} is done; reopen it with {}, or make a new one with {}",
+                    raw.trim(),
+                    call_text(
+                        call,
+                        "update_task",
+                        json!({ "task": id.to_string(), "done": false })
+                    ),
+                    call_text(call, "create_task", json!({ "title": raw.trim() }))
+                ));
+            }
+            Some(id)
+        }
+        None => None,
+    };
+    let idle = host.lib(|lib| lib.timer().state() == State::Idle && lib.timer().run().is_none());
+    if minutes.is_some() && !idle {
+        return Err(format!(
+            "minutes: the timer is running; stop it first with {}, then start again with minutes",
+            call_text(call, "timer", json!({ "action": "stop" }))
+        ));
     }
     let out = host.lib_mut(|lib| {
         if let Some(mode) = mode {
             let _ = lib.set_timer_mode(mode, now);
+        }
+        // The task the timer runs for: it alone before a session starts;
+        // during one, it joins it.
+        if let Some(task) = task {
+            if idle {
+                let _ = lib.set_picks(BTreeSet::new(), BTreeSet::new(), now);
+            }
+            let _ = lib.pick_task(task, now);
+        }
+        if let Some(minutes) = minutes {
+            let by = minutes.saturating_mul(60_000) - lib.countdown_ms();
+            lib.change_countdown(by);
         }
         match action {
             Some("start") => {
@@ -93,6 +159,10 @@ fn snapshot(lib: &AppLibrary, call: &Call, now: Timestamp) -> Value {
         "elapsed_seconds": elapsed_ms / 1000,
         "remaining_seconds": remaining_ms.map(|ms| ms / 1000),
     });
+    // What a countdown started now would run for.
+    if state == "idle" && timer.mode() == Mode::Countdown {
+        out["minutes"] = json!(lib.countdown_ms() / 60_000);
+    }
     if call.settings.allow_tasks {
         let tasks: Vec<String> = timer
             .picks()

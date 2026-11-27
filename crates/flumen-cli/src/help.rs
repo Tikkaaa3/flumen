@@ -48,13 +48,14 @@ pub fn overview(tools: &[Value]) -> String {
     }
     out.push('\n');
     out.push_str(OFF_TOOLS);
+    out.push_str("\nEvery tool also takes model=<your model's name>, for note history.");
     out.push_str("\nRun flumen help <tool> for its arguments.\n\n");
     out.push_str(OPTIONS);
     out.push('\n');
     out
 }
 
-/// One tool: what it does, how to call it, and each argument.
+/// One tool: what it does, how to call it, one example, and each argument.
 pub fn tool_help(tool: &Value) -> String {
     let name = name(tool);
     let mut out = format!("{name}: {}\n\n", description(tool).trim());
@@ -64,40 +65,69 @@ pub fn tool_help(tool: &Value) -> String {
         None => format!("flumen {name} [name=value ...]"),
     };
     out.push_str(&format!("Usage: {usage}\n"));
+    if let Some(example) = tool.get("example").and_then(Value::as_object) {
+        out.push_str(&format!("Example: {}\n", example_call(name, example)));
+    }
     let required: Vec<&str> = tool
         .get("inputSchema")
         .and_then(|s| s.get("required"))
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let props = properties(tool);
+    // Every tool takes `model`; the overview says so once, and context,
+    // where an app gives it first, shows it.
+    let props = properties(tool).map(|props| {
+        let mut props = props.clone();
+        if name != "context" {
+            props.remove("model");
+        }
+        props
+    });
     match props {
         Some(props) if !props.is_empty() => {
             out.push_str("\nArguments:\n");
-            argument_lines(&mut out, props, &required, 1);
+            argument_lines(&mut out, &props, &required, 1, &mut Vec::new());
         }
         _ => out.push_str("\nIt takes no arguments.\n"),
-    }
-    if let Some(first) = first {
-        out.push_str(&format!(
-            "\nThe first value without a name is {first}; name every other one.\n"
-        ));
     }
     out
 }
 
-/// How deep the fields of objects and of lists of objects are shown: a
-/// diagram's `canvas`, its `nodes`, and a box's `gradient`.
-const MAX_DEPTH: usize = 3;
+/// An example call as typed: each value as `name=value`, text in double
+/// quotes, a list or an object as JSON in single quotes.
+fn example_call(tool: &str, args: &serde_json::Map<String, Value>) -> String {
+    let mut out = format!("flumen {tool}");
+    for (key, value) in args {
+        let shown = match value {
+            Value::String(text) => format!("\"{}\"", text.replace('"', "\\\"")),
+            Value::Array(_) | Value::Object(_) => format!("'{value}'"),
+            other => other.to_string(),
+        };
+        out.push_str(&format!(" {key}={shown}"));
+    }
+    out
+}
+
+/// How deep an object's fields get lines of their own: a diagram's
+/// `canvas` and the lists in it. The objects of a list, and anything
+/// deeper, name their fields on the list's line, so one tool's help stays
+/// short.
+const MAX_DEPTH: usize = 2;
+
+/// The field names the lines so far gave, by the argument they are of.
+type Named = Vec<(String, Vec<String>)>;
 
 /// One line per argument, required ones first in the schema's order, then
-/// the rest. An object's fields, or the fields of a list's objects, follow
-/// on their own lines one level in.
+/// the rest. A plain object's fields follow on their own lines one level
+/// in; a list of objects names its objects' fields on its line, leaving
+/// out those its words name, or says it takes the fields of a list named
+/// before.
 fn argument_lines(
     out: &mut String,
     props: &serde_json::Map<String, Value>,
     required: &[&str],
     depth: usize,
+    named: &mut Named,
 ) {
     let indent = "    ".repeat(depth - 1);
     let width = props.keys().map(String::len).max().unwrap_or(0);
@@ -105,44 +135,52 @@ fn argument_lines(
     ordered.sort_by_key(|(arg, _)| required.iter().position(|r| r == arg).unwrap_or(usize::MAX));
     for (arg, schema) in ordered {
         let mut line = format!("  {indent}{arg:<width$}  {}", kind(schema));
-        // Past the deepest level shown, an object's field names at least.
-        if depth == MAX_DEPTH
+        let desc = schema
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim);
+        let plain = is_object(schema);
+        if (!plain || depth == MAX_DEPTH)
             && let Some(object) = object_of(schema)
         {
-            line.push_str(&fields(object));
+            line.push_str(&fields(arg, object, desc.unwrap_or(""), named));
         }
         if required.contains(&arg.as_str()) {
             line.push_str(", required");
         }
-        if let Some(desc) = schema.get("description").and_then(Value::as_str) {
+        if let Some(desc) = desc {
             line.push_str(". ");
-            line.push_str(desc.trim());
+            line.push_str(desc);
         }
         out.push_str(line.trim_end());
         out.push('\n');
-        if depth < MAX_DEPTH
-            && let Some(object) = object_of(schema)
-            && let Some(fields) = object.get("properties").and_then(Value::as_object)
+        if plain
+            && depth < MAX_DEPTH
+            && let Some(fields) = schema.get("properties").and_then(Value::as_object)
             && !fields.is_empty()
         {
+            let object = schema;
             let required: Vec<&str> = object
                 .get("required")
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            argument_lines(out, fields, &required, depth + 1);
+            argument_lines(out, fields, &required, depth + 1, named);
         }
+    }
+}
+
+fn is_object(schema: &Value) -> bool {
+    match schema.get("type") {
+        Some(Value::String(t)) => t == "object",
+        Some(Value::Array(list)) => list.iter().any(|t| t == "object"),
+        _ => false,
     }
 }
 
 /// The object whose fields an argument takes: the argument itself, or
 /// the items of a list of objects.
 fn object_of(schema: &Value) -> Option<&Value> {
-    let is_object = |s: &Value| match s.get("type") {
-        Some(Value::String(t)) => t == "object",
-        Some(Value::Array(list)) => list.iter().any(|t| t == "object"),
-        _ => false,
-    };
     if is_object(schema) {
         return Some(schema);
     }
@@ -239,16 +277,46 @@ fn range(schema: &Value) -> String {
     }
 }
 
-/// An object's field names, so a JSON value can be written without the schema.
-fn fields(schema: &Value) -> String {
-    match schema.get("properties").and_then(Value::as_object) {
-        Some(props) if !props.is_empty() => {
-            let names: Vec<&str> = props.keys().map(String::as_str).collect();
-            format!(" ({})", names.join(", "))
-        }
-        _ => String::new(),
+/// An object's field names, so a JSON value can be written without the
+/// schema: those its words `desc` don't name already, or, when an
+/// argument named before takes them all, that argument.
+fn fields(arg: &str, schema: &Value, desc: &str, named: &mut Named) -> String {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let names: Vec<String> = props.keys().cloned().collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    if let Some((other, _)) = named
+        .iter()
+        .find(|(_, known)| names.iter().all(|name| known.contains(name)))
+    {
+        return format!(" (the fields of {other})");
+    }
+    let said: Vec<&str> = desc
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .collect();
+    let rest: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !said.contains(name))
+        .collect();
+    named.push((arg.to_owned(), names.clone()));
+    // A long list of names costs more than it helps: a call with a wrong
+    // field is told every field there is.
+    if rest.len() > NAMES_MAX {
+        return format!(" ({} fields; a wrong one is told them all)", names.len());
+    }
+    match (rest.is_empty(), rest.len() < names.len()) {
+        (true, _) => String::new(),
+        (false, true) => format!(" (also {})", rest.join(", ")),
+        (false, false) => format!(" ({})", rest.join(", ")),
     }
 }
+
+/// The most field names one line gives.
+const NAMES_MAX: usize = 12;
 
 #[cfg(test)]
 mod tests {
@@ -382,33 +450,39 @@ mod tests {
                 })
                 .to_owned()
         };
+        // The fields in a line's parentheses that hold `one`, sorted. Their
+        // order is the JSON's, which the app's UI crate changes (it turns on
+        // serde_json's `preserve_order`) when both are built together.
+        let fields = |line: &str, one: &str| -> Vec<String> {
+            line.split('(')
+                .skip(1)
+                .filter_map(|rest| rest.split(')').next())
+                .map(|group| {
+                    let mut f: Vec<String> = group.split(", ").map(str::to_owned).collect();
+                    f.sort();
+                    f
+                })
+                .find(|f| f.iter().any(|x| x == one))
+                .unwrap_or_else(|| panic!("no ({one}, ...) in {line}"))
+        };
         assert!(line(&text, "  canvas ").contains("JSON object, required"));
-        assert!(line(&text, "      nodes ").contains("JSON list of objects. Boxes"));
-        assert!(line(&text, "          id ").contains("text. A key lines in this call use"));
-        assert!(line(&text, "          width ").contains("number. Default 320"));
-        // The deepest level shown names the fields of what is below it.
-        let gradient = line(&text, "          gradient ");
-        assert!(gradient.contains("JSON object or null"), "{gradient}");
-        assert!(
-            gradient.contains("to") && gradient.contains("direction"),
-            "{gradient}"
-        );
-        assert!(line(&text, "          dash ").contains("one of solid, dashed, dotted"));
+        // A list of objects names its objects' fields on its own line.
+        let nodes = line(&text, "      nodes ");
+        assert!(nodes.contains("JSON list of objects (") && nodes.contains("). Boxes"), "{nodes}");
+        assert_eq!(fields(&nodes, "id"), ["background", "gradient", "id", "text", "width"], "{nodes}");
+        let edges = line(&text, "      edges ");
+        assert!(edges.contains("). Lines"), "{edges}");
+        assert_eq!(fields(&edges, "dash"), ["dash", "fromNode", "toNode"], "{edges}");
+        assert!(!text.contains("          "), "no third level: {text}");
         assert!(line(&text, "  title ").contains("text"));
 
         let text = tool_help(&edit);
         let add = line(&text, "  add_nodes ");
-        assert!(add.contains("JSON list of objects"), "{add}");
+        assert!(add.contains("JSON list of objects ("), "{add}");
         assert!(!add.contains("a,b,c"), "{add}");
-        assert!(line(&text, "      background ").contains("text"));
-        let gradient = line(&text, "      gradient ");
-        assert!(gradient.contains("JSON object or null"), "{gradient}");
-        assert!(line(&text, "          direction ").contains("one of down, right"));
-        let updates = &text[text.find("  update_edges ").unwrap()..];
-        assert!(
-            line(updates, "      id ").contains("text, required"),
-            "{updates}"
-        );
+        // A list whose fields another gave says so.
+        let updates = line(&text, "  update_edges ");
+        assert_eq!(fields(&updates, "dash"), ["dash", "id"], "{updates}");
         let pinned = line(&text, "  pinned ");
         assert!(
             pinned.contains("JSON list") && !pinned.contains("a,b,c"),
@@ -419,6 +493,40 @@ mod tests {
         // The tool list stays one line per tool.
         let list = overview(&[create, edit]);
         assert!(!list.contains("gradient"), "{list}");
+    }
+
+    /// Flumen's full tool list today, which `flumen` tests run against.
+    fn flumen_tools() -> Vec<Value> {
+        let list: Value = serde_json::from_str(include_str!("../tests/tools-full.json")).unwrap();
+        list["tools"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn every_tools_help_fits_1500_characters_with_one_example() {
+        let tools = flumen_tools();
+        assert!(tools.len() >= 19);
+        let mut largest = (0, String::new());
+        let mut over = vec![];
+        for tool in &tools {
+            let name = tool["name"].as_str().unwrap();
+            let text = tool_help(tool);
+            let size = text.chars().count();
+            eprintln!("help {name}: {size}");
+            if size > 1_500 {
+                over.push(format!("help {name} is {size} characters:\n{text}"));
+            }
+            let examples = text.lines().filter(|l| l.starts_with("Example: ")).count();
+            assert_eq!(examples, 1, "help {name}:\n{text}");
+            assert!(
+                text.contains(&format!("Example: flumen {name} ")),
+                "help {name}:\n{text}"
+            );
+            if size > largest.0 {
+                largest = (size, name.to_owned());
+            }
+        }
+        eprintln!("the largest help: {} at {}", largest.1, largest.0);
+        assert!(over.is_empty(), "{}", over.join("\n\n"));
     }
 
     #[test]

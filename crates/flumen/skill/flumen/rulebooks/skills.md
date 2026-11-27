@@ -1,6 +1,6 @@
 # The user's own skills
 
-The top-level `Skills/` folder holds the user's own skills. Flumen copies each one into every connected AI app as a real skill, so one written here works in all of them.
+The top-level `Skills/` folder holds the user's own skills. Flumen copies each one into every connected AI app as a real skill, so one written here works in all of them. Calls are written as `SKILL.md` says.
 
 ## How a skill is kept
 
@@ -22,7 +22,7 @@ Write one only when the user asks. A skill is instructions for every AI app the 
    - Keep it under about 100 lines. Move long detail into a rulebook note, and name it in the `Index` by its title and `.md`: "For the installer, read `Installer.md`."
 4. Make it:
 <!-- only command -->
-   - With your file tool, write the text to a new file in the folder your shell is in, named `.flumen-<random>.md` as SKILL.md says. Run `{{call:create_page title="Index" folder="Skills/Release" markdown="@.flumen-<random>.md"}}`.
+   - Write the text to a `.flumen-<random>.md` file, as `SKILL.md` says, then run `{{call:create_page title="Index" folder="Skills/Release" markdown="@.flumen-<random>.md"}}`.
 <!-- end -->
 <!-- only mcp -->
    - `{{call:create_page title="Index" folder="Skills/Release" markdown="Use when the user asks to release a new version: bump the version, build, tag, and write the release notes.\n\n1. Bump the version in Cargo.toml."}}`

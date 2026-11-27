@@ -4,7 +4,7 @@
 //! named. The task tools (`note`, `log`, `decide`, `tick`) and `context`
 //! read it, so an agent never has to work it out.
 
-use flumen_model::{AiScope, BlockKind, Document, FolderId, link_title};
+use flumen_model::{AiScope, BlockKind, Document, FolderId, PathError, link_title};
 use serde_json::{Map, Value, json};
 
 use super::{Call, Host};
@@ -110,31 +110,31 @@ impl Naming {
         format!("{}{}{}", self.label(number), self.separator, title.trim())
     }
 
-    /// Whether `title` already starts with a decision number: this
-    /// naming's, or another usual one (`0003 …`, `ADR-1 …`, `D-12 …`).
+    /// Whether `title` already starts with a decision number in this
+    /// naming: its prefix (ignoring case), then digits, then the end or
+    /// something that isn't a letter or digit, as `D-12: …` for
+    /// `D-0001 Title`. With no prefix the digits are at least as many as
+    /// the naming's, as `0003 …`. Anything else, such as `UTF-8 only
+    /// input` or `Use v2 of the API`, is a title to number.
     pub fn carries_number(&self, title: &str) -> bool {
-        if self.number_of(title).is_some() {
-            return true;
-        }
         let title = title.trim();
-        let letters = title
-            .chars()
-            .take_while(char::is_ascii_alphabetic)
-            .count();
-        if letters > 5 {
+        let Some(head) = title.get(..self.prefix.len()) else {
+            return false;
+        };
+        if !head.eq_ignore_ascii_case(&self.prefix) {
             return false;
         }
-        let rest = &title[letters..];
-        let (dashed, rest) = match rest.strip_prefix(['-', '_']) {
-            Some(rest) => (true, rest),
-            None => (false, rest),
-        };
+        let rest = &title[self.prefix.len()..];
         let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        let least = match self.prefix.is_empty() {
+            true => self.width.max(1),
+            false => 1,
+        };
         let ends = rest[digits..]
             .chars()
             .next()
-            .is_none_or(|c| matches!(c, ' ' | ':' | '-' | '.' | '–' | '—'));
-        digits > 0 && ends && (dashed || digits >= 3)
+            .is_none_or(|c| !c.is_alphanumeric());
+        (least..=DIGITS_MAX).contains(&digits) && ends
     }
 }
 
@@ -327,7 +327,11 @@ fn open(scope: &AiScope) -> AiScope {
 
 /// The places for a call in `project` (or none): the top-level `Index`,
 /// then the project's, over the defaults. Loads both notes first.
-pub(super) async fn places<H: Host>(host: &mut H, call: &Call, project: Option<FolderId>) -> Places {
+pub(super) async fn places<H: Host>(
+    host: &mut H,
+    call: &Call,
+    project: Option<FolderId>,
+) -> Places {
     let open = open(&call.scope);
     let reads = call.settings.notes_access.can_read();
     let notes: [Option<_>; 2] = host.lib(|lib| {
@@ -370,12 +374,26 @@ pub(super) fn project_folder(
     let scope = &call.scope;
     let Some(raw) = raw.map(str::trim) else {
         return lib.ai_project(scope).ok_or_else(|| {
-            "project: this connection has no project folder; give project, like \"Projects/Orbit\""
-                .to_owned()
+            let example = match call.client.via {
+                "command" => "project=\"Projects/Orbit\"",
+                _ => "\"project\": \"Projects/Orbit\"",
+            };
+            format!(
+                "project: this connection has no project folder; give project, as in {example}, added to this call"
+            )
         });
     };
     let top_level =
         || "project: give a project folder, like \"Projects/Orbit\", not the top level".to_owned();
+    // A project that isn't there may be this repo's under another name (its
+    // crate's, say): the error names the connection's own.
+    let missing = |err: PathError| match lib.ai_project(scope) {
+        Some(own) => format!(
+            "project: {err}; this connection's project is \"{}\", which calls use when project is left out",
+            lib.folder_path(own)
+        ),
+        None => format!("project: {err}"),
+    };
     match lib.ai_resolve_folder(raw, scope) {
         Ok(Some(id)) => Ok(id),
         Ok(None) => Err(top_level()),
@@ -384,10 +402,10 @@ pub(super) fn project_folder(
             match lib.ai_resolve_folder(&format!("{projects}/{raw}"), scope) {
                 Ok(Some(id)) => Ok(id),
                 Ok(None) => Err(top_level()),
-                Err(err) => Err(format!("project: {err}")),
+                Err(err) => Err(missing(err)),
             }
         }
-        Err(err) => Err(format!("project: {err}")),
+        Err(err) => Err(missing(err)),
     }
 }
 
@@ -617,11 +635,31 @@ mod tests {
     #[test]
     fn a_title_with_its_own_number_is_noticed() {
         let d = Naming::from_example("D-0001 Title").unwrap();
-        for title in ["D-0004 Use SQLite", "0004 Use SQLite", "ADR-1 Use SQLite", "D-12: Use SQLite"] {
+        for title in ["D-0004 Use SQLite", "d-12: Use SQLite", "D-7"] {
             assert!(d.carries_number(title), "{title}");
         }
-        for title in ["Use SQLite", "3D printing", "Q3 plan", "SQLite 3 over files", "Phase 2"] {
+        // Only the naming `## Places` gives counts: a digit-dash or a
+        // version in the words is part of the title.
+        let words = [
+            "Use SQLite",
+            "3D printing",
+            "Q3 plan",
+            "SQLite 3 over files",
+            "Phase 2",
+            "UTF-8 only input",
+            "Use v2 of the API",
+            "Version 3 rollout",
+            "ADR-1 Use SQLite",
+            "0004 Use SQLite",
+            "D-Day plan",
+        ];
+        for title in words {
             assert!(!d.carries_number(title), "{title}");
+        }
+        let bare = Naming::default();
+        assert!(bare.carries_number("0004 Use SQLite"));
+        for title in ["UTF-8 only input", "Use v2 of the API", "Version 3 rollout", "100 users"] {
+            assert!(!bare.carries_number(title), "{title}");
         }
     }
 

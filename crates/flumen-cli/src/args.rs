@@ -62,10 +62,10 @@ pub fn build(tool: &Value, words: &[String], files: &mut dyn Files) -> Result<Va
     let props = properties(tool).unwrap_or(&empty);
     let first = first_required(tool);
     let mut out = Map::new();
-    // The argument the word before set from text typed inline, so a word
-    // the shell split off an unquoted value can name the quoted fix.
-    let mut last_inline: Option<(&str, &str)> = None;
-    for (i, word) in words.iter().enumerate() {
+    // The argument the word before set from text typed inline, and that
+    // text, so a word the shell split off an unquoted value joins it again.
+    let mut last_inline: Option<(&str, String)> = None;
+    for word in words {
         let (name, raw) = match keyed(word) {
             Some((key, value)) => match props
                 .get_key_value(key)
@@ -77,9 +77,15 @@ pub fn build(tool: &Value, words: &[String], files: &mut dyn Files) -> Result<Va
             },
             None => match first {
                 Some(name) if !out.contains_key(name) => (name, word.as_str()),
+                // `note=Plans/Sync plan` reaches here as two words: the
+                // value was meant whole, so it is read whole.
                 _ if last_inline.is_some() => {
-                    let (prev, value) = last_inline.unwrap_or_default();
-                    return Err(split_value(prev, value, &words[i..]));
+                    let (prev, typed) = last_inline.take().unwrap_or_default();
+                    let whole = format!("{typed} {word}");
+                    let schema = props.get(prev).unwrap_or(&Value::Null);
+                    out.insert(prev.to_owned(), value_for(prev, schema, &whole, files)?);
+                    last_inline = Some((prev, whole));
+                    continue;
                 }
                 Some(name) => {
                     return Err(format!(
@@ -99,29 +105,13 @@ pub fn build(tool: &Value, words: &[String], files: &mut dyn Files) -> Result<Va
         }
         let schema = props.get(name).unwrap_or(&Value::Null);
         let value = value_for(name, schema, raw, files)?;
-        last_inline = (value.is_string() && !raw.starts_with('@')).then_some((name, raw));
+        // Text, or a list typed as `a,b`: what the shell can split on spaces.
+        let typed = !raw.starts_with('@') && !raw.trim_start().starts_with(['[', '{']);
+        let splittable = value.is_string() || (value.is_array() && typed);
+        last_inline = (splittable && typed).then(|| (name, raw.to_owned()));
         out.insert(name.to_owned(), value);
     }
     Ok(Value::Object(out))
-}
-
-/// The error for words the shell split off an unquoted value, such as
-/// `note=Plans/Sync plan`: the value as it was meant, quoted, so the next
-/// call can be the fixed one.
-fn split_value(name: &str, value: &str, rest: &[String]) -> String {
-    let stray: Vec<&str> = rest
-        .iter()
-        .map(String::as_str)
-        .take_while(|w| keyed(w).is_none())
-        .collect();
-    let whole = std::iter::once(value)
-        .chain(stray.iter().copied())
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "\"{}\" has no name, so the shell split a value that holds spaces. Quote the whole value: {name}=\"{whole}\"",
-        stray.join(" ")
-    )
 }
 
 fn tool_name(tool: &Value) -> &str {
@@ -201,6 +191,15 @@ pub fn value_for(
     };
     let kinds = types(schema);
     let looks_json = matches!(text.trim_start().chars().next(), Some('[' | '{'));
+    // A value that may be text or a list is the list when it is JSON list
+    // text, as `note='["A/One","B/Two"]'`; `[Draft] plan` stays text.
+    if kinds.contains(&"array")
+        && kinds.contains(&"string")
+        && text.trim_start().starts_with('[')
+        && let Ok(list @ Value::Array(_)) = serde_json::from_str::<Value>(text.trim())
+    {
+        return Ok(list);
+    }
     let text = match kinds.iter().find(|k| **k != "null") {
         Some(&"string") if !from_file => inline_text(&text),
         None if !from_file && !looks_json => inline_text(&text),
@@ -226,8 +225,8 @@ pub fn value_for(
                     "{name} is a list of objects, so give it as JSON: {name}='[{{...}}]' or {name}=@file.json"
                 ));
             }
-            let items = text
-                .split(',')
+            let items = list_items(&text)
+                .into_iter()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|part| match item_kind {
@@ -262,9 +261,10 @@ pub fn value_for(
 
 /// Text typed on the command line, which is one line: `\n` in it is a
 /// line break, as an app writes it inline, and `\t` and `\"` are a tab and
-/// a quote. Left exactly as typed when it holds no `\n`, any other
-/// backslash (`\\` too), or a drive path anywhere (`C:\temp\notes.txt`),
-/// so a path is never changed.
+/// a quote, and a backslash before other punctuation (`\&`) is kept as a
+/// Markdown escape. Left exactly as typed when it holds no `\n`, `\\`, a
+/// backslash before a letter or digit (`\d`), or a drive path anywhere
+/// (`C:\temp\notes.txt`), so a path or a pattern is never changed.
 fn inline_text(text: &str) -> String {
     let drive_path = text
         .as_bytes()
@@ -284,10 +284,53 @@ fn inline_text(text: &str) -> String {
             Some('n') => out.push('\n'),
             Some('t') => out.push('\t'),
             Some('"') => out.push('"'),
+            // A Markdown escape, as `\&` or `\_`, stays for the page to
+            // read; `\\` means the backslash itself, so nothing is changed.
+            Some(next) if next.is_ascii_punctuation() && next != '\\' => {
+                out.push('\\');
+                out.push(next);
+            }
             _ => return text.to_owned(),
         }
     }
     out
+}
+
+/// The items of a list typed as `a,b,c`. When the text has both commas
+/// with a space after them and commas without, and the bare ones part it
+/// into words with spaces, only those part items, so prose keeps its
+/// commas: `Which DB, if any?,How to sync` is two items, `a,b, c` three.
+fn list_items(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let spaced = |i: usize| bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace);
+    let commas: Vec<usize> = text.match_indices(',').map(|(i, _)| i).collect();
+    let parts = |cut: &dyn Fn(usize) -> bool| {
+        let mut items = vec![];
+        let mut start = 0;
+        for &i in &commas {
+            if cut(i) {
+                items.push(&text[start..i]);
+                start = i + 1;
+            }
+        }
+        items.push(&text[start..]);
+        items
+    };
+    let every = parts(&|_| true);
+    if !commas.iter().any(|&i| spaced(i)) {
+        return every;
+    }
+    let bare = parts(&|i| !spaced(i));
+    let filled: Vec<&str> = bare
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect();
+    let prose = filled.len() > 1 && filled.iter().all(|part| part.contains(char::is_whitespace));
+    match prose {
+        true => bare,
+        false => every,
+    }
 }
 
 /// A path from the root of no named drive, like `/tmp/plan.md` or
@@ -387,9 +430,10 @@ pub mod tests {
             json!({ "query": "pdf export" }),
             "and works with its name too"
         );
-        assert!(
-            build_words(&search, &["a", "b"]).is_err(),
-            "only one unnamed value"
+        assert_eq!(
+            build_words(&search, &["a", "b"]).unwrap(),
+            json!({ "query": "a b" }),
+            "words the shell split are one value"
         );
         assert!(
             build_words(&search, &["a", "query=b"]).is_err(),
@@ -418,6 +462,30 @@ pub mod tests {
         assert_eq!(
             build_words(&search, &["q", "tags="]).unwrap()["tags"],
             json!([])
+        );
+        // Prose items keep their commas when bare commas part them.
+        assert_eq!(
+            build_words(
+                &search,
+                &["q", "tags=Which DB, if any?,How to sync,Keep notes, or not?"]
+            )
+            .unwrap()["tags"],
+            json!(["Which DB, if any?", "How to sync", "Keep notes, or not?"])
+        );
+        assert_eq!(
+            build_words(&search, &["q", "tags=a,b, c"]).unwrap()["tags"],
+            json!(["a", "b", "c"]),
+            "words, not prose: every comma parts"
+        );
+        assert_eq!(
+            build_words(&search, &["q", "tags=a,b,"]).unwrap()["tags"],
+            json!(["a", "b"]),
+            "a comma at the end parts nothing"
+        );
+        assert_eq!(
+            build_words(&search, &["q", "tags=Ship it, then rest, "]).unwrap()["tags"],
+            json!(["Ship it", "then rest"]),
+            "only spaced commas: every comma parts"
         );
         assert!(build_words(&search, &["q", "limit=five"]).is_err());
         assert!(
@@ -615,6 +683,12 @@ pub mod tests {
             (r"\\server\new", r"\\server\new"),
             (r"see \\nas\new", r"see \\nas\new"),
             (r"match \d+\n", r"match \d+\n"),
+            // A Markdown escape doesn't stop the line breaks.
+            (
+                r"?? Why x: \&'a str?\nIt borrows.\n\n?? Next",
+                "?? Why x: \\&'a str?\nIt borrows.\n\n?? Next",
+            ),
+            (r"parse\_args\nnext", "parse\\_args\nnext"),
             (r"ends with \n\", r"ends with \n\"),
             ("plain", "plain"),
         ];
@@ -648,17 +722,22 @@ pub mod tests {
     }
 
     #[test]
-    fn a_value_the_shell_split_gets_its_quoted_fix() {
+    fn a_value_the_shell_split_is_read_whole() {
         let read = tool("read_note");
-        let err = build_words(&read, &["note_id=Plans/Offline", "sync", "plan"]).unwrap_err();
-        assert!(
-            err.contains("\"sync plan\" has no name")
-                && err.ends_with("note_id=\"Plans/Offline sync plan\""),
-            "{err}"
+        assert_eq!(
+            build_words(&read, &["note_id=Plans/Offline", "sync", "plan"]).unwrap(),
+            json!({ "note_id": "Plans/Offline sync plan" })
         );
         let search = tool("search_ai_notes");
-        let err = build_words(&search, &["pdf", "export", "limit=3"]).unwrap_err();
-        assert!(err.ends_with("query=\"pdf export\""), "{err}");
+        assert_eq!(
+            build_words(&search, &["pdf", "export", "limit=3"]).unwrap(),
+            json!({ "query": "pdf export", "limit": 3 })
+        );
+        // A list typed as a,b: the words go back into the item they left.
+        assert_eq!(
+            build_words(&search, &["q", "tags=one,regex", "crate,two"]).unwrap()["tags"],
+            json!(["one", "regex crate", "two"])
+        );
         let err = build_words(&search, &["q", "limit=3", "x"]).unwrap_err();
         assert!(
             err.contains("only query can be given without its name"),
@@ -708,5 +787,35 @@ pub mod tests {
             let args = build_words(&tool, &["value"]).unwrap();
             assert_eq!(args[first], "value", "{}", tool["name"]);
         }
+    }
+
+    #[test]
+    fn a_value_that_may_be_a_list_is_one_when_it_is_json_list_text() {
+        let read = json!({
+            "name": "read",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "note": { "type": ["string", "array"], "items": { "type": "string" } } },
+                "required": ["note"]
+            }
+        });
+        assert_eq!(
+            build_words(&read, &[r#"note=["A/One","B/Two"]"#]).unwrap(),
+            json!({ "note": ["A/One", "B/Two"] })
+        );
+        assert_eq!(
+            build_words(&read, &[r#"["A/One", "B/Two"]"#]).unwrap(),
+            json!({ "note": ["A/One", "B/Two"] }),
+            "unnamed too"
+        );
+        // Text that only starts with a bracket stays text.
+        assert_eq!(
+            build_words(&read, &["note=[Draft] plan"]).unwrap(),
+            json!({ "note": "[Draft] plan" })
+        );
+        assert_eq!(
+            build_words(&read, &["note=Plans/Sync plan"]).unwrap(),
+            json!({ "note": "Plans/Sync plan" })
+        );
     }
 }

@@ -470,6 +470,18 @@ pub fn mcp_skill_files(data_dir: &std::path::Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The one-call jobs the MCP server's instructions list for the data
+/// folder `data_dir`, in MCP form, with only the tools that are on there:
+/// the same list Connect writes into an app's instructions.
+pub fn mcp_jobs(data_dir: &std::path::Path) -> String {
+    let settings = McpSettings::load(data_dir);
+    if !settings.enabled {
+        return String::new();
+    }
+    let flavor = skill::SkillFlavor::for_settings(skill::SkillVia::Mcp, &settings, "flumen");
+    skill::one_call_jobs(&flavor, settings.notes_access.can_read())
+}
+
 /// Global lookup helper.
 pub fn get(cx: &App) -> Option<Entity<McpBridge>> {
     cx.try_global::<McpHandle>().map(|h| h.0.clone())

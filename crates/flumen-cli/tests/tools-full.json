@@ -1,0 +1,2311 @@
+{
+  "tools": [
+    {
+      "name": "context",
+      "description": "This project's places, next decision number, and what this connection may do; only when work needs them.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "description": "Your model, for note history; any tool takes it"
+          }
+        }
+      },
+      "example": {
+        "model": "Claude Opus 5.5"
+      }
+    },
+    {
+      "name": "browse",
+      "description": "List a folder (default: the project, or top level): its Index line, folders, notes, newest first.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "\"\" is the top level"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "filter": {
+            "type": "string",
+            "description": "A saved filter's name"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "trash": {
+            "type": "boolean",
+            "description": "List the Trash instead"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "folder": "Projects/Flumen"
+      }
+    },
+    {
+      "name": "search",
+      "description": "Find notes holding every word, best first, with matching lines.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "page",
+              "canvas",
+              "pdf"
+            ]
+          },
+          "filter": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Up to 50 (default 10)"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "in_trash": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "example": {
+        "query": "sync conflicts"
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read notes: a page as Markdown, a note space as boxes and lines, and links.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "A path, or up to 10"
+          },
+          "from": {
+            "type": "string",
+            "description": "A cut-off read's next_from"
+          },
+          "max_blocks": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "Default 400"
+          },
+          "blocks": {
+            "type": "boolean",
+            "description": "List blocks with ids"
+          },
+          "images": {
+            "type": "boolean",
+            "description": "Attach up to 6 images"
+          },
+          "render": {
+            "type": "boolean",
+            "description": "A note space's picture instead"
+          },
+          "image": {
+            "type": "string",
+            "description": "One image's picture: its box or block id"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "crop": {
+            "type": "object",
+            "description": "With image: part of it, in its pixels",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ]
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 4096,
+            "description": "A picture's longest side in px (default 1568)"
+          },
+          "background": {
+            "type": "string",
+            "enum": [
+              "light",
+              "dark",
+              "transparent"
+            ]
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ]
+      },
+      "example": {
+        "note": "Projects/Flumen/Plans/Sync plan"
+      }
+    },
+    {
+      "name": "create_page",
+      "description": "Make a page from Markdown, or by kind from its parts, placed and logged.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "Or a .md or .txt file's path"
+          },
+          "folder": {
+            "type": "string",
+            "description": "Default: kind's place, or the project"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "research",
+              "topic",
+              "preference",
+              "roadmap"
+            ],
+            "description": "plan: goal, steps, open_questions. research: question, findings, sources (\"Title URL\"). topic: topic (Rust), summary, points, sources. preference: rule, topic. roadmap: milestone, steps ([x] marks done)"
+          },
+          "if_exists": {
+            "type": "string",
+            "enum": [
+              "append"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "log": {
+            "type": "boolean",
+            "description": "false: no Log line"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "goal": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "open_questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "question": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "topic": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rule": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "milestone": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "kind": "plan",
+        "title": "Sync plan",
+        "goal": "Keep notes the same on two PCs.",
+        "steps": [
+          "Pick a format",
+          "Upload changes"
+        ]
+      }
+    },
+    {
+      "name": "create_canvas",
+      "description": "Make a note space: boxes, shapes, and lines, laid out and sized to fit. The reply says what to fix.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "canvas": {
+            "type": "object",
+            "properties": {
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "A key naming it in each call"
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Markdown"
+                    },
+                    "image": {
+                      "type": "string",
+                      "description": "Makes an image box: the full path of an image file on this PC, or an image hash"
+                    },
+                    "alt": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "text",
+                        "file"
+                      ]
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "width": {
+                      "type": "number",
+                      "description": "Default 320"
+                    },
+                    "color": {
+                      "type": "string",
+                      "description": "Border colour"
+                    },
+                    "background": {
+                      "type": "string"
+                    },
+                    "gradient": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Runs the background or a solid fill into a second colour",
+                      "properties": {
+                        "to": {
+                          "type": "string"
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "down",
+                            "right",
+                            "down-right",
+                            "up-right"
+                          ]
+                        }
+                      }
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back"
+                      ]
+                    },
+                    "below": {
+                      "type": "string"
+                    },
+                    "rightOf": {
+                      "type": "string"
+                    },
+                    "above": {
+                      "type": "string"
+                    },
+                    "leftOf": {
+                      "type": "string"
+                    },
+                    "gap": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 10000
+                    }
+                  }
+                },
+                "description": "Boxes: id (your key for it in every call), text (Markdown) or image (a file's full path), x and y (top-left), color (border) and background (text, red, orange, yellow, green, teal, blue, purple, or pink). Boxes and shapes take below, rightOf, above, or leftOf (a key) with gap"
+              },
+              "shapes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "rectangle",
+                        "diamond",
+                        "ellipse",
+                        "frame"
+                      ]
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "width": {
+                      "type": "number"
+                    },
+                    "height": {
+                      "type": "number"
+                    },
+                    "angle": {
+                      "type": "number"
+                    },
+                    "strokeColor": {
+                      "type": "string"
+                    },
+                    "fill": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "hatch",
+                        "cross",
+                        "solid"
+                      ]
+                    },
+                    "fillColor": {
+                      "type": "string"
+                    },
+                    "gradient": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Runs the background or a solid fill into a second colour",
+                      "properties": {
+                        "to": {
+                          "type": "string"
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "down",
+                            "right",
+                            "down-right",
+                            "up-right"
+                          ]
+                        }
+                      }
+                    },
+                    "strokeWidth": {
+                      "type": "string",
+                      "enum": [
+                        "fine",
+                        "medium",
+                        "bold"
+                      ]
+                    },
+                    "dash": {
+                      "type": "string",
+                      "enum": [
+                        "solid",
+                        "dashed",
+                        "dotted"
+                      ]
+                    },
+                    "rough": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "some",
+                        "full"
+                      ]
+                    },
+                    "round": {
+                      "type": "boolean"
+                    },
+                    "opacity": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 100
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back"
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "labelPosition": {
+                      "type": "string",
+                      "enum": [
+                        "middle",
+                        "top"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "below": {
+                      "type": "string"
+                    },
+                    "rightOf": {
+                      "type": "string"
+                    },
+                    "above": {
+                      "type": "string"
+                    },
+                    "leftOf": {
+                      "type": "string"
+                    },
+                    "gap": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 10000
+                    }
+                  }
+                },
+                "description": "label is Markdown centred on the shape; a frame is a titled area behind what it holds"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "fromNode": {
+                      "type": "string"
+                    },
+                    "fromShape": {
+                      "type": "string"
+                    },
+                    "fromPoint": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "fromSide": {
+                      "type": "string",
+                      "enum": [
+                        "top",
+                        "right",
+                        "bottom",
+                        "left"
+                      ]
+                    },
+                    "fromEnd": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "arrow"
+                      ]
+                    },
+                    "toNode": {
+                      "type": "string"
+                    },
+                    "toShape": {
+                      "type": "string"
+                    },
+                    "toPoint": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "toSide": {
+                      "type": "string",
+                      "enum": [
+                        "top",
+                        "right",
+                        "bottom",
+                        "left"
+                      ]
+                    },
+                    "toEnd": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "arrow"
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    },
+                    "lineStyle": {
+                      "type": "string",
+                      "enum": [
+                        "curve",
+                        "straight",
+                        "elbow"
+                      ]
+                    },
+                    "strokeWidth": {
+                      "type": "string",
+                      "enum": [
+                        "fine",
+                        "medium",
+                        "bold"
+                      ]
+                    },
+                    "dash": {
+                      "type": "string",
+                      "enum": [
+                        "solid",
+                        "dashed",
+                        "dotted"
+                      ]
+                    },
+                    "rough": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "some",
+                        "full"
+                      ]
+                    },
+                    "opacity": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 100
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back"
+                      ]
+                    }
+                  }
+                },
+                "description": "Lines from fromNode, fromShape, or fromPoint [x, y] to toNode, toShape, or toPoint (keys or ids), with an arrow at the to end"
+              }
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "log": {
+            "type": "boolean",
+            "description": "false: no Log line"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "description": "Default auto: Flumen places what has no x and y"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "down",
+              "right",
+              "up",
+              "left"
+            ]
+          },
+          "render": {
+            "type": "boolean",
+            "description": "Send a picture too"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "canvas"
+        ]
+      },
+      "example": {
+        "title": "Sync flow",
+        "canvas": {
+          "nodes": [
+            {
+              "id": "a",
+              "text": "Edit"
+            },
+            {
+              "id": "b",
+              "text": "Upload"
+            }
+          ],
+          "edges": [
+            {
+              "fromNode": "a",
+              "toNode": "b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "edit_page",
+      "description": "Change a page: append adds Markdown at the end or under a heading (?? lines are cards); ops change it, all or none, finding blocks by text.",
+      "annotations": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "append": {
+            "type": "string"
+          },
+          "under": {
+            "type": "string"
+          },
+          "ops": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "replace",
+                    "change",
+                    "insert",
+                    "append",
+                    "prepend",
+                    "remove",
+                    "cards",
+                    "alt"
+                  ]
+                },
+                "find": {
+                  "type": "string",
+                  "description": "replace: words anywhere. Else: the block"
+                },
+                "with": {
+                  "type": "string"
+                },
+                "all": {
+                  "type": "boolean",
+                  "description": "replace: every match"
+                },
+                "block": {
+                  "type": "string"
+                },
+                "markdown": {
+                  "type": "string",
+                  "description": "change: the whole block"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "paragraph",
+                    "heading1",
+                    "heading2",
+                    "heading3",
+                    "bulleted",
+                    "numbered",
+                    "check",
+                    "quote",
+                    "code",
+                    "card"
+                  ]
+                },
+                "done": {
+                  "type": "boolean"
+                },
+                "lang": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "after": {
+                  "type": "string"
+                },
+                "before": {
+                  "type": "string"
+                },
+                "section": {
+                  "type": "boolean",
+                  "description": "after a heading's whole section"
+                },
+                "under": {
+                  "type": "string",
+                  "description": "append, prepend, cards: a heading"
+                },
+                "cards": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "Each {question, answer} or {cloze: \"Paris is in {{c1::France}}\"}",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "question": {
+                        "type": "string"
+                      },
+                      "answer": {
+                        "type": "string"
+                      },
+                      "cloze": {
+                        "type": "string"
+                      },
+                      "color": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "alt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ]
+      },
+      "example": {
+        "note": "Projects/Flumen/Roadmap",
+        "under": "M2. Sync",
+        "append": "- [ ] Show the last sync time"
+      }
+    },
+    {
+      "name": "edit_canvas",
+      "description": "Change a note space as one undo step: add, update, or remove items by key or id.",
+      "annotations": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "add_nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A key naming it in each call"
+                },
+                "text": {
+                  "type": "string",
+                  "description": "Markdown"
+                },
+                "image": {
+                  "type": "string",
+                  "description": "Makes an image box: the full path of an image file on this PC, or an image hash"
+                },
+                "alt": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "file"
+                  ]
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number",
+                  "description": "Default 320"
+                },
+                "color": {
+                  "type": "string",
+                  "description": "Border colour"
+                },
+                "background": {
+                  "type": "string"
+                },
+                "gradient": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Runs the background or a solid fill into a second colour",
+                  "properties": {
+                    "to": {
+                      "type": "string"
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "down",
+                        "right",
+                        "down-right",
+                        "up-right"
+                      ]
+                    }
+                  }
+                },
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back"
+                  ]
+                },
+                "below": {
+                  "type": "string"
+                },
+                "rightOf": {
+                  "type": "string"
+                },
+                "above": {
+                  "type": "string"
+                },
+                "leftOf": {
+                  "type": "string"
+                },
+                "gap": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000
+                }
+              }
+            },
+            "description": "As in create_canvas"
+          },
+          "add_shapes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "rectangle",
+                    "diamond",
+                    "ellipse",
+                    "frame"
+                  ]
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number"
+                },
+                "height": {
+                  "type": "number"
+                },
+                "angle": {
+                  "type": "number"
+                },
+                "strokeColor": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "hatch",
+                    "cross",
+                    "solid"
+                  ]
+                },
+                "fillColor": {
+                  "type": "string"
+                },
+                "gradient": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Runs the background or a solid fill into a second colour",
+                  "properties": {
+                    "to": {
+                      "type": "string"
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "down",
+                        "right",
+                        "down-right",
+                        "up-right"
+                      ]
+                    }
+                  }
+                },
+                "strokeWidth": {
+                  "type": "string",
+                  "enum": [
+                    "fine",
+                    "medium",
+                    "bold"
+                  ]
+                },
+                "dash": {
+                  "type": "string",
+                  "enum": [
+                    "solid",
+                    "dashed",
+                    "dotted"
+                  ]
+                },
+                "rough": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "some",
+                    "full"
+                  ]
+                },
+                "round": {
+                  "type": "boolean"
+                },
+                "opacity": {
+                  "type": "integer",
+                  "minimum": 10,
+                  "maximum": 100
+                },
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "labelPosition": {
+                  "type": "string",
+                  "enum": [
+                    "middle",
+                    "top"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "below": {
+                  "type": "string"
+                },
+                "rightOf": {
+                  "type": "string"
+                },
+                "above": {
+                  "type": "string"
+                },
+                "leftOf": {
+                  "type": "string"
+                },
+                "gap": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000
+                }
+              }
+            }
+          },
+          "add_edges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "fromNode": {
+                  "type": "string"
+                },
+                "fromShape": {
+                  "type": "string"
+                },
+                "fromPoint": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "fromSide": {
+                  "type": "string",
+                  "enum": [
+                    "top",
+                    "right",
+                    "bottom",
+                    "left"
+                  ]
+                },
+                "fromEnd": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "arrow"
+                  ]
+                },
+                "toNode": {
+                  "type": "string"
+                },
+                "toShape": {
+                  "type": "string"
+                },
+                "toPoint": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "toSide": {
+                  "type": "string",
+                  "enum": [
+                    "top",
+                    "right",
+                    "bottom",
+                    "left"
+                  ]
+                },
+                "toEnd": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "arrow"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "lineStyle": {
+                  "type": "string",
+                  "enum": [
+                    "curve",
+                    "straight",
+                    "elbow"
+                  ]
+                },
+                "strokeWidth": {
+                  "type": "string",
+                  "enum": [
+                    "fine",
+                    "medium",
+                    "bold"
+                  ]
+                },
+                "dash": {
+                  "type": "string",
+                  "enum": [
+                    "solid",
+                    "dashed",
+                    "dotted"
+                  ]
+                },
+                "rough": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "some",
+                    "full"
+                  ]
+                },
+                "opacity": {
+                  "type": "integer",
+                  "minimum": 10,
+                  "maximum": 100
+                },
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back"
+                  ]
+                }
+              }
+            }
+          },
+          "insert": {
+            "type": "array",
+            "description": "{id, text, between: [a, b]} puts a box on line a -> b",
+            "items": {
+              "type": "object",
+              "required": [
+                "text",
+                "between"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "box",
+                    "rectangle",
+                    "diamond",
+                    "ellipse"
+                  ]
+                },
+                "color": {
+                  "type": "string"
+                },
+                "between": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              }
+            }
+          },
+          "update_nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A key naming it in each call"
+                },
+                "text": {
+                  "type": "string",
+                  "description": "Markdown"
+                },
+                "gap": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000
+                },
+                "alt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "leftOf": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number",
+                  "description": "Default 320"
+                },
+                "color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Border colour"
+                },
+                "background": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "gradient": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Runs the background or a solid fill into a second colour",
+                  "properties": {
+                    "to": {
+                      "type": "string"
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "down",
+                        "right",
+                        "down-right",
+                        "up-right"
+                      ]
+                    }
+                  }
+                },
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back"
+                  ]
+                },
+                "below": {
+                  "type": "string"
+                },
+                "rightOf": {
+                  "type": "string"
+                },
+                "above": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ]
+            },
+            "description": "Each a key or id and the fields to change; null clears a colour or alt"
+          },
+          "update_shapes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "gap": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number"
+                },
+                "height": {
+                  "type": "number"
+                },
+                "angle": {
+                  "type": "number"
+                },
+                "strokeColor": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "hatch",
+                    "cross",
+                    "solid"
+                  ]
+                },
+                "fillColor": {
+                  "type": "string"
+                },
+                "gradient": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Runs the background or a solid fill into a second colour",
+                  "properties": {
+                    "to": {
+                      "type": "string"
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "down",
+                        "right",
+                        "down-right",
+                        "up-right"
+                      ]
+                    }
+                  }
+                },
+                "strokeWidth": {
+                  "type": "string",
+                  "enum": [
+                    "fine",
+                    "medium",
+                    "bold"
+                  ]
+                },
+                "dash": {
+                  "type": "string",
+                  "enum": [
+                    "solid",
+                    "dashed",
+                    "dotted"
+                  ]
+                },
+                "rough": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "some",
+                    "full"
+                  ]
+                },
+                "round": {
+                  "type": "boolean"
+                },
+                "opacity": {
+                  "type": "integer",
+                  "minimum": 10,
+                  "maximum": 100
+                },
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back"
+                  ]
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "labelPosition": {
+                  "type": "string",
+                  "enum": [
+                    "middle",
+                    "top"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "below": {
+                  "type": "string"
+                },
+                "rightOf": {
+                  "type": "string"
+                },
+                "above": {
+                  "type": "string"
+                },
+                "leftOf": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ]
+            },
+            "description": "Not kind; null label removes it"
+          },
+          "update_edges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "fromNode": {
+                  "type": "string"
+                },
+                "fromShape": {
+                  "type": "string"
+                },
+                "fromPoint": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "fromSide": {
+                  "type": "string",
+                  "enum": [
+                    "top",
+                    "right",
+                    "bottom",
+                    "left"
+                  ]
+                },
+                "fromEnd": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "arrow"
+                  ]
+                },
+                "toNode": {
+                  "type": "string"
+                },
+                "toShape": {
+                  "type": "string"
+                },
+                "toPoint": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "toSide": {
+                  "type": "string",
+                  "enum": [
+                    "top",
+                    "right",
+                    "bottom",
+                    "left"
+                  ]
+                },
+                "toEnd": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "arrow"
+                  ]
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "color": {
+                  "type": "string"
+                },
+                "lineStyle": {
+                  "type": "string",
+                  "enum": [
+                    "curve",
+                    "straight",
+                    "elbow"
+                  ]
+                },
+                "strokeWidth": {
+                  "type": "string",
+                  "enum": [
+                    "fine",
+                    "medium",
+                    "bold"
+                  ]
+                },
+                "dash": {
+                  "type": "string",
+                  "enum": [
+                    "solid",
+                    "dashed",
+                    "dotted"
+                  ]
+                },
+                "rough": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "some",
+                    "full"
+                  ]
+                },
+                "opacity": {
+                  "type": "integer",
+                  "minimum": 10,
+                  "maximum": 100
+                },
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back"
+                  ]
+                }
+              },
+              "required": [
+                "id"
+              ]
+            },
+            "description": "A new from*/to* or side moves that end"
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys or ids; a line also as a -> b"
+          },
+          "relayout": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids to lay out again; the rest stay"
+          },
+          "pinned": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Or ids to keep; the rest is laid out"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "description": "Default auto: Flumen places what has no x and y"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "down",
+              "right",
+              "up",
+              "left"
+            ]
+          },
+          "render": {
+            "type": "boolean",
+            "description": "Send a picture too"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ]
+      },
+      "example": {
+        "note": "Projects/Flumen/Diagrams/Sync flow",
+        "add_nodes": [
+          {
+            "id": "c",
+            "text": "Merge",
+            "below": "b"
+          }
+        ]
+      }
+    },
+    {
+      "name": "organize",
+      "description": "Move, rename, and tag notes.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "Paths, 1 to 50"
+          },
+          "move_to": {
+            "type": "string",
+            "description": "Made if missing; \"\" is the top level"
+          },
+          "rename": {
+            "type": "string",
+            "description": "For one note"
+          },
+          "add_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remove_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notes"
+        ]
+      },
+      "example": {
+        "notes": [
+          "Buy milk"
+        ],
+        "move_to": "Inbox"
+      }
+    },
+    {
+      "name": "note",
+      "description": "Save a quick note where the user keeps them.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "example": {
+        "text": "Call the bank about the card."
+      }
+    },
+    {
+      "name": "log",
+      "description": "Add a dated line to the project's Log, with your app, for work outside Flumen.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What happened"
+          },
+          "project": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "example": {
+        "text": "Built the sync prototype."
+      }
+    },
+    {
+      "name": "decide",
+      "description": "Record the project's next numbered decision, with its Status and Log lines.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Without a number"
+          },
+          "context": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "decision": {
+            "type": "string"
+          },
+          "consequences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "Default accepted"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "log": {
+            "type": "boolean",
+            "description": "false: no Log line"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "example": {
+        "title": "Keep versions in SQLite",
+        "context": "Restores must be atomic.",
+        "decision": "Keep versions as rows in SQLite."
+      }
+    },
+    {
+      "name": "tick",
+      "description": "Tick a checklist step (default: the project's Roadmap), add one beside it, log it.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string",
+            "description": "Its text or a unique part"
+          },
+          "block": {
+            "type": "string",
+            "description": "Or its id"
+          },
+          "note": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean",
+            "description": "false unticks"
+          },
+          "add_after": {
+            "type": "string",
+            "description": "A new step's text"
+          },
+          "add_before": {
+            "type": "string"
+          },
+          "log": {
+            "type": "boolean",
+            "description": "false: no Log line"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "step": "Upload changes",
+        "add_after": "Retry failed uploads"
+      }
+    },
+    {
+      "name": "setup",
+      "description": "Set up the user's notes: no answers gives the rounds to show; answers make every folder and Index.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "answers": {
+            "type": "object",
+            "description": "{}: the defaults; else lines by round.item, like {\"3.2\": \"Dates: 27.11.2026.\"}, and picks: [{text, to, from}]"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "answers": {
+          "3.2": "Dates: 27.11.2026."
+        }
+      }
+    },
+    {
+      "name": "trash",
+      "description": "Move notes to the Trash for 30 days, all or none.",
+      "annotations": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "Paths, 1 to 50"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notes"
+        ]
+      },
+      "example": {
+        "notes": [
+          "Old draft"
+        ]
+      }
+    },
+    {
+      "name": "restore",
+      "description": "Bring notes back from the Trash.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "Paths, 1 to 50"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notes"
+        ]
+      },
+      "example": {
+        "notes": [
+          "Old draft"
+        ]
+      }
+    },
+    {
+      "name": "tasks",
+      "description": "List tasks, or the board's cards.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "all",
+              "today",
+              "upcoming",
+              "board"
+            ]
+          },
+          "column": {
+            "type": "string",
+            "description": "A board column's name"
+          },
+          "label": {
+            "type": "string"
+          },
+          "include_done": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full"
+            ]
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "view": "today"
+      }
+    },
+    {
+      "name": "create_task",
+      "description": "Add a task, or with column, description, checklist, or labels, a board card.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "due": {
+            "type": "string",
+            "description": "Like 2026-11-27"
+          },
+          "column": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "checklist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "estimate": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "description": "Like 30m or 1h 15m"
+          },
+          "repeat": {
+            "type": "string",
+            "description": "daily, weekly, monthly, yearly, or \"every 2 weeks\""
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "example": {
+        "title": "Renew my passport",
+        "due": "2026-12-01"
+      }
+    },
+    {
+      "name": "update_task",
+      "description": "Change a task or card; null clears due, estimate, or repeat.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Its title or id"
+          },
+          "title": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "column": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "add_checklist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tick": {
+            "type": "string",
+            "description": "A checklist step"
+          },
+          "estimate": {
+            "type": [
+              "string",
+              "integer",
+              "null"
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Replaces its labels"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ]
+      },
+      "example": {
+        "task": "Renew my passport",
+        "done": true
+      }
+    },
+    {
+      "name": "timer",
+      "description": "Read or control the Focus timer.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "pause",
+              "resume",
+              "stop",
+              "reset",
+              "start_next"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "pomodoro",
+              "countdown",
+              "stopwatch"
+            ]
+          },
+          "minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600,
+            "description": "A countdown's length"
+          },
+          "task": {
+            "type": "string",
+            "description": "Its title or id"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "action": "start",
+        "minutes": 25,
+        "task": "Renew my passport"
+      }
+    }
+  ]
+}

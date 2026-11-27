@@ -2,21 +2,25 @@
 //! entry in a project's Log), `decide` (the next numbered decision), and
 //! `tick` (a checklist step done, with a step added beside it). Where each
 //! goes and how it is named come from the `## Places` section, so an agent
-//! never browses for it or numbers anything.
+//! never browses for it or numbers anything. A Log line gets its date and
+//! the app's name from Flumen, and a decision, a ticked step, and a note
+//! made by kind add their own Log line.
 
 use flumen_model::{
-    AiScope, Block, BlockId, BlockKind, Document, FolderId, InsertAt, Layout, PageOp, ParsedBlock,
-    SpaceId,
+    AiScope, Block, BlockId, BlockKind, Day, Document, FolderId, HeadingLevel, InsertAt, Layout, PageOp,
+    PREFERENCES_FOLDER, ParsedBlock, PathError, SpaceId, link_title,
 };
 use serde_json::{Map, Value, json};
 
 use super::cards::check_markdown_cards;
 use super::create::{converted_json, note_error, page_blocks, title_arg};
+use super::dates::{DateForm, form_in_preferences, leading_date};
 use super::edit_page::{unescaped, unmarked};
-use super::places::{Quick, naming_in, next_decision, places, project_places};
+use super::kinds::{decision_markdown, root_lines};
+use super::places::{Places, Quick, naming_in, next_decision, places, project_places};
 use super::{
-    Call, Host, Reply, keep_after, load_visible, note_ref, open_note, require_write,
-    str_arg, tag_names, text,
+    Call, Host, Reply, call_text, keep_after, load_visible, open_note, require_write, str_arg,
+    tag_names, text,
 };
 use crate::shell::AppLibrary;
 
@@ -24,6 +28,8 @@ use crate::shell::AppLibrary;
 const SCRATCH: &str = "scratch";
 /// How many checklist items an error about `step` names.
 const ITEMS_SHOWN: usize = 8;
+/// The longest a separator after a Log line's date may be, as `: `.
+const SEPARATOR_MAX: usize = 4;
 
 /// `field`'s text, which can't be empty.
 fn needed<'a>(args: &'a Value, field: &str, what: &str) -> Result<&'a str, String> {
@@ -33,12 +39,14 @@ fn needed<'a>(args: &'a Value, field: &str, what: &str) -> Result<&'a str, Strin
     }
 }
 
-/// `{path, id}` and more, as one JSON text part.
+/// `{path}` and more, as one JSON text part. Paths name notes, so the
+/// reply holds no id.
 fn reply(lib: &AppLibrary, scope: &AiScope, id: SpaceId, more: Map<String, Value>) -> Vec<Value> {
-    let mut out = match note_ref(lib, scope, id) {
-        Value::Object(named) => named,
-        _ => Map::new(),
-    };
+    let mut out = Map::new();
+    out.insert(
+        "path".into(),
+        json!(lib.ai_note_path(id, scope).unwrap_or_default()),
+    );
     out.extend(more);
     text(Value::Object(out))
 }
@@ -97,7 +105,9 @@ pub(super) async fn note<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
             .map_err(|err| note_error(err, "text"))?;
         let mut more = Map::new();
         let shown = super::shown_tags(lib, lib.space(id).expect("just made"), call.tag());
-        more.insert("tags".into(), json!(shown));
+        if !shown.is_empty() {
+            more.insert("tags".into(), json!(shown));
+        }
         if !converted.is_empty() {
             more.insert("converted".into(), Value::Array(converted));
         }
@@ -115,15 +125,19 @@ fn is_list(block: &Block) -> bool {
     )
 }
 
+/// The entries of a Log: its list lines at the top level.
+fn entries(doc: &Document) -> Vec<&Block> {
+    doc.iter()
+        .map(|(block, _)| block)
+        .filter(|block| is_list(block) && block.depth() == 0)
+        .collect()
+}
+
 /// Where a new Log entry goes: before the first entry when the entries run
 /// newest first (their dates say so), else after the last list line, or
 /// at the end of a page with none.
 fn log_place(doc: &Document) -> (InsertAt, &'static str) {
-    let entries: Vec<&Block> = doc
-        .iter()
-        .map(|(block, _)| block)
-        .filter(|block| is_list(block) && block.depth() == 0)
-        .collect();
+    let entries = entries(doc);
     if let [first, .., last] = entries.as_slice()
         && let (Some(newest), Some(oldest)) = (date_key(first.text()), date_key(last.text()))
         && newest > oldest
@@ -144,6 +158,22 @@ fn log_place(doc: &Document) -> (InsertAt, &'static str) {
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
+const MONTH_NAMES: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+/// The years a Log entry's date can name.
+const YEARS: std::ops::RangeInclusive<u32> = 1900..=2199;
 
 /// The date a Log entry starts with, as `(year, month, day)`: `2026-11-26`,
 /// `26 Nov 2026`, `Nov 26, 2026`, `26.11.2026`, or `11/26/2026`. Only to
@@ -161,21 +191,27 @@ pub(super) fn date_key(text: &str) -> Option<(u32, u32, u32)> {
         return None;
     };
     let num = |w: &str| w.parse::<u32>().ok();
+    // A month is its whole name or its standard short name, as a word of
+    // its own: "Decreased" is no December.
     let month = |w: &str| {
         MONTHS
             .iter()
-            .position(|m| w.starts_with(m))
+            .zip(MONTH_NAMES)
+            .position(|(short, long)| w == *short || w == long || (*short == "sep" && w == "sept"))
             .map(|ix| ix as u32 + 1)
     };
-    let (year, month, day) = match (num(a), num(b), num(c)) {
-        (Some(y), Some(m), Some(d)) if y > 999 => (y, m, d),
-        (Some(x), Some(y), Some(z)) if z > 999 => match (x > 12, y > 12) {
-            (false, true) => (z, x, y),
-            _ => (z, y, x),
+    let year = |w: &str| num(w).filter(|y| YEARS.contains(y) && w.len() == 4);
+    let (year, month, day) = match (year(a), num(b), num(c)) {
+        (Some(y), Some(m), Some(d)) => (y, m, d),
+        _ => match (num(a), num(b), year(c)) {
+            (Some(x), Some(y), Some(z)) => match (x > 12, y > 12) {
+                (false, true) => (z, x, y),
+                _ => (z, y, x),
+            },
+            (Some(d), None, Some(y)) => (y, month(b)?, d),
+            (None, Some(d), Some(y)) => (y, month(a)?, d),
+            _ => return None,
         },
-        (Some(d), None, Some(y)) if y > 999 => (y, month(b)?, d),
-        (None, Some(d), Some(y)) if y > 999 => (y, month(a)?, d),
-        _ => return None,
     };
     ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some((year, month, day))
 }
@@ -201,27 +237,153 @@ fn entry_markdown(text: &str) -> String {
     out
 }
 
-pub(super) async fn log<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
-    require_write(&call.settings)?;
-    let words = needed(args, "text", "the entry, with its date as the user writes dates")?;
-    let (_, base, places) = project_places(host, call, str_arg(args, "project")).await?;
-    let (folder_path, title) = split_page(&base, &places.log);
-    let path = format!("{folder_path}/{title}");
-    let (blocks, converted) = blocks_of(host, "text", &entry_markdown(words)).await?;
-    let scope = &call.scope;
-    // Several visible Logs is an error that lists them, not a reason to
-    // make another.
-    let existing = match host.lib(|lib| lib.ai_resolve_note(&path, scope)) {
-        Ok(id) => Some(id),
-        Err(err @ flumen_model::PathError::Several { .. }) => return Err(format!("project: {err}")),
-        Err(_) => None,
+/// How dates are written in a Log line: the form, and what follows the
+/// date, as `: `.
+pub(super) type DateStyle = (DateForm, String);
+
+/// How the Log's newest dated line writes its date.
+fn log_style(doc: &Document) -> Option<DateStyle> {
+    let entries = entries(doc);
+    let newest_first = log_place(doc).1 == "top";
+    let style = |block: &&Block| -> Option<DateStyle> {
+        let text = block.text().trim_start();
+        let (form, used) = leading_date(text)?;
+        // Only what separates: `#42` or `.gitignore` after it is the
+        // entry's own text.
+        let separator: String = text[used..]
+            .chars()
+            .take_while(|c| matches!(c, ' ' | ':' | '-' | '–' | '—' | '|'))
+            .take(SEPARATOR_MAX)
+            .collect();
+        // A dash cut off from its space would join the next words.
+        let separator = match separator.trim_end().len() < separator.len() {
+            true => separator,
+            false => separator.trim_end_matches(['-', '–', '—']).to_owned(),
+        };
+        Some((
+            form,
+            match separator.is_empty() {
+                true => " ".into(),
+                false => separator,
+            },
+        ))
     };
-    let now = host.now();
-    let mut more = Map::new();
-    if !converted.is_empty() {
-        more.insert("converted".into(), Value::Array(converted));
+    match newest_first {
+        true => entries.iter().find_map(style),
+        false => entries.iter().rev().find_map(style),
     }
-    let entry_text = |lib: &AppLibrary, id: SpaceId, added: &[flumen_model::BlockId]| {
+}
+
+/// The date form an Always line asks for ("Write dates like 27 Nov
+/// 2026"), else ISO.
+pub(super) async fn preferred_form<H: Host>(host: &mut H, call: &Call) -> DateForm {
+    if !call.settings.notes_access.can_read() {
+        return DateForm::Iso;
+    }
+    let needed: Vec<SpaceId> = host.lib(|lib| {
+        lib.ai_context_notes(&call.scope)
+            .into_iter()
+            .filter(|note| lib.needs_document(*note))
+            .collect()
+    });
+    for note in needed {
+        let _ = host.load(note).await;
+    }
+    let always = host.lib(|lib| lib.ai_context(&call.scope).always);
+    form_in_preferences(always.iter().map(String::as_str)).unwrap_or_default()
+}
+
+/// The user's dates: as the Log's newest dated line writes them, else as
+/// an Always line says, else ISO, followed by `: `.
+async fn date_style<H: Host>(host: &mut H, call: &Call, log: Option<SpaceId>) -> DateStyle {
+    let from_log = log.and_then(|id| host.lib(|lib| lib.document(id).and_then(log_style)));
+    match from_log {
+        Some(style) => style,
+        None => (preferred_form(host, call).await, ": ".into()),
+    }
+}
+
+/// Whether a line already ends with the app's name in brackets, as
+/// `(Claude Code)` or `(2026-11-27, Claude Code)`.
+fn names_app(line: &str, app: &str) -> bool {
+    let line = line.trim_end().trim_end_matches('.').trim_end();
+    let Some(open) = line.rfind('(') else {
+        return false;
+    };
+    line.ends_with(')') && line[open..].to_lowercase().contains(&app.to_lowercase())
+}
+
+/// A Log line from what happened: today's date in front, unless it
+/// already starts with a date, and ` (<app>)` at the end of its first
+/// line, unless it names the app there.
+pub(super) fn log_line(words: &str, style: &DateStyle, today: Day, app: &str) -> String {
+    let text = words.trim();
+    let text = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|mark| text.strip_prefix(mark))
+        .unwrap_or(text)
+        .trim_start();
+    let (first, rest) = match text.split_once('\n') {
+        Some((first, rest)) => (first.trim_end(), Some(rest)),
+        None => (text, None),
+    };
+    let dated = leading_date(first).is_some() || date_key(first).is_some();
+    let mut line = match dated {
+        true => first.to_owned(),
+        false => format!("{}{}{first}", style.0.write(today), style.1),
+    };
+    if !names_app(&line, app) {
+        line.push_str(&format!(" ({app})"));
+    }
+    match rest {
+        Some(rest) => format!("{line}\n{rest}"),
+        None => line,
+    }
+}
+
+/// What a Log write did.
+pub(super) struct Logged {
+    /// The Log's path.
+    pub path: String,
+    /// The line as it was written.
+    pub entry: String,
+    /// The Log was made for it.
+    pub made: bool,
+    pub converted: Vec<Value>,
+}
+
+/// The Log of the project at `base`, when the call sees one. Several is
+/// an error, not a reason to make another.
+fn find_log(lib: &AppLibrary, scope: &AiScope, path: &str) -> Result<Option<SpaceId>, String> {
+    match lib.ai_resolve_note(path, scope) {
+        Ok(id) => Ok(Some(id)),
+        Err(err @ PathError::Several { .. }) => Err(format!("project: {err}")),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Adds `words` as a line of the Log of the project at `base`, with its
+/// date and the app's name, making the Log when there is none.
+async fn write_log<H: Host>(
+    host: &mut H,
+    call: &Call,
+    base: &str,
+    places: &Places,
+    words: &str,
+) -> Result<Logged, String> {
+    let (folder_path, title) = split_page(base, &places.log);
+    let path = format!("{folder_path}/{title}");
+    let scope = &call.scope;
+    let existing = host.lib(|lib| find_log(lib, scope, &path))?;
+    if let Some(id) = existing {
+        load_visible(host, call, id).await?;
+    }
+    let style = date_style(host, call, existing).await;
+    let today = host.today();
+    let line = log_line(words, &style, today, &call.client.app_name);
+    let (blocks, converted) = blocks_of(host, "text", &entry_markdown(&line)).await?;
+    let now = host.now();
+    let entry_text = |lib: &AppLibrary, id: SpaceId, added: &[BlockId]| {
         let doc = lib.document(id)?;
         let first = added.first().and_then(|block| doc.block(*block))?;
         Some(first.text().to_owned())
@@ -233,51 +395,221 @@ pub(super) async fn log<H: Host>(host: &mut H, call: &Call, args: &Value) -> Rep
             title.clone(),
         )];
         page.extend(blocks);
-        let (id, out) = host.lib_mut(|lib| -> Result<_, String> {
+        let logged = host.lib_mut(|lib| -> Result<_, String> {
             let folder = lib
                 .ai_ensure_folder(&folder_path, scope, now)
                 .map_err(|err| format!("project: {err}"))?;
             let (id, block_ids) = lib
                 .create_ai_page_in(Some(&title), page, folder, scope, &[], now)
                 .map_err(|err| note_error(err, "project"))?;
-            more.insert("entry".into(), json!(entry_text(lib, id, &block_ids[1..])));
-            more.insert("at".into(), json!("end"));
-            more.insert("made".into(), json!(true));
-            Ok((id, reply(lib, scope, id, more)))
+            Ok((
+                id,
+                Logged {
+                    path: lib.ai_note_path(id, scope).unwrap_or_default(),
+                    entry: entry_text(lib, id, &block_ids[1..]).unwrap_or_default(),
+                    made: true,
+                    converted,
+                },
+            ))
         })?;
-        keep_after(host, call, id);
-        return Ok(out);
+        keep_after(host, call, logged.0);
+        return Ok(logged.1);
     };
-    load_visible(host, call, id).await?;
-    let out = host.lib_mut(|lib| -> Result<_, String> {
+    let logged = host.lib_mut(|lib| -> Result<_, String> {
         let doc = lib.document(id).ok_or_else(super::gone)?;
         if doc.layout() != Layout::Pages {
             return Err(format!(
                 "project: \"{path}\" is a note space, not a page; the Log must be a page"
             ));
         }
-        let (at, end) = log_place(doc);
+        let (at, _) = log_place(doc);
         let edits = lib
-            .ai_apply_page_ops(id, scope, None, vec![PageOp::InsertBlocks { at, blocks }], now)
+            .ai_apply_page_ops(
+                id,
+                scope,
+                None,
+                vec![PageOp::InsertBlocks { at, blocks }],
+                now,
+            )
             .map_err(|err| note_error(err, "text"))?;
-        more.insert("entry".into(), json!(entry_text(lib, id, &edits.added)));
-        more.insert("at".into(), json!(end));
-        Ok(reply(lib, scope, id, more))
+        Ok(Logged {
+            path: lib.ai_note_path(id, scope).unwrap_or_default(),
+            entry: entry_text(lib, id, &edits.added).unwrap_or_default(),
+            made: false,
+            converted,
+        })
     })?;
     keep_after(host, call, id);
-    Ok(out)
+    Ok(logged)
+}
+
+pub(super) async fn log<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    require_write(&call.settings)?;
+    let words = needed(
+        args,
+        "text",
+        "what happened, such as \"Saved the sync plan\"",
+    )?;
+    let (_, base, places) = project_places(host, call, str_arg(args, "project")).await?;
+    let logged = write_log(host, call, &base, &places, words).await?;
+    let mut out = json!({ "path": logged.path, "entry": logged.entry });
+    if logged.made {
+        out["made"] = json!(true);
+    }
+    if !logged.converted.is_empty() {
+        out["converted"] = Value::Array(logged.converted);
+    }
+    Ok(text(out))
+}
+
+/// Adds one line to `project`'s Log for work a tool just did, in Flumen or
+/// on a note space: `what` is what happened, such as `Saved the plan
+/// [[Projects/Flumen/Plans/Sync plan|Sync plan]].`, and the date and the
+/// app's name are added as `log` adds them. For the diagram tools too.
+pub(super) async fn log_for<H: Host>(
+    host: &mut H,
+    call: &Call,
+    project: FolderId,
+    what: &str,
+) -> Result<Logged, String> {
+    let places = places(host, call, Some(project)).await;
+    let base = host.lib(|lib| lib.folder_path(project));
+    write_log(host, call, &base, &places, what).await
+}
+
+/// `log_for`, unless the call says `log: false`, with what it did in the
+/// reply's fields: `logged: true`, or `logged: false` and why.
+pub(super) async fn auto_log<H: Host>(
+    host: &mut H,
+    call: &Call,
+    args: &Value,
+    project: Option<FolderId>,
+    what: &str,
+    out: &mut Map<String, Value>,
+) {
+    if args.get("log").and_then(Value::as_bool) == Some(false) {
+        return;
+    }
+    let Some(project) = project else {
+        return;
+    };
+    match log_for(host, call, project, what).await {
+        Ok(_) => {
+            out.insert("logged".into(), json!(true));
+        }
+        Err(why) => {
+            out.insert("logged".into(), json!(false));
+            out.insert("log_error".into(), json!(why));
+        }
+    }
+}
+
+/// A note as a Log line links it: `[[path|title]]`, which keeps every
+/// character of both as written. A path or title such a link can't hold
+/// (a bracket, a `|` in the path, a line break) is the title in quotes,
+/// escaped, so it still reads as written.
+pub(super) fn link_to(lib: &AppLibrary, scope: &AiScope, id: SpaceId) -> String {
+    let path = lib.ai_note_path(id, scope).unwrap_or_default();
+    let title = lib.space(id).map(link_title).unwrap_or_default();
+    let linkable = !path.contains(['[', ']', '|', '\n'])
+        && !title.contains(['[', ']', '\n'])
+        && !path.trim().is_empty()
+        && !title.trim().is_empty();
+    match linkable {
+        true => format!("[[{path}|{title}]]"),
+        false => format!("\"{}\"", literal(&title)),
+    }
+}
+
+/// `text` with every character inline Markdown would read escaped, so a
+/// tool's own words in a line (a step's text, a title) come out as
+/// written.
+pub(super) fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut last = None;
+    while let Some(ch) = chars.next() {
+        // `==` would read back as a highlight.
+        let paired = ch == '=' && (last == Some('=') || chars.peek() == Some(&'='));
+        if paired || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '~') {
+            out.push('\\');
+        }
+        out.push(ch);
+        last = Some(ch);
+    }
+    out
+}
+
+/// The project a note is in: the connection's when it holds the note,
+/// else the folder in the projects folder the note sits in.
+pub(super) fn project_of(
+    lib: &AppLibrary,
+    scope: &AiScope,
+    note: SpaceId,
+    projects: &str,
+) -> Option<FolderId> {
+    let folder = lib.space_folder(note)?;
+    if let Some(project) = lib.ai_project(scope)
+        && lib.folder_within(folder, project)
+    {
+        return Some(project);
+    }
+    let mut at = Some(folder);
+    let mut steps = 0;
+    while let Some(id) = at {
+        let parent = lib.folder(id).and_then(|f| f.parent());
+        if let Some(parent) = parent
+            && lib.folder_path(parent).eq_ignore_ascii_case(projects)
+        {
+            return Some(id);
+        }
+        at = parent;
+        steps += 1;
+        if steps > flumen_model::AI_PATH_DEPTH_MAX + 64 {
+            return None;
+        }
+    }
+    None
 }
 
 pub(super) async fn decide<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
-    let title = needed(args, "title", "the decision's title, without a number")?.trim();
-    let markdown = needed(args, "markdown", "the decision's text")?;
-    let (_, base, places) = project_places(host, call, str_arg(args, "project")).await?;
-    let (blocks, converted) = blocks_of(host, "markdown", markdown).await?;
+    let title = needed(
+        args,
+        "title",
+        "what was decided, in a few words, without a number",
+    )?
+    .trim();
+    let (project, base, places) = project_places(host, call, str_arg(args, "project")).await?;
+    let lines = root_lines(host, call).await;
+    let (log_folder, log_title) = split_page(&base, &places.log);
+    let log_path = format!("{log_folder}/{log_title}");
+    let log_note = host.lib(|lib| find_log(lib, &call.scope, &log_path).ok().flatten());
+    if let Some(log) = log_note {
+        let _ = load_visible(host, call, log).await;
+    }
+    let style = date_style(host, call, log_note).await;
+    let today = host.today();
+    let status = str_arg(args, "status")
+        .map(str::trim)
+        .filter(|status| !status.is_empty())
+        .unwrap_or("accepted");
+    let status_line = format!("Status: {status}, {}.", style.0.write(today));
+    let markdown = decision_markdown(args, &lines, &status_line).ok_or_else(|| {
+        format!(
+            "decision: give what was decided, as in {}",
+            call_text(
+                call,
+                "decide",
+                json!({ "title": title, "context": "Why it came up.", "decision": "What was decided." })
+            )
+        )
+    })?;
+    let (blocks, converted) = blocks_of(host, "markdown", &markdown).await?;
     let path = format!("{base}/{}", places.decisions);
     let scope = &call.scope;
     let now = host.now();
-    let (id, out) = host.lib_mut(|lib| -> Result<_, String> {
+    let (id, mut more) = host.lib_mut(|lib| -> Result<_, String> {
         let folder: Option<FolderId> = lib
             .ai_ensure_folder(&path, scope, now)
             .map_err(|err| format!("project: {err}"))?;
@@ -287,7 +619,7 @@ pub(super) async fn decide<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             true => {
                 more.insert(
                     "numbered".into(),
-                    json!("the title already starts with a number, so it was used as given; give the title alone and Flumen numbers it"),
+                    json!("the title's own number was used as given; give the title alone and Flumen numbers it"),
                 );
                 title.to_owned()
             }
@@ -303,10 +635,12 @@ pub(super) async fn decide<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         if !converted.is_empty() {
             more.insert("converted".into(), Value::Array(converted));
         }
-        Ok((id, reply(lib, scope, id, more)))
+        Ok((id, more))
     })?;
     keep_after(host, call, id);
-    Ok(out)
+    let what = host.lib(|lib| format!("Decided {}.", link_to(lib, scope, id)));
+    auto_log(host, call, args, Some(project), &what, &mut more).await;
+    Ok(host.lib(|lib| reply(lib, scope, id, more)))
 }
 
 /// The checklist item `step` names: its text exactly (marks and
@@ -355,7 +689,9 @@ fn find_step(doc: &Document, step: &str, path: &str) -> Result<BlockId, String> 
             [only] => return Ok(only.id()),
             many => {
                 // Items with the same text can only be told apart by id.
-                let same = many.iter().all(|block| block.text().trim() == many[0].text().trim());
+                let same = many
+                    .iter()
+                    .all(|block| block.text().trim() == many[0].text().trim());
                 let how = match same {
                     true => "give block, the id of the one to tick",
                     false => "give one's whole text, or block, its id",
@@ -421,20 +757,48 @@ pub(super) async fn tick<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
     };
     let done = args.get("done").and_then(Value::as_bool).unwrap_or(true);
     let scope = &call.scope;
-    let note = match str_arg(args, "note") {
-        Some(raw) => open_note(host, call, "note", raw).await?,
+    let root = places(host, call, None).await;
+    let (note, project) = match str_arg(args, "note") {
+        Some(raw) => {
+            // A project named for the Log line is checked before anything
+            // is ticked, so a typo is never a tick without its line.
+            let named = match str_arg(args, "project") {
+                Some(project) => Some(
+                    host.lib(|lib| {
+                        super::places::project_folder(lib, call, &root.projects, Some(project))
+                    })
+                    .map_err(|why| {
+                        let mut fixed = json!({ "note": raw, "step": step });
+                        if let Some(block) = by_id {
+                            fixed = json!({ "note": raw, "block": block });
+                        }
+                        format!(
+                            "{why}; give a project that exists, or leave project out to log in the note's own project: {}",
+                            call_text(call, "tick", fixed)
+                        )
+                    })?,
+                ),
+                None => None,
+            };
+            let note = open_note(host, call, "note", raw).await?;
+            let project =
+                named.or_else(|| host.lib(|lib| project_of(lib, scope, note, &root.projects)));
+            (note, project)
+        }
         None => {
-            let (_, base, places) = project_places(host, call, str_arg(args, "project")).await?;
+            let (project, base, places) =
+                project_places(host, call, str_arg(args, "project")).await?;
             let (folder, title) = split_page(&base, &places.roadmap);
             let path = format!("{folder}/{title}");
             let found = host.lib(|lib| lib.ai_resolve_note(&path, scope));
             let id = found.map_err(|_| {
                 format!(
-                    "note: the project has no {title} page at \"{path}\"; give note, the path or id of the page with the checklist"
+                    "note: the project has no {title} page at \"{path}\"; give note, the page with the checklist, as in {}",
+                    call_text(call, "tick", json!({ "step": step, "note": "<the page's path>" }))
                 )
             })?;
             load_visible(host, call, id).await?;
-            id
+            (id, Some(project))
         }
     };
     let (block, depth, was, item_text) = host.lib(|lib| -> Result<_, String> {
@@ -484,7 +848,7 @@ pub(super) async fn tick<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
         }
     }
     let now = host.now();
-    let out = host.lib_mut(|lib| -> Result<_, String> {
+    let (mut more, added_texts) = host.lib_mut(|lib| -> Result<_, String> {
         let edits = lib
             .ai_apply_page_ops(note, scope, None, ops, now)
             .map_err(|err| note_error(err, "step"))?;
@@ -501,6 +865,7 @@ pub(super) async fn tick<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
             .zip(&adds)
             .map(|(id, at)| json!({ "text": text_of(*id), "done": false, "at": at }))
             .collect();
+        let texts: Vec<String> = edits.added.iter().filter_map(|id| text_of(*id)).collect();
         match added.len() {
             0 => {}
             1 => {
@@ -510,8 +875,522 @@ pub(super) async fn tick<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
                 more.insert("added".into(), Value::Array(added));
             }
         }
-        Ok(reply(lib, scope, note, more))
+        Ok((more, texts))
     })?;
     keep_after(host, call, note);
-    Ok(out)
+    // A step whose state didn't change, and no new step, is no news.
+    if was != done || !added_texts.is_empty() {
+        let what = host.lib(|lib| {
+            let verb = match (was, done) {
+                (false, true) => "Ticked",
+                (true, false) => "Unticked",
+                _ => "Changed",
+            };
+            let mut what = format!(
+                "{verb} {} in {}",
+                literal(&item_text),
+                link_to(lib, scope, note)
+            );
+            if !added_texts.is_empty() {
+                let added: Vec<String> = added_texts.iter().map(|t| literal(t)).collect();
+                what.push_str(&format!("; added {}", added.join(", ")));
+            }
+            what.push('.');
+            what
+        });
+        auto_log(host, call, args, project, &what, &mut more).await;
+    }
+    Ok(host.lib(|lib| reply(lib, scope, note, more)))
+}
+
+/// Where a milestone is on a Roadmap page: its heading and the last block
+/// of its section, the steps it holds by their words, and the heading
+/// level milestones have there.
+struct Milestone {
+    found: bool,
+    last: Option<BlockId>,
+    steps: Vec<(String, BlockId, bool)>,
+    level: HeadingLevel,
+}
+
+/// A step's words to tell it again: without marks, escapes, or case.
+fn step_key(text: &str) -> String {
+    unescaped(&unmarked(text)).trim().to_lowercase()
+}
+
+fn milestone_in(doc: &Document, name: &str) -> Milestone {
+    let level_of = |block: &Block| match block.kind() {
+        BlockKind::Heading(level) => Some(level),
+        _ => None,
+    };
+    let rank = |level: HeadingLevel| match level {
+        HeadingLevel::One => 1,
+        HeadingLevel::Two => 2,
+        HeadingLevel::Three => 3,
+    };
+    let blocks: Vec<&Block> = doc.iter().map(|(block, _)| block).collect();
+    // Milestones are the headings a checklist item comes right after.
+    let level = blocks
+        .windows(2)
+        .filter(|pair| matches!(pair[1].kind(), BlockKind::Check { .. }))
+        .filter_map(|pair| level_of(pair[0]))
+        .last()
+        .unwrap_or(HeadingLevel::Two);
+    let wanted = step_key(name);
+    let mut out = Milestone { found: false, last: None, steps: vec![], level };
+    let Some(start) = blocks.iter().position(|block| {
+        level_of(block).is_some() && step_key(block.text()) == wanted
+    }) else {
+        return out;
+    };
+    let own = rank(level_of(blocks[start]).unwrap_or(level));
+    out.found = true;
+    out.last = Some(blocks[start].id());
+    for block in &blocks[start + 1..] {
+        if level_of(block).is_some_and(|level| rank(level) <= own) {
+            break;
+        }
+        out.last = Some(block.id());
+        if let BlockKind::Check { done } = block.kind() {
+            out.steps.push((step_key(block.text()), block.id(), done));
+        }
+    }
+    out
+}
+
+/// A milestone and its steps on the project's Roadmap, which is made when
+/// there is none. A new milestone goes at the end, a heading and its
+/// checklist; steps for one already there go at the end of its section,
+/// and a step it holds is ticked when given done, never added twice.
+pub(super) async fn roadmap<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    require_write(&call.settings)?;
+    let example = || {
+        call_text(
+            call,
+            "create_page",
+            json!({ "kind": "roadmap", "milestone": "M2. Sync", "steps": ["[x] Pick a format", "Upload changes"] }),
+        )
+    };
+    let others = ["folder", "markdown", "file", "if_exists", "tags"];
+    let parts = super::kinds::KIND_FIELDS.into_iter().filter(|f| *f != "steps");
+    for field in others.into_iter().chain(parts) {
+        if args.get(field).is_some() {
+            return Err(format!(
+                "{field}: a roadmap milestone takes milestone and steps, and Flumen puts it on the project's Roadmap; as in {}",
+                example()
+            ));
+        }
+    }
+    let name = str_arg(args, "milestone")
+        .or_else(|| str_arg(args, "title"))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("milestone: give the milestone's name, as in {}", example()))?;
+    if name.contains(['\n', '\r']) {
+        return Err("milestone: give its name as one line".into());
+    }
+    let steps = super::kinds::checklist_items(args, "steps");
+    let (project, base, places) = project_places(host, call, str_arg(args, "project")).await?;
+    let (folder_path, title) = split_page(&base, &places.roadmap);
+    let path = format!("{folder_path}/{title}");
+    let scope = &call.scope;
+    let existing = host.lib(|lib| find_log(lib, scope, &path))?;
+    if let Some(id) = existing {
+        load_visible(host, call, id).await?;
+    }
+    let at = match existing {
+        Some(id) => Some(host.lib(|lib| -> Result<Milestone, String> {
+            let doc = lib.document(id).ok_or_else(super::gone)?;
+            if doc.layout() != Layout::Pages {
+                return Err(format!(
+                    "note: \"{path}\" is a note space; a Roadmap is a page"
+                ));
+            }
+            Ok(milestone_in(doc, name))
+        })?),
+        None => None,
+    };
+    // The steps to add, and the ones held to tick.
+    let mut lines = vec![];
+    let mut ticks = vec![];
+    let mut already = 0;
+    let mut seen: Vec<String> = vec![];
+    for (line, words, done) in &steps {
+        let key = step_key(words);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key.clone());
+        let held = at
+            .as_ref()
+            .and_then(|at| at.steps.iter().find(|(text, _, _)| *text == key));
+        match held {
+            Some((_, id, false)) if *done => ticks.push(*id),
+            Some(_) => already += 1,
+            None => lines.push(line.clone()),
+        }
+    }
+    let found = at.as_ref().is_some_and(|at| at.found);
+    let level = at.as_ref().map_or(HeadingLevel::Two, |at| at.level);
+    let hashes = match level {
+        HeadingLevel::One => "#",
+        HeadingLevel::Two => "##",
+        HeadingLevel::Three => "###",
+    };
+    let markdown = match found {
+        true => lines.join("\n"),
+        false => format!("{hashes} {}\n\n{}", literal(name), lines.join("\n")),
+    };
+    let blocks = match markdown.trim().is_empty() {
+        true => vec![],
+        false => blocks_of(host, "steps", &markdown).await?.0,
+    };
+    let now = host.now();
+    let added = lines.len();
+    let mut more = Map::new();
+    more.insert("milestone".into(), json!(name));
+    let id = host.lib_mut(|lib| -> Result<SpaceId, String> {
+        match existing {
+            Some(id) => {
+                let mut ops: Vec<PageOp> = ticks
+                    .iter()
+                    .map(|block| PageOp::UpdateBlock {
+                        block_id: *block,
+                        kind: None,
+                        markdown: None,
+                        done: Some(true),
+                        lang: None,
+                    })
+                    .collect();
+                if !blocks.is_empty() {
+                    let at = match (found, at.as_ref().and_then(|at| at.last)) {
+                        (true, Some(last)) => InsertAt::After(last),
+                        _ => InsertAt::End,
+                    };
+                    ops.push(PageOp::InsertBlocks { at, blocks });
+                }
+                if !ops.is_empty() {
+                    lib.ai_apply_page_ops(id, scope, None, ops, now)
+                        .map_err(|err| note_error(err, "steps"))?;
+                }
+                Ok(id)
+            }
+            None => {
+                let folder = lib
+                    .ai_ensure_folder(&folder_path, scope, now)
+                    .map_err(|err| format!("project: {err}"))?;
+                let (id, _) = lib
+                    .create_ai_page_in(Some(&title), blocks, folder, scope, &[], now)
+                    .map_err(|err| note_error(err, "steps"))?;
+                more.insert("made".into(), json!(true));
+                Ok(id)
+            }
+        }
+    })?;
+    keep_after(host, call, id);
+    more.insert("added".into(), json!(added));
+    if !ticks.is_empty() {
+        more.insert("ticked".into(), json!(ticks.len()));
+    }
+    if already > 0 {
+        more.insert("already".into(), json!(already));
+    }
+    if !found || added > 0 || !ticks.is_empty() {
+        let what = host.lib(|lib| {
+            let link = link_to(lib, scope, id);
+            let steps = match added {
+                1 => "1 step".to_owned(),
+                n => format!("{n} steps"),
+            };
+            match found {
+                false => format!("Added the milestone {} ({steps}) to {link}.", literal(name)),
+                true if added > 0 => format!("Added {steps} to {} in {link}.", literal(name)),
+                true => format!("Ticked steps of {} in {link}.", literal(name)),
+            }
+        });
+        auto_log(host, call, args, Some(project), &what, &mut more).await;
+    }
+    Ok(host.lib(|lib| reply(lib, scope, id, more)))
+}
+
+/// A preference line's words, to tell a line already saved: without its
+/// list mark, the bracket of its date and app at the end, a last full
+/// stop, and case.
+fn preference_core(line: &str) -> String {
+    let line = line.trim();
+    let line = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|mark| line.strip_prefix(mark))
+        .unwrap_or(line)
+        .trim();
+    let line = match (line.ends_with(')'), line.rfind(" (")) {
+        (true, Some(open)) => &line[..open],
+        _ => line,
+    };
+    line.trim().trim_end_matches('.').trim().to_lowercase()
+}
+
+/// A preference call as it should be made, for a refusal to show.
+fn preference_example(call: &Call, topic: &str, rule: &str) -> String {
+    call_text(
+        call,
+        "create_page",
+        json!({ "kind": "preference", "topic": topic, "rule": rule }),
+    )
+}
+
+/// The rules a preference call gives: `rule`, one line, or `rules`, a
+/// list; each without a list mark, and none empty.
+fn preference_rules(call: &Call, args: &Value) -> Result<Vec<String>, String> {
+    let example = || preference_example(call, "Rust", "Use anyhow for errors in binaries.");
+    let raw: Vec<(&str, String)> = match (args.get("rule"), args.get("rules")) {
+        (Some(_), Some(_)) => return Err("rules: give rule or rules, not both".into()),
+        (Some(Value::String(rule)), None) => vec![("rule", rule.clone())],
+        (None, Some(Value::Array(list))) => list
+            .iter()
+            .map(|item| ("rules", item.as_str().unwrap_or_default().to_owned()))
+            .collect(),
+        (None, Some(Value::String(rule))) => vec![("rules", rule.clone())],
+        _ => {
+            return Err(format!(
+                "rule: give the preference in one line, as in {}",
+                example()
+            ));
+        }
+    };
+    let mut rules = vec![];
+    for (field, rule) in raw {
+        let rule = rule.trim();
+        let rule = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|mark| rule.strip_prefix(mark))
+            .unwrap_or(rule)
+            .trim();
+        if rule.is_empty() {
+            return Err(format!(
+                "{field}: it is empty; give the preference in one line"
+            ));
+        }
+        if rule.contains(['\n', '\r']) {
+            return Err(format!(
+                "{field}: a preference is one line; give several as rules, a list"
+            ));
+        }
+        rules.push(rule.to_owned());
+    }
+    if rules.is_empty() {
+        return Err(format!("rules: the list is empty; as in {}", example()));
+    }
+    Ok(rules)
+}
+
+/// The text lines of a page, as Always counts them: its paragraphs, list
+/// lines, and quotes, each line trimmed and none empty.
+fn text_lines(doc: &Document) -> Vec<String> {
+    doc.iter()
+        .map(|(block, _)| block)
+        .filter(|block| {
+            matches!(
+                block.kind(),
+                BlockKind::Paragraph
+                    | BlockKind::Bulleted
+                    | BlockKind::Numbered
+                    | BlockKind::Check { .. }
+                    | BlockKind::Quote
+            )
+        })
+        .flat_map(|block| {
+            block
+                .text()
+                .split('\n')
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// `create_page kind=preference`: each rule as a line of
+/// `Preferences/<topic>`, made when missing, or of `Preferences/Index`
+/// (Always) with no topic, dated in the user's form and signed with the
+/// app, as `- Use PowerShell. (2026-11-27, Claude Code)`. A line already
+/// there isn't added again, and Always holds at most ten.
+pub(super) async fn preference<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    require_write(&call.settings)?;
+    let others = ["title", "folder", "markdown", "file", "if_exists", "tags", "project"];
+    let parts = super::kinds::KIND_FIELDS.into_iter().filter(|f| *f != "topic");
+    for field in others.into_iter().chain(parts) {
+        if args.get(field).is_some() {
+            return Err(format!(
+                "{field}: a preference takes rule (or rules) and topic, and Flumen names and places it; as in {}",
+                preference_example(call, "Rust", "Use anyhow for errors in binaries.")
+            ));
+        }
+    }
+    let rules = preference_rules(call, args)?;
+    let topic = str_arg(args, "topic")
+        .map(|topic| {
+            let topic = topic.trim().trim_matches('/');
+            let folder = format!("{PREFERENCES_FOLDER}/");
+            let topic = match topic.get(..folder.len()) {
+                Some(head) if head.eq_ignore_ascii_case(&folder) => &topic[folder.len()..],
+                _ => topic,
+            };
+            topic.trim().to_owned()
+        })
+        .filter(|topic| !topic.is_empty() && !topic.eq_ignore_ascii_case("index"));
+    if topic.as_deref().is_some_and(|topic| topic.contains('/')) {
+        return Err(
+            "topic: a topic is a kind of work in a word or two, such as Rust or Git, without a folder"
+                .into(),
+        );
+    }
+    let title = topic.clone().unwrap_or_else(|| "Index".to_owned());
+    let path = format!("{PREFERENCES_FOLDER}/{title}");
+    let scope = &call.scope;
+    let existing = host.lib(|lib| find_log(lib, scope, &path))?;
+    if let Some(id) = existing {
+        load_visible(host, call, id).await?;
+    }
+    let date = preferred_form(host, call).await.write(host.today());
+    let app = call.client.app_name.clone();
+    let held: Vec<String> = match existing {
+        Some(id) => host.lib(|lib| lib.document(id).map(text_lines).unwrap_or_default()),
+        None => vec![],
+    };
+    let mut seen: Vec<String> = held.iter().map(|line| preference_core(line)).collect();
+    let mut lines = vec![];
+    let mut already = 0;
+    for rule in &rules {
+        let core = preference_core(rule);
+        if seen.contains(&core) {
+            already += 1;
+            continue;
+        }
+        seen.push(core);
+        let mut line = rule.clone();
+        if !names_app(&line, &app) {
+            if line.ends_with(|c: char| c.is_alphanumeric()) {
+                line.push('.');
+            }
+            line.push_str(&format!(" ({date}, {app})"));
+        }
+        lines.push(format!("- {line}"));
+    }
+    if topic.is_none() && held.len() + lines.len() > flumen_model::ALWAYS_MAX {
+        return Err(format!(
+            "topic: Always ({path}) holds {} of its {} lines; save this to a topic, the kind of work it is about, as in {}",
+            held.len(),
+            flumen_model::ALWAYS_MAX,
+            preference_example(call, "Shell", &rules[0])
+        ));
+    }
+    let mut more = Map::new();
+    if lines.is_empty() {
+        let path = host.lib(|lib| {
+            existing
+                .and_then(|id| lib.ai_note_path(id, scope))
+                .unwrap_or_else(|| path.clone())
+        });
+        return Ok(text(json!({ "path": path, "added": 0, "already": already })));
+    }
+    let (blocks, _) = blocks_of(host, "rule", &lines.join("\n")).await?;
+    let now = host.now();
+    let added = lines.len();
+    let id = host.lib_mut(|lib| -> Result<SpaceId, String> {
+        match existing {
+            Some(id) => {
+                lib.ai_apply_page_ops(
+                    id,
+                    scope,
+                    None,
+                    vec![PageOp::InsertBlocks {
+                        at: InsertAt::End,
+                        blocks,
+                    }],
+                    now,
+                )
+                .map_err(|err| note_error(err, "topic"))?;
+                Ok(id)
+            }
+            None => {
+                let folder = lib
+                    .ai_ensure_folder(PREFERENCES_FOLDER, scope, now)
+                    .map_err(|err| format!("topic: {err}"))?;
+                let (id, _) = lib
+                    .create_ai_page_in(Some(&title), blocks, folder, scope, &[], now)
+                    .map_err(|err| note_error(err, "topic"))?;
+                more.insert("made".into(), json!(true));
+                Ok(id)
+            }
+        }
+    })?;
+    keep_after(host, call, id);
+    more.insert("added".into(), json!(added));
+    if already > 0 {
+        more.insert("already".into(), json!(already));
+    }
+    Ok(host.lib(|lib| reply(lib, scope, id, more)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_line_gets_the_date_in_front_and_the_app_at_the_end() {
+        let day = Day::from_civil(2026, 11, 27).unwrap();
+        let iso = (DateForm::Iso, ": ".to_owned());
+        let line = |words: &str, style: &DateStyle| log_line(words, style, day, "Claude Code");
+        assert_eq!(
+            line("Saved the sync plan.", &iso),
+            "2026-11-27: Saved the sync plan. (Claude Code)"
+        );
+        assert_eq!(
+            line(
+                "- Saved it",
+                &(DateForm::DayMonth { long: false }, " - ".into())
+            ),
+            "27 Nov 2026 - Saved it (Claude Code)"
+        );
+        // What the text already has stays as it is.
+        assert_eq!(
+            line("26 Nov 2026: Older. (Claude Code)", &iso),
+            "26 Nov 2026: Older. (Claude Code)"
+        );
+        assert_eq!(
+            line("Done (2026-11-27, claude code).", &iso),
+            "2026-11-27: Done (2026-11-27, claude code)."
+        );
+        assert_eq!(
+            line("Two lines\nand more", &iso),
+            "2026-11-27: Two lines (Claude Code)\nand more"
+        );
+    }
+
+    #[test]
+    fn only_a_whole_month_name_and_a_plausible_year_make_a_date() {
+        assert_eq!(date_key("Decreased 5 2048-byte pages."), None);
+        assert_eq!(date_key("Marching 3 2026 on"), None);
+        assert_eq!(date_key("1000 1 2 things"), None);
+        assert_eq!(date_key("Nov 26, 2026: x"), Some((2026, 11, 26)));
+        assert_eq!(date_key("26 November 2026: x"), Some((2026, 11, 26)));
+        assert_eq!(date_key("Sept 5 2026"), Some((2026, 9, 5)));
+        assert_eq!(date_key("2026-11-26: x"), Some((2026, 11, 26)));
+        assert_eq!(date_key("26.11.2026 x"), Some((2026, 11, 26)));
+        let day = Day::from_civil(2026, 11, 27).unwrap();
+        let iso = (DateForm::Iso, ": ".to_owned());
+        assert_eq!(
+            log_line("Decreased 5 2048-byte pages.", &iso, day, "Claude Code"),
+            "2026-11-27: Decreased 5 2048-byte pages. (Claude Code)"
+        );
+    }
+
+    #[test]
+    fn a_tools_own_words_are_escaped() {
+        assert_eq!(literal("Rename __init__.py"), r"Rename \_\_init\_\_.py");
+        assert_eq!(literal("a == b <c> [x]"), r"a \=\= b \<c\> \[x\]");
+        assert_eq!(literal("plain words, #42"), "plain words, #42");
+    }
 }

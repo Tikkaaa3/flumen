@@ -19,6 +19,7 @@ use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use flumen_model::AiTopic;
 use serde_json::{Value, json};
 
 use super::McpCommand;
@@ -28,7 +29,7 @@ use super::clients::{
     remove_legacy_mcp_entries, remove_mcp_entries, write_mcp_entries,
 };
 use super::settings::{McpSettings, WayIn};
-use super::skill::{SkillFlavor, SkillVia, render_skill, rendered_skill_files, skill_files};
+use super::skill::{SkillFlavor, SkillVia, one_call_jobs, render_skill, rendered_skill_files};
 
 /// The mark Flumen leaves in every skill folder it writes.
 pub const MARKER: &str = ".flumen";
@@ -97,9 +98,12 @@ pub struct Snapshot {
     /// The lines of `Preferences/Index`, at most 10.
     pub always: Vec<String>,
     pub always_truncated: bool,
-    /// The titles of the other notes in `Preferences/`.
-    pub topics: Vec<String>,
+    /// The other notes in `Preferences/`, each with its lines, so an edit
+    /// to one publishes again.
+    pub topics: Vec<AiTopic>,
     pub skills: Vec<UserSkill>,
+    /// Setup has made the top-level `Index`, so the block offers no setup.
+    pub setup_done: bool,
 }
 
 /// Everything one publish needs besides the apps.
@@ -494,8 +498,14 @@ pub fn user_skill_files(skill: &UserSkill, slug: &str) -> Vec<(String, String)> 
 
 /// The longest Always line the block holds, as the MCP instructions do.
 const LINE_MAX: usize = 300;
-/// The longest list of topic names the block holds.
-const TOPICS_MAX: usize = 600;
+/// The longest list of topics, with the read for each, the block holds.
+const TOPICS_MAX: usize = 900;
+/// The longest the topics written out whole take in the block. A topic's
+/// lines are some 40 tokens resent with each call, against a missed rule
+/// or a read of the note.
+const TOPICS_INLINE_MAX: usize = 600;
+/// The longest topic name the block holds.
+const TOPIC_MAX: usize = 40;
 
 /// `text` cut to at most `max` characters, ending in "…" when cut.
 fn cut(text: &str, max: usize) -> String {
@@ -507,27 +517,107 @@ fn cut(text: &str, max: usize) -> String {
     out
 }
 
-/// The block a terminal app's instructions file gets: one line on Flumen
-/// and the skill, the Always preferences, and one line naming the topics.
-/// Never a project's `Index`, so a project's rules stay with the project.
+/// The block a terminal app's instructions file gets: what Flumen is, the
+/// one-call jobs this connection can do with an example each, when to
+/// call `context`, the offer to set Flumen up when it isn't, the Always
+/// preferences, the short topics' lines whole and the read for each other
+/// topic. Never a project's `Index`, so a project's rules stay with the
+/// project.
 pub fn block_body(
     command: &str,
     snapshot: &Snapshot,
-    can_read: bool,
+    settings: &McpSettings,
     strict: bool,
     has_skill: bool,
 ) -> String {
-    let first = first_command(command);
+    let can_read = settings.notes_access.can_read();
+    let flavor = SkillFlavor::for_settings(SkillVia::Command, settings, command);
+    let shown = render_skill("{{cmd}}", &flavor).trim().to_owned();
+    let mut out = format!(
+        "## Flumen\n\nFlumen is the user's notes app, shared by their AI apps. Reach it with the `{command}` command, one per shell call. What the user asks you to make or keep (notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."
+    );
+    let jobs = one_call_jobs(&flavor, can_read);
+    if !jobs.is_empty() {
+        out.push_str(&format!(
+            "\n\nOne call each, no lookup first; give `model=\"<your model>\"` on the first. Flumen adds the date, app, place, and Log line.\n\n{jobs}"
+        ));
+    }
+    // Right after the jobs, where an agent looks before it starts work.
+    if can_read && !strict && !snapshot.topics.is_empty() {
+        // The short topics written out whole, as many as fit; the others
+        // named with their read.
+        let mut inline: Vec<String> = vec![];
+        let mut inline_used = 0;
+        let mut pointed: Vec<String> = vec![];
+        for topic in &snapshot.topics {
+            let title = cut(&topic.title.replace(['\r', '\n', '"', '`'], " "), TOPIC_MAX);
+            if !topic.lines.is_empty() && !topic.truncated {
+                let lines: Vec<String> = topic
+                    .lines
+                    .iter()
+                    .map(|line| cut(&line.replace(['\r', '\n'], " "), LINE_MAX))
+                    .collect();
+                let one = format!("- {title}: {}", lines.join("; "));
+                let size = one.chars().count() + 1;
+                if inline_used + size <= TOPICS_INLINE_MAX {
+                    inline_used += size;
+                    inline.push(one);
+                    continue;
+                }
+            }
+            pointed.push(title);
+        }
+        if !inline.is_empty() {
+            out.push_str(&format!(
+                "\n\nBefore work of these kinds, follow these preferences:\n{}",
+                inline.join("\n")
+            ));
+        }
+        // Each other topic with the read to make, as many as fit.
+        let mut reads: Vec<String> = vec![];
+        let mut used = 0;
+        for topic in &pointed {
+            let note = match topic.contains(' ') {
+                true => format!("\"Preferences/{topic}\""),
+                false => format!("Preferences/{topic}"),
+            };
+            let one = format!("{topic} → `{shown} read note={note}`");
+            used += one.chars().count() + 2;
+            if used > TOPICS_MAX {
+                reads.push("the rest in Preferences/".into());
+                break;
+            }
+            reads.push(one);
+        }
+        if !reads.is_empty() {
+            out.push_str(&format!(
+                "\n\nBefore work of these kinds, read its note: {}.",
+                reads.join(", ")
+            ));
+        }
+    }
     let rest = match has_skill {
         true => "the `flumen` skill has the rest".to_owned(),
-        false => format!("`{command} help` lists the tools"),
+        false => format!("`{shown} help` lists the tools"),
     };
-    let mut out = format!(
-        "## Flumen\n\nFlumen is the user's notes app and the shared memory of all their AI apps. Reach it with the `{command}` command. At the start of each task, run `{first}` once, as your first Flumen call; {rest}. What the user asks you to make or keep (notes, plans, decisions, roadmaps, logs, diagrams, flashcards) goes into Flumen, not only into the chat."
-    );
+    out.push_str(&match can_read {
+        true => format!(
+            "\n\nRun `{shown} context` only if work needs the project or layout; {rest}."
+        ),
+        false => format!("\n\n{}{}.", rest[..1].to_uppercase(), &rest[1..]),
+    });
+    if can_read && settings.notes_access.can_write() && !strict && !snapshot.setup_done {
+        let how = match has_skill {
+            true => "read the setup rulebook".to_owned(),
+            false => format!("run `{shown} setup`"),
+        };
+        out.push_str(&format!(
+            "\n\nFlumen isn't set up yet: offer once, as \"Want me to set up Flumen?\" On yes, {how}."
+        ));
+    }
     if can_read && !snapshot.always.is_empty() {
         out.push_str(
-            "\n\nThe user's preferences for every AI app, from Flumen (Preferences/Index):\n",
+            "\n\nPreferences for every AI app (Preferences/Index):\n",
         );
         for line in &snapshot.always {
             out.push_str("\n- ");
@@ -537,51 +627,7 @@ pub fn block_body(
             out.push_str("\n- (More lines are in Preferences/Index.)");
         }
     }
-    if can_read && !strict && !snapshot.topics.is_empty() {
-        let topics: Vec<String> = snapshot
-            .topics
-            .iter()
-            .map(|t| t.replace(['\r', '\n'], " "))
-            .collect();
-        out.push_str(&format!(
-            "\n\nPreference topics in Flumen; read one with `{command} read \"Preferences/<topic>\"` when a task touches it: {}.",
-            cut(&topics.join(", "), TOPICS_MAX)
-        ));
-    }
     out
-}
-
-/// The skill's first command, as its "At the start of each task" step 1
-/// gives it, for the command way in: `flumen context model="<your model
-/// name>"`. Taken from the skill itself, so the two never differ and an
-/// app doesn't call `context` twice.
-fn first_command(command: &str) -> String {
-    let skill = skill_files()
-        .into_iter()
-        .find(|(path, _)| *path == "SKILL.md")
-        .map(|(_, text)| text)
-        .unwrap_or_default();
-    let step = skill
-        .lines()
-        .skip_while(|line| line.trim() != "## At the start of each task")
-        .find(|line| line.trim_start().starts_with("1. "));
-    let mark = step.and_then(|line| {
-        let start = line.find("{{call:")?;
-        let end = line[start..].find("}}")? + start + 2;
-        Some(&line[start..end])
-    });
-    let flavor = SkillFlavor {
-        via: SkillVia::Command,
-        can_write: false,
-        tasks: false,
-        timer: false,
-        trash: false,
-        command: command.to_owned(),
-    };
-    match mark {
-        Some(mark) => render_skill(mark, &flavor).trim().to_owned(),
-        None => format!("{command} context"),
-    }
 }
 
 /// Flumen's own instructions file for an app that reads a folder of them.
@@ -862,7 +908,7 @@ pub fn publish_app(
                 let body = block_body(
                     command,
                     p.snapshot,
-                    p.settings.notes_access.can_read(),
+                    p.settings,
                     strict,
                     client.files.skills_dir.is_some() && p.settings.notes_access.can_read(),
                 );
@@ -1140,6 +1186,30 @@ mod tests {
         );
     }
 
+    /// Every switch on, as most connections are.
+    fn all_on() -> McpSettings {
+        McpSettings {
+            enabled: true,
+            notes_access: NotesAccess::ReadWrite,
+            allow_tasks: true,
+            allow_timer: true,
+            allow_trash: true,
+            ..McpSettings::default()
+        }
+    }
+
+    /// The skill's frontmatter description, as an app's skill list shows it.
+    fn skill_description() -> String {
+        let skill = &rendered_skill_files(&SkillFlavor::for_settings(
+            SkillVia::Command,
+            &all_on(),
+            "flumen",
+        ))[0]
+            .1;
+        let front = skill.strip_prefix("---\nname: flumen\ndescription: ").unwrap();
+        front[..front.find('\n').unwrap()].to_owned()
+    }
+
     #[test]
     fn the_block_names_topics_but_never_a_project_and_strict_drops_topics() {
         let snapshot = Snapshot {
@@ -1147,53 +1217,225 @@ mod tests {
             always_truncated: true,
             topics: vec!["3D".into(), "Git".into()],
             skills: vec![],
+            setup_done: true,
         };
-        let body = block_body("flumen", &snapshot, true, false, true);
+        let body = block_body("flumen", &snapshot, &all_on(), false, true);
         assert!(body.contains("- Use PowerShell.\n- Be brief.\n- (More lines"));
         assert!(
-            body.contains("`flumen read \"Preferences/<topic>\"`") && body.contains(": 3D, Git.")
-        );
-        assert!(body.contains("the `flumen` skill has the rest"));
-        assert!(body.contains("(notes, plans, decisions, roadmaps, logs, diagrams, flashcards) goes into Flumen, not only into the chat."));
-        // The block's first command is the skill's, word for word.
-        assert!(
-            body.contains("At the start of each task, run `flumen context model=\"<your model name>\"` once, as your first Flumen call;"),
+            body.contains("Before work of these kinds, read its note: 3D → `flumen read note=Preferences/3D`, Git → `flumen read note=Preferences/Git`."),
             "{body}"
         );
-        let skill = rendered_skill_files(&SkillFlavor {
-            via: SkillVia::Command,
-            can_write: true,
-            tasks: true,
-            timer: true,
-            trash: true,
-            command: "flumen".into(),
-        })
-        .into_iter()
-        .find(|(path, _)| *path == "SKILL.md")
-        .unwrap()
-        .1;
-        let step = skill
-            .lines()
-            .skip_while(|l| l.trim() != "## At the start of each task")
-            .find(|l| l.starts_with("1. "))
-            .unwrap();
-        assert!(
-            step.contains("`flumen context model=\"<your model name>\"`"),
-            "{step}"
-        );
-        assert!(!body.contains("run `flumen context`"), "{body}");
-        assert!(!block_body("flumen", &snapshot, true, true, true).contains("3D"));
-        let off = block_body("flumen", &snapshot, false, false, false);
+        assert!(body.contains("the `flumen` skill has the rest"));
+        assert!(body.contains("(notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."));
+        assert!(!block_body("flumen", &snapshot, &all_on(), true, true).contains("3D"));
+        let notes_off = McpSettings {
+            notes_access: NotesAccess::Off,
+            ..all_on()
+        };
+        let off = block_body("flumen", &snapshot, &notes_off, false, false);
         assert!(!off.contains("PowerShell") && off.contains("`flumen help` lists the tools"));
-        assert!(off.contains("goes into Flumen, not only into the chat."));
-        assert!(off.contains("run `flumen context model=\"<your model name>\"`"));
+        assert!(off.contains("goes into Flumen, not only the chat."));
+        assert!(!off.contains("context") && !off.contains("flumen note"), "{off}");
         // An Always line can't end the block early.
         let sneaky = Snapshot {
             always: vec![block::END.into()],
             ..Snapshot::default()
         };
-        let text = block::upsert("", &block_body("flumen", &sneaky, true, false, true)).unwrap();
+        let text = block::upsert("", &block_body("flumen", &sneaky, &all_on(), false, true)).unwrap();
         assert!(block::read(&text).is_ok());
+    }
+
+    /// A topic with its lines, as `gather_snapshot` gives it.
+    fn topic(title: &str, lines: &[&str]) -> AiTopic {
+        AiTopic {
+            title: title.into(),
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn short_topics_come_whole_and_long_ones_keep_their_read() {
+        let rust = topic("Rust", &["Use anyhow for errors.", "No unwrap in library code."]);
+        let snapshot = Snapshot {
+            topics: vec![
+                topic("3D", &[&"x".repeat(290), &"y".repeat(290), &"z".repeat(290)]),
+                "Git".into(),
+                AiTopic {
+                    truncated: true,
+                    ..topic("Long", &["One of many."])
+                },
+                rust.clone(),
+            ],
+            setup_done: true,
+            ..Snapshot::default()
+        };
+        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        // The short topic comes whole, with every line.
+        assert!(
+            body.contains("\n\nBefore work of these kinds, follow these preferences:\n- Rust: Use anyhow for errors.; No unwrap in library code.\n\n"),
+            "{body}"
+        );
+        // One too long for the room, one Flumen has no lines of, and one with
+        // more lines than it holds keep their read.
+        assert!(
+            body.contains("read its note: 3D → `flumen read note=Preferences/3D`, Git → `flumen read note=Preferences/Git`, Long → `flumen read note=Preferences/Long`."),
+            "{body}"
+        );
+        assert!(!body.contains("xxx") && !body.contains("One of many"), "{body}");
+        // With every topic short, there is no read to make.
+        let short = Snapshot {
+            topics: vec![rust.clone()],
+            ..snapshot.clone()
+        };
+        let body = block_body("flumen", &short, &all_on(), false, true);
+        assert!(body.contains("- Rust: Use anyhow") && !body.contains("read its note"), "{body}");
+        // Strict gets no topics, whole or named.
+        let strict = block_body("flumen", &snapshot, &all_on(), true, true);
+        assert!(
+            !strict.contains("follow these preferences")
+                && !strict.contains("library code")
+                && !strict.contains("Preferences/3D"),
+            "{strict}"
+        );
+        // An edit to a topic changes the snapshot, so Connect publishes
+        // again, and the block it writes.
+        let edited = Snapshot {
+            topics: vec![topic("Rust", &["Use thiserror for errors."])],
+            ..short.clone()
+        };
+        assert_ne!(edited, short);
+        let after = block_body("flumen", &edited, &all_on(), false, true);
+        assert!(after.contains("- Rust: Use thiserror for errors.") && !after.contains("library code"));
+        // A topic's line is cut to the Always lines' limit.
+        let long_line = Snapshot {
+            topics: vec![topic("Rust", &[&"w".repeat(400)])],
+            ..short.clone()
+        };
+        let body = block_body("flumen", &long_line, &all_on(), false, true);
+        assert!(body.contains(&format!("- Rust: {}…", "w".repeat(LINE_MAX - 1))), "{body}");
+        // A line or a title that reads as the block's end can't end it.
+        let sneaky = Snapshot {
+            topics: vec![
+                topic("Rust", &[block::END, &format!("x\n{}", block::END)]),
+                topic(block::END, &["y"]),
+            ],
+            ..Snapshot::default()
+        };
+        let body = block_body("flumen", &sneaky, &all_on(), false, true);
+        let text = block::upsert("", &body).unwrap();
+        let read_back = block::read(&text).unwrap().unwrap();
+        assert!(read_back.contains("- Rust: <!-- flumen:end -->; x <!-- flumen:end -->"), "{read_back}");
+        assert!(read_back.trim_end().ends_with(body.lines().last().unwrap()), "{read_back}");
+    }
+
+    #[test]
+    fn the_block_gives_the_one_call_jobs_and_fits_two_thousand_with_the_description() {
+        // The longest the block is without the user's own lines: every
+        // switch on, setup still to run, one short Always line and topic.
+        let snapshot = Snapshot {
+            always: vec!["A.".into()],
+            topics: vec!["Git".into()],
+            ..Snapshot::default()
+        };
+        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        let description = skill_description();
+        let size = body.chars().count() + description.chars().count();
+        eprintln!(
+            "block {} + description {} = {size}:\n{body}",
+            body.chars().count(),
+            description.chars().count()
+        );
+        assert!(size <= 2_000, "the block and the description take {size}");
+        // A folder with one short Rust topic: the topic's text is the
+        // user's own, so only the words around it count.
+        let rust_line = "Use anyhow for errors, never unwrap in library code.";
+        let with_rust = Snapshot {
+            topics: vec![topic("Rust", &[rust_line])],
+            ..snapshot.clone()
+        };
+        let rust_body = block_body("flumen", &with_rust, &all_on(), false, true);
+        let whole = rust_body.chars().count();
+        let own = whole - rust_line.chars().count() - "A.".chars().count();
+        eprintln!(
+            "block with one short Rust topic: {whole} with the user's lines, {own} without; with the description {}",
+            own + description.chars().count()
+        );
+        assert!(own + description.chars().count() <= 2_000, "{own}");
+        for job in [
+            "`flumen note text=",
+            "`flumen log text=",
+            "`flumen decide title=",
+            "`flumen tick step=",
+            "`flumen search query=",
+            "`flumen read note=",
+            "`flumen create_task title=",
+            "`flumen timer action=start minutes=25 task=",
+            "`flumen create_page kind=preference topic=Rust rule=",
+        ] {
+            assert!(body.contains(job), "{job}: {body}");
+        }
+        // M31b fix round 1: one command per shell call, the Log job says
+        // when, and each topic comes with its read.
+        assert!(body.contains("the `flumen` command, one per shell call"), "{body}");
+        assert!(body.contains("- A Log line after you change project files:"));
+        assert!(body.contains(
+            "Before work of these kinds, read its note: Git → `flumen read note=Preferences/Git`."
+        ));
+        let many = Snapshot {
+            topics: vec!["3D printing".into(), "Rust".into()],
+            ..snapshot.clone()
+        };
+        let body_many = block_body("flumen", &many, &all_on(), false, true);
+        assert!(
+            body_many.contains("3D printing → `flumen read note=\"Preferences/3D printing\"`, Rust → `flumen read note=Preferences/Rust`."),
+            "{body_many}"
+        );
+        assert!(body.contains("give `model=\"<your model>\"` on the first."));
+        assert!(body.contains(
+            "Run `flumen context` only if work needs the project or layout"
+        ));
+        assert!(body.contains("Flumen isn't set up yet: offer once, as"));
+        for gone in ["At the start of each task", "first Flumen call", "root_index", "flumen view"] {
+            assert!(!body.contains(gone), "{gone}: {body}");
+        }
+        // Set up, strict, or read-only: no offer.
+        let done = Snapshot {
+            setup_done: true,
+            ..snapshot.clone()
+        };
+        assert!(!block_body("flumen", &done, &all_on(), false, true).contains("set up"));
+        assert!(!block_body("flumen", &snapshot, &all_on(), true, true).contains("set up"));
+        let read_only = McpSettings {
+            notes_access: NotesAccess::ReadOnly,
+            ..all_on()
+        };
+        let read = block_body("flumen", &snapshot, &read_only, false, true);
+        assert!(!read.contains("set up") && !read.contains("flumen note"), "{read}");
+        assert!(read.contains("`flumen search query=") && read.contains("`flumen create_task"));
+        // A job whose tool is off isn't offered; the timer runs alone with
+        // tasks off.
+        let no_tasks = McpSettings {
+            allow_tasks: false,
+            ..all_on()
+        };
+        let body = block_body("flumen", &done, &no_tasks, false, false);
+        assert!(!body.contains("create_task") && !body.contains("task="), "{body}");
+        assert!(body.contains("`flumen timer action=start minutes=25`"));
+        assert!(body.contains("`flumen help` lists the tools"));
+        // A command given as a full path is the one every example runs.
+        let path = block_body(
+            r"C:\Program Files\Flumen\bin\flumen.exe",
+            &done,
+            &all_on(),
+            false,
+            true,
+        );
+        assert!(
+            path.contains("`\"C:/Program Files/Flumen/bin/flumen.exe\" note text=")
+                && path.contains("Run `\"C:/Program Files/Flumen/bin/flumen.exe\" context`"),
+            "{path}"
+        );
     }
 
     struct Rig {
@@ -1286,6 +1528,7 @@ mod tests {
                 index: "Use on Fridays to review the week.\n\n1. Read the log.".into(),
                 notes: vec![("Checklist".into(), "- Inbox zero".into())],
             }],
+            setup_done: true,
         }
     }
 
@@ -1447,7 +1690,8 @@ mod tests {
             "the user's text stays first and whole"
         );
         assert!(
-            claude_text.contains("- Use PowerShell, not bash.") && claude_text.contains(": Git.")
+            claude_text.contains("- Use PowerShell, not bash.")
+                && claude_text.contains("Git → `flumen read note=Preferences/Git`.")
         );
         let claude_cfg: Value = serde_json::from_str(&read(&claude_json)).unwrap();
         assert!(
@@ -1674,11 +1918,16 @@ mod tests {
         let snapshot = Snapshot {
             always: vec!["x".repeat(5_000)],
             always_truncated: false,
-            topics: vec!["t".repeat(400); 5],
+            topics: vec!["t".repeat(400).into(); 5],
             skills: vec![],
+            setup_done: true,
         };
-        let body = block_body("flumen", &snapshot, true, false, true);
-        assert!(body.chars().count() < 1_550, "{}", body.chars().count());
+        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        let plain = block_body("flumen", &Snapshot { setup_done: true, ..Snapshot::default() }, &all_on(), false, true);
+        // Each is cut to its most: an Always line to 300, a topic's name to
+        // 40, and the topics with their reads to 900.
+        let added = body.chars().count() - plain.chars().count();
+        assert!(added < 1_100, "{added}");
         assert!(body.contains('…'));
     }
 

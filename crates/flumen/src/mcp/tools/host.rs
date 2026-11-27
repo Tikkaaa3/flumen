@@ -65,6 +65,10 @@ impl Host for AppHost<'_> {
         read_saved_filters(&self.data_dir)
     }
 
+    fn keys_file(&mut self) -> Option<PathBuf> {
+        Some(self.data_dir.join(super::keys::FILE))
+    }
+
     async fn load(&mut self, space: SpaceId) -> Result<(), String> {
         let (store, library) = (self.store.clone(), self.library.clone());
         let task = self

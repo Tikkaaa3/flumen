@@ -1,26 +1,33 @@
-//! `context`: what an agent reads at the start of a task, and where it
-//! says which model it is.
+//! `context`: what an agent reads before work that depends on the project
+//! or the layout. The one-call jobs (`note`, `log`, `decide`, `tick`, and
+//! the rest) don't need it first.
 
-use flumen_model::{AI_FOLDER, AiScope};
+use flumen_model::{AI_FOLDER, AiScope, FolderId};
 use serde_json::{Value, json};
 
-use super::places::{context_places, places};
-use super::{Call, Host, ModelMemory, Reply, str_arg, text};
+use super::places::{context_places, places, project_folder};
+use super::{Call, Host, Reply, str_arg, text};
 use crate::shell::AppLibrary;
 
-pub(super) async fn context<H: Host>(
-    host: &mut H,
-    call: &Call,
-    args: &Value,
-    memory: &ModelMemory,
-) -> Reply {
-    let scope = &call.scope;
-    let now = host.now();
-    if let Some(model) = str_arg(args, "model") {
-        memory.remember(&call.client, model, now);
-    }
-    let model = memory.model(&call.client, now);
+/// How much of the project's `Index` `context` carries when the app's
+/// instructions don't hold it already.
+const PROJECT_INDEX_CHARS: usize = 600;
+
+pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    // A project the call names answers as the connection's own would,
+    // found the way `log` and `decide` find theirs.
+    let own = host.lib(|lib| lib.ai_project(&call.scope));
+    let named = match str_arg(args, "project").filter(|raw| !raw.trim().is_empty()) {
+        Some(raw) => Some(named_project(host, call, raw, own).await?),
+        None => None,
+    };
+    let named_scope = named.map(|id| call.scope.clone().with_project(Some(id), call.scope.strict));
+    let scope = named_scope.as_ref().unwrap_or(&call.scope);
     let reads = call.settings.notes_access.can_read();
+    // What the app's own instructions already hold isn't sent again.
+    let carries_preferences = call.client.carries_preferences(&call.settings);
+    let carries_index =
+        call.client.carries_project_index() && named.is_none_or(|id| Some(id) == own);
 
     // The preferences and Index notes are read from their own text. With
     // notes off, none of them are.
@@ -47,11 +54,11 @@ pub(super) async fn context<H: Host>(
             },
         };
         let project = context.project.as_ref().map(|path| {
-            json!({
-                "path": path,
-                "strict": context.strict,
-                "index": context.project_index,
-            })
+            let mut project = json!({ "path": path, "strict": context.strict });
+            if !carries_index && let Some(index) = &context.project_index {
+                project["index"] = json!(cut_index(index, path));
+            }
+            project
         });
         let mut out = json!({
             "setup": match context.setup_done {
@@ -59,11 +66,7 @@ pub(super) async fn context<H: Host>(
                 false => "not run",
             },
             "app": call.client.app_name,
-            "via": call.client.via,
             "project": project,
-            "always": context.always,
-            "topics": context.topics,
-            "root_index": context.root_index,
             "save_to": save_to(lib, scope, context.setup_done),
             "access": {
                 "notes": match (reads, call.settings.notes_access.can_write()) {
@@ -76,23 +79,68 @@ pub(super) async fn context<H: Host>(
                 "trash": call.settings.can_trash(),
             },
         });
+        // The top-level Index's first line says what it is; the layout it
+        // holds is what `places` gives, and the tools keep the rest.
+        if reads
+            && !scope.strict
+            && let Some(index) = lib.ai_folder_index(None, scope)
+            && let Some(line) = lib.index_line(index, scope)
+        {
+            out["index"] = json!(line);
+        }
+        if !carries_preferences {
+            out["always"] = json!(context.always);
+            if !context.topics.is_empty() {
+                out["topics"] = json!(context.topics);
+            }
+            if context.always_truncated {
+                out["always_more"] =
+                    json!("Preferences/Index holds more than 10 lines; only these reach every session");
+            }
+        }
         if let Value::Object(fields) = &mut out {
             fields.extend(context_places(lib, call, project_folder, &places));
-        }
-        if context.always_truncated {
-            out["always_more"] = json!("Preferences/Index holds more than 10 lines; only these reach every session");
         }
         if context.strict && context.project.is_none() {
             out["note"] = json!(
                 "this connection is strict and has no project folder, so it sees no notes; the user picks one in Flumen Settings"
             );
         }
-        if let Some(model) = model {
+        if let Some(model) = &call.model {
             out["model"] = json!(model);
         }
         out
     });
     Ok(text(out))
+}
+
+/// The folder `raw` names as `context`'s `project`. A strict connection
+/// may name only its own.
+async fn named_project<H: Host>(
+    host: &mut H,
+    call: &Call,
+    raw: &str,
+    own: Option<FolderId>,
+) -> Result<FolderId, String> {
+    let root = places(host, call, None).await;
+    let id = host.lib(|lib| project_folder(lib, call, &root.projects, Some(raw)))?;
+    if call.scope.strict && Some(id) != own {
+        let own = host.lib(|lib| own.map(|p| lib.folder_path(p)).unwrap_or_default());
+        return Err(format!(
+            "project: this connection is strict and works only in \"{own}\"; leave project out"
+        ));
+    }
+    Ok(id)
+}
+
+/// The project's `Index`, cut to [`PROJECT_INDEX_CHARS`] with where to
+/// read the rest.
+fn cut_index(index: &str, project: &str) -> String {
+    if index.chars().count() <= PROJECT_INDEX_CHARS {
+        return index.to_owned();
+    }
+    let cut: String = index.chars().take(PROJECT_INDEX_CHARS).collect();
+    format!("{}… (read {project}/Index for the rest)", cut.trim_end())
 }
 
 /// Where a new note goes when a call names no folder: the project folder;

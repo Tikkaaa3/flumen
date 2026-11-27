@@ -8,9 +8,11 @@ use flumen_model::{
 };
 use serde_json::{Map, Value, json};
 
-use super::auto_layout;
 use super::create::{clamp_warnings, nodes_without_alt, note_error, resolve_node_images};
-use super::{Call, Host, Reply, keep_after, note_ref, open_note, require_write, str_arg, text};
+use super::{
+    Call, Host, Reply, auto_layout, diagram, full, keep_after, keys, note_ref, open_note,
+    require_write, str_arg, text,
+};
 use crate::editor::{check_canvas, measure_box};
 use crate::mcp::canvas_json::{
     Linked, edge_summary, layout_lists, names_of, node_name, node_summary, parse_canvas_ops,
@@ -18,7 +20,7 @@ use crate::mcp::canvas_json::{
 };
 
 /// The lists of the call that change the note.
-const LISTS: [&str; 7] = [
+const LISTS: [&str; 8] = [
     "add_nodes",
     "add_shapes",
     "add_edges",
@@ -26,13 +28,29 @@ const LISTS: [&str; 7] = [
     "update_shapes",
     "update_edges",
     "remove",
+    "insert",
 ];
 
 pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
-    let wanted = auto_layout::Wanted::for_edit(args)?;
+    // The layout fields are checked before the note is looked up.
+    auto_layout::LayoutArgs::of(args)?;
     let scope = &call.scope;
+    let detail = full(args);
     let note = open_note(host, call, "note", str_arg(args, "note").unwrap_or("")).await?;
+    // Keys and lines named `a -> b` become ids, and `insert` the adds and
+    // line changes it makes, so the rest works on ids as before.
+    let mut keys = keys::of_note(host, note);
+    let (args, inserted) = host.lib(|lib| -> Result<(Value, Vec<(String, String)>), String> {
+        canvas_only(lib, scope, note)?;
+        let doc = lib.document(note).ok_or_else(super::gone)?;
+        let mut args = args.clone();
+        let inserted = diagram::expand_insert(&keys, doc, &mut args)?;
+        keys::resolve(&keys, doc, &mut args)?;
+        Ok((args, inserted))
+    })?;
+    let args = &args;
+    let wanted = auto_layout::Wanted::for_edit(args)?;
     let asks = LISTS.iter().any(|key| {
         args.get(*key)
             .and_then(Value::as_array)
@@ -49,16 +67,7 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     // `remove` names boxes, shapes, and lines alike, so each id is looked
     // up in the note as it is.
     let removals = host.lib(|lib| -> Result<Removals, String> {
-        if !lib.ai_visible(note, scope) {
-            return Err(super::gone());
-        }
-        match lib.space(note).map(|space| space.layout()) {
-            Some(Layout::Canvas) => {}
-            Some(Layout::Pages) => {
-                return Err("note: this note is a page; edit_page changes it".into());
-            }
-            _ => return Err("note: a PDF can't be edited".into()),
-        }
+        canvas_only(lib, scope, note)?;
         let doc = lib.document(note).ok_or_else(super::gone)?;
         removals_of(doc, args.get("remove"))
     })?;
@@ -133,7 +142,34 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
                 .map(|(_, id)| *id)
                 .chain(asked.nodes.iter().copied()),
         ));
+        let mut made = keys::keep_new(
+            &mut keys,
+            doc,
+            &updated.added_nodes,
+            &updated.added_shapes,
+            &updated.added_edges,
+        );
         let mut out = Map::new();
+        if !detail {
+            out.insert(
+                "path".into(),
+                json!(lib.ai_note_path(note, scope).unwrap_or_default()),
+            );
+            for (key, text) in inserted {
+                made.insert(key, json!(text));
+            }
+            if !made.is_empty() {
+                out.insert("keys".into(), Value::Object(made));
+            }
+            out.extend(diagram::problems(
+                &keys,
+                doc,
+                heights,
+                &check.crossings,
+                warnings,
+            ));
+            return Ok(Value::Object(out));
+        }
         if let Value::Object(named) = note_ref(lib, scope, note) {
             out.extend(named);
         }
@@ -151,10 +187,27 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
         out.extend(layout_lists(doc, heights, &check.crossings, warnings));
         Ok(Value::Object(out))
     })?;
+    keys::keep(host, note, &mut keys);
     keep_after(host, call, note);
     match wanted.args.render {
         true => Ok(auto_layout::with_picture(host, call, note, text(out)).await),
         false => Ok(text(out)),
+    }
+}
+
+/// Refuses a note the call can't see, and one that isn't a note space.
+fn canvas_only(
+    lib: &crate::shell::AppLibrary,
+    scope: &flumen_model::AiScope,
+    note: flumen_model::SpaceId,
+) -> Result<(), String> {
+    if !lib.ai_visible(note, scope) {
+        return Err(super::gone());
+    }
+    match lib.space(note).map(|space| space.layout()) {
+        Some(Layout::Canvas) => Ok(()),
+        Some(Layout::Pages) => Err("note: this note is a page; edit_page changes it".into()),
+        _ => Err("note: a PDF can't be edited".into()),
     }
 }
 
@@ -219,7 +272,7 @@ fn removals_of(doc: &Document, remove: Option<&Value>) -> Result<Removals, Strin
             (None, None, Some(edge)) => out.edges.push(edge),
             (None, None, None) => {
                 return Err(format!(
-                    "remove[{ix}]: no box, shape, or line in this note has the id {raw:?}; read the note for its ids (a key names only what the same call adds); nothing in this call was applied"
+                    "remove[{ix}]: no box, shape, or line in this note has the id {raw:?}; read the note for its keys; nothing in this call was applied"
                 ));
             }
         }

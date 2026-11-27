@@ -152,11 +152,14 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         let loaded = super::load_visible(host, call, space).await.is_ok();
         let hit = host.lib(|lib| {
             let note = lib.space(space).filter(|_| lib.ai_visible(space, scope))?;
+            // Paths name notes; the id comes only with `detail: "full"`.
             let mut hit = json!({
                 "path": lib.ai_note_path(space, scope).unwrap_or_default(),
-                "id": space.to_string(),
                 "kind": kind_of(note.layout()),
             });
+            if detail {
+                hit["id"] = json!(space.to_string());
+            }
             let (lines, blocks) = match (lib.document(space).filter(|_| loaded), &page) {
                 (_, Some(page)) => (vec![page.clone()], vec![]),
                 (Some(doc), None) => matching_lines(doc, &words),
@@ -219,7 +222,7 @@ async fn search_trash<H: Host>(
         let entry = host.lib(|lib| {
             // Still in the Trash and still visible, now that it has loaded.
             lib.ai_visible_trashed(id, &call.scope)?;
-            let mut entry = trashed_entry(lib, call, lib.space(id)?, at, now);
+            let mut entry = trashed_entry(lib, call, lib.space(id)?, at, now, detail);
             entry["lines"] = json!(lines);
             if detail {
                 entry["blocks"] = Value::Array(blocks);

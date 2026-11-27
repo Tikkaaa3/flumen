@@ -20,6 +20,8 @@ const FOLDERS: usize = 200;
 /// How many recent notes and tags the starting call adds.
 const RECENT: usize = 5;
 const TAGS: usize = 20;
+/// The most notes a subfolder with no folders of its own lists by itself.
+const INLINE: usize = 10;
 
 pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_read(&call.settings)?;
@@ -39,15 +41,34 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
     let asked = str_arg(args, "folder");
 
     // Where it starts: the folder named, or the project, or the top level.
-    let start = host.lib(|lib| -> Result<Option<FolderId>, String> {
+    // A folder that isn't there yet is no error: it is made on the first
+    // save, and its nearest visible parent is listed instead.
+    let (start, missing) = host.lib(|lib| -> Result<(Option<FolderId>, bool), String> {
         match asked {
-            Some(path) => lib
-                .ai_resolve_folder(path, scope)
-                .map_err(|err| format!("folder: {err}")),
+            Some(path) => match lib.ai_resolve_folder(path, scope) {
+                Ok(found) => Ok((found, false)),
+                // Not when a save there would be refused for its depth.
+                Err(err @ PathError::NoFolder { .. }) if !makeable(path) => {
+                    Err(format!("folder: {err}"))
+                }
+                Err(PathError::NoFolder { folder, .. }) => {
+                    let parent = match folder {
+                        Some((parent, _)) => lib
+                            .ai_resolve_folder(&parent, scope)
+                            .map_err(|err| format!("folder: {err}"))?,
+                        None if scope.strict => {
+                            return Err(format!("folder: {}", PathError::NoProject));
+                        }
+                        None => None,
+                    };
+                    Ok((parent, true))
+                }
+                Err(err) => Err(format!("folder: {err}")),
+            },
             None => match lib.ai_project(scope) {
-                Some(project) => Ok(Some(project)),
+                Some(project) => Ok((Some(project), false)),
                 None if scope.strict => Err(format!("folder: {}", PathError::NoProject)),
-                None => Ok(None),
+                None => Ok((None, false)),
             },
         }
     })?;
@@ -78,14 +99,24 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
     let saved = host.saved_filters();
     let out = host.lib(|lib| {
         let mut out = Map::new();
-        out.insert(
-            "folder".into(),
-            json!(start.map(|id| lib.folder_path(id)).unwrap_or_default()),
-        );
+        let here = start.map(|id| lib.folder_path(id)).unwrap_or_default();
+        match (missing, asked) {
+            (true, Some(path)) => {
+                out.insert("folder".into(), json!(path.trim().trim_matches('/')));
+                out.insert("exists".into(), json!(false));
+                out.insert("saved".into(), json!("made on the first save into it"));
+                out.insert("parent".into(), json!(here));
+            }
+            _ => {
+                out.insert("folder".into(), json!(here));
+            }
+        }
         if let Some(filter) = &filter {
             out.insert("filter".into(), json!(filter.name));
         }
-        out.insert("index".into(), json!(index_line(lib, start, scope)));
+        if let Some(line) = index_line(lib, start, scope) {
+            out.insert("index".into(), json!(line));
+        }
 
         let notes = lib.ai_visible_notes(scope);
         let folder_of: HashMap<SpaceId, Option<FolderId>> = notes
@@ -96,18 +127,43 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             let shown = lib.ai_visible_folders(scope);
             let folders: Vec<Value> = listed
                 .iter()
-                .map(|(id, _)| {
-                    let holds = folder_of.values().filter(|f| **f == Some(*id)).count();
+                .map(|(id, level)| {
+                    let held: Vec<&&Space> = notes
+                        .iter()
+                        .filter(|note| folder_of[&note.id()] == Some(*id))
+                        .collect();
                     let inside = shown
                         .iter()
                         .filter(|child| lib.folder(**child).and_then(|f| f.parent()) == Some(*id))
                         .count();
-                    json!({
-                        "path": lib.folder_path(*id),
-                        "index": index_line(lib, Some(*id), scope),
-                        "notes": holds,
-                        "folders": inside,
-                    })
+                    let path = lib.folder_path(*id);
+                    let mut entry = Map::new();
+                    entry.insert("path".into(), json!(path));
+                    if let Some(line) = index_line(lib, Some(*id), scope) {
+                        entry.insert("index".into(), json!(line));
+                    }
+                    // A small folder of notes alone is listed by itself,
+                    // so an overview takes one call. Its notes aren't
+                    // listed below when it is at the deepest level shown.
+                    let inline = *level == depth && inside == 0 && held.len() <= INLINE;
+                    match inline {
+                        true => {
+                            let prefix = format!("{path}/");
+                            let titles: Vec<String> = held
+                                .iter()
+                                .filter_map(|note| lib.ai_note_path(note.id(), scope))
+                                .map(|p| p.strip_prefix(&prefix).map_or(p.clone(), str::to_owned))
+                                .collect();
+                            entry.insert("notes".into(), json!(titles));
+                        }
+                        false => {
+                            entry.insert("notes".into(), json!(held.len()));
+                        }
+                    }
+                    if inside > 0 {
+                        entry.insert("folders".into(), json!(inside));
+                    }
+                    Value::Object(entry)
                 })
                 .collect();
             out.insert("folders".into(), Value::Array(folders));
@@ -151,7 +207,7 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         }
         out.insert("notes".into(), Value::Array(listed_notes));
 
-        if asked.is_none() && filter.is_none() {
+        if asked.is_none() && filter.is_none() && !missing {
             let recent: Vec<String> = notes
                 .iter()
                 .take(RECENT)
@@ -170,6 +226,16 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         Value::Object(out)
     });
     Ok(text(out))
+}
+
+/// Whether a save into `path` could make it: it is no deeper than a path
+/// may be. A private folder of that name reads as one that isn't there,
+/// as everywhere a call only reads; a save there says the user has one.
+fn makeable(path: &str) -> bool {
+    path.split('/')
+        .filter(|part| !part.trim().is_empty())
+        .count()
+        <= flumen_model::AI_PATH_DEPTH_MAX
 }
 
 /// How many levels `id` sits under `start`: 1 for a folder directly in it.
@@ -197,14 +263,17 @@ fn index_line(lib: &AppLibrary, folder: Option<FolderId>, scope: &AiScope) -> Op
     lib.index_line(index, scope)
 }
 
-/// A note in a listing: its path and id, kind, and when it last changed.
+/// A note in a listing: its path, kind, and when it last changed. Paths
+/// name notes, so the id comes only with `detail: "full"`.
 pub(super) fn note_entry(lib: &AppLibrary, call: &Call, note: &Space, detail: bool) -> Value {
     let mut entry = Map::new();
     entry.insert(
         "path".into(),
         json!(lib.ai_note_path(note.id(), &call.scope).unwrap_or_default()),
     );
-    entry.insert("id".into(), json!(note.id().to_string()));
+    if detail {
+        entry.insert("id".into(), json!(note.id().to_string()));
+    }
     entry.insert("kind".into(), json!(kind_of(note.layout())));
     entry.insert("changed".into(), json!(stamp(note.updated_at())));
     let tags = shown_tags(lib, note, call.tag());
@@ -249,7 +318,7 @@ fn browse_trash<H: Host>(host: &mut H, call: &Call, most: usize) -> Value {
         let notes: Vec<Value> = trashed
             .into_iter()
             .take(most)
-            .map(|(note, at)| trashed_entry(lib, call, note, at, now))
+            .map(|(note, at)| trashed_entry(lib, call, note, at, now, most == NOTES_FULL))
             .collect();
         let mut out = json!({ "trash": true, "notes": notes });
         if total > most {
@@ -266,14 +335,17 @@ pub(super) fn trashed_entry(
     note: &Space,
     at: flumen_model::Timestamp,
     now: flumen_model::Timestamp,
+    detail: bool,
 ) -> Value {
     let mut entry = json!({
         "path": lib.ai_note_path(note.id(), &call.scope).unwrap_or_default(),
-        "id": note.id().to_string(),
         "kind": kind_of(note.layout()),
         "trashed": stamp(at),
         "days_left": days_left(at, now),
     });
+    if detail {
+        entry["id"] = json!(note.id().to_string());
+    }
     let tags = shown_tags(lib, note, call.tag());
     if !tags.is_empty() {
         entry["tags"] = json!(tags);

@@ -36,8 +36,8 @@ fn browse_lists_folders_with_their_index_lines_and_the_trash_with_days_left() {
     assert_eq!(
         top["folders"],
         json!([
-            { "path": "Diary", "index": null, "notes": 1, "folders": 0 },
-            { "path": "Projects", "index": null, "notes": 0, "folders": 1 },
+            { "path": "Diary", "notes": ["Tagged day"] },
+            { "path": "Projects", "notes": 0, "folders": 1 },
         ])
     );
     assert_eq!(top["notes"].as_array().unwrap().len(), 1);
@@ -57,7 +57,7 @@ fn browse_lists_folders_with_their_index_lines_and_the_trash_with_days_left() {
     );
     assert_eq!(
         flumen["folders"],
-        json!([{ "path": "Projects/Flumen/Plans", "index": "One page per plan.", "notes": 2, "folders": 0 }])
+        json!([{ "path": "Projects/Flumen/Plans", "index": "One page per plan.", "notes": 2 }])
     );
     // Depth 2 lists the notes of the folders one level down too.
     let listed: Vec<&str> = flumen["notes"]
@@ -75,12 +75,13 @@ fn browse_lists_folders_with_their_index_lines_and_the_trash_with_days_left() {
         .find(|n| n["path"] == "Projects/Flumen/Roadmap")
         .unwrap();
     assert_eq!(roadmap["tags"], json!(["plan"]));
-    assert_eq!(roadmap["id"], bench.world.roadmap.to_string());
+    assert!(roadmap.get("id").is_none(), "paths name notes");
     let full = bench.ok(
         "browse",
         json!({ "folder": "Projects/Flumen", "detail": "full" }),
     );
     assert!(full["notes"][0]["created"].is_string());
+    assert!(full["notes"][0]["id"].is_string());
 
     // With a project the starting call starts there.
     bench.connect(Some("Projects/Flumen"), false);
@@ -119,7 +120,7 @@ fn search_gives_matching_lines_and_narrows_by_folder_tags_kind_and_filter() {
     let mut bench = Bench::new();
     bench.ok(
         "create_canvas",
-        json!({ "title": "Sync diagram", "folder": "Projects/Flumen", "canvas": { "nodes": [{ "id": "a", "text": "Upload the changes" }] } }),
+        json!({ "detail": "full", "title": "Sync diagram", "folder": "Projects/Flumen", "canvas": { "nodes": [{ "id": "a", "text": "Upload the changes" }] } }),
     );
     bench.host.reopen();
     let found = bench.ok("search", json!({ "query": "upload conflicts" }));
@@ -127,7 +128,7 @@ fn search_gives_matching_lines_and_narrows_by_folder_tags_kind_and_filter() {
     assert_eq!(found["truncated"], false);
     let hit = &found["hits"][0];
     assert_eq!(hit["path"], "Projects/Flumen/Plans/Sync plan");
-    assert_eq!(hit["id"], bench.world.sync_plan.to_string());
+    assert!(hit.get("id").is_none(), "paths name notes");
     assert_eq!(hit["kind"], "page");
     // A list hit comes with the lines around it, and one line per word.
     assert_eq!(
@@ -414,7 +415,7 @@ fn edit_page_changes_a_page_by_text_all_or_none() {
     bench.host.reopen();
     let done = bench.ok(
         "edit_page",
-        json!({ "note": note, "ops": [
+        json!({ "note": note, "detail": "full", "ops": [
             { "op": "replace", "find": "two PCs", "with": "every PC" },
             { "op": "change", "find": "- [ ] Upload changes", "done": true },
             { "op": "insert", "after": "Upload changes", "markdown": "- [ ] Retry failed uploads" },
@@ -538,7 +539,7 @@ fn edit_page_changes_a_page_by_text_all_or_none() {
     // A note space says which tool changes it.
     let canvas = bench.ok(
         "create_canvas",
-        json!({ "title": "Board", "canvas": { "nodes": [{ "text": "a" }] } }),
+        json!({ "detail": "full", "title": "Board", "canvas": { "nodes": [{ "text": "a" }] } }),
     );
     let err = bench.err(
         "edit_page",
@@ -550,7 +551,7 @@ fn edit_page_changes_a_page_by_text_all_or_none() {
     );
     let err = bench.err(
         "edit_canvas",
-        json!({ "note": note, "add_nodes": [{ "text": "x" }] }),
+        json!({ "detail": "full", "note": note, "add_nodes": [{ "text": "x" }] }),
     );
     assert_eq!(err, "note: this note is a page; edit_page changes it");
     bench.assert_nothing_private();
@@ -625,8 +626,8 @@ fn reading_a_skill_resource_says_it_is_one_and_how_to_read_it() {
         "{err}"
     );
     // Any other missing note is still just missing.
-    let err = bench.err("read", json!({ "note": "Projects/Flumen/Gone" }));
-    assert!(!err.contains("resource"), "{err}");
+    let gone = bench.ok("read", json!({ "note": "Projects/Flumen/Gone" }));
+    assert_eq!(gone["exists"], json!(false), "{gone}");
 }
 
 #[test]
@@ -734,17 +735,17 @@ fn every_write_keeps_the_note_before_it_and_names_the_app_and_model_after() {
     assert_eq!(kept[0].ai_app.as_deref(), Some("Codex"));
     assert_eq!(kept[0].ai_model, None);
     assert_eq!(kept[1].ai_app, None);
-    // Four hours on, the model is forgotten.
+    // The next day, the model is forgotten.
     bench.client =
         json!({ "app": "claude", "via": "command", "cwd": "C:\\Users\\me\\Workspace\\Elsewhere" });
     assert_eq!(bench.ok("context", json!({}))["model"], "Claude Opus 5.5");
-    bench.host.now = flumen_model::Timestamp::from_millis(super::NOON + 4 * 60 * 60 * 1000);
+    bench.host.now = flumen_model::Timestamp::from_millis(super::NOON + 12 * 60 * 60 * 1000);
     assert!(bench.ok("context", json!({})).get("model").is_none());
 
     // A note space keeps them the same way.
     let canvas = bench.ok(
         "create_canvas",
-        json!({ "title": "Flow", "canvas": { "nodes": [{ "id": "a", "text": "A" }] } }),
+        json!({ "detail": "full", "title": "Flow", "canvas": { "nodes": [{ "id": "a", "text": "A" }] } }),
     );
     let flow = id_of(&canvas);
     assert_eq!(bench.versions(flow).len(), 1);
@@ -922,8 +923,8 @@ fn organize_moves_renames_and_tags_several_notes_and_the_trash_takes_them_back()
     assert_eq!(
         moved["notes"],
         json!([
-            { "path": "Archive/2026/Loose note", "id": bench.world.loose.to_string(), "tags": ["Old", "done"] },
-            { "path": "Archive/2026/Sync plan", "id": sync, "tags": ["Old", "done"] },
+            { "path": "Archive/2026/Loose note", "tags": ["Old", "done"] },
+            { "path": "Archive/2026/Sync plan", "tags": ["Old", "done"] },
         ])
     );
     assert_eq!(
@@ -1001,10 +1002,7 @@ fn organize_moves_renames_and_tags_several_notes_and_the_trash_takes_them_back()
         "create_page",
         json!({ "title": "Twin", "markdown": "one", "folder": "" }),
     );
-    bench.ok(
-        "create_page",
-        json!({ "title": "twin", "markdown": "two", "folder": "" }),
-    );
+    bench.page("twin", "two", None, true, &[]);
     let err = bench.err("read", json!({ "note": "Twin" }));
     assert!(
         err.starts_with("note: 2 notes have the path \"Twin\": "),
@@ -1210,7 +1208,16 @@ fn a_read_gives_windows_the_folder_index_and_what_detail_adds() {
     // A path matches ignoring case and extra spaces; a missing note names
     // the deepest folder that matched.
     bench.ok("read", json!({ "note": "  projects / FLUMEN/plans/long " }));
-    let err = bench.err("read", json!({ "note": "Projects/Flumen/Plans/Missing" }));
+    let missing = bench.ok("read", json!({ "note": "Projects/Flumen/Plans/Missing" }));
+    assert_eq!(
+        missing,
+        json!({ "note": "Projects/Flumen/Plans/Missing", "exists": false, "saved": "made on the first save" })
+    );
+    // An edit of it names the deepest folder that matched.
+    let err = bench.err(
+        "edit_page",
+        json!({ "note": "Projects/Flumen/Plans/Missing", "append": "x" }),
+    );
     assert_eq!(
         err,
         "note: no visible note \"Projects/Flumen/Plans/Missing\"; Projects/Flumen/Plans holds 3 notes, browse it"
@@ -1316,30 +1323,30 @@ fn change_by_part_of_a_block_keeps_its_other_words_and_shows_what_it_replaced() 
     );
     assert!(few.contains("drops most of its other words"), "{few}");
     assert!(markdown(&mut bench, &note).contains(entry));
-    // Markdown that keeps the line's other words is a fix, and the reply
-    // gives the line as it was.
+    // Markdown that keeps the line's other words is a fix, and with
+    // detail full the reply gives the line as it was.
     let fixed = bench.ok(
         "edit_page",
-        json!({ "note": note, "ops": [{ "op": "change", "find": "(Claude Haiku 5.5)", "markdown": "- 2026-11-27: Recorded decision D-0001. (Claude Code)" }] }),
+        json!({ "note": note, "detail": "full", "ops": [{ "op": "change", "find": "(Claude Haiku 5.5)", "markdown": "- 2026-11-27: Recorded decision D-0001. (Claude Code)" }] }),
     );
     assert_eq!(fixed["was"][0]["markdown"], entry);
     assert!(markdown(&mut bench, &note).contains("- 2026-11-27: Recorded decision D-0001. (Claude Code)"));
     // A deliberate rewrite: by the block's whole text, or by its id.
     let whole = bench.ok(
         "edit_page",
-        json!({ "note": note, "ops": [{ "op": "change", "find": "2026-11-28: Second.", "markdown": "- Replaced" }] }),
+        json!({ "note": note, "detail": "full", "ops": [{ "op": "change", "find": "2026-11-28: Second.", "markdown": "- Replaced" }] }),
     );
     assert_eq!(whole["was"][0]["markdown"], "- 2026-11-28: Second.");
     let block = whole["was"][0]["block"].as_str().unwrap().to_owned();
     let by_id = bench.ok(
         "edit_page",
-        json!({ "note": note, "ops": [{ "op": "change", "block": block, "markdown": "- Brand new" }] }),
+        json!({ "note": note, "detail": "full", "ops": [{ "op": "change", "block": block, "markdown": "- Brand new" }] }),
     );
     assert_eq!(by_id["was"], json!([{ "block": block, "markdown": "- Replaced" }]));
     // A change of kind alone keeps the words, and shows them too.
     let kind = bench.ok(
         "edit_page",
-        json!({ "note": note, "ops": [{ "op": "change", "find": "Brand", "kind": "paragraph" }] }),
+        json!({ "note": note, "detail": "full", "ops": [{ "op": "change", "find": "Brand", "kind": "paragraph" }] }),
     );
     assert_eq!(kind["was"][0]["markdown"], "- Brand new");
     assert!(markdown(&mut bench, &note).contains("(Claude Code)\n\nBrand new"));

@@ -2,11 +2,16 @@
 //! library on a real database in a temp folder, with no window: the same
 //! `handle_request` the app calls, on a host without GPUI.
 
+mod diagrams;
+mod examples;
+mod interface;
 mod jobs;
 mod layout;
 mod notes;
 mod privacy;
 mod rest;
+mod setup;
+mod written;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -172,6 +177,15 @@ impl Host for TestHost {
 
     fn saved_filters(&mut self) -> Vec<SavedFilter> {
         self.filters.clone()
+    }
+
+    /// A home folder of the test's own: no test reads the real one.
+    fn home(&mut self) -> Option<PathBuf> {
+        Some(self.dir.0.join("home"))
+    }
+
+    fn keys_file(&mut self) -> Option<PathBuf> {
+        Some(self.dir.0.join(super::keys::FILE))
     }
 
     async fn load(&mut self, space: SpaceId) -> Result<(), String> {

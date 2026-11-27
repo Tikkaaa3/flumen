@@ -18,7 +18,7 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     let mut bench = Bench::new();
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "How sync works",
             "folder": "Projects/Flumen/Diagrams",
             "tags": ["diagram"],
@@ -132,7 +132,7 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     // and remove a line by its id.
     let edited = bench.ok(
         "edit_canvas",
-        json!({
+        json!({ "detail": "full",
             "note": read["id"],
             "update_nodes": [{ "id": app_id, "background": null, "text": "## App\nThe main window" }],
             "update_shapes": [
@@ -146,7 +146,9 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     );
     assert_eq!(find(&edited["nodes"], "key", "cli")["change"], "added");
     assert_eq!(find(&edited["nodes"], "id", &app_id)["change"], "updated");
-    assert_eq!(find(&edited["shapes"], "id", &gate_id)["width"], 320);
+    // Given too narrow for its label, the diamond grew to fit it.
+    assert!(find(&edited["shapes"], "id", &gate_id)["width"].as_i64().unwrap() > 320);
+    assert!(edited.get("tight").is_none(), "{edited}");
     assert_eq!(
         edited["removed"]["edges"][0]["name"],
         "App → Store (writes)"
@@ -157,7 +159,7 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     );
     let read = bench.ok(
         "read",
-        json!({ "note": "Projects/Flumen/Diagrams/How sync works" }),
+        json!({ "note": "Projects/Flumen/Diagrams/How sync works", "detail": "full" }),
     );
     let canvas = &read["canvas"];
     let app = find(&canvas["nodes"], "id", &app_id);
@@ -181,7 +183,7 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     let now = bench.host.now;
     let note = flumen_model::SpaceId::parse_str(read["id"].as_str().unwrap()).unwrap();
     bench.host.library().undo(note, now);
-    let undone = bench.ok("read", json!({ "note": note.to_string() }));
+    let undone = bench.ok("read", json!({ "note": note.to_string(), "detail": "full" }));
     assert_eq!(undone["canvas"]["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(
         find(&undone["canvas"]["nodes"], "id", &app_id)["background"],
@@ -196,11 +198,11 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
         ),
         (
             json!({ "note": note.to_string(), "remove": ["nope"] }),
-            "remove[0]: no box, shape, or line in this note has the id \"nope\"",
+            "remove[0]: no box, shape, or line \"nope\" in this note",
         ),
         (
-            json!({ "note": note.to_string(), "update_nodes": [{ "id": "app", "x": 1 }] }),
-            "invalid node id \"app\": give the node's id",
+            json!({ "note": note.to_string(), "update_nodes": [{ "id": "ghost", "x": 1 }] }),
+            "update_nodes[0].id: no box, shape, or line \"ghost\" in this note",
         ),
         (
             json!({ "note": note.to_string(), "update_shapes": [{ "id": gate_id, "title": "No" }] }),
@@ -220,17 +222,17 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
         ),
         (
             json!({ "note": note.to_string(), "add_edges": [{ "fromNode": "ghost", "toNode": app_id }] }),
-            "edge ",
+            "add_edges[0].fromNode: no box, shape, or line \"ghost\"",
         ),
     ] {
         let err = bench.err("edit_canvas", args);
         assert!(err.contains(starts), "{err}\n  should hold: {starts}");
     }
-    let after = bench.ok("read", json!({ "note": note.to_string() }));
+    let after = bench.ok("read", json!({ "note": note.to_string(), "detail": "full" }));
     assert_eq!(after["canvas"], undone["canvas"]);
     let err = bench.err(
         "create_canvas",
-        json!({ "canvas": { "shapes": [{ "kind": "blob" }] } }),
+        json!({ "detail": "full", "canvas": { "shapes": [{ "kind": "blob" }] } }),
     );
     assert!(
         err.starts_with("canvas.shapes[0].kind must be one of"),
@@ -240,11 +242,11 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
 }
 
 #[test]
-fn a_label_on_a_shapes_outline_is_reported_and_view_draws_the_note_space() {
+fn a_label_on_a_shapes_outline_is_reported_and_read_renders_the_note_space() {
     let mut bench = Bench::new();
     let made = bench.ok(
         "create_canvas",
-        json!({
+        json!({ "detail": "full",
             "title": "Tight",
             "canvas": {
                 "shapes": [
@@ -271,7 +273,10 @@ fn a_label_on_a_shapes_outline_is_reported_and_view_draws_the_note_space() {
     assert!(on_outline[0].get("minor").is_none());
     assert_eq!(made["crossings_summary"]["major"], 2);
 
-    let (parts, failed) = bench.call_parts("view", json!({ "note": "AI/Tight", "max_side": 400 }));
+    let (parts, failed) = bench.call_parts(
+        "read",
+        json!({ "note": "AI/Tight", "render": true, "max_side": 400 }),
+    );
     assert!(!failed);
     assert_eq!(parts[0]["type"], "image");
     assert_eq!(parts[0]["mimeType"], "image/png");
@@ -311,7 +316,11 @@ fn a_label_on_a_shapes_outline_is_reported_and_view_draws_the_note_space() {
             "note: no visible note \"No such\"",
         ),
     ] {
-        let err = bench.err("view", args);
+        let mut args = args;
+        if args.get("image").is_none() {
+            args["render"] = json!(true);
+        }
+        let err = bench.err("read", args);
         assert!(err.starts_with(starts), "{err}\n  should start: {starts}");
     }
     bench.said.clear();
@@ -664,8 +673,8 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     assert_eq!(
         before,
         json!({
-            "setup": "not run", "app": "Claude Code", "via": "command", "project": null,
-            "always": [], "topics": [], "root_index": null, "save_to": "AI",
+            "setup": "not run", "app": "Claude Code", "project": null,
+            "always": [], "save_to": "AI",
             "access": { "notes": "edit", "tasks": true, "timer": true, "trash": true },
             "places": { "projects": "Projects", "topics": "Topics", "archive": "Archive", "quick": "scratch notes at the top level" }
         })
@@ -707,10 +716,9 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     // The project is the folder named after the one the app works in.
     let context = bench.ok("context", json!({ "model": "  Claude Opus 5.5 " }));
     assert_eq!(context["setup"], "done");
-    assert_eq!(
-        context["root_index"],
-        "Agents' notes sit beside mine.\n\nFlumen setup 1, 2026-11-26"
-    );
+    // The top-level Index's first line, not its whole text.
+    assert_eq!(context["index"], "Agents' notes sit beside mine.");
+    assert!(context.get("root_index").is_none());
     assert_eq!(context["always"].as_array().unwrap().len(), 10);
     assert_eq!(context["always"][0], "Rule 1. (2026-11-26, Claude Code)");
     assert!(context["always_more"].is_string());
@@ -728,13 +736,35 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     assert_eq!(other["model"], "Claude Opus 5.5");
     assert_eq!(other["project"], Value::Null);
     assert_eq!(other["save_to"], "");
-    bench.client = json!({ "app": "codex", "via": "mcp", "cwd": cwd });
+    bench.client = json!({ "app": "codex", "via": "mcp", "cwd": cwd,
+        "carries": ["preferences", "project_index"] });
     let codex = bench.ok("context", json!({}));
     assert!(codex.get("model").is_none());
+    assert_eq!(codex["app"], "Codex");
+    // The MCP server's instructions carried the preferences, the topics,
+    // and the project's Index, so context doesn't send them again.
+    for carried in ["always", "topics", "always_more"] {
+        assert!(codex.get(carried).is_none(), "{carried}: {codex}");
+    }
     assert_eq!(
-        (codex["app"].clone(), codex["via"].clone()),
-        (json!("Codex"), json!("mcp"))
+        codex["project"],
+        json!({ "path": "Projects/Elsewhere", "strict": false })
     );
+    // A command app whose instructions file Connect wrote the block into
+    // gets the project's Index, which the block doesn't hold, and not the
+    // preferences, which it does.
+    bench.client = json!({ "app": "claude", "via": "command", "cwd": cwd });
+    bench
+        .settings
+        .connected
+        .insert("claude".into(), crate::mcp::settings::WayIn::Command);
+    let blocked = bench.ok("context", json!({}));
+    assert!(blocked.get("always").is_none(), "{blocked}");
+    assert_eq!(
+        blocked["project"]["index"],
+        "Elsewhere is a test repo.\n\n- Plans go in Plans/"
+    );
+    bench.settings.connected.clear();
     // A project set in Settings wins over the working folder's name.
     bench.client = json!({ "app": "claude", "via": "command", "cwd": cwd });
     bench.connect(Some("projects/flumen"), false);
@@ -742,12 +772,14 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
         bench.ok("context", json!({}))["project"]["path"],
         "Projects/Flumen"
     );
-    // A request without a client is an unknown app over the MCP.
+    // A request without a client is an unknown app over the MCP, whose
+    // instructions may hold nothing: it gets the preferences.
     bench.client = Value::Null;
     let unknown = bench.ok("context", json!({}));
-    assert_eq!(
-        (unknown["app"].clone(), unknown["via"].clone()),
-        (json!("AI app"), json!("mcp"))
+    assert_eq!(unknown["app"], "AI app");
+    assert!(
+        unknown.get("always").is_some(),
+        "nothing says its instructions carried them: {unknown}"
     );
     assert_eq!(unknown["project"], Value::Null);
     bench.assert_nothing_private();
@@ -758,8 +790,10 @@ fn the_pipe_lists_the_tools_and_no_prompts_or_guide() {
     let mut bench = Bench::new();
     assert_eq!(bench.request("ping", json!({}))["result"]["ok"], true);
     let tools = bench.request("tools/list", json!({}));
-    let text = json!({ "tools": tools["result"]["tools"] }).to_string();
-    assert!(text.len() <= 15_500, "{} characters", text.len());
+    let listed = tools["result"]["tools"].as_array().unwrap().clone();
+    let (_, rest) = crate::mcp::tools::schema::list_shares(&listed);
+    let most = crate::mcp::tools::schema::LIST_MAX - crate::mcp::tools::schema::DIAGRAM_SHARE;
+    assert!(rest <= most, "{rest} characters");
     assert_eq!(
         bench.request("prompts/list", json!({}))["result"]["prompts"],
         json!([])
@@ -852,7 +886,7 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     assert!(md.contains("![A red rectangle](flumen-image:"), "{md}");
     // One image, cut to a part of it; a crop past its edge is held to it.
     let (parts, failed) = bench.call_parts(
-        "view",
+        "read",
         json!({ "note": "Projects/Flumen/Shots", "image": block, "crop": { "x": 32, "y": 24, "width": 100, "height": 100 } }),
     );
     assert!(!failed, "{parts:?}");
@@ -865,7 +899,7 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     assert_eq!(about["clamped"], true);
     assert_eq!(about["alt"], "A red rectangle");
     let (by_hash, failed) = bench.call_parts(
-        "view",
+        "read",
         json!({ "note": "Projects/Flumen/Shots", "image": hash }),
     );
     assert!(!failed && by_hash[0]["type"] == "image");
@@ -880,20 +914,20 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     // On a note space an image is a box.
     let canvas = bench.ok(
         "create_canvas",
-        json!({ "title": "Board", "folder": "Projects/Flumen", "canvas": { "nodes": [{ "id": "shot", "image": path, "alt": "The red box" }] } }),
+        json!({ "detail": "full", "title": "Board", "folder": "Projects/Flumen", "canvas": { "nodes": [{ "id": "shot", "image": path, "alt": "The red box" }] } }),
     );
     assert_eq!(canvas["nodes"][0]["image_hash"], hash);
     assert_eq!(canvas["nodes"][0]["alt"], "The red box");
     assert_eq!(canvas["warnings"], json!([]));
     let node = canvas["nodes"][0]["id"].as_str().unwrap().to_owned();
     let (parts, failed) = bench.call_parts(
-        "view",
+        "read",
         json!({ "note": "Projects/Flumen/Board", "image": node }),
     );
     assert!(!failed && parts[0]["type"] == "image");
     let cleared = bench.ok(
         "edit_canvas",
-        json!({ "note": "Projects/Flumen/Board", "update_nodes": [{ "id": node, "alt": null }] }),
+        json!({ "detail": "full", "note": "Projects/Flumen/Board", "update_nodes": [{ "id": node, "alt": null }] }),
     );
     assert!(
         cleared["warnings"][0]
@@ -905,7 +939,7 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     // file that isn't named as an image is never opened.
     let gone = bench.err(
         "create_canvas",
-        json!({ "canvas": { "nodes": [{ "image": r"C:\no\such\shot.png" }] } }),
+        json!({ "detail": "full", "canvas": { "nodes": [{ "image": r"C:\no\such\shot.png" }] } }),
     );
     assert!(
         gone.starts_with("canvas.nodes[0].image: no PNG, JPEG, GIF, WebP, or BMP image"),
@@ -913,14 +947,14 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     );
     let ini = bench.err(
         "edit_canvas",
-        json!({ "note": "Projects/Flumen/Board", "add_nodes": [{ "image": r"C:\Windows\win.ini" }] }),
+        json!({ "detail": "full", "note": "Projects/Flumen/Board", "add_nodes": [{ "image": r"C:\Windows\win.ini" }] }),
     );
     assert!(
         ini.starts_with("add_nodes[0].image: ") && ini.contains("isn't named as an image"),
         "{ini}"
     );
     let err = bench.err(
-        "view",
+        "read",
         json!({ "note": "Projects/Flumen/Shots", "image": "nope" }),
     );
     assert!(

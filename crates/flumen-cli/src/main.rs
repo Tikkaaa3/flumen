@@ -430,7 +430,9 @@ fn execute(
             let _ = write!(out, "{}", help::overview(&tools));
             EXIT_OK
         }
-        Command::Help(Some(name)) => match find_tool(&tools, name) {
+        Command::Help(Some(name)) => match find_tool(&tools, name)
+            .or_else(|| viewed(&tools, name, &[]).and_then(|_| find_tool(&tools, "read")))
+        {
             Some(tool) => {
                 let _ = write!(out, "{}", help::tool_help(tool));
                 EXIT_OK
@@ -438,10 +440,16 @@ fn execute(
             None => usage_error(err, &unknown_tool(&tools, name)),
         },
         Command::Tool { name, args } => {
-            let Some(tool) = find_tool(&tools, name) else {
-                return usage_error(err, &unknown_tool(&tools, name));
+            // `flumen view` is `read` with `render` now: a picture of a
+            // note space, or with image, of one image.
+            let (name, args) = match viewed(&tools, name, args) {
+                Some(read) => read,
+                None => (name.clone(), args.clone()),
             };
-            let arguments = match args::build(tool, args, files) {
+            let Some(tool) = find_tool(&tools, &name) else {
+                return usage_error(err, &unknown_tool(&tools, &name));
+            };
+            let arguments = match args::build(tool, &args, files) {
                 Ok(arguments) => arguments,
                 Err(msg) => return usage_error(err, &msg),
             };
@@ -527,6 +535,24 @@ fn list_tools(flumen: &mut dyn Flumen, client: &Value) -> Result<Vec<Value>, (i3
 }
 
 /// A tool by the name typed: exactly, else with `-` and `_` the same.
+/// `flumen view <note> ...` as the `read` call it became, when Flumen has no
+/// `view` of its own: `render=true` added unless the call names an image.
+fn viewed(tools: &[Value], typed: &str, words: &[String]) -> Option<(String, Vec<String>)> {
+    if !args::same_name(typed, "view") || find_tool(tools, typed).is_some() {
+        return None;
+    }
+    find_tool(tools, "read")?;
+    let mut words = words.to_vec();
+    let names_image = words.iter().any(|word| {
+        word.split_once('=')
+            .is_some_and(|(key, _)| args::same_name(key, "image"))
+    });
+    if !names_image {
+        words.push("render=true".into());
+    }
+    Some(("read".into(), words))
+}
+
 fn find_tool<'a>(tools: &'a [Value], typed: &str) -> Option<&'a Value> {
     let name = |t: &Value| {
         t.get("name")
@@ -661,6 +687,7 @@ mod tests {
         reach: Option<fn() -> Reach>,
         call_reply: Value,
         requests: Vec<Value>,
+        tools: Vec<Value>,
     }
 
     impl FakeFlumen {
@@ -669,6 +696,17 @@ mod tests {
                 reach: None,
                 call_reply,
                 requests: Vec::new(),
+                tools: todays_tools(),
+            }
+        }
+
+        /// A Flumen with the tools it has now, from `tests/tools-full.json`.
+        fn current(call_reply: Value) -> FakeFlumen {
+            let list: Value =
+                serde_json::from_str(include_str!("../tests/tools-full.json")).unwrap();
+            FakeFlumen {
+                tools: list["tools"].as_array().unwrap().clone(),
+                ..FakeFlumen::replying(call_reply)
             }
         }
 
@@ -687,7 +725,7 @@ mod tests {
                 return Err(reach());
             }
             Ok(match request["method"].as_str() {
-                Some("tools/list") => json!({ "ok": true, "result": { "tools": todays_tools() } }),
+                Some("tools/list") => json!({ "ok": true, "result": { "tools": self.tools } }),
                 _ => self.call_reply.clone(),
             })
         }
@@ -840,6 +878,35 @@ mod tests {
             &mut e,
         );
         assert_eq!(code, EXIT_UNREACHABLE);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn view_is_read_with_render_now() {
+        let tmp = scratch("view");
+        let mut flumen = FakeFlumen::current(
+            json!({ "ok": true, "result": { "content": [{ "type": "text", "text": "{}" }], "isError": false } }),
+        );
+        let ran = run_with(&mut flumen, &["view", "Projects/Flumen/Diagrams/Flow"], &tmp);
+        assert_eq!(ran.code, EXIT_OK, "{}", ran.err);
+        let image = run_with(
+            &mut flumen,
+            &["view", "Projects/Flumen/Shots", "image=abc"],
+            &tmp,
+        );
+        assert_eq!(image.code, EXIT_OK, "{}", image.err);
+        let calls = flumen.calls();
+        assert_eq!(calls[0]["params"]["name"], "read");
+        assert_eq!(
+            calls[0]["params"]["arguments"],
+            json!({ "note": "Projects/Flumen/Diagrams/Flow", "render": true })
+        );
+        assert_eq!(
+            calls[1]["params"]["arguments"],
+            json!({ "note": "Projects/Flumen/Shots", "image": "abc" })
+        );
+        let help = run_with(&mut flumen, &["help", "view"], &tmp);
+        assert!(help.out.starts_with("read: "), "{}", help.out);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

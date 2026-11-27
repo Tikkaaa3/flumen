@@ -191,12 +191,45 @@ pub struct AiContext {
     /// The titles of the other visible pages directly in `Preferences/`.
     /// Empty under `strict`, which can't read them.
     pub topics: Vec<String>,
+    /// Those pages' lines, in the order of `topics`, as the Always lines
+    /// are gathered. A page whose document isn't in memory has none.
+    pub topic_lines: Vec<AiTopic>,
     /// The project folder's path.
     pub project: Option<String>,
     /// The project's `Index` as Markdown, cut at [`PROJECT_INDEX_MAX`]
     /// characters.
     pub project_index: Option<String>,
     pub strict: bool,
+}
+
+/// One Preferences topic's lines: the rules for one kind of work.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct AiTopic {
+    /// The page's title, as `Rust`.
+    pub title: String,
+    /// Its list items or lines, at most [`ALWAYS_MAX`].
+    pub lines: Vec<String>,
+    /// It held more than [`ALWAYS_MAX`].
+    pub truncated: bool,
+}
+
+impl From<&str> for AiTopic {
+    /// A topic by its title alone, its lines unknown.
+    fn from(title: &str) -> AiTopic {
+        AiTopic {
+            title: title.to_owned(),
+            ..AiTopic::default()
+        }
+    }
+}
+
+impl From<String> for AiTopic {
+    fn from(title: String) -> AiTopic {
+        AiTopic {
+            title,
+            ..AiTopic::default()
+        }
+    }
 }
 
 /// What `Library::sees` needs of a scope, worked out once per call.
@@ -889,16 +922,18 @@ impl<P: Persist> Library<P> {
     }
 
     /// The notes whose documents `ai_context` reads, to load before calling
-    /// it: the top-level `Index`, `Preferences/Index`, and the project's
-    /// `Index`.
+    /// it: the top-level `Index`, `Preferences/Index`, the Preferences
+    /// topics unless `strict`, and the project's `Index`.
     pub fn ai_context_notes(&self, scope: &AiScope) -> Vec<SpaceId> {
         let open = scope.open();
         let mut notes = vec![];
         notes.extend(self.ai_folder_index(None, &open));
-        if let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open)
-            && let Some(index) = self.ai_folder_index(Some(prefs), &open)
-        {
-            notes.push(index);
+        if let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open) {
+            let index = self.ai_folder_index(Some(prefs), &open);
+            notes.extend(index);
+            if !scope.strict {
+                notes.extend(self.topic_notes(prefs, index, scope).iter().map(|n| n.id()));
+            }
         }
         if let Some(project) = self.ai_project(scope)
             && let Some(index) = self.ai_folder_index(Some(project), &open)
@@ -933,18 +968,25 @@ impl<P: Persist> Library<P> {
                 context.always_truncated = lines.next().is_some();
             }
             if !scope.strict {
-                let mut topics: Vec<String> = self
-                    .ai_visible_notes(scope)
+                let mut topics: Vec<AiTopic> = self
+                    .topic_notes(prefs, index, scope)
                     .into_iter()
-                    .filter(|note| {
-                        Some(note.id()) != index
-                            && note.layout() == Layout::Pages
-                            && self.space_folder(note.id()) == Some(prefs)
+                    .map(|note| {
+                        let mut topic = AiTopic {
+                            title: link_title(note),
+                            ..AiTopic::default()
+                        };
+                        if let Some(doc) = self.documents.get(&note.id()) {
+                            let mut lines = text_lines(&doc.document);
+                            topic.lines = lines.by_ref().take(ALWAYS_MAX).collect();
+                            topic.truncated = lines.next().is_some();
+                        }
+                        topic
                     })
-                    .map(link_title)
                     .collect();
-                topics.sort_by_key(|title| title.to_lowercase());
-                context.topics = topics;
+                topics.sort_by_key(|topic| topic.title.to_lowercase());
+                context.topics = topics.iter().map(|topic| topic.title.clone()).collect();
+                context.topic_lines = topics;
             }
         }
         if let Some(project) = self.ai_project(scope) {
@@ -953,6 +995,19 @@ impl<P: Persist> Library<P> {
             context.project_index = index.and_then(|id| self.index_markdown(id));
         }
         context
+    }
+
+    /// The Preferences topics `scope` sees: the pages directly in `prefs`
+    /// but its `Index`.
+    fn topic_notes(&self, prefs: FolderId, index: Option<SpaceId>, scope: &AiScope) -> Vec<&Space> {
+        self.ai_visible_notes(scope)
+            .into_iter()
+            .filter(|note| {
+                Some(note.id()) != index
+                    && note.layout() == Layout::Pages
+                    && self.space_folder(note.id()) == Some(prefs)
+            })
+            .collect()
     }
 
     /// An `Index` note as Markdown, cut at [`PROJECT_INDEX_MAX`]

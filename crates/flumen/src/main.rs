@@ -329,6 +329,7 @@ fn main() {
         // skill's templates live.
         let hooks = flumen_mcp::Hooks {
             skill_files: Box::new(mcp::mcp_skill_files),
+            jobs: Box::new(mcp::mcp_jobs),
         };
         std::process::exit(flumen_mcp::run_with(
             rest,

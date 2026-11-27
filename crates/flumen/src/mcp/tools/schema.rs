@@ -10,19 +10,22 @@ use serde_json::{Value, json};
 use crate::mcp::settings::McpSettings;
 
 // Annotations give only what differs from the MCP defaults (readOnlyHint
-// false, destructiveHint true, idempotentHint false, openWorldHint true).
+// false, destructiveHint true, idempotentHint false), so a client asks
+// before a change that can remove what is there. openWorldHint is left at
+// its default: no client acts on it, and the list's room is better spent.
 
 fn reads() -> Value {
-    json!({ "readOnlyHint": true, "openWorldHint": false })
+    json!({ "readOnlyHint": true })
 }
 
 fn writes() -> Value {
-    json!({ "destructiveHint": false, "openWorldHint": false })
+    json!({ "destructiveHint": false })
 }
 
-/// A write that can remove what is there, so clients ask first.
+/// A write that can remove what is there, so clients ask first: the
+/// default, so it says nothing.
 fn removes() -> Value {
-    json!({ "destructiveHint": true, "openWorldHint": false })
+    json!({})
 }
 
 fn strings() -> Value {
@@ -30,11 +33,11 @@ fn strings() -> Value {
 }
 
 fn notes_list() -> Value {
-    json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Paths or ids, 1 to 50" })
+    json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Paths, 1 to 50" })
 }
 
 fn detail() -> Value {
-    json!({ "type": "string", "enum": ["full"], "description": "More fields" })
+    json!({ "type": "string", "enum": ["full"] })
 }
 
 const COLORS: &str = "text, red, orange, yellow, green, teal, blue, purple, or pink";
@@ -58,7 +61,7 @@ fn node_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "id": { "type": "string", "description": "A key lines in this call use" },
+            "id": { "type": "string", "description": "A key naming it in each call" },
             "text": { "type": "string", "description": "Markdown" },
             "image": { "type": "string", "description": "Makes an image box: the full path of an image file on this PC, or an image hash" },
             "alt": { "type": "string" },
@@ -87,6 +90,25 @@ fn beside() -> Value {
 /// The fields that place one box or shape beside another, which the list
 /// gives in words on `nodes` instead of on every item.
 const BESIDE: [&str; 5] = ["below", "rightOf", "above", "leftOf", "gap"];
+
+/// Style fields few diagrams use, which the list leaves off its boxes,
+/// shapes, and lines to stay short: every call takes them, `flumen help`
+/// shows them, and a call with a wrong field is told every field there is.
+const RARE_STYLE: [&str; 13] = [
+    "angle",
+    "strokeWidth",
+    "dash",
+    "rough",
+    "round",
+    "opacity",
+    "layer",
+    "labelPosition",
+    "gradient",
+    "fromSide",
+    "toSide",
+    "fromEnd",
+    "toEnd",
+];
 
 /// The fields that lay a note space out, on create_canvas and
 /// edit_canvas.
@@ -182,12 +204,12 @@ pub(super) fn canvas_schema() -> Value {
             "nodes": {
                 "type": "array",
                 "items": node_schema(),
-                "description": format!("Boxes: id (a key lines in this call use), text (Markdown) or image (a full file path), x and y (top-left, +y down), color (border) and background ({COLORS}). Boxes and shapes take below, rightOf, above, or leftOf (a key or id) with gap")
+                "description": format!("Boxes: id (your key for it in every call), text (Markdown) or image (a file's full path), x and y (top-left), color (border) and background ({COLORS}). Boxes and shapes take below, rightOf, above, or leftOf (a key) with gap")
             },
             "shapes": {
                 "type": "array",
                 "items": shape_schema(),
-                "description": "label is Markdown centred on the shape; a frame is a titled area behind what it holds; gradient {to, direction} needs fill solid"
+                "description": "label is Markdown centred on the shape; a frame is a titled area behind what it holds"
             },
             "edges": {
                 "type": "array",
@@ -277,23 +299,23 @@ fn page_op_schema(full: bool) -> Value {
         }),
         false => json!({ "type": "object" }),
     };
-    json!({
+    let mut op = json!({
         "type": "object",
         "required": ["op"],
         "properties": {
             "op": { "type": "string", "enum": ["replace", "change", "insert", "append", "prepend", "remove", "cards", "alt"] },
-            "find": { "type": "string", "description": "replace: the words to replace, anywhere in the page. change, remove, alt: the block" },
+            "find": { "type": "string", "description": "replace: words anywhere. Else: the block" },
             "with": { "type": "string" },
             "all": { "type": "boolean", "description": "replace: every match" },
-            "block": { "type": "string", "description": "A block id, instead of find" },
-            "markdown": { "type": "string", "description": "change: the whole new block. insert, append, prepend: any number" },
-            "kind": { "type": "string", "enum": ["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "check", "quote", "code", "card"], "description": "change" },
-            "done": { "type": "boolean", "description": "change: ticks a checklist item" },
-            "lang": { "type": "string", "description": "change: a code block's language" },
-            "color": { "type": ["string", "null"], "description": "change: a card's colour" },
-            "after": { "type": "string", "description": "insert: the block to add after" },
+            "block": { "type": "string" },
+            "markdown": { "type": "string", "description": "change: the whole block" },
+            "kind": { "type": "string", "enum": ["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "check", "quote", "code", "card"] },
+            "done": { "type": "boolean" },
+            "lang": { "type": "string" },
+            "color": { "type": ["string", "null"] },
+            "after": { "type": "string" },
             "before": { "type": "string" },
-            "section": { "type": "boolean", "description": "insert after a heading: after its whole section" },
+            "section": { "type": "boolean", "description": "after a heading's whole section" },
             "under": { "type": "string", "description": "append, prepend, cards: a heading" },
             "cards": {
                 "type": "array",
@@ -303,7 +325,18 @@ fn page_op_schema(full: bool) -> Value {
             },
             "alt": { "type": ["string", "null"] }
         }
-    })
+    });
+    // Rare fields: help shows them, and every call takes them.
+    if !full && let Some(props) = op["properties"].as_object_mut() {
+        for rare in ["lang", "color", "section", "alt", "block"] {
+            props.remove(rare);
+        }
+        // A wrong kind is told the kinds there are.
+        if let Some(kind) = props.get_mut("kind").and_then(Value::as_object_mut) {
+            kind.remove("enum");
+        }
+    }
+    op
 }
 
 /// The MCP `tools/list` entries `settings` allows.
@@ -311,11 +344,81 @@ pub fn tool_definitions(settings: &McpSettings) -> Vec<Value> {
     definitions(settings, false)
         .into_iter()
         .map(|mut tool| {
+            let name = tool["name"].as_str().unwrap_or_default().to_owned();
+            if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
+                for (_, field) in UNLISTED.iter().filter(|(of, _)| *of == name) {
+                    props.remove(*field);
+                }
+            }
             tool["inputSchema"] = unbounded(tool["inputSchema"].take());
+            // A tool whose hints are all the defaults says none.
+            if tool["annotations"]
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+                && let Some(fields) = tool.as_object_mut()
+            {
+                fields.remove("annotations");
+            }
             tool
         })
         .collect()
 }
+
+/// The most characters the MCP tool list may take (M31b), and the share of
+/// it the two diagram tools may take; the other tools share the rest, so
+/// neither part grows into the other's room.
+#[cfg(test)]
+pub(super) const LIST_MAX: usize = 12_000;
+#[cfg(test)]
+pub(super) const DIAGRAM_SHARE: usize = 3_320;
+
+/// How many characters of a tool list the diagram tools take, and how many
+/// the whole list less them.
+#[cfg(test)]
+pub(super) fn list_shares(tools: &[Value]) -> (usize, usize) {
+    let whole = json!({ "tools": tools }).to_string().len();
+    let diagrams: usize = tools
+        .iter()
+        .filter(|tool| matches!(tool["name"].as_str(), Some("create_canvas" | "edit_canvas")))
+        .map(|tool| tool.to_string().len() + 1)
+        .sum();
+    (diagrams, whole - diagrams)
+}
+
+/// Fields the MCP list leaves out to stay short, which every call still
+/// takes and `flumen help` shows: what a reply or an error names when it is
+/// needed (a cut-off read's `next_from`), and what few jobs use.
+const UNLISTED: [(&str, &str); 29] = [
+    ("edit_page", "detail"),
+    ("create_page", "rules"),
+    ("browse", "detail"),
+    ("browse", "filter"),
+    ("search", "filter"),
+    ("search", "kind"),
+    ("search", "limit"),
+    ("search", "detail"),
+    ("read", "from"),
+    ("read", "max_blocks"),
+    ("read", "images"),
+    ("read", "blocks"),
+    ("read", "detail"),
+    ("create_page", "detail"),
+    ("create_page", "if_exists"),
+    ("create_page", "project"),
+    ("create_page", "log"),
+    ("create_canvas", "log"),
+    ("create_canvas", "detail"),
+    ("edit_canvas", "detail"),
+    ("decide", "status"),
+    ("decide", "project"),
+    ("decide", "log"),
+    ("tick", "block"),
+    ("tick", "add_before"),
+    ("tick", "project"),
+    ("tick", "log"),
+    ("tasks", "include_done"),
+    ("tasks", "detail"),
+];
 
 /// The tools with every field of every argument and its words, as calls
 /// are checked: what `flumen help <tool>` shows. Fields only for a switch
@@ -362,6 +465,10 @@ pub(super) fn not_a_tool(settings: &McpSettings, name: &str) -> String {
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
             .collect()
     };
+    // The picture tool became read with render.
+    if name == "view" {
+        return "\"view\" is read now: read with note and render=true draws a note space, and image shows one image".into();
+    }
     if !names(&all).iter().any(|known| known == name) {
         return format!(
             "{name:?} isn't a Flumen tool; the tools are {}",
@@ -377,7 +484,10 @@ pub(super) fn not_a_tool(settings: &McpSettings, name: &str) -> String {
         }
         "tasks" | "create_task" | "update_task" => super::require_tasks(settings),
         "timer" => super::require_timer(settings),
-        "browse" | "search" | "read" | "view" => super::require_read(settings),
+        "setup" if !settings.notes_access.can_write() => {
+            return super::setup::NEEDS_EDIT.to_owned();
+        }
+        "browse" | "search" | "read" => super::require_read(settings),
         _ => super::require_write(settings),
     };
     what.err().unwrap_or_else(|| format!("{name} is off"))
@@ -392,109 +502,111 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
 
     tools.push(json!({
         "name": "context",
-        "description": "What to know before a task: whether setup has run, the user's Always preferences and topic names, the project folder and its Index, where new notes go, and what this connection may do. Call it first.",
+        "description": "This project's places, next decision number, and what this connection may do; only when work needs them.",
         "annotations": reads(),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "model": { "type": "string", "description": "Your model's name, shown in note history" }
-            }
-        }
+        "inputSchema": { "type": "object", "properties": {
+            "project": { "type": "string" }
+        } }
     }));
 
     if settings.notes_access.can_read() {
         let mut browse = json!({
-            "folder": { "type": "string", "description": "A path like \"Projects/Flumen\"; \"\" is the top level" },
-            "depth": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Levels of folders, 1 to 4 (default 1)" },
+            "folder": { "type": "string", "description": "\"\" is the top level" },
+            "depth": { "type": "integer", "minimum": 1, "maximum": 4 },
             "filter": { "type": "string", "description": "A saved filter's name" },
             "detail": detail()
         });
         let mut search = json!({
             "query": { "type": "string" },
             "folder": { "type": "string" },
-            "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags a note must all carry" },
+            "tags": { "type": "array", "items": { "type": "string" } },
             "kind": { "type": "string", "enum": ["page", "canvas", "pdf"] },
             "filter": { "type": "string" },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Notes, up to 50 (default 10)" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Up to 50 (default 10)" },
             "detail": detail()
         });
         // Checked always, so a call with the Trash off is told why.
         if full || trash {
-            browse["trash"] = json!({ "type": "boolean", "description": "List the Trash instead, with days_left" });
+            browse["trash"] = json!({ "type": "boolean", "description": "List the Trash instead" });
             search["in_trash"] = json!({ "type": "boolean" });
         }
         tools.push(json!({
             "name": "browse",
-            "description": "List a folder: its Index line, its folders, and its notes, newest first. With no folder: the project folder, or the top level, plus recent notes, tags, and saved filters. Only what is shared with AI apps shows.",
+            "description": "List a folder (default: the project, or top level): its Index line, folders, notes, newest first.",
             "annotations": reads(),
             "inputSchema": { "type": "object", "properties": browse }
         }));
         tools.push(json!({
             "name": "search",
-            "description": "Find notes that hold every word of the query, best first, each with its matching lines.",
+            "description": "Find notes holding every word, best first, with matching lines.",
             "annotations": reads(),
             "inputSchema": { "type": "object", "properties": search, "required": ["query"] }
         }));
+        let mut read = json!({
+            "note": { "type": ["string", "array"], "items": { "type": "string" }, "minItems": 1, "maxItems": 10, "description": "A path, or up to 10" },
+            "from": { "type": "string", "description": "A cut-off read's next_from" },
+            "max_blocks": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Default 400" },
+            "blocks": { "type": "boolean", "description": "List blocks with ids" },
+            "images": { "type": "boolean", "description": "Attach up to 6 images" },
+            "render": { "type": "boolean", "description": "A note space's picture instead" },
+            "image": { "type": "string", "description": "One image's picture: its box or block id" },
+            "detail": detail()
+        });
+        // A picture's finer settings, for help and checking.
+        if full {
+            read["crop"] = json!({ "type": "object", "description": "With image: part of it, in its pixels", "properties": { "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 }, "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }, "required": ["x", "y", "width", "height"] });
+            read["max_side"] = json!({ "type": "integer", "minimum": 64, "maximum": 4096, "description": "A picture's longest side in px (default 1568)" });
+            read["background"] =
+                json!({ "type": "string", "enum": ["light", "dark", "transparent"] });
+        }
         tools.push(json!({
             "name": "read",
-            "description": "Read a note by path or id: a page as Markdown, a note space as canvas JSON with its layout checks. Also gives its links, backlinks, and its folder's Index.",
+            "description": "Read notes: a page as Markdown, a note space as boxes and lines, and links.",
             "annotations": reads(),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "note": { "type": "string", "description": "A path like \"Projects/Flumen/Plans/Sync plan\", or an id" },
-                    "from": { "type": "string", "description": "Pages: the next_from a cut-off read gave" },
-                    "max_blocks": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Pages: default 400" },
-                    "blocks": { "type": "boolean", "description": "Also list blocks as {id, kind, preview}, cards with their schedules" },
-                    "images": { "type": "boolean", "description": "Also attach up to 6 of its images as pictures" },
-                    "detail": detail()
-                },
-                "required": ["note"]
-            }
-        }));
-        let crop = match full {
-            true => {
-                json!({ "type": "object", "properties": { "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 }, "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }, "required": ["x", "y", "width", "height"] })
-            }
-            false => {
-                json!({ "type": "object", "description": "{x, y, width, height}: part of the image, in its pixels" })
-            }
-        };
-        tools.push(json!({
-            "name": "view",
-            "description": "See a picture: a note space as drawn, or, with image, one image in a note.",
-            "annotations": reads(),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "note": { "type": "string" },
-                    "image": { "type": "string", "description": "A box id, block id, or image hash" },
-                    "crop": crop,
-                    "max_side": { "type": "integer", "minimum": 64, "maximum": 4096, "description": "Longest side in px (default 1568)" },
-                    "background": { "type": "string", "enum": ["light", "dark", "transparent"] }
-                },
-                "required": ["note"]
-            }
+            "inputSchema": { "type": "object", "properties": read, "required": ["note"] }
         }));
     }
 
     if settings.notes_access.can_write() {
-        let folder = json!({ "type": "string", "description": "A path, made if missing; \"\" is the top level. Default: the project folder" });
+        let folder =
+            json!({ "type": "string", "description": "Default: kind's place, or the project" });
+        let log = json!({ "type": "boolean", "description": "false: no Log line" });
+        let mut page = json!({
+            "title": { "type": "string" },
+            "markdown": { "type": "string" },
+            "file": { "type": "string", "description": "Or a .md or .txt file's path" },
+            "folder": folder,
+            "tags": strings(),
+            "kind": { "type": "string", "enum": ["plan", "research", "topic", "preference", "roadmap"], "description": "plan: goal, steps, open_questions. research: question, findings, sources (\"Title URL\"). topic: topic (Rust), summary, points, sources. preference: rule, topic. roadmap: milestone, steps ([x] marks done)" },
+            "if_exists": { "type": "string", "enum": ["append"] },
+            "project": { "type": "string" },
+            "log": log.clone(),
+            "detail": detail()
+        });
+        for (field, list) in [
+            ("goal", false),
+            ("steps", true),
+            ("open_questions", true),
+            ("question", false),
+            ("findings", false),
+            ("sources", true),
+            ("topic", false),
+            ("summary", false),
+            ("points", true),
+            ("rule", false),
+            ("rules", true),
+            ("milestone", false),
+        ] {
+            page[field] = match list {
+                true => strings(),
+                false => json!({ "type": "string" }),
+            };
+        }
         tools.push(json!({
             "name": "create_page",
-            "description": "Make a note page from Markdown, with [[Note title]] links, ==highlight==, ~~strike~~, images as ![alt](C:\\path\\shot.png), and flashcards (`?? Question` with the answer on the next lines; `?? Paris is in {{c1::France}}` for cloze).",
+            "description": "Make a page from Markdown, or by kind from its parts, placed and logged.",
             "annotations": writes(),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string", "description": "Left out, the note is named after its first line" },
-                    "markdown": { "type": "string" },
-                    "file": { "type": "string", "description": "Instead of markdown: the full path of a .md or .txt file on this PC" },
-                    "folder": folder,
-                    "tags": strings(),
-                    "detail": detail()
-                }
-            }
+            "inputSchema": { "type": "object", "properties": page }
         }));
         let canvas = match full {
             true => canvas_schema(),
@@ -503,34 +615,31 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             false => {
                 let mut listed = bare(canvas_schema());
                 let nodes = &mut listed["properties"]["nodes"]["items"]["properties"];
-                nodes["gradient"] = json!({ "type": "object" });
                 // `type` is only there so a box copied from a read is taken.
                 if let Some(fields) = nodes.as_object_mut() {
                     fields.remove("type");
                 }
-                for said in ["strokeWidth", "dash", "rough", "toSide", "toEnd", "layer"] {
-                    listed["properties"]["edges"]["items"]["properties"][said] =
-                        json!({ "type": "string" });
-                }
-                for list in ["nodes", "shapes"] {
+                for list in ["nodes", "shapes", "edges"] {
                     if let Some(fields) =
                         listed["properties"][list]["items"]["properties"].as_object_mut()
                     {
-                        for key in BESIDE {
-                            fields.remove(key);
+                        for key in BESIDE.iter().chain(&RARE_STYLE) {
+                            fields.remove(*key);
                         }
                     }
                 }
-                // The shapes' own line says these, and the boxes' list
-                // gives layer's values.
-                let shape = &mut listed["properties"]["shapes"]["items"]["properties"];
-                shape["gradient"] = json!({ "type": "object" });
-                shape["layer"] = json!({ "type": "string" });
                 // The edges' line names its ends.
                 if let Some(fields) =
                     listed["properties"]["edges"]["items"]["properties"].as_object_mut()
                 {
-                    for end in ["fromNode", "fromShape", "fromPoint", "toNode", "toShape", "toPoint"] {
+                    for end in [
+                        "fromNode",
+                        "fromShape",
+                        "fromPoint",
+                        "toNode",
+                        "toShape",
+                        "toPoint",
+                    ] {
                         fields.remove(end);
                     }
                 }
@@ -541,26 +650,31 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             "canvas": canvas,
             "title": { "type": "string" },
             "folder": { "type": "string" },
-            "tags": strings()
+            "tags": strings(),
+            "log": log.clone(),
+            "detail": detail()
         });
         layout_fields(&mut create, false);
         tools.push(json!({
             "name": "create_canvas",
-            "description": "Make a note space: a diagram of boxes, shapes, and lines. The reply gives each item's id, place, and size, and overlaps, hidden, crossings, and warnings to fix.",
+            "description": "Make a note space: boxes, shapes, and lines, laid out and sized to fit. The reply says what to fix.",
             "annotations": writes(),
             "inputSchema": { "type": "object", "properties": create, "required": ["canvas"] }
         }));
         tools.push(json!({
             "name": "edit_page",
-            "description": "Change a note page with ops, in order, all or none, as one undo step. find, after, before, and under name a block by exact text in it, as the page was before the call.",
+            "description": "Change a page: append adds Markdown at the end or under a heading (?? lines are cards); ops change it, all or none, finding blocks by text.",
             "annotations": removes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "note": { "type": "string" },
-                    "ops": { "type": "array", "minItems": 1, "maxItems": 200, "items": page_op_schema(full) }
+                    "append": { "type": "string" },
+                    "under": { "type": "string" },
+                    "ops": { "type": "array", "minItems": 1, "maxItems": 200, "items": page_op_schema(full) },
+                    "detail": detail()
                 },
-                "required": ["note", "ops"]
+                "required": ["note"]
             }
         }));
         let items = |item: Value, update: Value| -> (Value, Value) {
@@ -590,17 +704,40 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             "add_nodes": { "type": "array", "items": node, "description": "As in create_canvas" },
             "add_shapes": { "type": "array", "items": shape },
             "add_edges": { "type": "array", "items": edge },
-            "update_nodes": { "type": "array", "items": node_update, "description": "Each an id and the fields to change; null clears color, background, or alt" },
+            "insert": {
+                "type": "array",
+                "description": "{id, text, between: [a, b]} puts a box on line a -> b",
+                "items": {
+                    "type": "object",
+                    "required": ["text", "between"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "text": { "type": "string" },
+                        "kind": { "type": "string", "enum": ["box", "rectangle", "diamond", "ellipse"] },
+                        "color": { "type": "string" },
+                        "between": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 2 }
+                    }
+                }
+            },
+            "update_nodes": { "type": "array", "items": node_update, "description": "Each a key or id and the fields to change; null clears a colour or alt" },
             "update_shapes": { "type": "array", "items": shape_update, "description": "Not kind; null label removes it" },
             "update_edges": { "type": "array", "items": edge_update, "description": "A new from*/to* or side moves that end" },
-            "remove": { "type": "array", "items": { "type": "string" }, "description": "Ids of boxes, shapes, and lines; lines to a removed item go too" },
+            "remove": { "type": "array", "items": { "type": "string" }, "description": "Keys or ids; a line also as a -> b" },
             "relayout": { "type": "array", "items": { "type": "string" }, "description": "Ids to lay out again; the rest stay" },
-            "pinned": { "type": "array", "items": { "type": "string" }, "description": "Or ids to keep; the rest is laid out" }
+            "pinned": { "type": "array", "items": { "type": "string" }, "description": "Or ids to keep; the rest is laid out" },
+            "detail": detail()
         });
         layout_fields(&mut edit, !full);
         if !full {
             // Their items are said in create_canvas and in each line.
-            for list in ["add_nodes", "add_shapes", "add_edges", "relayout", "pinned"] {
+            for list in [
+                "add_nodes",
+                "add_shapes",
+                "add_edges",
+                "relayout",
+                "pinned",
+                "insert",
+            ] {
                 if let Some(fields) = edit[list].as_object_mut() {
                     fields.remove("items");
                 }
@@ -608,20 +745,20 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }
         tools.push(json!({
             "name": "edit_canvas",
-            "description": "Change a note space as one undo step: add boxes, shapes, and lines, update them by id, remove them. Replies as create_canvas does, for what it touched.",
+            "description": "Change a note space as one undo step: add, update, or remove items by key or id.",
             "annotations": removes(),
             "inputSchema": { "type": "object", "properties": edit, "required": ["note"] }
         }));
         tools.push(json!({
             "name": "organize",
-            "description": "Move, rename, and tag notes. Kept in note history, not in undo.",
+            "description": "Move, rename, and tag notes.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "notes": notes_list(),
-                    "move_to": { "type": "string", "description": "A folder path, made if missing; \"\" is the top level" },
-                    "rename": { "type": "string", "description": "A new title, for one note" },
+                    "move_to": { "type": "string", "description": "Made if missing; \"\" is the top level" },
+                    "rename": { "type": "string", "description": "For one note" },
                     "add_tags": strings(),
                     "remove_tags": strings()
                 },
@@ -647,12 +784,12 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "log",
-            "description": "Add an entry to a project's Log (default: this connection's project), made if missing.",
+            "description": "Add a dated line to the project's Log, with your app, for work outside Flumen.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "description": "Starts with the date, as the user writes dates" },
+                    "text": { "type": "string", "description": "What happened" },
                     "project": project.clone()
                 },
                 "required": ["text"]
@@ -660,45 +797,63 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "decide",
-            "description": "Record a decision as the project's next numbered decision page.",
+            "description": "Record the project's next numbered decision, with its Status and Log lines.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "Without a number" },
+                    "context": { "type": "string" },
+                    "options": strings(),
+                    "decision": { "type": "string" },
+                    "consequences": strings(),
+                    "status": { "type": "string", "description": "Default accepted" },
                     "markdown": { "type": "string" },
-                    "project": project.clone()
+                    "project": project.clone(),
+                    "log": log.clone()
                 },
-                "required": ["title", "markdown"]
+                "required": ["title"]
             }
         }));
         tools.push(json!({
             "name": "tick",
-            "description": "Tick a checklist item and add a step beside it, as one undo step.",
+            "description": "Tick a checklist step (default: the project's Roadmap), add one beside it, log it.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "step": { "type": "string", "description": "Its text or a unique part" },
                     "block": { "type": "string", "description": "Or its id" },
-                    "note": { "type": "string", "description": "Default: the project's Roadmap" },
+                    "note": { "type": "string" },
                     "project": project,
                     "done": { "type": "boolean", "description": "false unticks" },
                     "add_after": { "type": "string", "description": "A new step's text" },
-                    "add_before": { "type": "string", "description": "Same, before" }
+                    "add_before": { "type": "string" },
+                    "log": log
+                }
+            }
+        }));
+        tools.push(json!({
+            "name": "setup",
+            "description": "Set up the user's notes: no answers gives the rounds to show; answers make every folder and Index.",
+            "annotations": writes(),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "answers": { "type": "object", "description": "{}: the defaults; else lines by round.item, like {\"3.2\": \"Dates: 27.11.2026.\"}, and picks: [{text, to, from}]" }
                 }
             }
         }));
         if trash {
             tools.push(json!({
                 "name": "trash",
-                "description": "Move notes to the Flumen Trash, where they stay 30 days. One note not found and nothing moves.",
+                "description": "Move notes to the Trash for 30 days, all or none.",
                 "annotations": removes(),
                 "inputSchema": { "type": "object", "properties": { "notes": notes_list() }, "required": ["notes"] }
             }));
             tools.push(json!({
                 "name": "restore",
-                "description": "Bring notes back from the Trash as they were (browse with trash lists them).",
+                "description": "Bring notes back from the Trash.",
                 "annotations": writes(),
                 "inputSchema": { "type": "object", "properties": { "notes": notes_list() }, "required": ["notes"] }
             }));
@@ -706,16 +861,16 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
     }
 
     if settings.allow_tasks {
-        let estimate = "Like 30m, 1h 15m, or minutes";
-        let repeat = "daily, weekly, monthly, yearly, or like \"every 2 weeks\"; needs due";
+        let estimate = "Like 30m or 1h 15m";
+        let repeat = "daily, weekly, monthly, yearly, or \"every 2 weeks\"";
         tools.push(json!({
             "name": "tasks",
-            "description": "List tasks: the list (all, today, upcoming) or the board's cards by column.",
+            "description": "List tasks, or the board's cards.",
             "annotations": reads(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "view": { "type": "string", "enum": ["all", "today", "upcoming", "board"], "description": "Default all" },
+                    "view": { "type": "string", "enum": ["all", "today", "upcoming", "board"] },
                     "column": { "type": "string", "description": "A board column's name" },
                     "label": { "type": "string" },
                     "include_done": { "type": "boolean" },
@@ -725,14 +880,14 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "create_task",
-            "description": "Add a task to the list, or, with column, description, checklist, or labels, a card to the board.",
+            "description": "Add a task, or with column, description, checklist, or labels, a board card.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string" },
                     "due": { "type": "string", "description": "Like 2026-11-27" },
-                    "column": { "type": "string", "description": "Default: the board's first column" },
+                    "column": { "type": "string" },
                     "description": { "type": "string" },
                     "checklist": strings(),
                     "estimate": { "type": ["string", "integer"], "description": estimate },
@@ -744,22 +899,22 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "update_task",
-            "description": "Change a task or a card. null clears due, estimate, or repeat.",
+            "description": "Change a task or card; null clears due, estimate, or repeat.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task": { "type": "string", "description": "Its id, or its exact title" },
+                    "task": { "type": "string", "description": "Its title or id" },
                     "title": { "type": "string" },
                     "done": { "type": "boolean" },
                     "due": { "type": ["string", "null"] },
-                    "column": { "type": "string", "description": "Moves a card" },
+                    "column": { "type": "string" },
                     "description": { "type": "string" },
                     "add_checklist": strings(),
-                    "tick": { "type": "string", "description": "A checklist step's text, to check it" },
+                    "tick": { "type": "string", "description": "A checklist step" },
                     "estimate": { "type": ["string", "integer", "null"] },
                     "repeat": { "type": ["string", "null"] },
-                    "labels": { "type": "array", "items": { "type": "string" }, "description": "The card's labels, replacing those it has" }
+                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Replaces its labels" }
                 },
                 "required": ["task"]
             }
@@ -769,19 +924,75 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
     if settings.allow_timer {
         tools.push(json!({
             "name": "timer",
-            "description": "Read the Focus timer, or control it with action. mode applies while it is idle.",
+            "description": "Read or control the Focus timer.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["start", "pause", "resume", "stop", "reset", "start_next"] },
-                    "mode": { "type": "string", "enum": ["pomodoro", "countdown", "stopwatch"] }
+                    "mode": { "type": "string", "enum": ["pomodoro", "countdown", "stopwatch"] },
+                    "minutes": { "type": "integer", "minimum": 1, "maximum": 600, "description": "A countdown's length" },
+                    "task": { "type": "string", "description": "Its title or id" }
                 }
             }
         }));
     }
 
+    // Any call may name the model the app runs, for today's note history.
+    // The list offers it on context, whose words say every tool takes it.
+    for tool in &mut tools {
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
+        let about = match name.as_str() {
+            "context" => {
+                json!({ "type": "string", "description": "Your model, for note history; any tool takes it" })
+            }
+            _ => json!({ "type": "string" }),
+        };
+        if full || name == "context" {
+            tool["inputSchema"]["properties"]["model"] = about;
+        }
+        if full && let Some(example) = example(tool["name"].as_str().unwrap_or_default()) {
+            tool["example"] = example;
+        }
+    }
     tools
+}
+
+/// The one call `flumen help <tool>` shows for each tool.
+fn example(tool: &str) -> Option<Value> {
+    Some(match tool {
+        "context" => json!({ "model": "Claude Opus 5.5" }),
+        "browse" => json!({ "folder": "Projects/Flumen" }),
+        "search" => json!({ "query": "sync conflicts" }),
+        "read" => json!({ "note": "Projects/Flumen/Plans/Sync plan" }),
+        "create_page" => {
+            json!({ "kind": "plan", "title": "Sync plan", "goal": "Keep notes the same on two PCs.", "steps": ["Pick a format", "Upload changes"] })
+        }
+        "create_canvas" => {
+            json!({ "title": "Sync flow", "canvas": { "nodes": [{ "id": "a", "text": "Edit" }, { "id": "b", "text": "Upload" }], "edges": [{ "fromNode": "a", "toNode": "b" }] } })
+        }
+        "edit_page" => {
+            json!({ "note": "Projects/Flumen/Roadmap", "under": "M2. Sync", "append": "- [ ] Show the last sync time" })
+        }
+        "edit_canvas" => {
+            json!({ "note": "Projects/Flumen/Diagrams/Sync flow", "add_nodes": [{ "id": "c", "text": "Merge", "below": "b" }] })
+        }
+        "organize" => json!({ "notes": ["Buy milk"], "move_to": "Inbox" }),
+        "note" => json!({ "text": "Call the bank about the card." }),
+        "log" => json!({ "text": "Built the sync prototype." }),
+        "decide" => {
+            json!({ "title": "Keep versions in SQLite", "context": "Restores must be atomic.", "decision": "Keep versions as rows in SQLite." })
+        }
+        "tick" => json!({ "step": "Upload changes", "add_after": "Retry failed uploads" }),
+        "setup" => json!({ "answers": { "3.2": "Dates: 27.11.2026." } }),
+        "trash" => json!({ "notes": ["Old draft"] }),
+        "restore" => json!({ "notes": ["Old draft"] }),
+        "tasks" => json!({ "view": "today" }),
+        "create_task" => json!({ "title": "Renew my passport", "due": "2026-12-01" }),
+        "update_task" => json!({ "task": "Renew my passport", "done": true }),
+        "timer" => json!({ "action": "start", "minutes": 25, "task": "Renew my passport" }),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -860,15 +1071,55 @@ mod tests {
             .collect();
         sizes.sort();
         eprintln!("tools/list {} chars: {sizes:?}", tools.len());
+        let (diagrams, rest) = list_shares(&tool_definitions(&all_on()));
+        eprintln!(
+            "diagram tools {diagrams} of their {DIAGRAM_SHARE}; the rest {rest} of {}",
+            LIST_MAX - DIAGRAM_SHARE
+        );
         assert!(
-            tools.len() <= 15_500,
-            "tools/list is {} characters",
-            tools.len()
+            rest <= LIST_MAX - DIAGRAM_SHARE,
+            "the tools but the diagram ones take {rest} characters"
+        );
+        assert!(
+            diagrams <= DIAGRAM_SHARE,
+            "the diagram tools take {diagrams} characters"
+        );
+    }
+
+    /// The full list `flumen help` is written from, kept beside the command
+    /// so its tests check every tool's help: `FLUMEN_BLESS=1 cargo test -p
+    /// flumen the_command_help_fixture` writes it again.
+    #[test]
+    fn the_command_help_fixture_is_the_full_tool_list() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../flumen-cli/tests/tools-full.json");
+        let now = json!({ "tools": full_tool_definitions(&all_on()) });
+        if std::env::var_os("FLUMEN_BLESS").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
+        }
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
+                .unwrap_or(Value::Null);
+        assert!(
+            saved == now,
+            "{} is out of date; run FLUMEN_BLESS=1 cargo test -p flumen the_command_help_fixture",
+            path.display()
         );
     }
 
     #[test]
-    fn the_twenty_tools_are_listed_by_what_is_switched_on() {
+    fn the_whole_tool_list_fits_its_budget() {
+        let tools = json!({ "tools": tool_definitions(&all_on()) }).to_string();
+        eprintln!("tools/list: {} characters", tools.chars().count());
+        assert!(
+            tools.chars().count() <= LIST_MAX,
+            "tools/list is {} characters",
+            tools.chars().count()
+        );
+    }
+
+    #[test]
+    fn the_nineteen_tools_are_listed_by_what_is_switched_on() {
         assert_eq!(
             names(&all_on()),
             [
@@ -876,7 +1127,6 @@ mod tests {
                 "browse",
                 "search",
                 "read",
-                "view",
                 "create_page",
                 "create_canvas",
                 "edit_page",
@@ -886,6 +1136,7 @@ mod tests {
                 "log",
                 "decide",
                 "tick",
+                "setup",
                 "trash",
                 "restore",
                 "tasks",
@@ -901,10 +1152,7 @@ mod tests {
             allow_timer: false,
             ..all_on()
         };
-        assert_eq!(
-            names(&read_only),
-            ["context", "browse", "search", "read", "view"]
-        );
+        assert_eq!(names(&read_only), ["context", "browse", "search", "read"]);
         let no_trash = McpSettings {
             allow_trash: false,
             ..all_on()
@@ -952,7 +1200,6 @@ mod tests {
         for (tool, arg) in [
             ("search", "query"),
             ("read", "note"),
-            ("view", "note"),
             ("create_canvas", "canvas"),
             ("edit_page", "note"),
             ("edit_canvas", "note"),
@@ -968,8 +1215,9 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             let about = tool["description"].as_str().unwrap();
             assert!(!about.contains("Claude"), "{name}: {about}");
-            assert!(tool["annotations"].is_object(), "{name}");
-            assert_eq!(tool["annotations"]["openWorldHint"], json!(false), "{name}");
+            // A tool that can remove what is there keeps the default hints.
+            let removes = matches!(name, "edit_page" | "edit_canvas" | "trash");
+            assert_eq!(tool.get("annotations").is_none(), removes, "{name}");
             // Every schema is a closed object, so a stray field is an error.
             let mut args = json!({ "zzz_stray": 1 });
             for field in tool["inputSchema"]["required"]
@@ -992,11 +1240,15 @@ mod tests {
                 .unwrap()["annotations"][key]
                 .clone()
         };
-        for read in ["context", "browse", "search", "read", "view", "tasks"] {
+        for read in ["context", "browse", "search", "read", "tasks"] {
             assert_eq!(hint(read, "readOnlyHint"), json!(true), "{read}");
         }
         for removes in ["edit_page", "edit_canvas", "trash"] {
-            assert_eq!(hint(removes, "destructiveHint"), json!(true), "{removes}");
+            assert_eq!(
+                hint(removes, "destructiveHint"),
+                Value::Null,
+                "{removes}: the default, true"
+            );
         }
         for adds in [
             "create_page",
@@ -1028,7 +1280,7 @@ mod tests {
             shape["kind"]["enum"],
             json!(["rectangle", "diamond", "ellipse", "frame"])
         );
-        assert!(shape["gradient"].is_object() && shape["title"].is_object());
+        assert!(shape.get("gradient").is_none() && shape["title"].is_object());
         let err = |tool, args| check(tool, args).unwrap_err();
         assert!(
             err(

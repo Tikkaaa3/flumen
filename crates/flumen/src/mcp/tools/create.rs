@@ -10,12 +10,14 @@ use flumen_model::{
 use flumen_store::ImageStore;
 use serde_json::{Map, Value, json};
 
-use super::auto_layout;
 use super::cards::{cards_without_answers, check_markdown_cards};
+use super::jobs;
+use super::kinds::{KIND_FIELDS, Kind, kind_markdown, root_lines};
+use super::places::{places, project_places};
 use super::read::PAGE_BLOCKS;
 use super::{
-    Call, Host, Reply, full, keep_after, note_ref, require_write, str_arg, tag_names,
-    tags_normalized, text,
+    Call, Host, Reply, auto_layout, call_text, diagram, full, keep_after, keys, load_visible, note_ref,
+    require_write, str_arg, tag_names, tags_normalized, text,
 };
 use crate::editor::{check_canvas, measure_box};
 use crate::mcp::canvas_json::{
@@ -77,24 +79,234 @@ pub(super) fn folder_for_new(
     Ok(lib.ai_ensure_folder(AI_FOLDER, scope, now).unwrap_or(None))
 }
 
+/// Where a note of `kind` goes when the call names no folder, as a folder
+/// path, and the project it is in: plans and research in the project's
+/// places, a topic note in its topic's folder.
+async fn kind_place<H: Host>(
+    host: &mut H,
+    call: &Call,
+    args: &Value,
+    kind: Kind,
+) -> Result<(Option<String>, Option<FolderId>), String> {
+    let explicit = str_arg(args, "folder").is_some();
+    let project_raw = str_arg(args, "project");
+    if kind == Kind::Topic {
+        let topic = str_arg(args, "topic")
+            .map(|t| t.trim().trim_matches('/'))
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "topic: a topic note needs its topic, as in {}",
+                    call_text(
+                        call,
+                        "create_page",
+                        json!({ "kind": "topic", "topic": "Rust", "title": "Error handling", "summary": "How errors are handled." })
+                    )
+                )
+            })?
+            .to_owned();
+        if explicit {
+            return Ok((None, None));
+        }
+        // A strict connection keeps even its topic notes in its project.
+        let project = host.lib(|lib| lib.ai_project(&call.scope));
+        let root = places(host, call, project).await;
+        return Ok(match (call.scope.strict, project) {
+            (true, Some(project)) => {
+                let base = host.lib(|lib| lib.folder_path(project));
+                (
+                    Some(format!("{base}/{}/{topic}", root.topics)),
+                    Some(project),
+                )
+            }
+            _ => (Some(format!("{}/{topic}", root.topics)), None),
+        });
+    }
+    let found = project_places(host, call, project_raw).await;
+    let (project, base, places) = match found {
+        Ok(found) => found,
+        Err(_) if explicit && project_raw.is_none() => return Ok((None, None)),
+        Err(why) => {
+            return Err(match project_raw {
+                Some(_) => why,
+                None => format!(
+                    "project: a {} goes in a project, and this connection has none; give it, as in {}",
+                    kind.key(),
+                    call_text(
+                        call,
+                        "create_page",
+                        json!({ "kind": kind.key(), "project": "Projects/Orbit", "title": "Sync plan" })
+                    )
+                ),
+            });
+        }
+    };
+    if explicit {
+        return Ok((None, Some(project)));
+    }
+    let folder = match kind {
+        Kind::Plan => &places.plans,
+        _ => &places.research,
+    };
+    Ok((Some(format!("{base}/{folder}")), Some(project)))
+}
+
+/// The folder a new note would go in, when it is there already: `Some(None)`
+/// is the top level, `None` a folder still to be made.
+fn existing_target(
+    lib: &AppLibrary,
+    call: &Call,
+    args: &Value,
+    placed: Option<&str>,
+) -> Option<Option<FolderId>> {
+    let scope = &call.scope;
+    let path = placed.or_else(|| str_arg(args, "folder"));
+    if let Some(path) = path {
+        return lib.ai_resolve_folder(path, scope).ok();
+    }
+    if let Some(project) = lib.ai_project(scope) {
+        return Some(Some(project));
+    }
+    if lib.ai_folder_index(None, scope).is_some() {
+        return Some(None);
+    }
+    lib.ai_resolve_folder(AI_FOLDER, scope).ok()
+}
+
+/// The visible page in `folder` titled `title`, ignoring case.
+fn same_title(
+    lib: &AppLibrary,
+    scope: &flumen_model::AiScope,
+    folder: Option<FolderId>,
+    title: &str,
+) -> Option<SpaceId> {
+    let wanted = title.trim().to_lowercase();
+    lib.ai_visible_notes(scope)
+        .into_iter()
+        .filter(|note| note.layout() == flumen_model::Layout::Pages)
+        .filter(|note| lib.space_folder(note.id()) == folder)
+        .find(|note| flumen_model::link_title(note).trim().to_lowercase() == wanted)
+        .map(|note| note.id())
+}
+
 pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
     let title = title_arg(args, "title")?;
     let tags = tag_names(args, "tags")?;
-    let markdown = match (str_arg(args, "markdown"), str_arg(args, "file")) {
+    // A preference is a line in a Preferences note, not a note of its own.
+    if str_arg(args, "kind").map(str::trim) == Some("preference") {
+        return jobs::preference(host, call, args).await;
+    }
+    // A milestone is a section of the project's Roadmap.
+    if str_arg(args, "kind").map(str::trim) == Some("roadmap") {
+        return jobs::roadmap(host, call, args).await;
+    }
+    if args.get("milestone").is_some() {
+        return Err("milestone: it is a roadmap's; give kind=\"roadmap\" with it".into());
+    }
+    if let Some(field) = ["rule", "rules"].into_iter().find(|f| args.get(*f).is_some()) {
+        return Err(format!(
+            "{field}: it is a preference's; give kind=\"preference\" with it"
+        ));
+    }
+    let kind = match str_arg(args, "kind") {
+        Some(raw) => Some(Kind::from_key(raw).ok_or_else(|| {
+            format!(
+                "kind: {raw:?} isn't a kind; give plan, research, topic, preference, or roadmap, or leave it out"
+            )
+        })?),
+        None => None,
+    };
+    // A part of one kind given for another, or with no kind, is a slip.
+    for field in KIND_FIELDS {
+        let fits = kind.is_some_and(|kind| kind.fields().contains(&field));
+        if args.get(field).is_some() && !fits {
+            let owner = [Kind::Plan, Kind::Research, Kind::Topic]
+                .into_iter()
+                .find(|kind| kind.fields().contains(&field))
+                .map_or("", Kind::key);
+            return Err(format!(
+                "{field}: it is a part of a {owner} note; give kind=\"{owner}\" with it, or put it in markdown"
+            ));
+        }
+    }
+    if kind.is_some() && title.is_none() {
+        let kind = kind.map_or("plan", Kind::key);
+        return Err(format!(
+            "title: a note made by kind needs its title, as in {}",
+            call_text(
+                call,
+                "create_page",
+                json!({ "kind": kind, "title": "Sync plan" })
+            )
+        ));
+    }
+    let (placed, project) = match (kind, str_arg(args, "project")) {
+        (Some(kind), _) => kind_place(host, call, args, kind).await?,
+        // A note of no kind goes in the project it names.
+        (None, Some(raw)) => {
+            if let Some(folder) = str_arg(args, "folder") {
+                return Err(format!(
+                    "project: a note of no kind goes in folder or in project, not both; give the folder alone, as in {}",
+                    call_text(
+                        call,
+                        "create_page",
+                        json!({ "title": title.unwrap_or("Notes"), "folder": folder })
+                    )
+                ));
+            }
+            let (project, base, _) = project_places(host, call, Some(raw)).await?;
+            (Some(base), Some(project))
+        }
+        (None, None) => (None, None),
+    };
+    // A note made by kind from a file: the file's text is its markdown,
+    // after the parts.
+    let from_file = match (str_arg(args, "markdown"), str_arg(args, "file")) {
         (Some(_), Some(_)) => return Err("file: give markdown or file, not both".into()),
-        (Some(markdown), None) => markdown.to_owned(),
-        (None, Some(path)) => {
+        (_, Some(path)) => {
             let path = text_file(path)?;
-            host.offload(move || read_text_file(&path)).await?
+            Some(host.offload(move || read_text_file(&path)).await?)
         }
-        (None, None) if title.is_some() => String::new(),
-        (None, None) => {
-            return Err(
-                "markdown: give the page's text as markdown, a file to read it from, or at least a title"
-                    .into(),
-            );
+        _ => None,
+    };
+    let with_file;
+    let parts = match (&from_file, kind) {
+        (Some(file_text), Some(_)) => {
+            with_file = {
+                let mut parts = args.clone();
+                parts["markdown"] = json!(file_text);
+                parts
+            };
+            &with_file
         }
+        _ => args,
+    };
+    let markdown = match from_file {
+        Some(file_text) if kind.is_none() => file_text,
+        _ => match kind {
+            Some(kind) => {
+                let lines = root_lines(host, call).await;
+                kind_markdown(kind, parts, &lines).ok_or_else(|| {
+                    format!(
+                        "{}: give the {} note's parts ({}), or its markdown",
+                        kind.fields()[0],
+                        kind.key(),
+                        kind.fields().join(", ")
+                    )
+                })?
+            }
+            None => match str_arg(args, "markdown") {
+                Some(markdown) => markdown.to_owned(),
+                None if title.is_some() => String::new(),
+                None => {
+                    return Err(
+                        "markdown: give the page's text as markdown, a file to read it from, or at least a title"
+                            .into(),
+                    );
+                }
+            },
+        },
     };
     let (blocks, converted) = page_blocks(host, &markdown)
         .await
@@ -103,8 +315,69 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
     let mut warnings = cards_without_answers(&blocks);
     let now = host.now();
     let detail = full(args);
-    let (id, out) = host.lib_mut(|lib| -> Result<(SpaceId, Value), String> {
-        let folder = folder_for_new(lib, call, args, now)?;
+    let append = str_arg(args, "if_exists") == Some("append");
+
+    // A page of that title in that folder is changed, not made again.
+    let twin = host.lib(|lib| {
+        let folder = existing_target(lib, call, args, placed.as_deref())?;
+        same_title(lib, &call.scope, folder, title?)
+    });
+    if let Some(twin) = twin {
+        let path = host.lib(|lib| lib.ai_note_path(twin, &call.scope).unwrap_or_default());
+        if !append {
+            return Err(format!(
+                "title: \"{path}\" exists; change it with {}, or add this text at its end with if_exists=\"append\"",
+                call_text(
+                    call,
+                    "edit_page",
+                    json!({ "note": path, "ops": [{ "op": "append", "markdown": "…" }] })
+                )
+            ));
+        }
+        load_visible(host, call, twin).await?;
+        let added = blocks.len();
+        let shown = host.lib_mut(|lib| -> Result<Option<Vec<String>>, String> {
+            lib.ai_apply_page_ops(
+                twin,
+                &call.scope,
+                None,
+                vec![flumen_model::PageOp::InsertBlocks {
+                    at: flumen_model::InsertAt::End,
+                    blocks,
+                }],
+                now,
+            )
+            .map_err(|err| note_error(err, "markdown"))?;
+            // The call's tags go on the note it added to.
+            for name in &tags {
+                lib.tag_space(twin, name, now).map_err(|_| {
+                    format!(
+                        "tags: the text was added, but \"{path}\" can't take {:?}",
+                        name.as_str()
+                    )
+                })?;
+            }
+            Ok((!tags.is_empty()).then(|| {
+                lib.space(twin)
+                    .map(|note| super::shown_tags(lib, note, call.tag()))
+                    .unwrap_or_default()
+            }))
+        })?;
+        keep_after(host, call, twin);
+        let mut out = json!({ "path": path, "appended": added });
+        if let Some(shown) = shown {
+            out["tags"] = json!(shown);
+        }
+        return Ok(text(out));
+    }
+
+    let (id, mut out) = host.lib_mut(|lib| -> Result<(SpaceId, Map<String, Value>), String> {
+        let folder = match &placed {
+            Some(path) => lib
+                .ai_ensure_folder(path, &call.scope, now)
+                .map_err(|err| format!("folder: {err}"))?,
+            None => folder_for_new(lib, call, args, now)?,
+        };
         let (id, block_ids) = lib
             .create_ai_page_in(title, blocks, folder, &call.scope, &tags, now)
             .map_err(|err| note_error(err, "folder"))?;
@@ -131,11 +404,29 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
         if !warnings.is_empty() {
             out.insert("warnings".into(), json!(warnings));
         }
-        Ok((id, Value::Object(out)))
+        Ok((id, out))
     })?;
     // A new note has no state of the user's to keep first.
     keep_after(host, call, id);
-    Ok(text(out))
+    // A note made by kind in a project adds its line to the project's Log.
+    if let Some(kind) = kind {
+        let within = host.lib(|lib| {
+            project.filter(|project| {
+                lib.space_folder(id)
+                    .is_some_and(|folder| lib.folder_within(folder, *project))
+            })
+        });
+        let what = host.lib(|lib| {
+            let link = jobs::link_to(lib, &call.scope, id);
+            match kind {
+                Kind::Plan => format!("Saved the plan {link}."),
+                Kind::Research => format!("Saved research {link}."),
+                Kind::Topic => format!("Saved the topic note {link}."),
+            }
+        });
+        jobs::auto_log(host, call, args, within, &what, &mut out).await;
+    }
+    Ok(text(Value::Object(out)))
 }
 
 /// What a create reply starts with: the new note's path and id, and each
@@ -418,6 +709,16 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
     let spec = parse_canvas_spec(&canvas).map_err(|why| format!("canvas: {why}"))?;
     let wanted = auto_layout::Wanted::for_create(args, &canvas)?;
     let widths: Vec<f32> = spec.nodes.iter().map(|node| node.width).collect();
+    let detail = full(args);
+    // With no folder, a diagram in a project goes to its Diagrams place.
+    let diagrams = match str_arg(args, "folder") {
+        Some(_) => None,
+        None if host.lib(|lib| lib.ai_project(&call.scope)).is_none() => None,
+        None => {
+            let (_, base, places) = project_places(host, call, None).await?;
+            Some(format!("{base}/{}", places.diagrams))
+        }
+    };
     let now = host.now();
     let wts = host.text();
     // Laid out from the sizes a dry run measures, then made once.
@@ -431,9 +732,15 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
             auto_layout::ops_as_spec(ops)
         }
     };
+    let mut keys = keys::Keys::default();
     let (id, out) = host.lib_mut(|lib| -> Result<(SpaceId, Value), String> {
         let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
-        let folder = folder_for_new(lib, call, args, now)?;
+        let folder = match &diagrams {
+            Some(path) => lib
+                .ai_ensure_folder(path, &call.scope, now)
+                .map_err(|err| format!("folder: {err}"))?,
+            None => folder_for_new(lib, call, args, now)?,
+        };
         let made = lib
             .create_ai_canvas_in(title, spec, folder, &call.scope, &tags, &measure, now)
             .map_err(|err| match err {
@@ -458,6 +765,31 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
             doc,
             made.node_ids.iter().map(|(_, id)| *id),
         ));
+        let named = keys::keep_new(
+            &mut keys,
+            doc,
+            &made.node_ids,
+            &made.shape_ids,
+            &made.edge_ids,
+        );
+        if !detail {
+            let mut short = Map::new();
+            short.insert("path".into(), out.remove("path").unwrap_or_default());
+            if let Some(tags) = out.remove("tags_normalized") {
+                short.insert("tags_normalized".into(), tags);
+            }
+            if !named.is_empty() {
+                short.insert("keys".into(), Value::Object(named));
+            }
+            short.extend(diagram::problems(
+                &keys,
+                doc,
+                heights,
+                &check.crossings,
+                warnings,
+            ));
+            return Ok((id, Value::Object(short)));
+        }
         // Each item with the place and size Flumen gave it; the call just
         // sent each line's ends, so they aren't sent back.
         let nodes: Vec<Value> = made
@@ -481,7 +813,22 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
         out.extend(layout_lists(doc, heights, &check.crossings, warnings));
         Ok((id, Value::Object(out)))
     })?;
+    keys::keep(host, id, &mut keys);
     keep_after(host, call, id);
+    // A new diagram in the connection's project adds its line to the Log.
+    let within = host.lib(|lib| {
+        lib.ai_project(&call.scope).filter(|project| {
+            lib.space_folder(id)
+                .is_some_and(|folder| lib.folder_within(folder, *project))
+        })
+    });
+    let what = host.lib(|lib| format!("Made the diagram {}.", jobs::link_to(lib, &call.scope, id)));
+    let mut out = match out {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    jobs::auto_log(host, call, args, within, &what, &mut out).await;
+    let out = Value::Object(out);
     match wanted.args.render {
         true => Ok(auto_layout::with_picture(host, call, id, text(out)).await),
         false => Ok(text(out)),

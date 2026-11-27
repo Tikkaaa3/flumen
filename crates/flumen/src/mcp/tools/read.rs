@@ -1,5 +1,5 @@
-//! `read`: a page as Markdown or a note space as canvas JSON, with the
-//! notes it links to, the notes linking to it, and its folder's `Index`.
+//! `read`: a page as Markdown or a note space as its boxes and lines in
+//! text (canvas JSON with `detail: "full"`), with the notes it links to, the notes linking to it, and its folder's `Index`.
 
 use std::collections::HashSet;
 
@@ -10,8 +10,8 @@ use flumen_model::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    Call, Host, Reply, bool_arg, day_text, full, kind_of, note_ref, open_note, require_read,
-    shown_tags, stamp, str_arg, text,
+    Call, Host, Reply, bool_arg, day_text, diagram, full, keys, kind_of, note_ref, open_note,
+    require_read, shown_tags, stamp, str_arg, text,
 };
 use crate::editor::check_canvas;
 use crate::mcp::canvas_json::{block_summary, document_to_canvas_value, ink_summary, layout_lists};
@@ -28,10 +28,121 @@ const LINKS: usize = 50;
 /// How long a linking note's line runs.
 const LINE_CHARS: usize = 120;
 
+/// The most notes one read gives.
+const NOTES_AT_ONCE: usize = 10;
+
+/// The notes a call names: a list (or a JSON list sent as text), or one
+/// path or id, or several of them split at commas when the whole text
+/// names no note. Empty when it names none.
+fn named_notes<H: Host>(host: &mut H, call: &Call, args: &Value) -> Vec<String> {
+    let strings = |list: &[Value]| -> Vec<String> {
+        list.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|note| !note.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    match args.get("note") {
+        Some(Value::Array(list)) => strings(list),
+        Some(Value::String(raw)) => {
+            let whole = host.lib(|lib| lib.ai_resolve_note(raw, &call.scope).is_ok());
+            // `["A/One", "B/Two"]` as text is that list, unless a note has
+            // that very name.
+            if !whole
+                && raw.trim_start().starts_with('[')
+                && let Ok(Value::Array(list)) = serde_json::from_str::<Value>(raw)
+                && list.iter().all(Value::is_string)
+            {
+                return strings(&list);
+            }
+            match whole || !raw.contains(',') {
+                true => vec![raw.clone()],
+                false => raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            }
+        }
+        _ => vec![String::new()],
+    }
+}
+
 pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_read(&call.settings)?;
+    let notes = named_notes(host, call, args);
+    if notes.is_empty() {
+        return Err(format!(
+            "note: it names no note; give a path, or a list of up to {NOTES_AT_ONCE}, as in {}",
+            super::call_text(
+                call,
+                "read",
+                json!({ "note": ["Projects/Orbit/Roadmap", "Projects/Orbit/Log"] })
+            )
+        ));
+    }
+    // A picture: a note space as drawn, or one image of a note.
+    let picture = super::bool_arg(args, "render") || args.get("image").is_some();
+    if picture {
+        if notes.len() > 1 {
+            return Err("note: a picture is of one note; give one path".into());
+        }
+        let mut one = args.clone();
+        one["note"] = json!(notes[0]);
+        return super::view::view(host, call, &one).await;
+    }
+    for field in ["crop", "max_side", "background"] {
+        if args.get(field).is_some() {
+            return Err(format!(
+                "{field}: it is for a picture; add render=true, or image with the image's id"
+            ));
+        }
+    }
+    match notes.as_slice() {
+        [one] => read_one(host, call, args, one).await,
+        many if many.len() > NOTES_AT_ONCE => Err(format!(
+            "note: {} notes; read at most {NOTES_AT_ONCE} at once",
+            many.len()
+        )),
+        many => {
+            // Each note's answer in turn; one that can't be read says why
+            // in its place.
+            let mut answers = vec![];
+            let mut pictures = vec![];
+            for raw in many {
+                match read_one(host, call, args, raw).await {
+                    Ok(parts) => {
+                        for part in parts {
+                            match part["type"].as_str() {
+                                Some("text") => answers.push(
+                                    part["text"]
+                                        .as_str()
+                                        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                                        .unwrap_or(Value::Null),
+                                ),
+                                _ => pictures.push(part),
+                            }
+                        }
+                    }
+                    Err(why) => answers.push(json!({ "note": raw, "error": why })),
+                }
+            }
+            let mut out = text(json!({ "notes": answers }));
+            out.extend(pictures);
+            Ok(out)
+        }
+    }
+}
+
+async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -> Reply {
     let scope = &call.scope;
-    let note = open_note(host, call, "note", str_arg(args, "note").unwrap_or("")).await?;
+    // A note that isn't there yet is an answer: the next step makes it.
+    if let Some(missing) = host.lib(|lib| super::missing_note(lib, call, raw)) {
+        return Ok(text(missing));
+    }
+    let note = open_note(host, call, "note", raw).await?;
     let blocks = bool_arg(args, "blocks");
     let detail = full(args);
     let from = match str_arg(args, "from") {
@@ -58,6 +169,14 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
 
     let today = host.today();
     let wts = host.text();
+    // A note space's boxes and lines are named by their keys; one without
+    // a key gets one here, kept for later calls.
+    let canvas = host.lib(|lib| lib.space(note).map(|meta| meta.layout())) == Some(Layout::Canvas);
+    let mut keys = match canvas {
+        true => keys::of_note(host, note),
+        false => keys::Keys::default(),
+    };
+    let mut keys_made = false;
     let (mut payload, images) = host.lib(|lib| -> Result<(Value, Vec<NoteImage>), String> {
         if !lib.ai_visible(note, scope) {
             return Err(super::gone());
@@ -112,7 +231,9 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
                 }
                 note_images::images_in(shown)
             }
-            Layout::Canvas => {
+            // The JSON with every place and size with `detail: "full"`, and
+            // with `blocks`, whose ids it holds.
+            Layout::Canvas if detail || blocks => {
                 let check = check_canvas(doc, &wts);
                 let mut canvas = document_to_canvas_value(doc, Some(&check.heights), blocks);
                 if blocks {
@@ -120,6 +241,19 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
                 }
                 obj.insert("canvas".into(), canvas);
                 obj.extend(layout_lists(doc, &check.heights, &check.crossings, vec![]));
+                note_images::images_in(doc)
+            }
+            Layout::Canvas => {
+                let check = check_canvas(doc, &wts);
+                keys_made = keys.make_all(doc);
+                obj.extend(diagram::read_text(&keys, doc));
+                obj.extend(diagram::problems(
+                    &keys,
+                    doc,
+                    &check.heights,
+                    &check.crossings,
+                    vec![],
+                ));
                 note_images::images_in(doc)
             }
             Layout::Pdf => {
@@ -146,6 +280,9 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
         }
         Ok((Value::Object(obj), images))
     })?;
+    if keys_made {
+        keys::keep(host, note, &mut keys);
+    }
 
     // With `detail: "full"` every image is described; with `images` the
     // first few are attached as pictures, within the byte budget.

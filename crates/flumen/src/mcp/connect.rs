@@ -280,8 +280,9 @@ pub async fn gather_snapshot(
         Snapshot {
             always: context.always,
             always_truncated: context.always_truncated,
-            topics: context.topics,
+            topics: context.topic_lines,
             skills,
+            setup_done: context.setup_done,
         }
     })
 }
@@ -320,9 +321,15 @@ pub async fn instructions_reply(
         "always": context.always,
         "always_truncated": context.always_truncated,
         "topics": context.topics,
+        "topic_lines": context.topic_lines.iter().map(|topic| json!({
+            "title": topic.title,
+            "lines": topic.lines,
+            "truncated": topic.truncated,
+        })).collect::<Vec<_>>(),
         "project": context.project,
         "project_index": context.project_index,
         "strict": context.strict,
+        "can_write": settings.notes_access.can_write(),
     }})
 }
 

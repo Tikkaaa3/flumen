@@ -1099,7 +1099,7 @@ pub use versions::VersionCard;
 
 pub(crate) use ai::label_room;
 pub use ai_scope::{
-    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER,
+    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTopic, INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER,
     PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
 };
 pub use ai::{
