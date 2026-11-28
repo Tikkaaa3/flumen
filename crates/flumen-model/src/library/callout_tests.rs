@@ -51,6 +51,41 @@ fn typing_a_callout_prefix_makes_one_and_enter_writes_its_body_and_leaves_it() {
     assert_eq!(after.head.block, id_at(&lib, 1));
 }
 
+/// Types `text` one character at a time at the end of the first line.
+fn type_by_hand(lib: &mut Lib, text: &str) {
+    for ch in text.chars() {
+        let end = doc(lib).get(0).unwrap().text().len() as u32;
+        type_text(lib, at(1, end), &ch.to_string(), InsertBy::Typing);
+    }
+}
+
+#[test]
+fn typing_two_bangs_and_a_space_at_a_line_start_makes_a_note_callout() {
+    let mut lib = lib_with(&[(P, "")]);
+    type_by_hand(&mut lib, "!! ");
+    assert_eq!(blocks(&lib), vec![(note(), String::new())], "the prefix goes");
+    type_text(&mut lib, at(1, 0), "Mind", InsertBy::Typing);
+    assert_eq!(blocks(&lib), vec![(note(), "Mind".into())]);
+    let mut lib = lib_with(&[(P, "")]);
+    type_by_hand(&mut lib, "> [!note] ");
+    assert_eq!(blocks(&lib), vec![(note(), String::new())], "the Markdown prefix still works");
+}
+
+#[test]
+fn two_bangs_mid_line_in_code_in_a_card_or_pasted_stay_text() {
+    let mut lib = lib_with(&[(P, "a")]);
+    type_by_hand(&mut lib, "!! ");
+    assert_eq!(blocks(&lib), vec![(P, "a!! ".into())], "mid-line");
+    for kind in [CODE, BlockKind::Card, BULLET, QUOTE] {
+        let mut lib = lib_with(&[(kind, "")]);
+        type_by_hand(&mut lib, "!! ");
+        assert_eq!(blocks(&lib), vec![(kind, "!! ".into())], "in {kind:?}");
+    }
+    let mut lib = lib_with(&[(P, "")]);
+    type_text(&mut lib, at(1, 0), "!! ", InsertBy::Paste);
+    assert_eq!(blocks(&lib), vec![(P, "!! ".into())], "a paste");
+}
+
 #[test]
 fn backspace_at_the_title_start_turns_a_callout_back_into_paragraphs() {
     let mut lib = lib_with(&[(note(), "Title\nOne\nTwo")]);

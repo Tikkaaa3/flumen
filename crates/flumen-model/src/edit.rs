@@ -2398,8 +2398,9 @@ fn continued(kind: BlockKind) -> BlockKind {
 
 const FINITE: &str = "a validated width is finite";
 
-/// The text of a new empty table: three columns, two rows.
-const TABLE_GRID: &str = "\t\t\n\t\t";
+/// The text of a new empty table: three columns, three rows, the first
+/// its header.
+const TABLE_GRID: &str = "\t\t\n\t\t\n\t\t";
 
 /// Removes `range` and returns where the caret goes, which is where the
 /// range started. A range covers an image when it starts at or before it
@@ -2893,7 +2894,7 @@ fn join_callout(tx: &mut Tx, ix: usize, count: usize, kind: BlockKind, points: &
 
 /// Makes the one-line blocks `first..=last` one table, a row each, with
 /// their tabs as its cells, and returns the selection after. An empty line
-/// alone becomes a table of three columns and two rows, the caret in its
+/// alone becomes a table of three columns and three rows, the caret in its
 /// first cell. Blocks that aren't one-line text are left as they are.
 fn make_table(
     tx: &mut Tx,
@@ -3025,6 +3026,36 @@ fn table_op(tx: &mut Tx, at: Point, op: TableOp) -> Option<Point> {
             })
         }
         Plan::Leave => Some(leave_table(tx, ix)),
+        // The text is written again in its new order, and each moved
+        // cell's marks and links laid back over it. Ink anchored in the
+        // table goes to its start, as for any text written over.
+        Plan::Reorder {
+            text,
+            moved,
+            table,
+            caret,
+        } => {
+            let marks = tx.block(ix).marks().clone();
+            let pieces: Vec<(u32, Marks)> = moved
+                .into_iter()
+                .map(|(start, range)| (start, marks.slice(range)))
+                .collect();
+            let len = tx.block(ix).len();
+            if len > 0 {
+                tx.remove_text(ix, 0..len);
+            }
+            if !text.is_empty() {
+                tx.insert_text(ix, 0, &text, MarkSet::EMPTY);
+            }
+            for (start, piece) in &pieces {
+                tx.overlay_marks(ix, *start, piece);
+            }
+            tx.set_kind(ix, BlockKind::Table(table));
+            Some(Point {
+                block: at.block,
+                offset: caret,
+            })
+        }
         Plan::Remove => {
             let len = tx.block(ix).len();
             tx.remove_text(ix, 0..len);
@@ -3263,7 +3294,7 @@ fn entered_link(doc: &Document, caret: Point) -> Option<Shortcut> {
 
 /// The kind a Markdown prefix typed into a paragraph asks for. It fires
 /// after one typed character, when the text before the caret is exactly the
-/// prefix.
+/// prefix. `!! ` is Flumen's own, for a note callout.
 fn prefix_shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKind> {
     let Edit::Insert {
         text,
@@ -3299,6 +3330,7 @@ fn prefix_shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKin
         "[] " | "[ ] " => BlockKind::Check { done: false },
         "```" => BlockKind::Code(CodeLang::Plain),
         "?? " => BlockKind::Card,
+        "!! " => BlockKind::Callout(crate::Callout::new(crate::CalloutLook::Note)),
         "> " => BlockKind::Quote,
         _ => return None,
     })

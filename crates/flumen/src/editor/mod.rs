@@ -47,6 +47,7 @@ mod sketch;
 mod snap;
 mod surface;
 mod table;
+mod table_grips;
 mod toolbar;
 
 use std::collections::{HashMap, HashSet};
@@ -290,6 +291,11 @@ actions!(
         DeleteTableColumn,
         StepColumnAlign,
         ToggleHeaderRow,
+        DeleteTable,
+        MoveColumnLeft,
+        MoveColumnRight,
+        MoveRowUp,
+        MoveRowDown,
         NoteCardPick,
         LinkCardForm,
         OpenPick,
@@ -404,6 +410,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", MakeCloze, context),
         KeyBinding::new("ctrl-alt-c", CopyStyle, context),
         KeyBinding::new("ctrl-alt-v", PasteStyle, context),
+        // In a table: a column right or left of the caret's, a row below
+        // or above it.
+        KeyBinding::new("ctrl-alt-right", InsertColumnRight, context),
+        KeyBinding::new("ctrl-alt-left", InsertColumnLeft, context),
+        KeyBinding::new("ctrl-alt-down", InsertRowBelow, context),
+        KeyBinding::new("ctrl-alt-up", InsertRowAbove, context),
         // While the draw row is open a letter takes a tool, and typing waits
         // for the row to close.
         KeyBinding::new("p", SelectPen, Some(DRAW_ROW)),
@@ -606,6 +618,15 @@ pub struct DocumentEditor {
     code: code::Code,
     /// The open right-click menu, if one is open.
     layer_menu: Option<layer_menu::EditorMenu>,
+    /// A table's column, row, or whole, picked by its grip.
+    table_pick: Option<table_grips::TablePick>,
+    /// A table grip pressed on, which a drag moves its column or row by.
+    grip_drag: Option<table_grips::GripDrag>,
+    /// The table handles the last frame showed, which a screen reader
+    /// finds as buttons where they paint.
+    grip_nodes: Vec<(BlockId, table_grips::Grip, Bounds<Pixels>)>,
+    /// The menu of callout looks, and the toolbar button it opens from.
+    looks: callout::Looks,
     /// A note page's middle-click autoscroll, while one runs.
     auto: Option<crate::autoscroll::Autoscroll>,
     images: image::Images,
@@ -633,6 +654,9 @@ pub struct DocumentEditor {
     page_fit: bool,
     /// Whether the last frame showed the note page at fit width.
     page_fitted: bool,
+    /// How many lines a note page's head row of tags wrapped to when the
+    /// page last drew it, so the first sheet keeps room for each.
+    head_rows: usize,
     /// Where on its thumb a drag holds the sideways scrollbar.
     sideways_grab: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     /// The empty paragraph made below a note page's last card, image, or
@@ -792,6 +816,10 @@ impl DocumentEditor {
             check_pops: HashMap::new(),
             code: code::Code::default(),
             layer_menu: None,
+            table_pick: None,
+            grip_drag: None,
+            grip_nodes: vec![],
+            looks: callout::Looks::new(cx),
             auto: None,
             images,
             intakes: intake::Intakes::default(),
@@ -805,6 +833,7 @@ impl DocumentEditor {
             page_left: px(0.),
             page_fit: true,
             page_fitted: false,
+            head_rows: 1,
             sideways_grab: Default::default(),
             end_line: None,
             reveal: false,
@@ -847,6 +876,21 @@ impl DocumentEditor {
         let at = view.to_window(at);
         let zoom = view.zoom();
         Some((point(at.x - origin.x, at.y - origin.y), width * zoom, zoom))
+    }
+
+    /// How many lines the head row of tags wrapped to, as the page last
+    /// told it.
+    pub fn head_rows(&self) -> usize {
+        self.head_rows
+    }
+
+    /// Tells the editor how many lines the head row of tags wrapped to, so
+    /// the first sheet keeps room for each. Whether it changed.
+    pub fn set_head_rows(&mut self, rows: usize) -> bool {
+        let rows = rows.max(1);
+        let changed = rows != self.head_rows;
+        self.head_rows = rows;
+        changed
     }
 
     /// Where the name floats in the window this frame, once the editor's
@@ -1161,9 +1205,10 @@ impl DocumentEditor {
         if self.canvas.is_some() {
             return self.prepare_canvas(viewport, mode, window, cx);
         }
-        // A named note's heading, tags strip, and details line take room on
-        // the first sheet, so naming or tagging a note places the first line
-        // below them. Every named note shows its details line.
+        // A named note's heading and its head row of tags take room on the
+        // first sheet, so naming or tagging a note places the first line
+        // below them. The details text shares the tags' row, or with no
+        // tags floats in the top margin under the name.
         let (named, has_tags) = self
             .library
             .read(cx)
@@ -1174,7 +1219,8 @@ impl DocumentEditor {
                     !space.tags().is_empty(),
                 )
             });
-        self.surface = Surface::a4_headed(named, has_tags, named);
+        let tag_rows = if has_tags { self.head_rows } else { 0 };
+        self.surface = Surface::a4_headed(named, tag_rows);
         // A pane narrower than the sheet shows it at fit width, from the
         // pane's width in this frame, so a split or a divider drag fits it
         // in the frame that gets the new size.
@@ -1847,6 +1893,15 @@ impl DocumentEditor {
                 .iter()
                 .filter_map(|(block, _)| Some((frame.index_of(block.id())?, block.kind().callout()?)))
                 .collect(),
+            writing: self
+                .selection
+                .filter(|_| focused || self.looks.open())
+                .map(|at| at.head.block)
+                .filter(|id| {
+                    let block = self.document(cx).block(*id);
+                    block.is_some_and(|block| block.kind().callout().is_some())
+                })
+                .and_then(|id| frame.index_of(id)),
             styled: self
                 .document(cx)
                 .iter()
@@ -2218,9 +2273,11 @@ impl DocumentEditor {
         match does {
             toolbar::Does::Shape(_)
             | toolbar::Does::Cycle(_)
+            | toolbar::Does::CalloutMenu
             | toolbar::Does::Mark(_)
             | toolbar::Does::Image
                 if composing => {}
+            toolbar::Does::CalloutMenu => self.open_bar_looks(window, cx),
             toolbar::Does::Image => self.pick_images(window, cx),
             toolbar::Does::NoteCard => self.open_note_card_pick(window, cx),
             toolbar::Does::Hand => {
@@ -3101,6 +3158,9 @@ impl DocumentEditor {
         InkReport::pressed(cx);
         self.cancel_camera_tween();
         window.focus(&self.focus, cx);
+        if event.button == MouseButton::Left && self.press_table_grip(event.position, window, cx) {
+            return;
+        }
         // A plain click only places the caret; `Ctrl` opens the link.
         if self.press_link(event.position, event.modifiers.control, window, cx) {
             return;
@@ -3256,6 +3316,9 @@ impl DocumentEditor {
             auto.pointer(event.position);
             return;
         }
+        if self.drag_table_grip(event, cx) {
+            return;
+        }
         if self.drag_grip(event, window, cx) {
             return;
         }
@@ -3324,6 +3387,7 @@ impl DocumentEditor {
         self.resizing = None;
         self.image_move = None;
         self.pick_drag = None;
+        self.grip_drag = None;
         if let Some(draw) = &mut self.draw {
             draw.gesture.cancel();
         }
@@ -3332,6 +3396,9 @@ impl DocumentEditor {
 
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_card_press(cx);
+        if self.release_table_grip(window, cx) {
+            return;
+        }
         if self.release_grip(window, cx) {
             return;
         }
@@ -3996,7 +4063,12 @@ impl Render for DocumentEditor {
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
+        // A pick's menu closes once what it picked is gone.
+        if self.table_menu_gone(cx) {
+            self.layer_menu = None;
+        }
         let layer_menu = self.layer_menu(&theme, cx);
+        let look_menu = self.look_menu(&theme, window, cx);
         let link_field = self.link_field(&theme, cx);
         let link_tip = self.link_tip(&theme, cx);
         let restore_card = self.restore_card(&theme, cx);
@@ -4065,7 +4137,8 @@ impl Render for DocumentEditor {
         let picking = !self.pdf && self.canvas.is_some() && no_caret && self.pick_now().is_some();
         let writable = picking && self.writable_pick(cx).is_some();
         // In a table the caret's cell is said with where it is.
-        let in_table = self.selection.map(|at| at.head).and_then(|head| {
+        let in_table = self.spoken_table_pick(cx).or_else(|| {
+            let head = self.selection?.head;
             let block = self.document(cx).block(head.block)?;
             table::spoken_cell(block, head.offset)
         });
@@ -4166,12 +4239,12 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|e, _: &Backspace, w, cx| {
-                if !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
+                if !e.delete_table_pick(w, cx) && !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
                     e.delete(Dir::Back, Unit::Grapheme, w, cx)
                 }
             }))
             .on_action(cx.listener(|e, _: &Delete, w, cx| {
-                if !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
+                if !e.delete_table_pick(w, cx) && !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
                     e.delete(Dir::Forward, Unit::Grapheme, w, cx)
                 }
             }))
@@ -4274,6 +4347,7 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_action(cx.listener(|e, _: &LineMenu, window, cx| {
                 if !e.open_layer_menu_by_keys(window, cx)
+                    && !e.open_table_pick_menu(window, cx)
                     && !e.open_table_menu_by_keys(window, cx)
                 {
                     e.press_caret_control(window, cx)
@@ -4307,6 +4381,11 @@ impl Render for DocumentEditor {
                 .on_action(cx.listener(|e, _: &ToggleHeaderRow, w, cx| {
                     e.table_op(TableOp::ToggleHeader, w, cx);
                 }))
+                .on_action(cx.listener(|e, _: &DeleteTable, w, cx| e.delete_caret_table(w, cx)))
+                .on_action(cx.listener(|e, _: &MoveColumnLeft, w, cx| e.move_table_part(-1, true, w, cx)))
+                .on_action(cx.listener(|e, _: &MoveColumnRight, w, cx| e.move_table_part(1, true, w, cx)))
+                .on_action(cx.listener(|e, _: &MoveRowUp, w, cx| e.move_table_part(-1, false, w, cx)))
+                .on_action(cx.listener(|e, _: &MoveRowDown, w, cx| e.move_table_part(1, false, w, cx)))
             })
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
             .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
@@ -4372,6 +4451,10 @@ impl Render for DocumentEditor {
                     e.layer_menu = None;
                     cx.stop_propagation();
                     cx.notify();
+                    return;
+                }
+                if event.keystroke.key == "escape" && e.drop_table_pick(cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if !e.card_key(event, cx) {
@@ -4443,6 +4526,8 @@ impl Render for DocumentEditor {
                 .children(capture_menu)
                 .children(lang_menu)
                 .children(layer_menu)
+                .children(self.table_grip_nodes(window, cx))
+                .children(look_menu)
                 .children(link_field)
                 .children(link_tip)
                 .children(restore_card)

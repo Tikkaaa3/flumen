@@ -41,6 +41,11 @@ pub(super) enum MenuKind {
     Locked(LayerItem),
     /// A line let go on empty canvas: what it can make there, joined.
     Joined(super::joined::LooseEnd),
+    /// A table's column, row, or whole, picked by its grip.
+    Table {
+        block: BlockId,
+        part: super::table_grips::Part,
+    },
 }
 
 impl DocumentEditor {
@@ -280,6 +285,7 @@ impl DocumentEditor {
                 rows
             }
             MenuKind::Joined(end) => self.joined_rows(end),
+            MenuKind::Table { block, part } => self.table_part_rows(block, part, cx),
             MenuKind::Locked(item) => vec![MenuRow::new(
                 "menu-unlock",
                 "Unlock",
@@ -313,6 +319,7 @@ impl DocumentEditor {
             MenuKind::Items | MenuKind::Locked(_) => ("layer-menu", "Layer"),
             MenuKind::Image(_) => ("image-menu", "Image"),
             MenuKind::Joined(_) => ("join-menu", "Make and join"),
+            MenuKind::Table { .. } => ("table-menu", "Table"),
             MenuKind::Text | MenuKind::Paste => ("edit-menu", "Edit"),
         };
         Some(menu(

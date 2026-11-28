@@ -3,7 +3,7 @@
 # select, Text, Draw, and Image, with the hand first on a canvas, where it
 # lights when picked. Text swaps the row for the block and mark buttons and
 # Done. Each block button turns an empty line and a line with text into
-# its kind, a lit one gives a paragraph back, heading and list step through
+# its kind (Callout through its menu's Note), a lit one gives a paragraph back, heading and list step through
 # their kinds, and one press turns all three lines of a selection. Bold and
 # italic by button mark the text typed next. Draw swaps the row to the
 # drawing tools, every tool, width, and colour lights when clicked, a pen
@@ -62,7 +62,7 @@ $canvasRow['bar-note-card'] = 'Note card: show another note here (N)'
 $textRow = [ordered]@{
     'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'
     'bar-checklist' = 'Checklist (type [ ] ; Tab moves a line in)'; 'bar-quote' = 'Quote (type > )'
-    'bar-callout' = 'Callout (type > [!note] )'; 'bar-table' = 'Table (type |a|b| then Enter; Tab moves a cell on)'
+    'bar-callout' = 'Callout: pick a look'; 'bar-table' = 'Table (type |a|b| then Enter; Tab moves a cell on)'
     'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-highlight' = 'Highlight (Ctrl+Shift+H, or type ==text==)'
     'bar-strike' = 'Strikethrough (Ctrl+Shift+X, or type ~~text~~)'; 'bar-link' = 'Link (Ctrl+Shift+K)'; 'bar-code' = 'Code (type ```)'
     'bar-done' = 'Done (Esc)'
@@ -152,6 +152,8 @@ function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
 function Key([string]$key) { @{ key = $key } }
 function Text([string]$text) { @{ text = $text } }
 function Pause([int]$ms) { @{ pause = $ms } }
+# A block button's press. Callout opens its menu of looks, where Note is picked.
+function Press([string]$k) { Click "bar-$k"; if ($k -eq 'callout') { Wait 'callout-look-note'; Click 'callout-look-note' } }
 function Ran($run, $steps) { $run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1 }
 function Space-Lines($dump, [string]$title) {
     $in = $false
@@ -210,7 +212,7 @@ $pages = @(
     Click 'bar-text-tool'; Pause 200
     foreach ($id in $textRow.Keys) { Hover $id; Pause 700 }
     Key 'ctrl-home'
-    foreach ($k in $kinds.Keys) { Click "bar-$k"; Key 'down'; Click "bar-$k"; Text "$k new"; Key 'down' }
+    foreach ($k in $kinds.Keys) { Press $k; Key 'down'; Press $k; Text "$k new"; Key 'down' }
     Click 'bar-checklist'; Click 'bar-checklist'; Key 'end'; Text '!'
     Key 'down'; Key 'home'; Key 'shift-down'; Key 'shift-down'; Key 'shift-end'; Click 'bar-checklist'; Key 'end'; Text '3'
     Key 'down'; Click 'bar-heading'; Pause 200; Key 'ctrl-z'; Key 'end'; Text '.'

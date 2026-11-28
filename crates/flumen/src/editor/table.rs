@@ -1,7 +1,9 @@
 //! A table's keys and menu: Tab and Shift+Tab move between its cells, and
 //! the right-click menu, Shift+F10, and the palette add and remove its rows
-//! and columns, step a column's alignment, and turn its header on or off.
-//! Each is one `Edit::Table`, so undo takes it back whole.
+//! and columns, step a column's alignment, turn its header on or off, and
+//! delete the table; `Ctrl+Alt` and an arrow add a column or a row. Each is
+//! one `Edit::Table`, so undo takes it back whole. Its handles for the
+//! mouse are in `table_grips.rs`.
 
 use flumen_model::{ColAlign, Edit, Point as Caret, TableOp};
 use gpui::{App, Context, Window};
@@ -101,16 +103,32 @@ impl DocumentEditor {
             false => "Make first row a header",
         };
         let wide = table.cols() < flumen_model::Table::MAX_COLS;
-        vec![
-            row("menu-table-row-above", "Insert row above", TableOp::RowAbove).rule(),
-            row("menu-table-row-below", "Insert row below", TableOp::RowBelow),
-            row("menu-table-col-left", "Insert column left", TableOp::ColLeft).enabled(wide),
-            row("menu-table-col-right", "Insert column right", TableOp::ColRight).enabled(wide),
+        let mut rows = vec![
+            row("menu-table-row-above", "Insert row above", TableOp::RowAbove)
+                .keys("Ctrl+Alt+Up")
+                .rule(),
+            row("menu-table-row-below", "Insert row below", TableOp::RowBelow).keys("Ctrl+Alt+Down"),
+        ];
+        match wide {
+            true => rows.extend([
+                row("menu-table-col-left", "Insert column left", TableOp::ColLeft).keys("Ctrl+Alt+Left"),
+                row("menu-table-col-right", "Insert column right", TableOp::ColRight)
+                    .keys("Ctrl+Alt+Right"),
+            ]),
+            // A full table says why it takes no more columns.
+            false => rows.push(
+                MenuRow::new("menu-table-col-full", "At most 12 columns", |_: &mut Self, _, _| {})
+                    .enabled(false),
+            ),
+        }
+        rows.extend([
             row("menu-table-remove-row", "Delete row", TableOp::RemoveRow),
             row("menu-table-remove-col", "Delete column", TableOp::RemoveCol),
             row("menu-table-align", align, TableOp::StepAlign),
             row("menu-table-header", header, TableOp::ToggleHeader),
-        ]
+            row("menu-table-delete", "Delete table", TableOp::RemoveTable),
+        ]);
+        rows
     }
 }
 

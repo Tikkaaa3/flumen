@@ -16,7 +16,7 @@
             Has = 'Tab "Pages"', 'TabItem "Scratch (Ctrl+1)" unselected', 'TabItem "Notes (Ctrl+2)" selected',
             'TabItem "Focus (Ctrl+3)" unselected', 'TabItem "Tasks (Ctrl+4)" unselected', 'Button "Settings" collapsed',
             'ListItem "Seeded Space 1, Note page"', 'TabItem "Seeded Space 2" selected',
-            'Button "Link this note to a task" collapsed'
+            'Button "Note menu" collapsed'
             Focus = 'Edit "Page"' }
         @{ Name = 'Tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter', 'escape')
             Has = 'Group "Tasks"', 'TabItem "Today" unselected', 'TabItem "Upcoming" unselected', 'TabItem "All" selected',
@@ -63,7 +63,7 @@
             Focus = 'TabItem "Backup" selected' }
         @{ Name = 'A note'; Keys = @('escape', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
             Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
-            'Button "Link this note to a task" collapsed', 'Button "Note menu" collapsed', 'Button "Select" on',
+            'Button "Note menu" collapsed', 'Button "Add tag" collapsed', 'Button "Select" on',
             'Button "Note details: Created *" collapsed',
             'Button "Text"', 'Button "Draw (Ctrl+D)"', 'Button "Undo (Ctrl+Z)"'
             Focus = 'Edit "Page"' }
@@ -93,5 +93,10 @@
             Focus = 'Edit "Search Spaces and tasks" value=Seeded' }
         @{ Name = 'Search, arrow down'; Keys = @('down')
             Has = 'ListItem "Seeded Space 1" unselected', 'ListItem "Seeded Space 2" selected' }
+        # M31f: while the caret is in a table its handles are buttons a
+        # screen reader finds, each named with what it does.
+        @{ Name = 'A table'; Keys = @('escape', 'ctrl-2', 'wait:note-name', 'ctrl-end', 'enter', 'type:|a|b|', 'enter', 'wait:table-add-col')
+            Has = 'Button "Add a column (Ctrl+Alt+Right)"', 'Button "Add a row (Ctrl+Alt+Down)"', 'Button "Whole table: pick it"',
+            'Button "Column 1: pick it, or drag to move it"', 'Button "Row 2: pick it, or drag to move it"' }
     )
 }

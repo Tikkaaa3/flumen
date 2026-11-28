@@ -1,8 +1,8 @@
 //! The notes bar beside the content, with its search, sort, filter, and
 //! `+`, and the open note's pane: its editor, with what floats over it. A
-//! note page's name heads its first sheet beside the link button, the `...`
-//! menu sits in the pane's top-right corner beside Study and Linked, and the
-//! Linked panel opens under them.
+//! note page's name heads its first sheet over one quiet row of its tags and
+//! details, the `...` menu sits in the pane's top-right corner beside Study
+//! and Linked, and the Linked panel opens under them.
 //!
 //! The code keeps the 1.0 names: a note is a Space, a note space is the
 //! Canvas layout, and a note page is the Pages layout.
@@ -91,6 +91,10 @@ const MORE_RIGHT: f32 = 10.;
 const CHIPS_RIGHT: f32 = 48.;
 /// The heading's text size on a note page's first sheet, at 100%.
 const HEADING_SIZE: f32 = 24.;
+/// The head row under a note's name, whose hover shows its quiet controls.
+const HEAD_ROW_GROUP: &str = "note-head-row";
+/// A tag's `×` in the head row, no bigger than the dot it stands in for.
+const UNTAG_SIZE: f32 = 7.;
 
 /// The notes bar's width until its edge is dragged.
 pub const BAR_WIDTH: f32 = 296.;
@@ -190,6 +194,12 @@ pub struct SpacesPage {
     /// corner. Folded, the corner holds one small pill with the title and
     /// how many tags there are, so the canvas stays clear.
     canvas_head_open: bool,
+    /// The note whose head row the pointer is on, so its tags' `×`s take
+    /// presses only while they show.
+    head_hovered: Option<SpaceId>,
+    /// The tag whose `×` the left button went down on, which a click
+    /// there needs before it takes the tag off.
+    untag_press: Option<(SpaceId, TagId)>,
     /// The pane's width as it last painted, which tells a note space's
     /// title how much room it has left of the toolbar. 0 until it paints.
     pane_width: Rc<std::cell::Cell<f32>>,
@@ -448,6 +458,8 @@ impl SpacesPage {
             title_shows: None,
             renaming: false,
             canvas_head_open: false,
+            head_hovered: None,
+            untag_press: None,
             pane_width: Rc::default(),
             delete_armed: None,
             empty_trash_armed: false,
@@ -2581,11 +2593,13 @@ impl SpacesPage {
         } else {
             self.review_overlay(theme, window, cx)
         };
-        let pages = space.layout() == Layout::Pages;
-        // A note page's link button heads its sheet, else the `...` holds
-        // Link to a task, and its picker opens under the `...`.
-        let link = pages.then(|| self.link_button(id, theme, cx));
+        // The `...` holds Link to a task, and its picker opens under it.
         let more = self.note_more(space, theme, cx);
+        // With the bar folded, the pane with the keys shows what the bar
+        // would, as a tag the head row just took off, with Undo.
+        let toast = (!passive && !self.workspace.read(cx).bar_open())
+            .then(|| self.notice_line(theme, window, cx))
+            .flatten();
         let in_session = self.library.read(cx).timer().run().is_some();
         let chips_right = CHIPS_RIGHT
             + match in_session {
@@ -2674,7 +2688,7 @@ impl SpacesPage {
         // A single-note review covers the sheet, and its name with it.
         let heading = match &self.reviewing {
             Some(reviewing) if !passive && !reviewing.is_multi() => None,
-            _ => self.heading(space, head, link, theme, window, cx),
+            _ => self.heading(space, head, theme, window, cx),
         };
         // Over the whole pane, whose top left is the body's, so the heading
         // places itself from there, as the editor's own floating parts do.
@@ -2707,7 +2721,7 @@ impl SpacesPage {
             .overflow_hidden()
             .child(
                 // A tab group, so the Tab walk reaches what floats over the
-                // note (its link button, Study, Linked, and the `...`) before
+                // note (its head row, Study, Linked, and the `...`) before
                 // the note itself, as it reached the title band's controls.
                 // GPUI orders a stop outside a group before one inside it.
                 div()
@@ -2766,19 +2780,19 @@ impl SpacesPage {
             .children(heading)
             .child(corner)
             .child(more)
+            .children(toast)
             .into_any_element()
     }
 
-    /// What floats at the top of the pane's note: on a note page, its name
-    /// once someone named it, then the link-to-task button, at the head of
-    /// the first sheet of `head`'s editor, `head`'s width wide at its zoom.
-    /// While the note is renamed, the field takes the name's place, or the
-    /// pane's top left on a note space or a PDF.
+    /// What floats at the top of the pane's note: on a note page, its name,
+    /// then its head row of tags and details, at the head of the first
+    /// sheet of `head`'s editor, `head`'s width wide at its zoom. While the
+    /// note is renamed, the field takes the name's place, or the pane's top
+    /// left on a note space or a PDF.
     fn heading(
         &mut self,
         space: &Space,
         head: Option<(Entity<DocumentEditor>, gpui::Pixels, f32)>,
-        link: Option<AnyElement>,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2856,9 +2870,8 @@ impl SpacesPage {
                 if !self.canvas_head_open && !renaming_now {
                     return Some(self.folded_canvas_head(space, named, top, room, theme, cx));
                 }
-                let tag_strip = self.heading_tags(space, 1.0, false, theme, cx);
-                // In the title chip, so it keeps no room on the canvas.
-                let details_line = self.details_line(space, 1.0, false, theme, cx);
+                // The same quiet row as a note page's, in the title chip.
+                let head_row = self.head_row(space, 1.0, false, true, theme, window, cx);
                 let fold = (!renaming_now).then(|| {
                     let hover = theme.hover;
                     keys::keep_keys_on_click(div().id("canvas-head-fold"))
@@ -2902,8 +2915,7 @@ impl SpacesPage {
                                 .child(title_row)
                                 .children(fold),
                         )
-                        .children(tag_strip)
-                        .child(details_line)
+                        .children(head_row)
                         .into_any_element(),
                 );
             }
@@ -2973,21 +2985,17 @@ impl SpacesPage {
         .top_0()
         .left_0()
         .size_0();
-        let inline_add_tag = (!has_tags)
-            .then(|| self.heading_add_tag_button(space_id, zoom, true, theme, cx))
+        // A note with no name keeps `+ Tag` beside it until it has tags.
+        let inline_add_tag = (!has_tags && !named)
+            .then(|| self.heading_add_tag_button(space_id, zoom, true, None, theme, cx))
             .flatten();
-        let tags_below = has_tags
-            .then(|| self.heading_tags(space, zoom, true, theme, cx))
+        // One row under the name: the tags, then a titled note's details as
+        // faint text. With no tags it holds only the details, and the name
+        // rises into the top margin above it (`QUIET_ROW`).
+        let head_row = (has_tags || named)
+            .then(|| self.head_row(space, zoom, true, named, theme, window, cx))
             .flatten();
-        // A titled note's details line, under its tags, in the room the
-        // sheet keeps for it (`DETAILS_ROOM`).
-        let details_line = named.then(|| self.details_line(space, zoom, true, theme, cx));
-        let head_height = match (has_tags, named) {
-            (true, true) => 84.,
-            (true, false) => 64.,
-            (false, true) => 52.,
-            (false, false) => 32.,
-        };
+        let head_height = 32. + if has_tags { 28. + 29. * 5. } else { 28. };
         let title_row = div()
             .w(width)
             .h(px(32. * zoom))
@@ -2996,7 +3004,6 @@ impl SpacesPage {
             .gap(px(6.))
             .children(field)
             .children(name)
-            .children(link)
             .children(inline_add_tag)
             .child(painted);
         let row = div()
@@ -3005,14 +3012,14 @@ impl SpacesPage {
             .flex_col()
             .items_start()
             .child(title_row)
-            .children(tags_below)
-            .children(details_line)
+            .children(head_row)
             .into_any_element();
         Some(
             SheetHead {
                 editor,
                 row,
                 head_height,
+                tag_scale: has_tags.then_some(zoom.clamp(0.75, 1.5)),
                 drawn: (width, zoom),
                 page: cx.weak_entity(),
             }
@@ -3020,9 +3027,6 @@ impl SpacesPage {
         )
     }
 
-    /// Tag pills strip shown directly below a note page's or note space's
-    /// title, with colored dots, click-to-filter in the Notes bar, inline `×`
-    /// removal, and a `+` / `+ Tag` button that opens the tag picker right there.
     /// A note space's corner, folded: one small pill with its title and
     /// how many tags it has. A press opens the title and tags in full.
     /// Where a note space's title sits and how wide it may be: in the top
@@ -3112,12 +3116,22 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    fn heading_tags(
+    /// A note's head row under its title: its tags, then its details as
+    /// faint text when `details`, then the `+` that opens the tag picker
+    /// there. Each tag's `×`, in its dot's place, and the `+` show only
+    /// while the pointer is on the row, or while a control in it has the
+    /// keys by the keyboard or the picker is open. The tags wrap, and the
+    /// details text and the `+` follow the last one. A tag's press shows the
+    /// notes with it in the Notes bar.
+    #[allow(clippy::too_many_arguments)]
+    fn head_row(
         &mut self,
         space: &Space,
         zoom: f32,
         on_page: bool,
+        details: bool,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let space_id = space.id();
@@ -3132,75 +3146,123 @@ impl SpacesPage {
                 .collect()
         };
         let passive = self.passive;
-        if tags.is_empty() && passive {
+        if tags.is_empty() && !details && passive {
             return None;
         }
+        let picking = self
+            .popover
+            .as_ref()
+            .is_some_and(|p| p.heading_picker(space_id).is_some());
+        let keyed = window.last_input_was_keyboard()
+            && matches!(
+                self.controls.focused(window),
+                Some(Control::HeadingTagAdd | Control::DetailsLine)
+            );
+        let awake = !passive && (picking || keyed);
+        // Whether the `×`s show: the row is awake, or the pointer was on it
+        // when the page last drew.
+        let shown = awake || (!passive && self.head_hovered == Some(space_id));
         let scale = zoom.clamp(0.75, 1.5);
         let pill_h = 24. * scale;
         let text_sz = 12.5 * scale;
         let dot_sz = 7. * scale;
+        let slot = 14. * scale;
         let pills: Vec<AnyElement> = tags
             .iter()
             .enumerate()
             .map(|(ix, (tag_id, name, color))| {
                 let tag_id = *tag_id;
                 let (fill_bg, fg) = theme.tag(*color);
-                let dot = theme.tag_dot(*color);
+                let dot = div()
+                    .flex_none()
+                    .size(px(dot_sz))
+                    .rounded(px(dot_sz * 0.5))
+                    .bg(theme.tag_dot(*color))
+                    .when(!passive && awake, |dot| dot.opacity(0.))
+                    .when(!passive && !awake, |dot| {
+                        dot.group_hover(HEAD_ROW_GROUP, |s| s.opacity(0.))
+                    });
+                // The `×` takes the dot's place, so the tag keeps its size.
+                // It is only as big as its glyph, and it takes a press only
+                // while it shows, so a press on the tag's edge filters.
+                let untag = (!passive).then(|| {
+                    let glyph = div()
+                        .id(SharedString::from(format!("note-head-untag-{tag_id}")))
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(format!("Remove #{name}")))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(UNTAG_SIZE * scale))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(8. * scale))
+                        .opacity(if awake { 1. } else { 0. })
+                        .when(!awake, |x| x.group_hover(HEAD_ROW_GROUP, |s| s.opacity(1.)))
+                        .child(GLYPH_CLOSE);
+                    let glyph = match shown {
+                        false => glyph,
+                        true => glyph
+                            .relative()
+                            .child(probe("note-head-untag", ix))
+                            .hover(move |s| s.text_color(fg.opacity(0.6)))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |page, _, window, cx| {
+                                    cx.stop_propagation();
+                                    window.prevent_default();
+                                    page.untag_press = Some((space_id, tag_id));
+                                }),
+                            )
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                cx.stop_propagation();
+                                // Only a press that began on the `×`.
+                                if page.untag_press.take() == Some((space_id, tag_id)) {
+                                    page.untag_from_head(space_id, tag_id, cx);
+                                }
+                            })),
+                    };
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(glyph)
+                });
                 div()
                     .id(SharedString::from(format!("note-head-tag-{tag_id}")))
-                    .occlude()
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("Filter by #{name}")))
                     .relative()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.5 * scale))
+                    .gap(px(2. * scale))
                     .h(px(pill_h))
-                    .pl(px(9. * scale))
-                    .pr(px(if passive { 9. } else { 5. } * scale))
+                    .pl(px(5. * scale))
+                    .pr(px(9. * scale))
                     .rounded(px(12. * scale))
                     .bg(fill_bg)
                     .text_size(px(text_sz))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(fg)
-                    .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
                     .child(
                         div()
+                            .relative()
+                            .flex()
                             .flex_none()
-                            .size(px(dot_sz))
-                            .rounded(px(dot_sz * 0.5))
-                            .bg(dot),
+                            .items_center()
+                            .justify_center()
+                            .size(px(slot))
+                            .child(dot)
+                            .children(untag),
                     )
                     .child(format!("#{name}"))
-                    .when(!passive, |pill| {
-                        pill.child(
-                            div()
-                                .id(SharedString::from(format!("note-head-untag-{tag_id}")))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16. * scale))
-                                .rounded(px(8. * scale))
-                                .font_family(CAPTION_FONT)
-                                .text_size(px(8. * scale))
-                                .opacity(0.65)
-                                .hover(|s| s.opacity(1.).bg(gpui::black().opacity(0.10)))
-                                .child(GLYPH_CLOSE)
-                                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                                    cx.stop_propagation();
-                                    window.prevent_default();
-                                })
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |page, _, _, cx| {
-                                    cx.stop_propagation();
-                                    page.edit(cx, |library, _| {
-                                        let _ = library.untag_space(space_id, tag_id);
-                                    });
-                                })),
-                        )
-                    })
                     .child(probe("note-heading-tag", ix))
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                         window.prevent_default();
@@ -3220,32 +3282,92 @@ impl SpacesPage {
                     .into_any_element()
             })
             .collect();
-
-        let add_btn = self.heading_add_tag_button(space_id, zoom, tags.is_empty(), theme, cx);
+        let details = details.then(|| self.details_line(space, scale, theme, cx));
+        let add = self.heading_add_tag_button(
+            space_id,
+            zoom,
+            tags.is_empty(),
+            Some(awake),
+            theme,
+            cx,
+        );
+        // The details text and the `+` wrap together, after the last tag.
+        let tail = div()
+            .flex()
+            .items_center()
+            .flex_shrink(1.)
+            .min_w_0()
+            .gap(px(4. * scale))
+            .when(!tags.is_empty(), |tail| tail.ml(px(3. * scale)))
+            .children(details)
+            .children(add);
         Some(
             div()
                 .id("note-heading-tags")
+                .group(HEAD_ROW_GROUP)
+                .occlude()
+                .when(!passive, |row| {
+                    row.on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
+                        let now = hovered.then_some(space_id);
+                        if page.head_hovered != now {
+                            page.head_hovered = now;
+                            cx.notify();
+                        }
+                    }))
+                    // A press anywhere on the row forgets one on a `×`
+                    // that never let go there.
+                    .capture_any_mouse_down(cx.listener(|page, _, _, _| {
+                        page.untag_press = None;
+                    }))
+                })
                 .relative()
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .max_w_full()
                 .gap(px(5. * scale))
-                .when(on_page, |d| d.mt(px(4. * scale)))
+                .when(on_page && !tags.is_empty(), |d| d.mt(px(4. * scale)))
                 .when(!on_page, |d| d.pl(px(8.)))
                 .child(probe("note-heading-tags", tags.len()))
                 .children(pills)
-                .children(add_btn)
+                .child(tail)
                 .into_any_element(),
         )
     }
 
+    /// Takes `tag` off `space` from its head row's `×`, and says so with
+    /// Undo, which puts the tag back, made again with its colour when that
+    /// was its last use.
+    fn untag_from_head(&mut self, space: SpaceId, tag: TagId, cx: &mut Context<Self>) {
+        let Some((name, color)) = self
+            .library
+            .read(cx)
+            .tag(tag)
+            .map(|tag| (tag.name().clone(), tag.picked_color()))
+        else {
+            return;
+        };
+        let mut removed = false;
+        self.edit(cx, |library, _| {
+            removed = library.untag_space(space, tag).is_ok();
+        });
+        if removed {
+            let text = format!("Removed #{}.", name.as_str());
+            self.offer_undo(text, bar_tree::TreeUndo::Untag { space, name, color }, cx);
+        }
+    }
+
     /// The compact `+` / `+ Tag` button in a note's heading that opens the tag
-    /// picker right below the title.
+    /// picker right below it. In the head row, `quiet` says whether the row
+    /// is awake: asleep, the button shows only while the pointer is on the
+    /// row or it has the keys by the keyboard. `None` beside an unnamed
+    /// note's name, where it always shows.
     fn heading_add_tag_button(
         &mut self,
         space: SpaceId,
         zoom: f32,
         show_label: bool,
+        quiet: Option<bool>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -3261,9 +3383,14 @@ impl SpacesPage {
         let typed = picker.as_ref().map(|p| tags::typed_probe(p, cx));
         let (hover, accent) = (theme.hover, theme.accent);
         let handle = self.controls.handle(Control::HeadingTagAdd, cx);
+        // In the head row it is a little lower than a tag, so a row of only
+        // the details text keeps its height when it shows.
+        let tall = if quiet.is_some() { 20. } else { 24. } * scale;
         let btn = div()
             .id("note-heading-add-tag")
-            .occlude()
+            // In the head row, the row blocks the mouse, so the pointer on
+            // the button still counts as on the row.
+            .when(quiet.is_none(), |btn| btn.occlude())
             .track_focus(&handle)
             .role(Role::Button)
             .aria_label("Add tag")
@@ -3274,25 +3401,30 @@ impl SpacesPage {
             .items_center()
             .justify_center()
             .gap(px(3. * scale))
-            .h(px(24. * scale))
-            .px(px(if show_label { 9. } else { 7. } * scale))
-            .rounded(px(12. * scale))
-            .border_1()
-            .border_color(if picker.is_some() {
-                accent
-            } else {
-                theme.border.opacity(0.65)
+            .h(px(tall))
+            .px(px(if show_label { 8. } else { 6. } * scale))
+            .rounded(px(tall * 0.5))
+            .when(quiet == Some(false), |btn| {
+                btn.opacity(0.)
+                    .group_hover(HEAD_ROW_GROUP, |s| s.opacity(1.))
             })
-            .bg(if picker.is_some() {
-                theme.selected
-            } else {
-                theme.surface.opacity(0.72)
+            .border_1()
+            // In the head row it is bare until the pointer is on it.
+            .border_color(match (picker.is_some(), quiet.is_some()) {
+                (true, _) => accent,
+                (false, true) => gpui::transparent_black(),
+                (false, false) => theme.border.opacity(0.65),
+            })
+            .bg(match (picker.is_some(), quiet.is_some()) {
+                (true, _) => theme.selected,
+                (false, true) => gpui::transparent_black(),
+                (false, false) => theme.surface.opacity(0.72),
             })
             .text_size(px(12. * scale))
             .text_color(theme.muted)
             .cursor_pointer()
             .hover(move |s| s.bg(hover).text_color(theme.text))
-            .focus_visible(move |s| s.border_color(accent))
+            .focus_visible(move |s| s.border_color(accent).opacity(1.))
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default();
             })
@@ -3341,75 +3473,6 @@ impl SpacesPage {
                 .children(popup)
                 .into_any_element(),
         )
-    }
-
-    /// The link icon beside the name: the task picker, with a new task
-    /// named after the note at its top, links the note to the task picked.
-    fn link_button(&mut self, space: SpaceId, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let handle = self.controls.handle(Control::Link, cx);
-        // While a review covers the sheet, the picker opens under the `...`.
-        let picker = match &self.popover {
-            Some(Popover::Link {
-                picker, space: at, ..
-            }) if *at == space && self.reviewing.is_none() && !self.passive => Some(picker.clone()),
-            _ => None,
-        };
-        let (hover, accent) = (theme.hover, theme.accent);
-        let passive = self.passive;
-        let button = div()
-            .id("note-link")
-            .occlude()
-            .when(!passive, |button| button.track_focus(&handle))
-            .role(Role::Button)
-            .aria_label("Link this note to a task")
-            .aria_expanded(picker.is_some())
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(26.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .font_family(CAPTION_FONT)
-            .text_size(px(14.))
-            .text_color(theme.link)
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(accent))
-            .when(picker.is_some(), |b| b.bg(theme.selected))
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                window.prevent_default()
-            })
-            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
-                page.pressed_open = matches!(page.popover, Some(Popover::Link { .. }));
-            }))
-            .child(GLYPH_LINK)
-            .child(probe("note-link", self.nth()))
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                let by_key = matches!(event, ClickEvent::Keyboard(_));
-                if matches!(page.popover, Some(Popover::Link { .. })) {
-                    page.close_popover(true, window, cx);
-                } else if by_key || !page.pressed_open {
-                    page.open_link_picker(space, by_key, window, cx);
-                }
-            }));
-        let popup = picker.map(|picker| {
-            div().absolute().top_full().left_0().child(popup_frame(
-                picker.into_any_element(),
-                Anchor::TopLeft,
-                theme,
-                cx,
-                |page, window, cx| page.close_popover(false, window, cx),
-            ))
-        });
-        div()
-            .relative()
-            .flex_none()
-            .child(button)
-            .children(popup)
-            .into_any_element()
     }
 
     /// The task picker the link button opens: "New task named after this
@@ -3495,12 +3558,6 @@ impl SpacesPage {
         cx.notify();
     }
 
-    /// Whether the note's link-to-task button shows on its sheet, where its
-    /// picker opens: on a note page, unless a review covers it.
-    fn link_on_sheet(&self, space: &Space) -> bool {
-        space.layout() == Layout::Pages && self.reviewing.is_none()
-    }
-
     /// The `...` in the pane's top-right corner, with its menu under it
     /// while it is open: Star, Rename, Link to a task, Study cards, Tags,
     /// Export..., Open beside, Close this pane while split, and Move to Trash. A PDF's adds Save to
@@ -3514,12 +3571,11 @@ impl SpacesPage {
         let open = open_menu;
         let (hover, accent) = (theme.hover, theme.accent);
         let pdf = space.layout() == Layout::Pdf;
-        // Link to a task from the menu opens its picker here, unless a note
-        // page's own link button shows it on the sheet.
+        // Link to a task from the menu opens its picker here.
         let picker = match &self.popover {
             Some(Popover::Link {
                 picker, space: at, ..
-            }) if *at == id && !passive && !self.link_on_sheet(space) => Some(picker.clone()),
+            }) if *at == id && !passive => Some(picker.clone()),
             _ => None,
         };
         let menu = open_menu.then(|| {
@@ -4699,6 +4755,9 @@ struct SheetHead {
     editor: Entity<DocumentEditor>,
     row: AnyElement,
     head_height: f32,
+    /// While the note has tags, the scale its head row's tags are drawn
+    /// at, so the row's height tells how many lines they wrapped to.
+    tag_scale: Option<f32>,
     /// The sheet's width and zoom the row was built at, from the frame
     /// before. When the sheet has since changed, as it does while the pane
     /// narrows or widens with the notes bar, the page draws again next
@@ -4768,8 +4827,25 @@ impl gpui::Element for SheetHead {
             gpui::AvailableSpace::Definite(width),
             gpui::AvailableSpace::Definite(px(self.head_height * zoom)),
         );
-        self.row
-            .prepaint_as_root(bounds.origin + at, space, window, cx);
+        let size = self.row.layout_as_root(space, window, cx);
+        // Under the name's row, one line of tags is 4 above and 24 tall, and
+        // each further one 5 apart and 24 tall, at the tags' scale. The
+        // first sheet keeps room for as many as there are.
+        if let Some(scale) = self.tag_scale {
+            let below = (f32::from(size.height) - 32. * zoom) / scale;
+            let rows = ((below + 1.) / 29.).round().max(1.) as usize;
+            if rows != self.editor.read(cx).head_rows() {
+                let editor = self.editor.clone();
+                window.on_next_frame(move |_, cx| {
+                    editor.update(cx, |editor, cx| {
+                        if editor.set_head_rows(rows) {
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        }
+        self.row.prepaint_at(bounds.origin + at, window, cx);
         true
     }
 

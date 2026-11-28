@@ -38,6 +38,9 @@ pub enum Control {
     /// words selected in it as the card's next cloze. `ready` once words
     /// are selected; until then it says to select some.
     Cloze { ready: bool },
+    /// The icon before a callout's title, in its look: opens the menu of
+    /// looks for that callout.
+    Look(flumen_model::CalloutLook),
     /// At the right of a callout's title: folds its body away, or opens a
     /// `folded` one.
     Fold { folded: bool },
@@ -53,6 +56,7 @@ impl Control {
             Control::Lang(_) => "code-label",
             Control::CopyCode { .. } => "code-copy",
             Control::Cloze { .. } => "card-cloze",
+            Control::Look(_) => "callout-icon",
             Control::Fold { .. } => "callout-fold",
         }
     }
@@ -214,12 +218,14 @@ impl DocumentEditor {
             self.pointer_line(),
             self.label_at_pointer(),
             self.code_at_pointer(),
+            self.table_hover(),
         );
         self.pointer = at;
         let now = (
             self.pointer_line(),
             self.label_at_pointer(),
             self.code_at_pointer(),
+            self.table_hover(),
         );
         if now != before {
             cx.notify();
@@ -242,13 +248,15 @@ impl DocumentEditor {
             Control::Lang(lang) => self.press_code_label(control, lang, window, cx),
             Control::CopyCode { .. } => self.copy_code_block(control.id, cx),
             Control::Cloze { .. } => self.make_cloze(window, cx),
+            Control::Look(_) => self.press_look(control, window, cx),
             Control::Fold { .. } => self.toggle_fold(control.id, window, cx),
         }
     }
 
     /// `Shift+F10` or the menu key: presses the control of the caret's line,
     /// as a click on it does, so a capture's menu, a line's task, a code
-    /// block's languages, and a callout's fold open from the keys.
+    /// block's languages, and a callout's menu of looks, which also folds
+    /// it, open from the keys.
     pub(super) fn press_caret_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(frame), Some(head)) = (self.frame.clone(), self.selection.map(|s| s.head)) else {
             return;
@@ -262,6 +270,7 @@ impl DocumentEditor {
             .and_then(|_| self.document(cx).capture_at(caret));
         let mut controls = self.line_controls(&frame, true, cx).controls;
         controls.extend(self.code_labels(&frame, window, cx));
+        controls.extend(self.look_controls(&frame, cx));
         controls.extend(self.fold_controls(&frame, cx));
         let pressed = controls.into_iter().find(|control| match control.kind {
             Control::Capture => run.as_ref().is_some_and(|run| run.contains(&control.block)),

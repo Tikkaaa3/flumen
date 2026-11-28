@@ -225,7 +225,7 @@ $typed = @($after | Where-Object { $_ -clike '*abcz*' })
 Check ($typed.Count -eq 1 -and (($after -join "`n").Replace('abcz', '') -ceq ($before -join "`n"))) "Ctrl+Z, Ctrl+D, and typing reach no editor while the review is open, and after Esc the editor types again and a drag draws nothing: the only change is abcz ($($typed -join '; '))"
 
 # Closing a header popover gives the keys back to the review, not to the
-# editor under it: Space and 1 after the link button's picker and Esc flip
+# editor under it: Space and 1 after the task picker and Esc flip
 # and grade.
 $tagData = Join-Path $Data 'tag'
 Copy-Item -Recurse $deck $tagData

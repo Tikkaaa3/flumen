@@ -16,7 +16,7 @@ pub enum CalloutLook {
 }
 
 impl CalloutLook {
-    /// In the order the Callout button steps through them.
+    /// In the order the Callout menu lists them.
     pub const ALL: [CalloutLook; 5] = [
         CalloutLook::Note,
         CalloutLook::Tip,
@@ -63,7 +63,7 @@ impl CalloutLook {
         }
     }
 
-    /// The look after this one, as the Callout button steps.
+    /// The look after this one, in the menu's order.
     pub fn next(self) -> CalloutLook {
         let at = CalloutLook::ALL
             .iter()

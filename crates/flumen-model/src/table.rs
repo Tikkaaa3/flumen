@@ -234,8 +234,17 @@ pub enum TableOp {
     RemoveCol,
     /// Steps the caret's column through left, centre, right, and none.
     StepAlign,
+    /// Gives the caret's column this alignment.
+    Align(ColAlign),
     /// Turns the first row's header on or off.
     ToggleHeader,
+    /// Moves the caret's column, its cells, marks, and alignment, so it
+    /// is column `to` after, counted as the columns are then.
+    MoveCol(usize),
+    /// Moves the caret's row so it is row `to` after.
+    MoveRow(usize),
+    /// Takes the whole table away, leaving an empty line.
+    RemoveTable,
 }
 
 /// A text change one table op makes: replace `range` of the block's text
@@ -259,6 +268,15 @@ pub(crate) enum Plan {
     /// The caret leaves the table for the line after it.
     Leave,
     Remove,
+    /// The table's cells in a new order: `text` in place of the old, and
+    /// each moved cell's start in it with the range it came from, so its
+    /// marks and links go with it.
+    Reorder {
+        text: String,
+        moved: Vec<(u32, Range<u32>)>,
+        table: Table,
+        caret: u32,
+    },
 }
 
 pub(crate) fn plan(table: Table, text: &str, offset: u32, op: TableOp) -> Option<Plan> {
@@ -395,7 +413,81 @@ pub(crate) fn plan(table: Table, text: &str, offset: u32, op: TableOp) -> Option
             let next = table.align(col).next();
             change(vec![], table.with_align(col, next), offset)
         }
+        TableOp::Align(align) => match table.align(col) == align {
+            true => None,
+            false => change(vec![], table.with_align(col, align), offset),
+        },
         TableOp::ToggleHeader => change(vec![], table.with_header(!table.header), offset),
+        TableOp::MoveCol(to) => {
+            let to = to.min(cols - 1);
+            if to == col || col >= cols {
+                return None;
+            }
+            let mut order: Vec<usize> = (0..cols).collect();
+            order.remove(col);
+            order.insert(to, col);
+            let rows: Vec<Vec<Option<Range<u32>>>> = cells
+                .iter()
+                .map(|line| {
+                    let wide = line.len().max(cols);
+                    let mut moved: Vec<_> = order.iter().map(|c| line.get(*c).cloned()).collect();
+                    moved.extend((cols..wide).map(|c| line.get(c).cloned()));
+                    moved
+                })
+                .collect();
+            let aligns: Vec<ColAlign> = order.iter().map(|c| table.align(*c)).collect();
+            Some(reordered(text, &rows, table.with_aligns(&aligns), (row, to)))
+        }
+        TableOp::MoveRow(to) => {
+            let to = to.min(last_row);
+            if to == row {
+                return None;
+            }
+            let mut order: Vec<usize> = (0..cells.len()).collect();
+            order.remove(row);
+            order.insert(to, row);
+            let rows: Vec<Vec<Option<Range<u32>>>> = order
+                .iter()
+                .map(|r| cells[*r].iter().cloned().map(Some).collect())
+                .collect();
+            Some(reordered(text, &rows, table, (to, col)))
+        }
+        TableOp::RemoveTable => Some(Plan::Remove),
+    }
+}
+
+/// The plan that writes `rows` of cells, each a range of `text` or a new
+/// empty one, as the table's text, with the caret at the end of cell
+/// `caret` (row, column).
+fn reordered(text: &str, rows: &[Vec<Option<Range<u32>>>], table: Table, caret: (usize, usize)) -> Plan {
+    let mut out = String::with_capacity(text.len());
+    let mut moved = vec![];
+    let mut at = 0;
+    for (r, line) in rows.iter().enumerate() {
+        if r > 0 {
+            out.push('\n');
+        }
+        for (c, cell) in line.iter().enumerate() {
+            if c > 0 {
+                out.push('\t');
+            }
+            if let Some(range) = cell {
+                let start = out.len() as u32;
+                out.push_str(&text[range.start as usize..range.end as usize]);
+                if !range.is_empty() {
+                    moved.push((start, range.clone()));
+                }
+            }
+            if (r, c) == caret {
+                at = out.len() as u32;
+            }
+        }
+    }
+    Plan::Reorder {
+        text: out,
+        moved,
+        table,
+        caret: at,
     }
 }
 
@@ -552,6 +644,42 @@ mod tests {
         let full = Table::new(Table::MAX_COLS, false);
         let row = "\t".repeat(11);
         assert!(plan(full, &row, 0, TableOp::ColRight).is_none(), "no thirteenth column");
+    }
+
+    fn reordered_text(text: &str, plan: Option<Plan>) -> (String, Table, u32, Vec<(u32, Range<u32>)>) {
+        let Some(Plan::Reorder {
+            text: out,
+            moved,
+            table,
+            caret,
+        }) = plan
+        else {
+            panic!("not a reorder of {text:?}");
+        };
+        (out, table, caret, moved)
+    }
+
+    #[test]
+    fn a_column_or_a_row_moves_whole_with_its_alignment() {
+        let table = Table::from_stored(3, true, "lcr").unwrap();
+        let text = "a\tbb\tc\nd\te\tff";
+        // The caret in "bb", column 1, moves it to the end.
+        let (out, moved, caret, pieces) = reordered_text(text, plan(table, text, 3, TableOp::MoveCol(2)));
+        assert_eq!(out, "a\tc\tbb\nd\tff\te");
+        assert_eq!(moved.align_key(), "lrc", "the alignment goes with the column");
+        assert_eq!(caret, 6, "the caret stays in its cell, at its end");
+        assert!(pieces.contains(&(4, 2..4)), "bb's marks follow it: {pieces:?}");
+        let (out, moved, _, _) = reordered_text(text, plan(table, text, 9, TableOp::MoveCol(0)));
+        assert_eq!((out.as_str(), moved.align_key().as_str()), ("bb\ta\tc\ne\td\tff", "clr"));
+        assert!(plan(table, text, 3, TableOp::MoveCol(1)).is_none(), "already there");
+        let (out, moved, caret, _) = reordered_text(text, plan(table, text, 0, TableOp::MoveRow(1)));
+        assert_eq!((out.as_str(), caret), ("d\te\tff\na\tbb\tc", 8));
+        assert_eq!(moved, table, "a row's move keeps the columns");
+        assert!(plan(table, text, 0, TableOp::MoveRow(0)).is_none());
+        assert!(matches!(plan(table, text, 0, TableOp::RemoveTable), Some(Plan::Remove)));
+        let (_, aligned, _) = applied(text, plan(table, text, 0, TableOp::Align(ColAlign::Right)).unwrap());
+        assert_eq!(aligned.align_key(), "rcr");
+        assert!(plan(table, text, 0, TableOp::Align(ColAlign::Left)).is_none(), "no change, no step");
     }
 
     #[test]

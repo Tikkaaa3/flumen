@@ -17,7 +17,7 @@
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --tree <n>
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --pdfs
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --tables
-//! cargo run --release -p flumen-store --example seed -- <data-dir> --details [canvas]
+//! cargo run --release -p flumen-store --example seed -- <data-dir> --details [canvas] [tags <n>]
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --note-cards
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
@@ -563,14 +563,29 @@ fn main() {
     // and a page that links to the first, which opens last, or with
     // `canvas` the note space.
     if what == "--details" {
-        let open_board = args.next().as_deref() == Some("canvas");
+        // `[canvas] [tags <n>]`: with `tags`, the page carries the first `n`
+        // of ten tags in place of the one.
+        let (mut open_board, mut tags) = (false, None);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "canvas" => open_board = true,
+                "tags" => tags = Some(number(args.next())),
+                _ => usage(),
+            }
+        }
         let now = Timestamp::now();
         let page = library.create_space(Layout::Pages, now);
         library.rename_space(page, "Trip plan", now);
         sample::write_document(&mut library, page, 1);
-        library
-            .tag_space(page, &flumen_model::TagName::parse("travel").expect("a tag"), now)
-            .expect("tag the page");
+        let names = [
+            "travel", "ai", "work", "ideas", "reading", "health", "plans", "rust", "design",
+            "music",
+        ];
+        for name in names.iter().take(tags.unwrap_or(1)) {
+            library
+                .tag_space(page, &flumen_model::TagName::parse(name).expect("a tag"), now)
+                .expect("tag the page");
+        }
         library
             .set_space_names(page, &["Holiday", "Summer trip"])
             .expect("name the page");
@@ -581,6 +596,12 @@ fn main() {
         library.rename_space(board, "Trip board", now);
         write_canvas(&mut library, board, 6);
         library.set_space_names(board, &["Route map"]).expect("name the board");
+        // With `tags`, the board carries them too.
+        for name in names.iter().take(tags.unwrap_or(0)) {
+            library
+                .tag_space(board, &flumen_model::TagName::parse(name).expect("a tag"), now)
+                .expect("tag the board");
+        }
         library
             .set_space_details(board, &[("stage", "sketch")])
             .expect("detail the board");

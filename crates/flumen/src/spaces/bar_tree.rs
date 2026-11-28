@@ -173,6 +173,14 @@ pub(super) enum TreeUndo {
     /// The AI tag the picks' **Share with AI** put on a note, or their
     /// **Stop sharing** took off: `added` says which.
     NoteTag { space: SpaceId, added: bool },
+    /// A tag a note's head row took off the note, by name, with the colour
+    /// picked for it, so Undo brings the tag back even when it was the
+    /// last use and went.
+    Untag {
+        space: SpaceId,
+        name: flumen_model::TagName,
+        color: Option<flumen_model::TagColor>,
+    },
     /// Every step of one action on the picks, each put back, the last
     /// first.
     Many(Vec<TreeUndo>),
@@ -647,7 +655,7 @@ impl SpacesPage {
                 self.flash(None, folder, cx);
                 self.flash = notes.into_iter().collect();
             }
-            TreeUndo::Unshare { .. } | TreeUndo::NoteTag { .. } => {
+            TreeUndo::Unshare { .. } | TreeUndo::NoteTag { .. } | TreeUndo::Untag { .. } => {
                 self.edit(cx, |library, now| bar_pick::undo_on(library, &undo, now));
             }
             TreeUndo::Trash(trashed) => {

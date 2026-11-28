@@ -201,13 +201,14 @@ struct Paper {
     gap: Pixels,
     /// Desk above the first sheet and below the last.
     desk: Pixels,
-    /// Room at the top of the first sheet's text for a named note's name,
-    /// which floats there with its link-to-task button.
+    /// Room at the top of the first sheet's text for a named note's name.
     head: Pixels,
-    /// Extra room below the note page's title for its tag pills strip.
+    /// Extra room below the note page's title for its head row of tags.
     tags: Pixels,
-    /// Room under the tags for a named note's details line.
-    details: Pixels,
+    /// How far a named note's name rises into the top margin above a head
+    /// row with no tags, which holds only the details text and keeps no
+    /// room of the text's own.
+    lift: Pixels,
 }
 
 /// 210 x 297 mm with 20 mm margins, rounded to whole units.
@@ -222,20 +223,26 @@ const A4: Paper = Paper {
     desk: px(12.),
     head: px(0.),
     tags: px(0.),
-    details: px(0.),
+    lift: px(0.),
 };
 
 /// The room a named note's heading takes above its first line, so the
 /// first line starts about 150 down a 1280 x 800 window. A note still named
-/// after its first line shows only its link button, in the top margin.
+/// after its first line shows only its name, in the top margin.
 const HEAD_ROOM: Pixels = px(26.);
-/// Extra room below the note page's title for its tag pills strip when the
-/// note carries tags, so the tags never overlap the first line of text.
+/// Extra room below the note page's title for its head row when the note
+/// carries tags, so the tags never overlap the first line of text. The
+/// details text follows the last tag in the same row.
 pub const TAGS_ROOM: Pixels = px(28.);
-/// Room under a named note's tags for its details line: when it was made
-/// and edited, its other names, and the notes that link to it. Text near
-/// the first sheet's foot moves down a line for it.
-pub const DETAILS_ROOM: Pixels = px(20.);
+/// Each further line the head row's tags wrap to: a tag's height and the
+/// gap above it.
+const TAG_LINE: Pixels = px(29.);
+/// The most lines of tags the first sheet keeps room for; more overlap.
+const MOST_HEAD_ROWS: usize = 6;
+/// The head row of a named note with no tags, which holds only its details
+/// text: the name rises this far into the top margin to make room for it,
+/// so the first sheet breaks where it did before the details had a line.
+const QUIET_ROW: Pixels = px(20.);
 
 impl Paper {
     fn top(&self, page: usize) -> Pixels {
@@ -244,7 +251,7 @@ impl Paper {
 
     fn content_top(&self, page: usize) -> Pixels {
         let head = if page == 0 {
-            self.head + self.tags + self.details
+            self.head + self.tags
         } else {
             px(0.)
         };
@@ -289,21 +296,30 @@ impl Surface {
     /// named.
     #[cfg(test)]
     pub fn a4_named(named: bool) -> Surface {
-        Self::a4_headed(named, false, false)
+        Self::a4_headed(named, 0)
     }
 
     /// A4, with room on the first sheet for the heading when the note is
-    /// named, for the tag pills strip below it when the note carries tags,
-    /// and for the details line below those when it shows one.
-    pub fn a4_headed(named: bool, has_tags: bool, has_details: bool) -> Surface {
+    /// named and for its head row of tags below it, `tag_rows` lines of
+    /// them, 0 when the note carries none. A named note with no tags keeps
+    /// its details text in a row that floats in the top margin, the name
+    /// lifted above it.
+    pub fn a4_headed(named: bool, tag_rows: usize) -> Surface {
         let head = if named { HEAD_ROOM } else { px(0.) };
-        let tags = if has_tags { TAGS_ROOM } else { px(0.) };
-        let details = if has_details { DETAILS_ROOM } else { px(0.) };
+        let tags = match tag_rows.min(MOST_HEAD_ROWS) {
+            0 => px(0.),
+            rows => TAGS_ROOM + TAG_LINE * (rows - 1) as f32,
+        };
+        let lift = if named && tag_rows == 0 {
+            QUIET_ROW
+        } else {
+            px(0.)
+        };
         Surface {
             paper: Paper {
                 head,
                 tags,
-                details,
+                lift,
                 ..A4
             },
         }
@@ -1515,6 +1531,10 @@ pub struct Overlay {
     /// The callouts, by block index, which paint a tinted band with an
     /// icon before the title.
     pub callouts: HashMap<usize, flumen_model::Callout>,
+    /// The callout the caret is in, by block index, which shows a faint
+    /// Title on its empty title and Write here on its empty body. Painted,
+    /// never stored, so no export or tool sees them.
+    pub writing: Option<usize>,
     /// Each block's highlighted and struck-through text, by block index.
     pub styled: HashMap<usize, Styled>,
     /// The cards suspended from Study, by block index, which their faces
@@ -1684,7 +1704,7 @@ impl Frame {
 
     pub fn head(&self) -> Option<(PagePoint, Pixels)> {
         let paper = self.sheets()?.paper;
-        let y = paper.content_top(0) - paper.tags - paper.details - HEAD_GAP - HEAD_ROW;
+        let y = paper.content_top(0) - paper.tags - paper.lift - HEAD_GAP - HEAD_ROW;
         Some((PagePoint(point(paper.margin, y)), paper.text_width()))
     }
 
@@ -3610,7 +3630,15 @@ impl Frame {
                 && piece.rows.start == 0
                 && text == Text::Glyphs
             {
-                self.paint_callout_title(piece, *callout, view, theme, window);
+                let writing = overlay.writing == Some(piece.block);
+                self.paint_callout_title(piece, *callout, writing, view, theme, window);
+            }
+            let composing = overlay
+                .composition
+                .as_ref()
+                .is_some_and(|(block, _)| *block == piece.block);
+            if overlay.writing == Some(piece.block) && text == Text::Glyphs && !composing {
+                self.paint_callout_hints(piece, view, theme, window);
             }
             if piece.rows.start == 0 {
                 let pop = overlay.check_pops.get(&piece.block).copied();
@@ -3771,11 +3799,13 @@ impl Frame {
     }
 
     /// A callout's icon in its look's colour, centred on its title's first
-    /// row, and its type's own word, muted, while its title is empty.
+    /// row, and its type's own word, muted, while its title is empty and
+    /// the caret is elsewhere, `writing` saying it is in the callout.
     fn paint_callout_title(
         &self,
         piece: &Piece,
         callout: flumen_model::Callout,
+        writing: bool,
         view: &ViewMap,
         theme: &Theme,
         window: &mut Window,
@@ -3793,7 +3823,7 @@ impl Frame {
         ));
         let pen = super::icons::Pen::sized(f32::from(rect.size.width));
         super::icons::paint(super::callout::glyph(callout.look), pen, ink, rect, window);
-        if layout.rows()[0].bytes.is_empty() {
+        if !writing && layout.rows()[0].bytes.is_empty() {
             let words = label(callout.default_title().into(), style.font_size, window);
             let at = Place {
                 origin: view.point(point(piece.origin.x + style.inset, piece.origin.y)),
@@ -3802,6 +3832,39 @@ impl Frame {
                 text_zoom: view.text_zoom,
             };
             paint_label(&words, style.font_size, at, theme.muted, window);
+        }
+    }
+
+    /// While the caret is in a callout: a faint Title on its empty title,
+    /// and a faint Write here on its body while that is one empty line, on
+    /// whichever of `piece`'s rows they fall.
+    fn paint_callout_hints(&self, piece: &Piece, view: &ViewMap, theme: &Theme, window: &mut Window) {
+        let Some(layout) = self.blocks[piece.block].layout() else {
+            return;
+        };
+        let style = &layout.style;
+        let rows = layout.rows();
+        let title = rows
+            .first()
+            .is_some_and(|row| row.bytes.is_empty())
+            .then_some(0);
+        let body = rows
+            .iter()
+            .position(|row| row.line == 1)
+            .filter(|&ix| rows[ix].bytes.is_empty() && rows.iter().all(|row| row.line <= 1));
+        for (row, words) in [(title, "Title"), (body, "Write here")] {
+            let Some(row) = row.filter(|row| piece.rows.contains(row)) else {
+                continue;
+            };
+            let y = piece.origin.y + layout.row_top(row) - layout.row_top(piece.rows.start);
+            let words = label(words.into(), style.font_size, window);
+            let at = Place {
+                origin: view.point(point(piece.origin.x + style.inset, y)),
+                line_height: style.line_height,
+                zoom: view.zoom,
+                text_zoom: view.text_zoom,
+            };
+            paint_label(&words, style.font_size, at, theme.faint, window);
         }
     }
 
@@ -3859,6 +3922,75 @@ impl Frame {
             cols: table.cols.iter().map(|(x, _)| left + *x).skip(1).collect(),
             header: table.header && first_band == 0,
         })
+    }
+
+    /// The measured tables with a piece in `within`, page units, for the
+    /// handles a table shows: each column's edges and each row's band.
+    pub(super) fn table_shapes(&self, within: Bounds<Pixels>) -> Vec<TableShape> {
+        let mut shapes: Vec<TableShape> = vec![];
+        for piece in &self.pieces {
+            let Some(layout) = self.blocks[piece.block].layout() else {
+                continue;
+            };
+            let Some(table) = layout.table() else {
+                continue;
+            };
+            let last = piece.rows.end.max(piece.rows.start + 1) - 1;
+            let (first_band, last_band) = (table.cell(piece.rows.start).0, table.cell(last).0);
+            let left = piece.origin.x + layout.style.inset;
+            let top = piece.origin.y - table.bands[first_band].top;
+            let rows: Vec<(usize, Bounds<Pixels>)> = (first_band..=last_band)
+                .map(|band| {
+                    let at = &table.bands[band];
+                    let rect = Bounds::new(point(left, top + at.top), size(table.width(), at.height));
+                    (band, rect)
+                })
+                .collect();
+            let (Some((_, first)), Some((_, end))) = (rows.first(), rows.last()) else {
+                continue;
+            };
+            let outline = Bounds::from_corners(first.origin, end.bottom_right());
+            if !outline.intersects(&within) {
+                continue;
+            }
+            match shapes.last_mut().filter(|shape| shape.block == piece.block) {
+                Some(shape) => {
+                    shape.rows.extend(rows);
+                    shape.pieces.push(outline);
+                }
+                None => shapes.push(TableShape {
+                    block: piece.block,
+                    cols: table
+                        .cols
+                        .iter()
+                        .map(|(x, width)| (left + *x, left + *x + *width))
+                        .collect(),
+                    rows,
+                    row_count: table.bands.len(),
+                    pieces: vec![outline],
+                    below: None,
+                    gutter: match &self.ground {
+                        Ground::Sheets(_) => None,
+                        Ground::Canvas(columns) => columns
+                            .get(piece.page)
+                            .map(|column| left - column.outline().left()),
+                    },
+                }),
+            }
+        }
+        // What starts right under each table: the next block's first line,
+        // when it is on the same sheet or in the same box.
+        for shape in &mut shapes {
+            let Some(last) = self.pieces.iter().rposition(|piece| piece.block == shape.block) else {
+                continue;
+            };
+            shape.below = self
+                .pieces
+                .get(last + 1)
+                .filter(|next| next.block == shape.block + 1 && next.page == self.pieces[last].page)
+                .map(|next| next.origin.y);
+        }
+        shapes
     }
 
     /// A divider's line: one window pixel in the border colour across its
@@ -4153,6 +4285,27 @@ pub struct TableGrid {
     pub bands: Vec<Bounds<Pixels>>,
     pub cols: Vec<Pixels>,
     pub header: bool,
+}
+
+/// A table as one frame shows it, in page units, for its handles.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TableShape {
+    /// The block, by its index in the frame.
+    pub block: usize,
+    /// Each column's left and right edge.
+    pub cols: Vec<(Pixels, Pixels)>,
+    /// Each row shown, by its index in the table, with its band.
+    pub rows: Vec<(usize, Bounds<Pixels>)>,
+    /// How many rows the table has, shown or not.
+    pub row_count: usize,
+    /// Its outline on each sheet or box it shows on, top to bottom.
+    pub pieces: Vec<Bounds<Pixels>>,
+    /// The top of the line box of the block right under it, when that
+    /// block starts on the same sheet or in the same box.
+    pub below: Option<Pixels>,
+    /// In a box, the room left of it inside the box's frame; on a sheet
+    /// `None`, as the margin is wide.
+    pub gutter: Option<Pixels>,
 }
 
 /// A table's grid: a faint fill under its header, one window pixel in the
@@ -5094,7 +5247,7 @@ mod tests {
                 desk: px(10.),
                 head: px(0.),
                 tags: px(0.),
-                details: px(0.),
+                lift: px(0.),
             },
         }
     }
@@ -5907,8 +6060,12 @@ mod tests {
         let frame = Surface::a4_named(true).place(placed(vec![paragraph(1), paragraph(60)]));
         let first = frame.first_line().expect("a first line");
         assert_eq!(first.0.y, px(12. + 76. + 26.));
+        // With no tags the head row holds only the details text, and the
+        // name rises above it into the top margin, so the text keeps the
+        // room it had before the details had a line.
         let (head, width) = frame.head().expect("a head on sheets");
-        assert_eq!(head.0.y + HEAD_ROW + HEAD_GAP, first.0.y);
+        assert_eq!(head.0.y + HEAD_ROW + QUIET_ROW + HEAD_GAP, first.0.y);
+        assert!(head.0.y > px(12.), "the name stays on the sheet");
         assert_eq!(head.0.x, px(76.));
         assert_eq!(width, px(794. - 76. * 2.));
         let second = frame
@@ -5918,34 +6075,34 @@ mod tests {
             .expect("a second sheet");
         assert_eq!(second.origin.y, px(12. + 1123. + 24. + 76.));
         // A note named after its first line has no heading, so no room:
-        // its link button sits in the top margin.
+        // its faint "Untitled" sits in the top margin.
         let unnamed = a4(vec![paragraph(1), paragraph(60)]);
         let first = unnamed.first_line().expect("a first line");
         assert_eq!(first.0.y, px(12. + 76.));
         let (head, _) = unnamed.head().expect("a head on sheets");
         assert!(head.0.y > px(12.), "the button stays on the sheet");
 
-        // Tags on a note push the first line down by TAGS_ROOM while keeping
-        // the title at the same vertical position on the sheet.
-        let tagged = Surface::a4_headed(true, true, false).place(placed(vec![paragraph(1)]));
+        // Tags on a note push the first line down by TAGS_ROOM, for one row
+        // of tags with the details text after them, and no more.
+        let tagged = Surface::a4_headed(true, 1).place(placed(vec![paragraph(1)]));
         let tagged_first = tagged.first_line().expect("a first line");
         let (tagged_head, _) = tagged.head().expect("a head on sheets");
         assert_eq!(tagged_first.0.y, px(12. + 76. + 26. + 28.));
         assert_eq!(tagged_head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM, tagged_first.0.y);
 
-        // The details line under the tags pushes it down 20 more, and the
-        // title still stays put.
-        let detailed = Surface::a4_headed(true, true, true).place(placed(vec![paragraph(1)]));
-        let detailed_first = detailed.first_line().expect("a first line");
-        let (detailed_head, _) = detailed.head().expect("a head on sheets");
-        assert_eq!(detailed_first.0.y, px(12. + 76. + 26. + 28. + 20.));
-        assert_eq!(detailed_head.0.y, tagged_head.0.y);
-        let untagged = Surface::a4_headed(true, false, true).place(placed(vec![paragraph(1)]));
-        assert_eq!(
-            untagged.first_line().expect("a first line").0.y,
-            px(12. + 76. + 26. + 20.)
-        );
-        assert_eq!(untagged.head().expect("a head").0.0.y, tagged_head.0.y);
+        // Tags that wrap to a second line push it down one more line, and
+        // the name stays put.
+        let wrapped = Surface::a4_headed(true, 2).place(placed(vec![paragraph(1)]));
+        let wrapped_first = wrapped.first_line().expect("a first line");
+        assert_eq!(wrapped_first.0.y, px(12. + 76. + 26. + 28. + 29.));
+        assert_eq!(wrapped.head().expect("a head").0.0.y, tagged_head.0.y);
+
+        // A note with no name keeps its head: no details text, no lift.
+        let unnamed_tagged = Surface::a4_headed(false, 1).place(placed(vec![paragraph(1)]));
+        let first = unnamed_tagged.first_line().expect("a first line");
+        assert_eq!(first.0.y, px(12. + 76. + 28.));
+        let (head, _) = unnamed_tagged.head().expect("a head on sheets");
+        assert_eq!(head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM, first.0.y);
     }
 
     fn a4(blocks: Vec<(Metrics, Marker)>) -> Frame {

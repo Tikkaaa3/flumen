@@ -6,8 +6,8 @@
 # Ctrl+1 starts another scratch note in a new tab, typing names it, and a
 # rename in the name field fixes its name and takes the scratch tag off. A
 # scratch note left empty goes when its tab closes. Another tag takes the
-# scratch tag off a scratch note, and the link button links a note to a new
-# task named after it. A restart brings the tabs back and keeps the names.
+# scratch tag off a scratch note, and Link to a task in the note's menu
+# links it to a new task named after it. A restart brings the tabs back and keeps the names.
 # The companion's Enter-saves-a-scratch-note is in check-float's popup part.
 #   pwsh -File scripts/check-notes.ps1
 # It sends no input through Windows and never takes the foreground. Every
@@ -148,8 +148,8 @@ $steps = @(
     # folded the bar away, so Notes on the rail opens it again.
     Click 'rail' 1; Wait 'space-row' 1; RightClick 'space-row' 1; Wait 'row-menu-tags'; Click 'row-menu-tags'
     Wait 'tag-picker-field'; Text 'work'; Key 'enter'; Key 'escape'; Pause 300
-    # 8. The link button links the open note to a new task named after it.
-    Click 'note-link'; Wait 'link-picker-item' 0; Click 'link-picker-item' 0; Wait 'space-linked'; Pause 400
+    # 8. Link to a task in the note's `...` links it to a new task named after it.
+    Click 'note-more'; Wait 'note-menu-link'; Click 'note-menu-link'; Wait 'link-picker-item' 0; Click 'link-picker-item' 0; Wait 'space-linked'; Pause 400
 )
 $run = Invoke-Flumen $dir (Save-Replay 'notes' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
@@ -187,7 +187,7 @@ $after = $run.Tabs | Select-Object -Last 1
 Check ((Has $run.Bars { (Titles $_) -ccontains 'Untitled' }) -and $after.Tabs.Count -eq 2 -and $last -and (Titles $last) -cnotcontains 'Untitled') "closing the empty scratch note's tab removes it ($(if ($last) { (Titles $last) -join ', ' }))"
 $retagged = Row ($run.Bars | Select-Object -Last 1) 'Call the dentist'
 Check ($retagged -and ($retagged.Tags -join '|') -ceq 'work') "another tag takes the scratch tag off ($(if ($retagged) { $retagged.Tags -join ', ' }))"
-Check (Has $run.Linked { $_.Name -ceq 'Errands' -and $_.Count -eq 1 }) "the link button links the note to a new task named after it"
+Check (Has $run.Linked { $_.Name -ceq 'Errands' -and $_.Count -eq 1 }) "Link to a task in the note's menu links the note to a new task named after it"
 Check (Has $run.Bars { (Row $_ 'Errands') -and (Row $_ 'Errands').Linked }) "its row shows the link icon"
 
 # 9. A restart brings back the tabs and keeps the names.

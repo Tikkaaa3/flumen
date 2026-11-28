@@ -6,11 +6,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Hsla, Pixels, Point, Role, SharedString, Window, anchored, deferred, div,
-    prelude::*, px,
+    Anchor, AnyElement, Context, FocusHandle, Hsla, Pixels, Point, Role, SharedString, Toggled,
+    Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::keys;
+use crate::platform::{CAPTION_FONT, GLYPH_CHECK};
 use crate::replay::probe;
 use crate::theme::Theme;
 
@@ -27,6 +28,13 @@ pub struct MenuRow<V> {
     act: Act<V>,
     /// Colour swatches in place of keys, each acting on its own.
     swatches: Vec<Swatch<V>>,
+    /// An icon before the words.
+    lead: Option<AnyElement>,
+    /// One of a set of choices, and whether it is the one in use, which a
+    /// check on the right shows.
+    checked: Option<bool>,
+    /// The row's own keys, so the menu can open with them on this row.
+    focus: Option<FocusHandle>,
 }
 
 /// One colour of a row of swatches.
@@ -75,7 +83,29 @@ impl<V: 'static> MenuRow<V> {
             rule: false,
             act: Rc::new(act),
             swatches: vec![],
+            lead: None,
+            checked: None,
+            focus: None,
         }
+    }
+
+    /// An icon before the words.
+    pub fn lead(mut self, icon: AnyElement) -> Self {
+        self.lead = Some(icon);
+        self
+    }
+
+    /// A row of a set of choices, checked when it is the one in use.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    /// Gives the row `focus` as its keys, so the menu can open with them
+    /// on it.
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 
     /// A row of colours: its words on the left and a click on a swatch
@@ -118,7 +148,24 @@ pub fn menu<V: 'static>(
     close: fn(&mut V, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
+    menu_at(id, label, at, Anchor::TopLeft, rows, theme, close, cx)
+}
+
+/// The menu with its `anchor` corner at `at`, as one opened from a
+/// button above or below it.
+#[allow(clippy::too_many_arguments)]
+pub fn menu_at<V: 'static>(
+    id: &'static str,
+    label: &'static str,
+    at: Point<Pixels>,
+    anchor: Anchor,
+    rows: Vec<MenuRow<V>>,
+    theme: &Theme,
+    close: fn(&mut V, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> AnyElement {
     let (hover, muted, faint, border) = (theme.hover, theme.muted, theme.faint, theme.border);
+    let accent = theme.accent;
     let rows = rows.into_iter().enumerate().map(|(k, row)| {
         let MenuRow {
             id,
@@ -128,6 +175,9 @@ pub fn menu<V: 'static>(
             rule,
             act,
             swatches,
+            lead,
+            checked,
+            focus,
         } = row;
         if !swatches.is_empty() {
             let text = theme.text;
@@ -187,7 +237,31 @@ pub fn menu<V: 'static>(
         // A press leaves the keys with what opened the menu, so a row
         // that edits a note leaves Ctrl+Z and typing with it.
         let line = keys::keep_keys_on_click(div().id(id));
-        let line = keys::tab_stop(line, Role::MenuItem, label, theme)
+        let line = match &focus {
+            Some(focus) => line.track_focus(focus),
+            None => line,
+        };
+        let role = match checked {
+            Some(_) => Role::MenuItemRadio,
+            None => Role::MenuItem,
+        };
+        let words = match lead {
+            Some(lead) => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(lead)
+                .child(label)
+                .into_any_element(),
+            None => label.into_any_element(),
+        };
+        let line = keys::tab_stop(line, role, label, theme)
+            .when_some(checked, |line, on| {
+                line.aria_toggled(match on {
+                    true => Toggled::True,
+                    false => Toggled::False,
+                })
+            })
             .relative()
             .flex()
             .justify_between()
@@ -196,8 +270,19 @@ pub fn menu<V: 'static>(
             .py(px(5.))
             .rounded(px(4.))
             .text_size(px(13.))
-            .child(label)
+            .child(words)
             .children(hint.map(|hint| div().text_color(muted).child(hint)))
+            .when(checked == Some(true), |line| {
+                line.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(11.))
+                        .text_color(accent)
+                        .child(GLYPH_CHECK),
+                )
+            })
             .child(probe(id, 0));
         let line = if enabled {
             line.hover(move |s| s.bg(hover))
@@ -242,6 +327,7 @@ pub fn menu<V: 'static>(
     );
     deferred(
         anchored()
+            .anchor(anchor)
             .position(at)
             .snap_to_window_with_margin(px(8.))
             .child(body),

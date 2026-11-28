@@ -20,6 +20,7 @@ use super::line_control::{Control, LineControl, LineControls};
 use super::painter;
 use super::picks::PickFrame;
 use super::surface::{Frame, Overlay, PagePoint, PageRect, PlacedInk, ViewMap};
+use super::table_grips::{TableHandles, paint_table_handles};
 use super::{DocumentEditor, PrepareMode, Wheeled};
 use crate::platform::{CAPTION_FONT, GLYPH_LINE, GLYPH_MORE, UI_FONT};
 use crate::replay::{self, Replay};
@@ -50,6 +51,11 @@ pub struct Prepaint {
     /// line's while a replay runs, with its probe and block.
     line_hitboxes: Vec<Hitbox>,
     band_hitboxes: Vec<(&'static str, usize, Hitbox)>,
+    /// The tables' handles, each one's hitbox in their order, and while a
+    /// replay runs each table's outline with its block.
+    tables: TableHandles,
+    table_hitboxes: Vec<Hitbox>,
+    table_bands: Vec<(usize, Hitbox)>,
     wheeled: Option<Wheeled>,
     prepared: Duration,
     prepaint_took: Duration,
@@ -126,8 +132,14 @@ impl Element for DocumentElement {
             lines
                 .controls
                 .extend(editor.card_cloze(&frame, focused, window, cx));
+            lines.controls.extend(editor.look_controls(&frame, cx));
             lines.controls.extend(editor.fold_controls(&frame, cx));
             lines.bands.extend(editor.face_bands(&frame));
+            let tables = editor.table_handles(&frame, focused, cx);
+            if editor.note_grip_nodes(&tables, window) {
+                let entity = cx.entity();
+                window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            }
             editor.pin_capture_menu(&lines, bounds.origin, window, cx);
             editor.pin_lang_picker(&lines, bounds.origin, window, cx);
             editor.observe_lines(&frame, &lines, cx);
@@ -158,6 +170,9 @@ impl Element for DocumentElement {
                 lines,
                 line_hitboxes: vec![],
                 band_hitboxes: vec![],
+                tables,
+                table_hitboxes: vec![],
+                table_bands: vec![],
                 wheeled,
                 view: editor.view,
                 hitbox,
@@ -188,6 +203,20 @@ impl Element for DocumentElement {
                     .map(|control| window.insert_hitbox(control.bounds, HitboxBehavior::Normal))
                     .collect();
             }
+            if probing {
+                prepaint.table_bands = prepaint
+                    .tables
+                    .bands
+                    .iter()
+                    .map(|(block, outline)| (*block, window.insert_hitbox(*outline, HitboxBehavior::Normal)))
+                    .collect();
+            }
+            prepaint.table_hitboxes = prepaint
+                .tables
+                .handles
+                .iter()
+                .map(|handle| window.insert_hitbox(handle.hit, HitboxBehavior::Normal))
+                .collect();
         });
         prepaint.prepaint_took = started.elapsed();
         prepaint
@@ -216,6 +245,9 @@ impl Element for DocumentElement {
             lines,
             line_hitboxes,
             band_hitboxes,
+            tables,
+            table_hitboxes,
+            table_bands,
             wheeled,
             prepared,
             prepaint_took,
@@ -281,6 +313,7 @@ impl Element for DocumentElement {
                 for control in &lines.controls {
                     paint_control(control, &theme, window, cx);
                 }
+                paint_table_handles(tables, &theme, window);
             },
         );
         if !pdf && !docked {
@@ -424,6 +457,31 @@ impl Element for DocumentElement {
             // After the press's handler, so the probe hears the press first.
             replay::register_probe(kind.probe(), control.block, line_hitbox.clone(), window, cx);
         }
+        // A table's handles hear a press before the editor, as the line
+        // controls do, and a drag from a grip goes on through the
+        // editor's own move and release.
+        for (handle, hitbox) in tables.handles.iter().zip(table_hitboxes.iter()) {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+            let (editor, pressed) = (self.editor.clone(), hitbox.clone());
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                // The frame on screen outlives a closed note's document.
+                if !editor.read(cx).loaded(cx) {
+                    return;
+                }
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && pressed.is_hovered(window)
+                    && editor.update(cx, |editor, cx| editor.press_table_grip(event.position, window, cx))
+                {
+                    cx.stop_propagation();
+                }
+            });
+            let (probe, nth) = handle.grip.probe();
+            replay::register_probe(probe, nth, hitbox.clone(), window, cx);
+        }
+        for (block, band) in table_bands.drain(..) {
+            replay::register_probe("table-band", block, band, window, cx);
+        }
     }
 }
 
@@ -563,6 +621,7 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
             return paint_cloze(ready, bounds, pressed, theme, window, cx);
         }
         (Control::Fold { folded }, _) => return paint_fold(folded, bounds, pressed, theme, window),
+        (Control::Look(look), _) => return paint_look(look, bounds, pressed, theme, window),
     };
     let glyph = match control.kind {
         Control::Track | Control::Mark(_) => GLYPH_LINE,
@@ -570,6 +629,7 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         Control::Lang(_)
         | Control::CopyCode { .. }
         | Control::Cloze { .. }
+        | Control::Look(_)
         | Control::Fold { .. } => return,
     };
     if let Some(tint) = tint {
@@ -585,6 +645,7 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
             | Control::Lang(_)
             | Control::CopyCode { .. }
             | Control::Cloze { .. }
+            | Control::Look(_)
             | Control::Fold { .. } => theme.muted,
         },
         background_color: None,
@@ -621,6 +682,28 @@ fn paint_fold(folded: bool, bounds: Bounds<Pixels>, pressed: bool, theme: &Theme
     };
     let pen = super::icons::Pen::sized(f32::from(bounds.size.width));
     super::icons::paint(glyph, pen, theme.muted, bounds, window);
+}
+
+/// A callout's icon, which the page paints: under the pointer, or while its
+/// menu is open, a tint behind it and the icon again over the tint.
+fn paint_look(
+    look: flumen_model::CalloutLook,
+    bounds: Bounds<Pixels>,
+    pressed: bool,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    if !pressed {
+        return;
+    }
+    window.paint_quad(fill(bounds, theme.hover).corner_radii(bounds.size.height / 4.));
+    let (_, ink) = super::callout::colors(look, theme);
+    let icon = Bounds::new(
+        bounds.origin + point(super::callout::ICON_PAD, super::callout::ICON_PAD),
+        bounds.size - size(super::callout::ICON_PAD * 2., super::callout::ICON_PAD * 2.),
+    );
+    let pen = super::icons::Pen::sized(f32::from(icon.size.width));
+    super::icons::paint(super::callout::glyph(look), pen, ink, icon, window);
 }
 
 /// A card's Cloze button: in the accent colour on its soft tint once words

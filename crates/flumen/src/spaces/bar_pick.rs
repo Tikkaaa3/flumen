@@ -343,6 +343,16 @@ pub(super) fn undo_on<P: Persist>(library: &mut Library<P>, undo: &TreeUndo, now
                 let _ = library.tag_space(*space, &name, now);
             }
         }
+        // The tag by its name, made again when it went, with its colour.
+        TreeUndo::Untag { space, name, color } => {
+            let fresh = library.tags().all(|t| t.key() != name.key());
+            if let Ok(tag) = library.tag_space(*space, name, now)
+                && fresh
+                && color.is_some()
+            {
+                let _ = library.set_tag_color(tag, *color);
+            }
+        }
         TreeUndo::Restore { space } => library.trash_space(*space, now),
         TreeUndo::Trash(trashed) => untrash_all(library, trashed, now),
         TreeUndo::Many(steps) => {
@@ -1193,6 +1203,41 @@ mod tests {
         );
         // A move back out would strip it; Undo leaves the hand's tag.
         assert!(tagged(&lib, by_hand));
+    }
+
+    #[test]
+    fn undo_puts_back_a_tag_the_head_row_took_off_with_its_colour() {
+        let mut lib = open();
+        let space = note(&mut lib, None);
+        let name = flumen_model::TagName::parse("Trip").unwrap();
+        let tag = lib.tag_space(space, &name, t(2)).unwrap();
+        lib.set_tag_color(tag, Some(flumen_model::TagColor::Green))
+            .unwrap();
+        // Its last use: the tag goes, and its colour with it.
+        lib.untag_space(space, tag).unwrap();
+        assert!(lib.tags().all(|t| t.key() != name.key()));
+        let undo = TreeUndo::Untag {
+            space,
+            name: name.clone(),
+            color: Some(flumen_model::TagColor::Green),
+        };
+        undo_on(&mut lib, &undo, t(3));
+        let back = lib.tags().find(|t| t.key() == name.key()).unwrap();
+        assert_eq!(back.picked_color(), Some(flumen_model::TagColor::Green));
+        assert!(lib.space(space).unwrap().tags().contains(&back.id()));
+
+        // A tag another note still carries keeps its own colour.
+        let other = note(&mut lib, None);
+        let shared = lib.tag_space(other, &name, t(4)).unwrap();
+        lib.untag_space(space, shared).unwrap();
+        lib.set_tag_color(shared, Some(flumen_model::TagColor::Blue))
+            .unwrap();
+        undo_on(&mut lib, &undo, t(5));
+        assert!(lib.space(space).unwrap().tags().contains(&shared));
+        assert_eq!(
+            lib.tag(shared).unwrap().picked_color(),
+            Some(flumen_model::TagColor::Blue)
+        );
     }
 
     #[test]

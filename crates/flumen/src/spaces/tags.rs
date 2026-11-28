@@ -74,8 +74,6 @@ pub(super) enum Control {
     MenuItem(usize),
     /// A toggle of the filter panel, by its place in `TOGGLES`.
     Toggle(usize),
-    /// The open note's link button.
-    Link,
     /// The open note's Study button.
     Study,
     /// The open note's `...`, and an item of its menu by its place.
@@ -189,7 +187,6 @@ impl Control {
             Control::HeadingTagAdd => "heading-tag-add".into(),
             Control::MenuItem(k) => format!("menu-item:{k}"),
             Control::Toggle(k) => format!("toggle:{}", TOGGLES[k].1),
-            Control::Link => "link".into(),
             Control::Study => "study".into(),
             Control::NoteMore => "note-more".into(),
             Control::NoteMenuItem(k) => format!("note-item:{k}"),
@@ -322,8 +319,9 @@ pub(super) enum Popover {
     Sort,
     /// The bar's `+` menu.
     Plus,
-    /// The open note's task picker, from its link button, and whether a
-    /// key opened it, so closing it gives the keys back to the button.
+    /// The open note's task picker, from its menu's Link to a task, and
+    /// whether closing it by a key gives the keys back to the `...`, not
+    /// to where they live, the editor or a review.
     Link {
         picker: Entity<Picker>,
         space: SpaceId,
@@ -736,7 +734,7 @@ impl SpacesPage {
         let back = match &popover {
             Popover::Sort => Some(Control::Sort),
             Popover::Plus => Some(Control::Plus),
-            Popover::Link { by_key: true, .. } => Some(Control::Link),
+            Popover::Link { by_key: true, .. } => Some(Control::NoteMore),
             Popover::Link { by_key: false, .. } => None,
             Popover::NoteMenu(_) => Some(Control::NoteMore),
             Popover::Picker {

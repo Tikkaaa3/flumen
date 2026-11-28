@@ -16,8 +16,8 @@ use flumen_model::{
     TextRange,
 };
 use gpui::{
-    AnyElement, App, Entity, Hsla, Pixels, Render, Role, SharedString, Toggled, Window, div,
-    prelude::*, px,
+    AnyElement, App, Entity, Hsla, Pixels, Render, Role, SharedString, Toggled, Window, canvas,
+    div, prelude::*, px,
 };
 
 use super::DocumentEditor;
@@ -146,8 +146,6 @@ pub enum Cycle {
     Heading,
     /// A bulleted list, a numbered one, then a paragraph.
     List,
-    /// A callout of each look, then a paragraph.
-    Callout,
 }
 
 impl Cycle {
@@ -159,13 +157,6 @@ impl Cycle {
                 Shape::Heading(HeadingLevel::Three),
             ],
             Cycle::List => &[Shape::Bulleted, Shape::Numbered],
-            Cycle::Callout => &[
-                Shape::Callout(CalloutLook::Note),
-                Shape::Callout(CalloutLook::Tip),
-                Shape::Callout(CalloutLook::Warning),
-                Shape::Callout(CalloutLook::Danger),
-                Shape::Callout(CalloutLook::Question),
-            ],
         }
     }
 
@@ -183,15 +174,7 @@ impl Cycle {
             Some(ix) => shapes[ix + 1],
             None => shapes[0],
         };
-        // A callout keeps its fold as its look steps.
-        let folded = doc
-            .block(range.start().block)
-            .and_then(|block| block.kind().callout())
-            .is_some_and(|callout| callout.folded);
-        match next {
-            Shape::Callout(look) => BlockKind::Callout(Callout::new(look).with_folded(folded)),
-            other => other.kind(),
-        }
+        next.kind()
     }
 
     /// The kind a press gives when there is no box yet on a canvas: cycles
@@ -213,7 +196,6 @@ impl Shape {
         match self {
             Shape::Heading(level) => BlockKind::Heading(level),
             Shape::Numbered => BlockKind::Numbered,
-            Shape::Callout(look) => BlockKind::Callout(Callout::new(look)),
             _ => BlockKind::Bulleted,
         }
     }
@@ -233,6 +215,8 @@ pub enum Does {
     NoteCard,
     Shape(Shape),
     Cycle(Cycle),
+    /// Opens the menu of callout looks, for the caret or the selection.
+    CalloutMenu,
     Mark(Mark),
     /// Opens the field for a link over the selection, or the link at the
     /// caret.
@@ -348,8 +332,8 @@ const TEXT: &[&[Item]] = &[
         item(
             "bar-callout",
             drawn(icons::CALLOUT),
-            "Callout (type > [!note] )",
-            Does::Cycle(Cycle::Callout),
+            "Callout: pick a look",
+            Does::CalloutMenu,
         ),
         item(
             "bar-table",
@@ -603,6 +587,9 @@ impl State {
             (State::Text { at: Some(at) }, Does::Cycle(cycle)) => {
                 at.shape.is_some_and(|shape| cycle.holds(shape))
             }
+            (State::Text { at: Some(at) }, Does::CalloutMenu) => {
+                matches!(at.shape, Some(Shape::Callout(_)))
+            }
             (State::Text { at: Some(at) }, Does::Mark(mark)) => {
                 at.marks.is_some_and(|marks| marks.contains(mark))
             }
@@ -627,7 +614,7 @@ impl State {
         match (self, does) {
             (
                 State::Text { at: None },
-                Does::Shape(_) | Does::Cycle(_) | Does::Mark(_) | Does::Link,
+                Does::Shape(_) | Does::Cycle(_) | Does::CalloutMenu | Does::Mark(_) | Does::Link,
             ) => Some(NO_CARET),
             (
                 State::Text {
@@ -802,6 +789,7 @@ fn dock_button(
     let hover = theme.hover;
     let wide = matches!(item.icon, Icon::Word(_));
     let color = if lit { theme.text } else { theme.muted };
+    let anchor = (item.does == Does::CalloutMenu).then(|| menu_anchor(editor.clone()));
     keys::tab_stop(
         keys::keep_keys_on_click(div().id(item.id)),
         Role::Button,
@@ -840,6 +828,7 @@ fn dock_button(
         .into()
     })
     .child(icon(&item.icon, 20., color, theme))
+    .children(anchor)
     // The tool in hand: a small accent dot under its icon.
     .when(lit, |b| {
         b.child(
@@ -1107,6 +1096,7 @@ fn ribbon_tool(
     let inert = note.is_some();
     let hover = theme.hover;
     let color = if lit { theme.text } else { theme.muted };
+    let anchor = (item.does == Does::CalloutMenu).then(|| menu_anchor(editor.clone()));
     keys::tab_stop(
         keys::keep_keys_on_click(div().id(item.id)),
         Role::Button,
@@ -1144,6 +1134,7 @@ fn ribbon_tool(
         .into()
     })
     .child(icon(&item.icon, 18., color, theme))
+    .children(anchor)
     .when(lit, |b| {
         b.child(div().absolute().left(px(6.)).right(px(6.)).bottom_0().h(px(2.)).bg(theme.accent))
     })
@@ -1402,6 +1393,19 @@ impl Render for Tip {
     }
 }
 
+/// Tells the editor where the button that opens the callout menu is, in
+/// window pixels, so the menu opens from it in either style.
+fn menu_anchor(editor: Entity<DocumentEditor>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| editor.read(cx).looks.button.set(Some(bounds)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 pub fn separator(height: Pixels, margin: Pixels, theme: &Theme) -> impl IntoElement {
     div()
         .flex_none()
@@ -1427,6 +1431,29 @@ mod tests {
             ids.dedup();
             assert_eq!(ids.len(), count);
         }
+    }
+
+    #[test]
+    fn the_callout_button_opens_its_menu_and_lights_on_any_callout() {
+        let button = TEXT
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|item| item.id == "bar-callout")
+            .expect("the text row has a Callout button");
+        assert_eq!(button.does, Does::CalloutMenu);
+        assert_eq!(button.tip, "Callout: pick a look");
+        let on = |shape| State::Text {
+            at: Some(Target {
+                shape,
+                marks: Some(MarkSet::EMPTY),
+                link: false,
+            }),
+        };
+        for look in CalloutLook::ALL {
+            assert!(on(Some(Shape::Callout(look))).lit(Does::CalloutMenu));
+        }
+        assert!(!on(Some(Shape::Paragraph)).lit(Does::CalloutMenu));
+        assert_eq!(State::Text { at: None }.inert(Does::CalloutMenu), Some(NO_CARET));
     }
 
     #[test]

@@ -64,8 +64,8 @@ pub const TABLE_PAD_X: Pixels = px(10.);
 /// The room inside a table's row, above and below its tallest cell's text.
 pub const TABLE_PAD_Y: Pixels = px(6.);
 /// The narrowest a table's column's text gets, unless the room is too
-/// narrow for every column to have it.
-const TABLE_MIN_COL: Pixels = px(32.);
+/// narrow for every column to have it, so an empty cell is easy to click.
+const TABLE_MIN_COL: Pixels = px(40.);
 
 impl BlockStyle {
     pub fn of(kind: BlockKind) -> BlockStyle {

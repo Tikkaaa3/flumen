@@ -71,6 +71,32 @@ fn rows_and_columns_come_and_go_and_every_row_keeps_its_cells() {
 }
 
 #[test]
+fn a_moved_column_keeps_its_marks_and_one_undo_takes_it_back() {
+    let mut lib = lib_with(&[(table(2), "ab\tcd\nef\tgh")]);
+    let bold = Edit::ToggleMark {
+        range: range(&lib, at(1, 3), at(1, 5)),
+        mark: crate::Mark::Bold,
+    };
+    apply_at(&mut lib, caret(at(1, 3)), bold);
+    let caret_after = op(&mut lib, at(1, 4), TableOp::MoveCol(0));
+    assert_eq!(blocks(&lib)[0].1, "cd\tab\ngh\tef");
+    assert_eq!(caret_after, at(1, 2), "the caret stays at its cell's end");
+    let doc = doc(&lib);
+    let block = doc.get(0).unwrap();
+    assert!(block.marks().covers(0..2, crate::Mark::Bold), "cd stays bold where it went");
+    assert!(!block.marks().covers(3..5, crate::Mark::Bold));
+    op(&mut lib, at(1, 0), TableOp::MoveRow(1));
+    assert_eq!(blocks(&lib)[0].1, "gh\tef\ncd\tab");
+    lib.undo(space_id(), NOW);
+    lib.undo(space_id(), NOW);
+    assert_eq!(blocks(&lib)[0].1, "ab\tcd\nef\tgh", "each move is one step");
+    op(&mut lib, at(1, 0), TableOp::RemoveTable);
+    assert_eq!(blocks(&lib), vec![(P, String::new())], "the table goes, a line stays");
+    lib.undo(space_id(), NOW);
+    assert_eq!(blocks(&lib)[0].1, "ab\tcd\nef\tgh");
+}
+
+#[test]
 fn removing_the_last_row_or_column_leaves_a_line() {
     let mut lib = lib_with(&[(table(1), "only")]);
     op(&mut lib, at(1, 0), TableOp::RemoveRow);
@@ -129,7 +155,7 @@ fn the_table_button_makes_lines_its_rows_and_an_empty_line_a_grid() {
         kind: table(1),
     };
     apply_at(&mut lib, caret(at(1, 0)), edit);
-    assert_eq!(blocks(&lib), vec![(table(3), "\t\t\n\t\t".into())]);
+    assert_eq!(blocks(&lib), vec![(table(3), "\t\t\n\t\t\n\t\t".into())], "three by three, with a header");
 
     let mut lib = lib_with(&[(P, "a\tb"), (P, "c")]);
     let edit = Edit::SetKind {

@@ -254,12 +254,24 @@
                 @{ Page = 'Space'; Action = 'Make a callout'; Pointer = @()
                     Keys = 'ctrl-end', 'enter', 'enter', 'type:> [!tip] Mind', 'enter', 'type:the gap'
                     # The dump is read once the walk ends, by when the next
-                    # action has folded it.
-                    Dump = '^callout:tip-? \[\] "Mind\\nthe gap"$' }
-                # The chevron at a callout's title folds it; Shift+F10 is its key.
-                @{ Page = 'Space'; Action = 'Fold a callout'; Pointer = 'callout-fold'
-                    Keys = 'shift-f10'
-                    Dump = '^callout:tip- \[\] "Mind\\nthe gap"$' }
+                    # actions have changed its look and folded it.
+                    Dump = '^callout:\w+-? \[\] "Mind\\nthe gap"$' }
+                # The icon before a callout's title opens its menu of looks, with
+                # the keys on the look in use; Shift+F10 is its key.
+                @{ Page = 'Space'; Action = 'Change a callout''s look'; Pointer = 'callout-icon', 'callout-menu', 'callout-look-note', 'callout-look-tip',
+                    'callout-look-warning', 'callout-look-danger', 'callout-look-question'
+                    Keys = 'shift-f10', 'wait:callout-menu', 'down', 'enter'
+                    Dump = '^callout:warning-? \[\] "Mind\\nthe gap"$' }
+                # The chevron at a callout's title folds it; the menu's Hide body is its key.
+                @{ Page = 'Space'; Action = 'Fold a callout'; Pointer = 'callout-fold', 'callout-menu-fold'
+                    Keys = 'shift-f10', 'wait:callout-menu-fold', 'down', 'down', 'down', 'enter'
+                    Dump = '^callout:warning- \[\] "Mind\\nthe gap"$' }
+                # `!! ` at a line's start makes a note callout, whose menu only
+                # opens on a callout, and its Back to text, past the five looks,
+                # makes it a line again.
+                @{ Page = 'Space'; Action = 'Turn a callout back into text'; Pointer = 'callout-to-text'
+                    Keys = 'ctrl-end', 'enter', 'type:!! Aside', 'shift-f10', 'wait:callout-to-text', 'down', 'down', 'down', 'down', 'down', 'enter'
+                    Dump = '^p \[\] "Aside"$' }
                 # `|a|b|` then Enter makes a table, and Tab moves a cell on.
                 @{ Page = 'Space'; Action = 'Make a table'; Pointer = @()
                     Keys = 'ctrl-end', 'enter', 'type:|a|b|', 'enter', 'type:x', 'tab', 'type:y'
@@ -273,6 +285,21 @@
                 @{ Page = 'Space'; Action = 'Open a table''s menu'; Pointer = 'edit-menu', 'menu-table-row-above', 'menu-table-col-left', 'menu-table-col-right',
                     'menu-table-remove-row', 'menu-table-remove-col', 'menu-table-align', 'menu-table-header'
                     Keys = 'shift-f10', 'wait:menu-table-header', 'escape', 'wait:note-name' }
+                # A table's handles show while the caret is in it: the strips
+                # add a column and a row, and Ctrl+Alt and an arrow are their keys.
+                @{ Page = 'Space'; Action = 'Add a table column and row from its strips'; Pointer = 'table-add-col', 'table-add-row', 'table-add-row-end'
+                    Keys = 'ctrl-end', 'enter', 'type:|c|d|', 'enter', 'ctrl-alt-right', 'ctrl-alt-down', 'type:e', 'wait:table-add-row'
+                    Dump = '^table:3h \[\] "\\tc\\td\\n\\te\\t\\n\\t\\t"$' }
+                # A drag of a row's or a column's grip moves it; the palette's
+                # moves are the keys, and its other rows' keys are the menu's.
+                @{ Page = 'Space'; Action = 'Move a table row or column by its grip'; Pointer = 'table-row-grip', 'table-col-grip'
+                    Keys = 'ctrl-p', 'wait:palette-field', 'type:Move table row up', 'enter', 'ctrl-p', 'wait:palette-field', 'type:Move table column right', 'enter', 'wait:table-col-grip#1'
+                    Dump = '^table:3h \[\] "\\tc\\td\\n\\te\\t\\n\\t\\t"$' }
+                # The corner grip picks the whole table, and its menu and the
+                # right-click menu delete it; the palette's Delete table is the key.
+                @{ Page = 'Space'; Action = 'Delete a table'; Pointer = 'table-grip', 'menu-table-delete'
+                    Keys = 'ctrl-end', 'enter', 'type:|f|g|', 'enter', 'ctrl-p', 'wait:palette-field', 'type:Delete table', 'enter', 'type:gone'
+                    Dump = '^p \[\] "gone"$' }
             )
         }
         @{
@@ -422,12 +449,12 @@
             Name = 'details'
             Seed = '2'
             Actions = @(
-                # Back from the note's text: the Dock's five tools, the `...`, then
-                # the details line. Its panel opens with the keys in Add a name; a
-                # detail is typed as `key: value`; its value changes by a press, and
-                # each `x` removes.
+                # Back from the note's text: the Dock's five tools, the `...`, the
+                # head row's `+`, then the details text before it. Its panel opens
+                # with the keys in Add a name; a detail is typed as `key: value`;
+                # its value changes by a press, and each `x` removes.
                 @{ Page = 'Space'; Action = 'Open the note''s details'; Pointer = 'note-details'
-                    Keys = 'wait:note-name', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:note-details-panel'
+                    Keys = 'wait:note-name', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:note-details-panel'
                     Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details-name ' }
                 @{ Page = 'Space'; Action = 'Give the note another name'; Pointer = 'note-details-name-field'
                     Keys = 'type:Holiday', 'enter'
@@ -565,7 +592,7 @@
             Pointer = 'box-border', 'box-border-none', 'box-delete', 'line-tint', 'line-heads', 'line-label', 'line-delete'
             Reason = 'Their keys are B on a picked box, and C, A, Enter, and Delete on a picked connection, which check-connections.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Notes bar'; Action = 'The rail''s Scratch and Notes, the new note page, the note''s link and menu items, the tag colours, and the tab menu''s note items'
-            Pointer = 'rail', 'new-pages', 'note-link', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study', 'note-menu-rename', 'note-menu-link',
+            Pointer = 'rail', 'new-pages', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study', 'note-menu-rename', 'note-menu-link',
             'note-menu-beside', 'note-menu-close-pane', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
             'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash', 'notes-new'
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s floating controls and menu, and F2, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
@@ -590,7 +617,9 @@
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
         'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details',
         # M31e: the details panel, which the walk opens by its line.
-        'note-details-panel'
+        'note-details-panel',
+        # M31f: a table's outline, which a replay hovers to show its handles.
+        'table-band'
 
     )
 }

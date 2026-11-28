@@ -537,6 +537,13 @@ impl Marks {
         tail
     }
 
+    /// The marks and links of `range` alone, counted from its start.
+    pub(crate) fn slice(&self, range: Range<u32>) -> Marks {
+        let mut tail = self.clone().split_off(range.start);
+        tail.split_off(range.end - range.start);
+        tail
+    }
+
     pub(crate) fn append(&mut self, other: Marks) {
         let shift = self.len();
         self.runs.extend(other.runs);
