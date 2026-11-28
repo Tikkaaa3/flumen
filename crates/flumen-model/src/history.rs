@@ -20,6 +20,10 @@ pub(crate) struct History {
     open: Option<Open>,
     /// When the latest step was last a relabel, while nothing came after.
     relabeled: Option<Timestamp>,
+    /// While held, every edit joins the step the first of them made: the
+    /// undo stack's length when the hold began. Vim's change and the text
+    /// typed after it are one step.
+    held: Option<usize>,
 }
 
 pub(crate) struct Step {
@@ -56,7 +60,9 @@ impl History {
         let open = self.open.take();
         let relabeled = self.relabeled.take();
         let caret = after.text().map(|after| after.head);
+        let held = self.held.is_some_and(|from| latest && self.undo.len() > from);
         let joins = |top: &Step| match class {
+            _ if held => true,
             Class::EmptyBoxRemoval(id) => latest && top.emptied(id),
             Class::EndLineRemoval(id) => latest && top.made(id),
             Class::Relabel => {
@@ -84,6 +90,7 @@ impl History {
                 });
                 if self.undo.len() > MAX_STEPS {
                     self.undo.remove(0);
+                    self.held = self.held.map(|from| from.saturating_sub(1));
                 }
             }
         }
@@ -143,13 +150,28 @@ impl History {
         }
     }
 
+    /// Starts a hold: the edits until `release` are one undo step.
+    pub(crate) fn hold(&mut self) {
+        self.open = None;
+        self.held = Some(self.undo.len());
+    }
+
+    /// Ends a hold. The next edit starts a step of its own.
+    pub(crate) fn release(&mut self) {
+        if self.held.take().is_some() {
+            self.open = None;
+        }
+    }
+
     pub(crate) fn take_undo(&mut self) -> Option<Step> {
+        self.held = None;
         self.open = None;
         self.relabeled = None;
         self.undo.pop()
     }
 
     pub(crate) fn take_redo(&mut self) -> Option<Step> {
+        self.held = None;
         self.open = None;
         self.relabeled = None;
         self.redo.pop()

@@ -520,7 +520,29 @@ impl DocumentEditor {
     /// What the last action did, at the editor's foot on the strip the page
     /// number is on, with a link to where a capture went.
     pub(super) fn foot_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (did, _) = self.status.clone()?;
+        // Vim's mode leads the strip while Vim mode is on.
+        let vim = self.vim_label(cx).map(|label| {
+            div()
+                .flex_none()
+                .font_family(crate::platform::MONO_FONT)
+                .text_color(theme.muted)
+                .child(label)
+        });
+        let Some((did, _)) = self.status.clone() else {
+            return vim.map(|vim| {
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .bottom_0()
+                    .h(super::element::STRIP_HEIGHT)
+                    .flex()
+                    .items_center()
+                    .cursor_default()
+                    .text_size(px(12.))
+                    .child(vim)
+                    .into_any_element()
+            });
+        };
         let link = |label: &'static str| {
             keys::tab_stop(div().id("capture-status-link"), Role::Link, label, theme)
                 .relative()
@@ -555,6 +577,7 @@ impl DocumentEditor {
                 .cursor_default()
                 .text_size(px(12.))
                 .text_color(theme.muted)
+                .children(vim)
                 .child(div().min_w_0().truncate().child(self.status_text(cx)))
                 .children(link)
                 .into_any_element(),

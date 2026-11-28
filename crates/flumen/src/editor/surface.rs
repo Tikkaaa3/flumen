@@ -34,6 +34,9 @@ use crate::theme::Theme;
 
 /// Screen pixels, so the caret stays visible on a shrunk page.
 const CARET_WIDTH: Pixels = px(1.5);
+/// Vim's block caret is this much of its line's height wide, the same
+/// over every character, as a terminal's is.
+const BLOCK_CARET: f32 = 0.42;
 const CHECKBOX: Pixels = px(14.);
 /// How far a selection reaches past a row it continues from, so a selected
 /// line break or empty block shows.
@@ -1499,6 +1502,8 @@ pub(super) fn fitted_line(
 #[derive(Default)]
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
+    /// Vim's Normal and Visual show the caret as a block of one width.
+    pub block_caret: bool,
     pub selection: Option<(Spot, Spot)>,
     /// The find bar's matches, by block index, and the current one, which
     /// paints stronger.
@@ -3482,6 +3487,14 @@ impl Frame {
             && self.settled_block(at.block)
             && let Some(caret) = self.caret_bounds(at, affinity)
         {
+            if overlay.block_caret {
+                let block = Bounds::new(
+                    caret.origin,
+                    size(caret.size.height * BLOCK_CARET, caret.size.height),
+                );
+                window.paint_quad(fill(view.rect(block), theme.accent.opacity(0.45)));
+                return;
+            }
             let mut caret = view.rect(caret);
             caret.size.width = CARET_WIDTH;
             window.paint_quad(fill(caret, theme.accent));

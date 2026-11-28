@@ -108,6 +108,21 @@ pub enum Edit {
     ToggleFold {
         block: BlockId,
     },
+    /// Vim's `dd`: removes the blocks from `first` to `last`, both on one
+    /// note page, whole, whatever their kind. The caret goes to the start
+    /// of the block after them, or the end of the one before at the end.
+    RemoveBlocks {
+        first: BlockId,
+        last: BlockId,
+    },
+    /// Vim's `p` and `P` after a line yank: each of `lines` becomes a block
+    /// of its own, with its kind, depth, and marks, right below `at`, or
+    /// above it unless `below`. The caret goes to the first new block.
+    PutLines {
+        at: BlockId,
+        below: bool,
+        lines: Fragment,
+    },
     /// **Make them cards**: every callout `callout_cards` finds becomes a
     /// flashcard, as one undo step. A question callout keeps its text, and
     /// an answer callout's body joins the paragraph before it as its
@@ -691,6 +706,39 @@ impl Fragment {
         })
     }
 
+    /// Plain paragraphs, one per line of `text`, with no marks, as text
+    /// from another app pastes.
+    pub fn plain(text: &str) -> Fragment {
+        let lines = clean(text)
+            .split('\n')
+            .map(|line| FragmentLine {
+                kind: BlockKind::Paragraph,
+                depth: 0,
+                text: line.to_owned(),
+                marks: Marks::default(),
+                joins: false,
+            })
+            .collect();
+        Fragment {
+            lines,
+            starts_line: true,
+        }
+    }
+
+    /// One empty line of `kind` at `depth`, as Vim's `o` and `O` open.
+    pub fn blank(kind: BlockKind, depth: u8) -> Fragment {
+        Fragment {
+            lines: vec![FragmentLine {
+                kind,
+                depth,
+                text: String::new(),
+                marks: Marks::default(),
+                joins: false,
+            }],
+            starts_line: true,
+        }
+    }
+
     /// Its text, lines joined by `'\n'`, as a plain copy holds it.
     pub fn text(&self) -> String {
         let lines: Vec<&str> = self.lines.iter().map(|line| line.text.as_str()).collect();
@@ -1031,6 +1079,18 @@ impl Edit {
             Edit::ToggleFold { block: b } => Edit::ToggleFold {
                 block: block(b).filter(|b| doc.block(*b).is_some_and(|b| b.kind().is_callout()))?,
             },
+            // Lines are a note page's: a box on a canvas holds no line of
+            // its own.
+            Edit::RemoveBlocks { first, last } => {
+                let on_page = |id: BlockId| doc.block(id).is_some_and(|b| b.textbox().is_none());
+                let (a, b) = (doc.index_of(first)?, doc.index_of(last)?);
+                (on_page(first) && on_page(last) && a <= b)
+                    .then_some(Edit::RemoveBlocks { first, last })?
+            }
+            Edit::PutLines { at, below, lines } => {
+                let on_page = doc.block(at).is_some_and(|b| b.textbox().is_none());
+                (on_page && !lines.lines.is_empty()).then_some(Edit::PutLines { at, below, lines })?
+            }
             Edit::AddStroke {
                 anchor,
                 width,
@@ -2064,6 +2124,33 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 }),
                 other => other.clone(),
             })
+        }
+        Edit::RemoveBlocks { first, last } => {
+            at.text()?;
+            let (from, to) = (tx.ix(*first), tx.ix(*last));
+            tx.remove_blocks(from..to + 1);
+            let lands = match tx.document().get(from) {
+                Some(next) => Point {
+                    block: next.id(),
+                    offset: 0,
+                },
+                None => landing(tx, from),
+            };
+            standalone(caret(lands))
+        }
+        Edit::PutLines { at: block, below, lines } => {
+            at.text()?;
+            let ix = tx.ix(*block);
+            let new = match below {
+                true => tx.insert_after(ix, BlockKind::Paragraph),
+                false => tx.insert_before(ix, BlockKind::Paragraph),
+            };
+            let start = Point {
+                block: tx.block(new).id(),
+                offset: 0,
+            };
+            paste_fragment(tx, start, lines);
+            standalone(caret(start))
         }
         Edit::AddStroke {
             anchor,

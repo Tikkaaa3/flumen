@@ -1,5 +1,6 @@
 //! The drawing settings every note shares, kept in `drawing.json` beside the
-//! database: what each tool draws with, and the custom colours used lately.
+//! database: what each tool draws with, the custom colours used lately, and
+//! whether note pages take Vim's keys.
 //! They are preferences, not note content, so a lost file costs only them.
 
 use std::path::PathBuf;
@@ -23,6 +24,9 @@ pub struct DrawPrefs {
     /// Whether what moves on a note space snaps to the grid's spacing,
     /// which is off until it is turned on.
     pub snap: bool,
+    /// Whether note pages take Vim's keys, which is off until it is
+    /// turned on.
+    pub vim: bool,
     path: Option<PathBuf>,
 }
 
@@ -38,11 +42,17 @@ pub fn load(path: PathBuf, cx: &mut App) {
         |value| (style_from(value), recent_from(value)),
     );
     let (dots, snap) = saved.as_ref().map_or((true, false), grid_from);
+    let vim = saved
+        .as_ref()
+        .and_then(|value| value.get("vim"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     cx.set_global(DrawPrefs {
         style,
         recent,
         dots,
         snap,
+        vim,
         path: Some(path),
     });
 }
@@ -102,6 +112,16 @@ pub fn set_snap(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.snap = on);
 }
 
+/// Whether note pages take Vim's keys.
+pub fn vim(cx: &App) -> bool {
+    cx.try_global::<DrawPrefs>().is_some_and(|prefs| prefs.vim)
+}
+
+/// Turns Vim mode on or off on every note page, for the next launch too.
+pub fn set_vim(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.vim = on);
+}
+
 /// Puts `rgb` first among the custom colours.
 pub fn remember_color(rgb: [u8; 3], cx: &mut App) {
     update(cx, |prefs| {
@@ -154,6 +174,7 @@ fn to_json(prefs: &DrawPrefs) -> Value {
         "recent": prefs.recent.iter().map(|rgb| flumen_model::hex(*rgb)).collect::<Vec<_>>(),
         "dots": prefs.dots,
         "snap": prefs.snap,
+        "vim": prefs.vim,
     })
 }
 
@@ -253,6 +274,7 @@ mod tests {
             recent,
             dots: false,
             snap: true,
+            vim: false,
             path: None,
         }
     }

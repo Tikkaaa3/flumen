@@ -50,6 +50,7 @@ mod surface;
 mod table;
 mod table_grips;
 mod toolbar;
+mod vim;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -84,7 +85,7 @@ use capture::Captures;
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;
-pub use draw_prefs::{dots as dots_shown, set_dots, set_snap, snap as snapping};
+pub use draw_prefs::{dots as dots_shown, set_dots, set_snap, set_vim, snap as snapping, vim as vim_on};
 pub use drawings::{ArtKind, ArtPaint, MarkArt, Record, drawings, pdf_art};
 use element::DocumentElement;
 pub use image::ImageFiles;
@@ -694,6 +695,12 @@ pub struct DocumentEditor {
     /// Sees every keystroke before its binding runs, so a key that moves
     /// the caret or undoes also drops the lasso's selection.
     _keys: Subscription,
+    /// Vim mode's state on this page, when the setting is on.
+    vim: vim::Vim,
+    /// The text the platform sends after a keystroke Vim took, which is
+    /// not typed.
+    vim_swallow: Option<String>,
+    _vim_blur: Subscription,
     /// Sees the window go inactive, which keeps the editor's focus but
     /// sends the key-up that ends a `Space` pan to another window.
     _activation: Subscription,
@@ -775,10 +782,11 @@ impl DocumentEditor {
             cx.try_global::<image::ImageFiles>()
                 .map(|files| files.0.clone()),
         );
+        let focus_for_vim = cx.focus_handle().tab_stop(true);
         let mut editor = DocumentEditor {
             library,
             space,
-            focus: cx.focus_handle().tab_stop(true),
+            focus: focus_for_vim.clone(),
             selection,
             affinity: Affinity::Downstream,
             goal_x: None,
@@ -857,6 +865,9 @@ impl DocumentEditor {
             wheel_frame: None,
             wants_next_frame: false,
             _keys: Self::watch_keys(window.window_handle(), cx),
+            vim: vim::Vim::default(),
+            vim_swallow: None,
+            _vim_blur: cx.on_blur(&focus_for_vim, window, |editor, _, cx| editor.vim_blur(cx)),
             _activation,
             pdf,
             pane_mark: None,
@@ -1074,6 +1085,11 @@ impl DocumentEditor {
                 // The hex field's keys are its own. Any of them would drop
                 // the pick, and the field with it.
                 if editor.read(cx).typing_hex(window, cx) {
+                    return;
+                }
+                // Vim's keys come before the app's on a note page.
+                if editor.update(cx, |editor, cx| editor.vim_keystroke(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
                     return;
                 }
                 editor.update(cx, |editor, cx| editor.key_down(&event.keystroke, cx));
@@ -1883,11 +1899,19 @@ impl DocumentEditor {
                 offset: point.offset,
             })
         };
-        let caret = self
-            .selection
-            .filter(|selection| focused && selection.is_caret())
-            .and_then(|selection| spot(selection.head))
-            .map(|at| (at, self.affinity));
+        // Vim's Visual shows its own cursor inside the selection, as a
+        // block like Normal's.
+        let block = focused && self.vim_block_caret(cx);
+        let vim_cursor = self.vim.visual_cursor().filter(|_| block);
+        let caret_at = match vim_cursor {
+            Some(cursor) => Some((cursor, Affinity::Downstream)),
+            None => self
+                .selection
+                .filter(|selection| focused && selection.is_caret())
+                .map(|selection| (selection.head, self.affinity)),
+        };
+        let caret = caret_at.and_then(|(at, affinity)| Some((spot(at)?, affinity)));
+        let block_caret = block && caret.is_some();
         let selection = self
             .selection
             .filter(|selection| !selection.is_caret())
@@ -1912,6 +1936,7 @@ impl DocumentEditor {
         };
         Overlay {
             caret,
+            block_caret,
             selection,
             found,
             found_current,
@@ -2223,6 +2248,11 @@ impl DocumentEditor {
     /// Undo and redo land on what the step had selected: on Pages a caret
     /// that falls back to the start, on a canvas also a pick or nothing.
     fn history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_step(redo, window, cx);
+    }
+
+    /// `history`, and whether there was a step to take.
+    fn history_step(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.begin_input();
         let (space, canvas) = (self.space, self.canvas.is_some());
         let now = Clock::now(cx);
@@ -2249,7 +2279,9 @@ impl DocumentEditor {
                 head: head.unwrap_or(start),
             }))
         });
+        let stepped = restored.is_some();
         self.land(restored, window, cx);
+        stepped
     }
 
     /// Whether the text toolbar can pre-select formatting for a new canvas

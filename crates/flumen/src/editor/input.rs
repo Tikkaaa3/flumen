@@ -151,6 +151,11 @@ impl EntityInputHandler for DocumentEditor {
         if self.draw.is_some() || !self.loaded(cx) {
             return;
         }
+        // The character of a key Vim took, and in Normal and Visual every
+        // character, is no text.
+        if (range.is_none() && self.vim_swallows(text)) || self.vim_holds_text(cx) {
+            return;
+        }
         self.begin_input();
         if self.start_box(text, InsertBy::Typing, window, cx) {
             return;
@@ -173,6 +178,13 @@ impl EntityInputHandler for DocumentEditor {
         self.after_closing_pair(text, cx);
     }
 
+    /// Vim's Normal, Visual, and Replace read keys, not text, so the IME
+    /// stays off there: with a Japanese IME on, a letter would otherwise
+    /// start a composition instead of reaching Vim as a key.
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.vim_holds_text(cx)
+    }
+
     fn replace_and_mark_text_in_range(
         &mut self,
         range: Option<Range<usize>>,
@@ -181,7 +193,7 @@ impl EntityInputHandler for DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draw.is_some() || !self.loaded(cx) {
+        if self.draw.is_some() || !self.loaded(cx) || self.vim_holds_text(cx) {
             return;
         }
         self.begin_input();

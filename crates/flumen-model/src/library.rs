@@ -786,6 +786,21 @@ impl<P: Persist> Library<P> {
 
     /// Restores the records of the last step and returns what was selected
     /// before it. Persists like an edit.
+    /// From now until `release_step`, every edit of `space` joins one undo
+    /// step: Vim's change and the text typed after it.
+    pub fn hold_step(&mut self, space: SpaceId) {
+        if let Some(loaded) = self.documents.get_mut(&space) {
+            loaded.history.hold();
+        }
+    }
+
+    /// Ends `hold_step`.
+    pub fn release_step(&mut self, space: SpaceId) {
+        if let Some(loaded) = self.documents.get_mut(&space) {
+            loaded.history.release();
+        }
+    }
+
     pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
         let selected = self.step(space, now, History::take_undo, History::push_redo);
         self.follow_titles(vec![space], now);

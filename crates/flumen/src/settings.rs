@@ -992,6 +992,12 @@ impl SettingsPage {
             crate::editor::snapping(cx),
             crate::editor::set_snap,
         );
+        let vim = grid_switch(
+            "settings-vim",
+            "Vim mode",
+            crate::editor::vim_on(cx),
+            crate::editor::set_vim,
+        );
         let companion_switch = keys::tab_stop(
             div().id("settings-companion"),
             Role::Switch,
@@ -1180,7 +1186,19 @@ impl SettingsPage {
                 crate::key_sheet::ANYWHERE,
             ),
         );
-        let keys_row = [setting_row(
+        let vim_row = setting_row(
+            "Vim mode",
+            Some(
+                detail_text(
+                    "Write and move with Vim's keys in note pages and code blocks. Esc leaves Insert.",
+                    theme,
+                )
+                .into_any_element(),
+            ),
+            vim,
+        )
+        .into_any_element();
+        let keys_row = [vim_row, setting_row(
             "Keyboard shortcuts",
             Some(detail_text("Every shortcut in one sheet, grouped by where it works.", theme).into_any_element()),
             div()
