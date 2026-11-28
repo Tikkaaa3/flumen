@@ -14,7 +14,7 @@ use flumen_model::{
     TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
     UiState, Viewport,
 };
-use flumen_model::{BoxText, TextAlign, TextSize};
+use flumen_model::{BoxText, Callout, CalloutLook, CalloutName, TextAlign, TextSize};
 use flumen_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
     TaskEvent,
@@ -48,10 +48,13 @@ fn layout_from_key(key: &str, pdf: bool) -> Option<Layout> {
 }
 
 /// The stored `kind`, `lang`, and `done` columns. A quote is a paragraph
-/// with a `block_quote` row, and a divider one with a `block_rule` row.
+/// with a `block_quote` row, a divider one with a `block_rule` row, and a
+/// callout one with a `block_callout` row.
 fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
     match kind {
-        BlockKind::Paragraph | BlockKind::Quote | BlockKind::Divider => ("p", None, false),
+        BlockKind::Paragraph | BlockKind::Quote | BlockKind::Divider | BlockKind::Callout(_) => {
+            ("p", None, false)
+        }
         BlockKind::Heading(HeadingLevel::One) => ("h1", None, false),
         BlockKind::Heading(HeadingLevel::Two) => ("h2", None, false),
         BlockKind::Heading(HeadingLevel::Three) => ("h3", None, false),
@@ -494,6 +497,10 @@ commit_statements! {
     BLOCK_QUOTE_DELETE = "DELETE FROM block_quote WHERE block = ?1";
     BLOCK_RULE_INSERT = "INSERT INTO block_rule (block) VALUES (?1) ON CONFLICT (block) DO NOTHING";
     BLOCK_RULE_DELETE = "DELETE FROM block_rule WHERE block = ?1";
+    BLOCK_CALLOUT_UPSERT = "INSERT INTO block_callout (block, look, name, folded) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (block) DO UPDATE SET look = excluded.look, name = excluded.name,
+                 folded = excluded.folded";
+    BLOCK_CALLOUT_DELETE = "DELETE FROM block_callout WHERE block = ?1";
     NOTE_LINK_CLEAR = "DELETE FROM note_link WHERE block = ?1";
     NOTE_LINK_INSERT = "INSERT INTO note_link (block, target) VALUES (?1, ?2)
                  ON CONFLICT (block, target) DO NOTHING";
@@ -899,6 +906,19 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .prepare_cached(BLOCK_RULE_DELETE)?
                     .execute(params![block.id().to_bytes()])?,
             };
+            match block.kind() {
+                BlockKind::Callout(callout) => conn.prepare_cached(BLOCK_CALLOUT_UPSERT)?.execute(
+                    params![
+                        block.id().to_bytes(),
+                        callout.look.key(),
+                        callout.name.as_ref().map(|name| name.as_str()),
+                        callout.folded
+                    ],
+                )?,
+                _ => conn
+                    .prepare_cached(BLOCK_CALLOUT_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+            };
             conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![block.id().to_bytes()])?;
             let mut link = conn.prepare_cached(NOTE_LINK_INSERT)?;
@@ -916,6 +936,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached(BLOCK_QUOTE_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_RULE_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_CALLOUT_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![id.to_bytes()])?;
@@ -2545,7 +2567,10 @@ pub(crate) fn load_document(
                  (SELECT color FROM block_color WHERE block_color.block = block.id),
                  (SELECT depth FROM block_depth WHERE block_depth.block = block.id),
                  EXISTS (SELECT 1 FROM block_quote WHERE block_quote.block = block.id),
-                 EXISTS (SELECT 1 FROM block_rule WHERE block_rule.block = block.id)
+                 EXISTS (SELECT 1 FROM block_rule WHERE block_rule.block = block.id),
+                 (SELECT look FROM block_callout WHERE block_callout.block = block.id),
+                 (SELECT name FROM block_callout WHERE block_callout.block = block.id),
+                 (SELECT folded FROM block_callout WHERE block_callout.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -2899,6 +2924,29 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
         .map_err(|e| bad(format!("{e:?}")))
 }
 
+/// A `block_callout` row's look, name, and folded columns, `None` when the
+/// block has no row.
+fn callout_from_row(
+    look: Option<String>,
+    name: Option<String>,
+    folded: Option<i64>,
+) -> Result<Option<Callout>, String> {
+    let Some(look) = look else {
+        return Ok(None);
+    };
+    let look = CalloutLook::from_key(&look).ok_or_else(|| format!("callout look {look:?}"))?;
+    let folded = match folded {
+        Some(0) => false,
+        Some(1) => true,
+        other => return Err(format!("callout folded is {other:?}")),
+    };
+    let name = match name {
+        None => None,
+        Some(name) => Some(CalloutName::new(&name).ok_or_else(|| format!("callout name {name:?}"))?),
+    };
+    Ok(Some(Callout { look, folded, name }))
+}
+
 fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     let raw_id: Vec<u8> = row.get(0).map_err(|e| format!("block: {e}"))?;
     let id = BlockId::from_bytes(&raw_id)
@@ -2923,6 +2971,8 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     );
     let quote: bool = row.get(16).map_err(column)?;
     let rule: bool = row.get(17).map_err(column)?;
+    let callout = callout_from_row(row.get(18).map_err(column)?, row.get(19).map_err(column)?, row.get(20).map_err(column)?)
+        .map_err(bad)?;
     let depth: Option<u8> = row.get(15).map_err(column)?;
     let kind = kind_from_key(&key, lang.as_deref(), done, image.clone()).ok_or_else(|| {
         bad(if key == "image" || image != NO_IMAGE {
@@ -2934,12 +2984,14 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         })
     })?;
     let text: String = row.get(5).map_err(column)?;
-    let kind = match (kind, quote, rule) {
-        (BlockKind::Paragraph, true, false) => BlockKind::Quote,
-        (BlockKind::Paragraph, false, true) => BlockKind::Divider,
-        (kind, false, false) => kind,
-        (kind, true, _) => return Err(bad(format!("a quote row on a {kind:?}"))),
-        (kind, false, true) => return Err(bad(format!("a divider row on a {kind:?}"))),
+    let kind = match (kind, quote, rule, callout) {
+        (BlockKind::Paragraph, true, false, None) => BlockKind::Quote,
+        (BlockKind::Paragraph, false, true, None) => BlockKind::Divider,
+        (BlockKind::Paragraph, false, false, Some(callout)) => BlockKind::Callout(callout),
+        (kind, false, false, None) => kind,
+        (kind, true, _, _) => return Err(bad(format!("a quote row on a {kind:?}"))),
+        (kind, false, true, _) => return Err(bad(format!("a divider row on a {kind:?}"))),
+        (kind, false, false, Some(_)) => return Err(bad(format!("a callout row on a {kind:?}"))),
     };
     let depth = match depth {
         Some(depth) if !kind.is_list() || !(1..=MAX_DEPTH).contains(&depth) => {

@@ -3,6 +3,7 @@
 //! no copy.
 
 mod alt_text;
+mod callout;
 mod canvas;
 mod canvas_check;
 mod canvas_export;
@@ -1089,7 +1090,7 @@ impl DocumentEditor {
         };
         let end = Caret {
             block: last.id(),
-            offset: last.text().len() as u32,
+            offset: motion::shown_len(last),
         };
         Some((start, end))
     }
@@ -1815,6 +1816,11 @@ impl DocumentEditor {
                 .filter(|(block, _)| block.kind() == BlockKind::Divider)
                 .filter_map(|(block, _)| frame.index_of(block.id()))
                 .collect(),
+            callouts: self
+                .document(cx)
+                .iter()
+                .filter_map(|(block, _)| Some((frame.index_of(block.id())?, block.kind().callout()?)))
+                .collect(),
             styled: self
                 .document(cx)
                 .iter()
@@ -1928,6 +1934,8 @@ impl DocumentEditor {
             .read(cx)
             .shown(self.space)
             .expect("the editor's document stays loaded");
+        // No caret lands in a body a folded callout hides.
+        let selection = motion::shown_selection(doc, selection);
         self.cards.sync(doc, Some(selection));
         self.selection = Some(self.cards.snap(doc, selection));
     }
@@ -2030,6 +2038,9 @@ impl DocumentEditor {
             .read(cx)
             .shown(self.space)
             .expect("the editor's document stays loaded");
+        self.selection = self
+            .selection
+            .map(|selection| motion::shown_selection(doc, selection));
         self.cards.landed(doc, self.selection);
         self.affinity = Affinity::Downstream;
         self.goal_x = None;

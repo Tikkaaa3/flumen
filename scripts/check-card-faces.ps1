@@ -1,6 +1,7 @@
 # Smoke check of card faces in the running app: writing cards on a note page,
-# the face that shows once the caret leaves, a click that flips it and a second
-# that flips it back, a double-click and Enter that write in it again, Space
+# the face that shows once the caret leaves, its question with a Show answer
+# band under it, a click on the band that opens the answer below it and a
+# second that hides it again, a double-click and Enter that write in it again, Space
 # on a picked card, typing on a face changing nothing, a flip adding no undo
 # step, Study with every card, a card face in a box on a note space, and a
 # restart showing every card's question again.
@@ -111,6 +112,17 @@ function Tap([double]$x, [double]$y, [int]$clicks = 1) {
     @{ down = @{ page = 1; x = $x; y = $y }; clicks = $clicks }
     @{ up = @{ page = 1; x = $x; y = $y } }
 }
+# A press and release on the Show answer band of page card `block`, a row
+# under its question's first row, in page units.
+function TapBand([int]$block) {
+    @{ down = @{ block = $block; offset = 0; dx = 120; dy = 45 }; clicks = 1 }
+    @{ up = @{ block = $block; offset = 0; dx = 120; dy = 45 } }
+}
+# A press and release on page card `block`'s question, past its end.
+function TapCard([int]$block, [int]$clicks = 1) {
+    @{ down = @{ block = $block; offset = 0; dx = 500; dy = 15 }; clicks = $clicks }
+    @{ up = @{ block = $block; offset = 0; dx = 500; dy = 15 } }
+}
 # A press and release at a point of the view, for a note space.
 function TapView([double]$x, [double]$y, [int]$clicks = 1) {
     @{ down = @{ x = $x; y = $y }; clicks = $clicks }
@@ -140,40 +152,43 @@ $expected = @(
 $blocks = @(Get-Blocks $dir 'Deck')
 Check (($blocks -join "`n") -ceq ($expected -join "`n")) "the two cards and the paragraph are stored as typed ($($blocks -join ' | '))"
 $shown = $first.Faces[-1]
-Check ((Has $shown '^block=0 page=1 rows=0\.\.3 side=question blank=false picked=false$') -and (Has $shown '^block=1 page=1 rows=0\.\.3 side=question blank=false picked=false$')) "once the caret leaves, both cards show their question as a face ($($shown -join ' / '))"
+Check ((Has $shown '^block=0 page=1 rows=0\.\.2 side=question blank=false picked=false band=1$') -and (Has $shown '^block=1 page=1 rows=0\.\.2 side=question blank=false picked=false band=1$')) "once the caret leaves, both cards show their question and a band under it as a face ($($shown -join ' / '))"
 Check (@($first.Pieces | Where-Object { $_ -like 'block=0 *divider=true*' }).Count -ge 1) 'while it was written the card showed its editable form'
 
-# 2. Click to flip, click again to flip back, and the card with no answer.
+# 2. A click on the band opens the answer below, a second hides it, a click
+# on the question alone opens nothing, and the card with no answer.
 $flip = @(
     Pause 800
-    Tap 300 156; Pause 400
-    Tap 300 156; Pause 400
-    Tap 300 276; Pause 400
+    TapBand 0; Pause 400
+    TapBand 0; Pause 400
+    TapCard 1; Pause 400
+    TapBand 1; Pause 400
 )
 $run = Invoke-Flumen $dir (Save-Replay 'flip' $flip)
 Check (Ran $run $flip) "the flip replay ran all its steps ($($run.Steps.Count) step lines)"
 $seen = @($run.Faces | ForEach-Object { $_ -join ' / ' })
-Check (@($seen | Where-Object { $_ -match 'block=0 page=1 rows=0\.\.3 side=answer blank=false picked=true' }).Count -ge 1) 'a click flips the card to its answer and picks it'
-Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question') 'a second click flips it back to its question'
-Check (Has $run.Faces[-1] '^block=1 page=1 rows=0\.\.3 side=answer blank=true picked=true$') "a card with no answer yet flips to its empty answer side ($($run.Faces[-1] -join ' / '))"
+Check (@($seen | Where-Object { $_ -match 'block=0 page=1 rows=0\.\.3 side=answer blank=false picked=true band=1' }).Count -ge 1) 'a click on the band opens the answer below it, a row more, and picks the card'
+Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.2 side=question') 'a second click on the band hides it again'
+Check (@($seen | Where-Object { $_ -match 'block=1 page=1 rows=0\.\.2 side=question blank=false picked=true band=1' }).Count -ge 1) 'a click on the question picks the card and opens nothing'
+Check (Has $run.Faces[-1] '^block=1 page=1 rows=0\.\.3 side=answer blank=true picked=true band=1$') "a card with no answer yet opens its empty answer ($($run.Faces[-1] -join ' / '))"
 Check ((@(Get-Blocks $dir 'Deck') -join "`n") -ceq ($expected -join "`n")) 'flipping wrote nothing to the note'
 
 # 3. The keys on a picked card: Space flips, typing does nothing, Enter writes
 # in it, and Esc goes back to its face. A double-click also writes in it.
 $keys = @(
     Pause 800
-    Tap 300 156; Pause 300; Tap 300 156; Pause 300
+    TapCard 0; Pause 300
     Key 'space'; Pause 300
     Text 'typed on a face'; Key 'backspace'; Pause 300
     Key 'space'; Pause 300
     Key 'enter'; Pause 300; Text ' Really?'; Pause 300
     Key 'escape'; Pause 300
-    Tap 300 276 2; Pause 300; Text 'Sure'; Pause 300; Key 'escape'; Pause 300
+    TapCard 1 2; Pause 300; Text 'Sure'; Pause 300; Key 'escape'; Pause 300
 )
 $run = Invoke-Flumen $dir (Save-Replay 'keys' $keys)
 Check (Ran $run $keys) "the keys replay ran all its steps ($($run.Steps.Count) step lines)"
 $seen = @($run.Faces | ForEach-Object { $_ -join ' / ' })
-Check (@($seen | Where-Object { $_ -match 'block=0 page=1 rows=0\.\.3 side=answer blank=false picked=true' }).Count -ge 1) 'Space flips a picked card'
+Check (@($seen | Where-Object { $_ -match 'block=0 page=1 rows=0\.\.3 side=answer blank=false picked=true band=1' }).Count -ge 1) 'Space opens a picked card''s answer'
 $after = @(
     'card [] "What is WAL? Really?\nWrite-ahead log"'
     'card [] "No answer yet hereSure"'
@@ -181,13 +196,13 @@ $after = @(
 )
 $blocks = @(Get-Blocks $dir 'Deck')
 Check (($blocks -join "`n") -ceq ($after -join "`n")) "typing on a face changed nothing, and Enter and a double-click wrote in the cards ($($blocks -join ' | '))"
-Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question') 'Esc showed the face again after writing'
+Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.2 side=question') 'Esc showed the face again after writing'
 
 # 4. A flip adds no undo step: write, flip, then undo takes back the writing.
 $undo = @(
     Pause 800
-    Tap 300 276 2; Pause 300; Text 'X'; Pause 300; Key 'escape'; Pause 300
-    Tap 300 276; Pause 300; Key 'ctrl-z'; Pause 500
+    TapCard 1 2; Pause 300; Text 'X'; Pause 300; Key 'escape'; Pause 300
+    TapBand 1; Pause 300; Key 'ctrl-z'; Pause 500
 )
 $run = Invoke-Flumen $dir (Save-Replay 'undo' $undo)
 Check (Ran $run $undo) "the undo replay ran all its steps ($($run.Steps.Count) step lines)"

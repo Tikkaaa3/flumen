@@ -290,6 +290,7 @@ fn text_lines(doc: &Document) -> impl Iterator<Item = String> + '_ {
                     | BlockKind::Numbered
                     | BlockKind::Check { .. }
                     | BlockKind::Quote
+                    | BlockKind::Callout(_)
             )
         })
         .flat_map(|(block, _)| {

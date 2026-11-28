@@ -12,7 +12,8 @@
 use std::rc::Rc;
 
 use flumen_model::{
-    BlockKind, CodeLang, Document, HeadingLevel, Mark, MarkSet, Selection, TextRange,
+    BlockKind, Callout, CalloutLook, CodeLang, Document, HeadingLevel, Mark, MarkSet, Selection,
+    TextRange,
 };
 use gpui::{
     AnyElement, App, Entity, Hsla, Pixels, Render, Role, SharedString, Toggled, Window, div,
@@ -43,6 +44,7 @@ pub enum Shape {
     Code,
     Card,
     Quote,
+    Callout(CalloutLook),
 }
 
 impl Shape {
@@ -57,6 +59,7 @@ impl Shape {
             BlockKind::Code(_) => Shape::Code,
             BlockKind::Card => Shape::Card,
             BlockKind::Quote => Shape::Quote,
+            BlockKind::Callout(callout) => Shape::Callout(callout.look),
             BlockKind::Image { .. } | BlockKind::Divider => return None,
         })
     }
@@ -87,6 +90,7 @@ impl Shape {
             Shape::Check => BlockKind::Check { done: false },
             Shape::Card => BlockKind::Card,
             Shape::Quote => BlockKind::Quote,
+            Shape::Callout(look) => BlockKind::Callout(Callout::new(look)),
             Shape::Code => {
                 let first = doc.index_of(range.start().block);
                 let last = doc.index_of(range.end().block);
@@ -118,6 +122,7 @@ impl Shape {
             Shape::Check => BlockKind::Check { done: false },
             Shape::Card => BlockKind::Card,
             Shape::Quote => BlockKind::Quote,
+            Shape::Callout(look) => BlockKind::Callout(Callout::new(look)),
             Shape::Code => match current {
                 BlockKind::Code(lang) => BlockKind::Code(lang),
                 _ => BlockKind::Code(CodeLang::Plain),
@@ -134,6 +139,8 @@ pub enum Cycle {
     Heading,
     /// A bulleted list, a numbered one, then a paragraph.
     List,
+    /// A callout of each look, then a paragraph.
+    Callout,
 }
 
 impl Cycle {
@@ -145,6 +152,13 @@ impl Cycle {
                 Shape::Heading(HeadingLevel::Three),
             ],
             Cycle::List => &[Shape::Bulleted, Shape::Numbered],
+            Cycle::Callout => &[
+                Shape::Callout(CalloutLook::Note),
+                Shape::Callout(CalloutLook::Tip),
+                Shape::Callout(CalloutLook::Warning),
+                Shape::Callout(CalloutLook::Danger),
+                Shape::Callout(CalloutLook::Question),
+            ],
         }
     }
 
@@ -162,10 +176,14 @@ impl Cycle {
             Some(ix) => shapes[ix + 1],
             None => shapes[0],
         };
+        // A callout keeps its fold as its look steps.
+        let folded = doc
+            .block(range.start().block)
+            .and_then(|block| block.kind().callout())
+            .is_some_and(|callout| callout.folded);
         match next {
-            Shape::Heading(level) => BlockKind::Heading(level),
-            Shape::Numbered => BlockKind::Numbered,
-            _ => BlockKind::Bulleted,
+            Shape::Callout(look) => BlockKind::Callout(Callout::new(look).with_folded(folded)),
+            other => other.kind(),
         }
     }
 
@@ -178,9 +196,17 @@ impl Cycle {
             Some(ix) => shapes[ix + 1],
             None => shapes[0],
         };
-        match next {
+        next.kind()
+    }
+}
+
+impl Shape {
+    /// The kind a cycle's shape gives.
+    fn kind(self) -> BlockKind {
+        match self {
             Shape::Heading(level) => BlockKind::Heading(level),
             Shape::Numbered => BlockKind::Numbered,
+            Shape::Callout(look) => BlockKind::Callout(Callout::new(look)),
             _ => BlockKind::Bulleted,
         }
     }
@@ -303,6 +329,12 @@ const TEXT: &[&[Item]] = &[
             drawn(icons::QUOTE),
             "Quote (type > )",
             Does::Shape(Shape::Quote),
+        ),
+        item(
+            "bar-callout",
+            drawn(icons::CALLOUT),
+            "Callout (type > [!note] )",
+            Does::Cycle(Cycle::Callout),
         ),
     ],
     &[

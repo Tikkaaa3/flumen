@@ -282,6 +282,35 @@ fn a_divider_reads_as_three_dashes_and_markdown_makes_and_replaces_one() {
 }
 
 #[test]
+fn a_callout_reads_as_its_markdown_and_markdown_makes_and_changes_one() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_page",
+        json!({ "title": "Tips", "markdown": "> [!success]- Shipped\n> It went **well**.\n\nAfter" }),
+    );
+    let note = id_of(&made);
+    assert_eq!(
+        markdown(&mut bench, &note.to_string()).trim(),
+        "> [!success]- Shipped\n> It went **well**.\n\nAfter"
+    );
+    let read = bench.ok("read", json!({ "note": note.to_string(), "blocks": true }));
+    let blocks = read["blocks"].as_array().unwrap();
+    let callout = blocks.iter().find(|b| b["kind"] == "callout").unwrap();
+    assert_eq!((&callout["callout"], &callout["folded"]), (&json!("success"), &json!(true)));
+    bench.ok(
+        "edit_page",
+        json!({ "note": note.to_string(), "ops": [
+            { "op": "change", "block": callout["id"].clone(), "markdown": "> [!warning] Mind\n> the gap" },
+            { "op": "insert", "after": "After", "markdown": "> [!question] Why?\n> Because." },
+        ] }),
+    );
+    assert_eq!(
+        markdown(&mut bench, &note.to_string()).trim(),
+        "> [!warning] Mind\n> the gap\n\nAfter\n\n> [!question] Why?\n> Because."
+    );
+}
+
+#[test]
 fn a_page_round_trips_what_m25_to_m30g_added() {
     let mut bench = Bench::new();
     let text = "# Rust notes\n\n- Errors\n  - Use `anyhow` in apps\n    - And ==context== on every error\n- ~~Panics~~ are for bugs\n\n1. First\n   1. Nested number\n\n> Make illegal states unrepresentable.\n\nSee [the book](https://doc.rust-lang.org/book/) and [[Sync plan]], not [[Hidden idea]].\n\n- [ ] Read chapter 4\n  - [x] Ownership\n\n?? What does the ? operator do?\nIt returns the error early.\n\n?? A Result is either {{c1::Ok}} or {{c2::Err}}.";

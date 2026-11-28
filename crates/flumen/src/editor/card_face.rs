@@ -41,6 +41,8 @@ const CLICK_SLOP: f32 = 4.;
 
 pub const NO_QUESTION: &str = "No question yet";
 pub const NO_ANSWER: &str = "No answer yet";
+pub const SHOW_ANSWER: &str = "Show answer";
+pub const HIDE_ANSWER: &str = "Hide answer";
 
 /// What the open note's cards show. It holds no text.
 #[derive(Default)]
@@ -156,7 +158,13 @@ impl CardFaces {
         {
             return Metrics::Measured(kept.face.clone());
         }
-        let Some(face) = full.face(side) else {
+        // On a page the answer opens below the question; in a box the
+        // card turns over in place, so its box and lines stay put.
+        let face = match block.textbox() {
+            None => full.page_face(side),
+            Some(_) => full.face(side),
+        };
+        let Some(face) = face else {
             return metrics;
         };
         let face = Rc::new(face);
@@ -207,7 +215,7 @@ impl CardFaces {
         Some(match (dir, near) {
             (Dir::Back, Some(near)) => Caret {
                 block: near.id(),
-                offset: near.text().len() as u32,
+                offset: super::motion::shown_len(near),
             },
             (Dir::Forward, Some(near)) => Caret {
                 block: near.id(),
@@ -228,6 +236,9 @@ impl CardFaces {
     pub fn spoken(&self, block: &Block) -> String {
         if block.kind() == BlockKind::Divider {
             return "Divider".to_owned();
+        }
+        if let Some(callout) = block.kind().callout() {
+            return super::callout::spoken(callout, block.text());
         }
         if block.kind() != BlockKind::Card || self.editing == Some(block.id()) {
             return block.text().to_owned();
@@ -302,8 +313,13 @@ pub struct FacePiece {
     pub top: bool,
     pub bottom: bool,
     pub rows: FaceRows,
-    /// Where the side's text starts, when that row is on this piece.
+    /// Where the side's text starts, when that row is on this piece; on a
+    /// page, the question's.
     pub text_top: Option<Pixels>,
+    /// On a page, the band that shows or hides the answer, across the face.
+    pub band: Option<Bounds<Pixels>>,
+    /// On a page with the answer shown, where it starts.
+    pub answer_top: Option<Pixels>,
 }
 
 /// The frame while it turns: it narrows to a line and opens again.
@@ -336,7 +352,9 @@ pub fn paint_face(
     theme: &Theme,
     window: &mut Window,
 ) {
-    let answer = face.rows.side == Side::Answer;
+    // A page's face shows the question, the band, and below it the answer.
+    let paged = face.rows.band.is_some();
+    let answer = face.rows.side == Side::Answer && !paged;
     let frame = done.map_or(face.frame, |done| turning(face.frame, done));
     let radius = PANEL_RADIUS * view.zoom();
     let round = |own: bool| if own { radius } else { px(0.) };
@@ -403,6 +421,71 @@ pub fn paint_face(
             style.font_size,
             place(face.frame.left() + style.inset),
             theme.muted.opacity(shows),
+            window,
+        );
+    }
+    if paged {
+        paint_band(face, style, view, theme, window);
+    }
+}
+
+/// A page card's band, the one press that shows its answer below it or
+/// hides it again, and the answer's letter once it shows.
+fn paint_band(face: &FacePiece, style: &BlockStyle, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    let place = |x: Pixels, top: Pixels| Place {
+        origin: view.point(point(x, top)),
+        line_height: style.line_height,
+        zoom: view.zoom(),
+        text_zoom: view.text_zoom(),
+    };
+    let open = face.rows.side == Side::Answer;
+    if let Some(band) = face.band {
+        let strip = Bounds::new(
+            point(band.left() + px(1.), band.top()),
+            size(band.size.width - px(2.), band.size.height),
+        );
+        window.paint_quad(fill(view.rect(strip), theme.hover));
+        let (words, color) = match open {
+            true => (HIDE_ANSWER, theme.muted),
+            false => (SHOW_ANSWER, theme.accent),
+        };
+        let words = label(words.into(), style.font_size, window);
+        paint_label(
+            &words,
+            style.font_size,
+            place(face.frame.left() + style.inset, band.top()),
+            color,
+            window,
+        );
+    }
+    let Some(top) = face.answer_top else {
+        return;
+    };
+    let ink = Ink {
+        text: theme.accent,
+        strike: theme.accent,
+        underline: None,
+        links: &[],
+        struck: &[],
+        strikes: &[],
+        colors: &[],
+    };
+    let letter_size = super::surface::card_letter_size(style);
+    let letter = label("A".into(), letter_size, window);
+    painter::text(
+        &letter_ink(&letter, style),
+        letter_size,
+        place(face.frame.left() + CARD_LETTER_X * style.scale, top),
+        &ink,
+        window,
+    );
+    if face.rows.answer.is_some_and(|(_, blank)| blank) {
+        let words = label(NO_ANSWER.into(), style.font_size, window);
+        paint_label(
+            &words,
+            style.font_size,
+            place(face.frame.left() + style.inset, top),
+            theme.muted,
             window,
         );
     }
@@ -506,9 +589,14 @@ impl DocumentEditor {
         )
     }
 
-    /// Turns a card over. Nothing is written, so there is no undo step.
+    /// Turns a card over, or on a page shows its answer below or hides it.
+    /// Nothing is written, so there is no undo step.
     pub(super) fn flip_card(&mut self, id: BlockId, cx: &mut Context<Self>) {
-        self.cards.flip(id, motion::enabled());
+        let boxed = self
+            .document(cx)
+            .block(id)
+            .is_some_and(|block| block.textbox().is_some());
+        self.cards.flip(id, motion::enabled() && boxed);
         cx.notify();
     }
 
@@ -563,8 +651,9 @@ impl DocumentEditor {
         true
     }
 
-    /// A press on a face picks it, and its release flips it. A double-click
-    /// writes in it where it was pressed. Whether the press was on a face.
+    /// A press on a face picks it, and its release flips it; on a page only
+    /// a press on its band shows or hides the answer. A double-click writes
+    /// in it where it was pressed. Whether the press was on a face.
     pub(super) fn press_card_face(
         &mut self,
         frame: &Frame,
@@ -585,7 +674,8 @@ impl DocumentEditor {
             self.write_in_card(id, offset, cx);
             return true;
         }
-        self.cards.pressed = Some((id, event.position));
+        let on_band = frame.face_band_at(at) == Some(block);
+        self.cards.pressed = (!frame.on_sheets() || on_band).then_some((id, event.position));
         let start = Caret {
             block: id,
             offset: 0,
@@ -625,7 +715,27 @@ impl DocumentEditor {
                 )
             });
         let over = view.to_page(window.mouse_position());
-        (free && frame.face_at(over).is_some()).then_some(CursorStyle::PointingHand)
+        // On a page only the band takes a click.
+        let pressable = match frame.on_sheets() {
+            true => frame.face_band_at(over).is_some(),
+            false => frame.face_at(over).is_some(),
+        };
+        (free && pressable).then_some(CursorStyle::PointingHand)
+    }
+
+    /// Each page card's band, which a replay finds by its probe, numbered
+    /// from the first card's, not by block.
+    pub(super) fn face_bands(&self, frame: &Frame) -> Vec<super::line_control::Band> {
+        frame
+            .face_bands()
+            .into_iter()
+            .enumerate()
+            .map(|(k, (_, band))| super::line_control::Band {
+                probe: "card-band",
+                block: k,
+                bounds: self.view.to_screen(band),
+            })
+            .collect()
     }
 
     /// Every face where a settled frame shows it, for `--report-pages`.

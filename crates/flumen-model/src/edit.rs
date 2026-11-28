@@ -101,6 +101,16 @@ pub enum Edit {
     ToggleDone {
         block: BlockId,
     },
+    /// A callout's chevron, or `Shift+F10` on it: folds its body away or
+    /// opens it. A caret in a body that folds goes to the title's end.
+    ToggleFold {
+        block: BlockId,
+    },
+    /// **Make them cards**: every callout `callout_cards` finds becomes a
+    /// flashcard, as one undo step. A question callout keeps its text, and
+    /// an answer callout's body joins the paragraph before it as its
+    /// answer. Nothing to make is no edit.
+    CardsFromCallouts,
     /// A pen stroke, with its points relative to `anchor`'s origin. It
     /// paints above every stroke drawn before it.
     AddStroke {
@@ -575,11 +585,14 @@ struct FragmentLine {
     depth: u8,
     text: String,
     marks: Marks,
+    /// A callout's body line, which joins the line before it again once
+    /// pasted.
+    joins: bool,
 }
 
 impl Fragment {
     /// The lines of `range`, or `None` when it is empty or touches a code
-    /// block, a card, or an image.
+    /// block, a card, or an image. A callout's lines come one by one.
     pub fn of(doc: &Document, range: TextRange) -> Option<Fragment> {
         let (start, end) = (range.start(), range.end());
         if start == end {
@@ -589,7 +602,8 @@ impl Fragment {
         let mut lines = vec![];
         for ix in first..=last {
             let block = doc.get(ix)?;
-            if block.kind().is_multiline() || block.kind().is_image() {
+            let callout = block.kind().is_callout();
+            if (block.kind().is_multiline() && !callout) || block.kind().is_image() {
                 return None;
             }
             let from = if ix == first { start.offset } else { 0 };
@@ -597,12 +611,22 @@ impl Fragment {
             let mut marks = block.marks().clone();
             let mut tail = marks.split_off(from);
             tail.split_off(to - from);
-            lines.push(FragmentLine {
-                kind: block.kind(),
-                depth: block.depth(),
-                text: block.text()[from as usize..to as usize].to_owned(),
-                marks: tail,
-            });
+            let text = &block.text()[from as usize..to as usize];
+            for (n, line) in text.split('\n').enumerate() {
+                let len = line.len() as u32;
+                let mut rest = tail.split_off(len.min(tail.len()));
+                let next = match rest.len() > 0 {
+                    true => rest.split_off(1),
+                    false => rest,
+                };
+                lines.push(FragmentLine {
+                    kind: block.kind(),
+                    depth: block.depth(),
+                    text: line.to_owned(),
+                    marks: std::mem::replace(&mut tail, next),
+                    joins: n > 0,
+                });
+            }
         }
         Some(Fragment {
             lines,
@@ -938,6 +962,12 @@ impl Edit {
                 fits.then_some(Edit::MakeCloze { range: r })?
             }
             Edit::ToggleDone { block: b } => Edit::ToggleDone { block: block(b)? },
+            Edit::CardsFromCallouts => {
+                (!crate::callout_cards_of(doc).is_empty()).then_some(Edit::CardsFromCallouts)?
+            }
+            Edit::ToggleFold { block: b } => Edit::ToggleFold {
+                block: block(b).filter(|b| doc.block(*b).is_some_and(|b| b.kind().is_callout()))?,
+            },
             Edit::AddStroke {
                 anchor,
                 width,
@@ -1609,6 +1639,18 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             if range.is_empty() && tx.block(ix).kind().is_atom() {
                 return Some(standalone(caret(remove_picked(tx, ix))));
             }
+            // A key's Delete never reaches into a folded body it can't
+            // show: at the end of a folded title it opens the callout.
+            if *by != DeleteBy::Selection
+                && let Some(callout) = tx.block(ix).kind().callout()
+                && callout.folded
+                && tx.block(ix).text().contains('\n')
+                && range.start().offset >= crate::callout_parts(tx.block(ix).text()).0.end
+                && range.end() != range.start()
+            {
+                tx.set_kind(ix, BlockKind::Callout(callout.with_folded(false)));
+                return Some(standalone(caret(range.start())));
+            }
             // Delete at the end of a line before a divider takes the
             // divider, as it would join the next line.
             if *by != DeleteBy::Selection
@@ -1689,6 +1731,18 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let last = tx.ix(range.end().block);
             let ids: Vec<BlockId> = (first..=last).map(|ix| tx.block(ix).id()).collect();
             let mut points = [at.anchor, at.head];
+            // Lines made a callout together become one callout: the first
+            // its title, the rest its body.
+            if kind.is_callout()
+                && first < last
+                && (first..=last).all(|ix| !tx.block(ix).kind().is_atom())
+            {
+                join_callout(tx, first, last - first, *kind, &mut points);
+                return Some(standalone(Selected::Text(Selection {
+                    anchor: points[0],
+                    head: points[1],
+                })));
+            }
             for id in ids {
                 let ix = tx.ix(id);
                 if tx.block(ix).kind().is_atom()
@@ -1781,6 +1835,45 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 tx.set_kind(ix, BlockKind::Check { done: !done });
             }
             standalone(at.clone())
+        }
+        Edit::CardsFromCallouts => {
+            for card in crate::callout_cards_of(tx.document()).into_iter().rev() {
+                let ix = card.question;
+                let Some(answer) = card.answer else {
+                    tx.set_kind(ix, BlockKind::Card);
+                    continue;
+                };
+                let title_end = crate::callout_parts(tx.block(answer).text()).0.end;
+                tx.remove_text(answer, 0..title_end + 1);
+                tx.set_kind(ix, BlockKind::Card);
+                let len = tx.block(ix).len();
+                tx.insert_text(ix, len, "\n", MarkSet::EMPTY);
+                let body = tx.remove(answer);
+                tx.append(ix, body);
+            }
+            standalone(at.clone())
+        }
+        Edit::ToggleFold { block } => {
+            let ix = tx.ix(*block);
+            let callout = tx.block(ix).kind().callout()?;
+            let folding = !callout.folded;
+            tx.set_kind(ix, BlockKind::Callout(callout.with_folded(folding)));
+            let title_end = crate::callout_parts(tx.block(ix).text()).0.end;
+            let out_of_body = |point: Point| match point.block == *block && point.offset > title_end
+            {
+                true => Point {
+                    block: *block,
+                    offset: title_end,
+                },
+                false => point,
+            };
+            standalone(match at {
+                Selected::Text(selection) if folding => Selected::Text(Selection {
+                    anchor: out_of_body(selection.anchor),
+                    head: out_of_body(selection.head),
+                }),
+                other => other.clone(),
+            })
         }
         Edit::AddStroke {
             anchor,
@@ -2112,6 +2205,7 @@ fn continued(kind: BlockKind) -> BlockKind {
         | BlockKind::Heading(_)
         | BlockKind::Code(_)
         | BlockKind::Card
+        | BlockKind::Callout(_)
         | BlockKind::Divider
         | BlockKind::Image { .. } => BlockKind::Paragraph,
     }
@@ -2248,6 +2342,14 @@ fn merge(tx: &mut Tx, ix: usize) -> Point {
         block: tx.block(ix).id(),
         offset: tx.block(ix).len(),
     };
+    // Text joining a folded body would land where nobody sees it, so the
+    // callout opens.
+    if let Some(callout) = tx.block(ix).kind().callout()
+        && callout.folded
+        && tx.block(ix).text().contains('\n')
+    {
+        tx.set_kind(ix, BlockKind::Callout(callout.with_folded(false)));
+    }
     if tx.block(ix).kind().is_multiline() {
         tx.append(ix, next);
     } else {
@@ -2313,6 +2415,14 @@ fn place_text(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Point {
             offset: 0,
         };
     }
+    // Lines pasted into a folded callout would land in the body it hides,
+    // so it opens.
+    if let Some(callout) = tx.block(ix).kind().callout()
+        && callout.folded
+        && text.contains('\n')
+    {
+        tx.set_kind(ix, BlockKind::Callout(callout.with_folded(false)));
+    }
     if tx.block(ix).kind().is_multiline() {
         tx.insert_text(ix, caret.offset, text, marks);
         return Point {
@@ -2366,7 +2476,37 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
                 offset: 0,
             }
         }
-        BlockKind::Code(_) | BlockKind::Card if on_empty_last_line => {
+        // A folded body can't be seen: Enter at the end of a folded title
+        // goes on below the callout, and anywhere else in it opens it.
+        BlockKind::Callout(callout) if callout.folded && caret.offset > 0 => {
+            let title_end = crate::callout_parts(block.text()).0.end;
+            if caret.offset >= title_end {
+                let new = tx.insert_after(ix, BlockKind::Paragraph);
+                return Point {
+                    block: tx.block(new).id(),
+                    offset: 0,
+                };
+            }
+            tx.set_kind(ix, BlockKind::Callout(callout.with_folded(false)));
+            tx.insert_text(ix, caret.offset, "\n", MarkSet::EMPTY);
+            Point {
+                block: caret.block,
+                offset: caret.offset + 1,
+            }
+        }
+        // Enter at the end of a card's question, with its answer line
+        // still empty, goes to that line: `?? ` made it at once.
+        BlockKind::Card
+            if caret.offset > 0
+                && caret.offset + 1 == len
+                && CardParts::of(block.text()).question.end == caret.offset =>
+        {
+            Point {
+                block: caret.block,
+                offset: len,
+            }
+        }
+        BlockKind::Code(_) | BlockKind::Card | BlockKind::Callout(_) if on_empty_last_line => {
             tx.remove_text(ix, len - 1..len);
             let new = tx.insert_after(ix, BlockKind::Paragraph);
             Point {
@@ -2377,7 +2517,9 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
         // An empty card falls through to become a paragraph, as an empty
         // list item does, and Enter at a card's start inserts a block
         // before it, as in every kind but code.
-        BlockKind::Code(_) | BlockKind::Card if kind.is_code() || caret.offset > 0 => {
+        BlockKind::Code(_) | BlockKind::Card | BlockKind::Callout(_)
+            if kind.is_code() || caret.offset > 0 =>
+        {
             tx.insert_text(ix, caret.offset, "\n", MarkSet::EMPTY);
             Point {
                 block: caret.block,
@@ -2508,6 +2650,26 @@ fn set_kind(tx: &mut Tx, ix: usize, kind: BlockKind, points: &mut [Point]) {
     }
 }
 
+/// Makes block `ix` a callout of `kind` and moves the `count` blocks after
+/// it into its body, one line each, with `points` in them.
+fn join_callout(tx: &mut Tx, ix: usize, count: usize, kind: BlockKind, points: &mut [Point]) {
+    set_kind(tx, ix, kind, points);
+    let id = tx.block(ix).id();
+    for _ in 0..count {
+        let len = tx.block(ix).len();
+        tx.insert_text(ix, len, "\n", MarkSet::EMPTY);
+        let moved = tx.block(ix + 1).id();
+        let cut = tx.remove(ix + 1);
+        tx.append(ix, cut);
+        for point in points.iter_mut().filter(|point| point.block == moved) {
+            *point = Point {
+                block: id,
+                offset: len + 1 + point.offset,
+            };
+        }
+    }
+}
+
 /// Puts a fragment copied inside Flumen at `at` and returns its end. Its
 /// text goes in as a paste of its lines would, then each line takes its
 /// marks and links, and each line after the first its kind and depth, as
@@ -2517,10 +2679,21 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
     let text = fragment.text();
     let target = tx.block(tx.ix(at.block));
     let (kind, empty) = (target.kind(), target.text().is_empty());
+    // Into a callout the lines go as its own lines, with their marks.
+    if kind.is_callout() {
+        let ix = tx.ix(at.block);
+        let end = place_text(tx, at, &clean(&text), MarkSet::EMPTY);
+        let mut from = at.offset;
+        for line in &fragment.lines {
+            tx.overlay_marks(ix, from, &line.marks);
+            from += line.text.len() as u32 + 1;
+        }
+        return end;
+    }
     if kind.is_multiline() || kind.is_atom() {
         return place_text(tx, at, &clean(&text), MarkSet::EMPTY);
     }
-    let end = place_text(tx, at, &text, MarkSet::EMPTY);
+    let mut end = place_text(tx, at, &text, MarkSet::EMPTY);
     let first = tx.ix(at.block);
     for (n, line) in fragment.lines.iter().enumerate() {
         let ix = first + n;
@@ -2533,6 +2706,29 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
         if takes_kind && fits {
             tx.set_kind(ix, line.kind);
             tx.set_depth(ix, line.depth);
+        }
+    }
+    // A callout's body lines join their title again. One whose title
+    // didn't come along stays a paragraph.
+    for (n, line) in fragment.lines.iter().enumerate().skip(1).rev() {
+        if !line.joins {
+            continue;
+        }
+        let ix = first + n;
+        if !tx.block(ix - 1).kind().is_callout() {
+            tx.set_kind(ix, BlockKind::Paragraph);
+            continue;
+        }
+        let len = tx.block(ix - 1).len();
+        tx.insert_text(ix - 1, len, "\n", MarkSet::EMPTY);
+        let moved = tx.block(ix).id();
+        let cut = tx.remove(ix);
+        tx.append(ix - 1, cut);
+        if end.block == moved {
+            end = Point {
+                block: tx.block(ix - 1).id(),
+                offset: len + 1 + end.offset,
+            };
         }
     }
     end
@@ -2689,10 +2885,23 @@ fn prefix_shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKin
         return None;
     };
     let block = doc.block(caret.block)?;
-    if clean(text).chars().count() != 1 || block.kind() != BlockKind::Paragraph {
+    if clean(text).chars().count() != 1 {
         return None;
     }
-    Some(match &block.text()[..caret.offset as usize] {
+    let before = &block.text()[..caret.offset as usize];
+    // `> ` has already made a quote line by the time `[!note] ` is typed.
+    let callout = match block.kind() {
+        BlockKind::Quote => callout_prefix(before),
+        BlockKind::Paragraph => before.strip_prefix("> ").and_then(callout_prefix),
+        _ => None,
+    };
+    if let Some(callout) = callout {
+        return Some(BlockKind::Callout(callout));
+    }
+    if block.kind() != BlockKind::Paragraph {
+        return None;
+    }
+    Some(match before {
         "# " => BlockKind::Heading(HeadingLevel::One),
         "## " => BlockKind::Heading(HeadingLevel::Two),
         "### " => BlockKind::Heading(HeadingLevel::Three),
@@ -2704,6 +2913,18 @@ fn prefix_shortcut(doc: &Document, edit: &Edit, caret: Point) -> Option<BlockKin
         "> " => BlockKind::Quote,
         _ => return None,
     })
+}
+
+/// The callout `[!type] ` asks for, with `-` before the space for one that
+/// starts folded: `[!tip] `, `[!faq]- `.
+pub(crate) fn callout_prefix(before: &str) -> Option<crate::Callout> {
+    let rest = before.strip_prefix("[!")?.strip_suffix(' ')?;
+    let (name, folded) = match rest.strip_suffix("]-") {
+        Some(name) => (name, true),
+        None => (rest.strip_suffix("]+").or(rest.strip_suffix(']'))?, false),
+    };
+    crate::CalloutName::new(name)?;
+    Some(crate::Callout::of_type(name, folded))
 }
 
 /// Does what `shortcut` found. A prefix goes and the block takes its kind.

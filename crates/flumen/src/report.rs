@@ -420,6 +420,8 @@ pub struct CardFaceLine {
     pub blank: bool,
     /// The keys act on it.
     pub picked: bool,
+    /// On a page, the row of the band that shows or hides its answer.
+    pub band: Option<usize>,
 }
 
 /// What a card piece paints of one part of its card. A piece that holds
@@ -628,7 +630,7 @@ impl PageReport {
             lines.push(format!("faces snapshot={k} count={}", faces.len()));
             for face in faces {
                 lines.push(format!(
-                    "card-face block={} page={} rows={}..{} side={} blank={} picked={}",
+                    "card-face block={} page={} rows={}..{} side={} blank={} picked={}{}",
                     face.block,
                     face.page + 1,
                     face.rows.start,
@@ -636,6 +638,7 @@ impl PageReport {
                     if face.answer { "answer" } else { "question" },
                     face.blank,
                     face.picked,
+                    face.band.map_or(String::new(), |band| format!(" band={band}")),
                 ));
             }
         }
@@ -1467,6 +1470,10 @@ fn kind_name(kind: BlockKind) -> String {
         BlockKind::Divider => "divider",
         BlockKind::Image { .. } => "image",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
+        BlockKind::Callout(callout) => {
+            let fold = if callout.folded { "-" } else { "" };
+            return format!("callout:{}{fold}", callout.look.key());
+        }
     };
     name.to_owned()
 }

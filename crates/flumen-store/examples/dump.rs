@@ -74,6 +74,16 @@ fn kind(kind: BlockKind) -> String {
         BlockKind::Quote => "quote",
         BlockKind::Divider => "divider",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
+        // `callout:tip`, with `-` after it while folded and the type's own
+        // word after a `/` when a file wrote another.
+        BlockKind::Callout(callout) => {
+            let fold = if callout.folded { "-" } else { "" };
+            let name = match callout.name {
+                Some(name) => format!("/{}", name.as_str()),
+                None => String::new(),
+            };
+            return format!("callout:{}{fold}{name}", callout.look.key());
+        }
         BlockKind::Image { image, fit } => {
             let fit = match fit {
                 ImageFit::Box => "box".to_owned(),

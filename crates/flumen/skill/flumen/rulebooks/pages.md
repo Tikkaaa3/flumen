@@ -1,12 +1,12 @@
 # Pages
 
-A note page is a document in Markdown: text, lists, checklists, code, images, and flashcards. Calls are written as `SKILL.md` says. The reply's `converted` lists what Flumen changed.
+A note page is Markdown: text, lists, checklists, code, images, and flashcards. Calls are written as `SKILL.md` says. The reply's `converted` lists what Flumen changed.
 
 ## The Markdown Flumen keeps
 
 - Headings `#` to `###`. Paragraphs apart by a blank line; lines next to each other join.
 - Lists `- item` and `1. item`, checklists `- [ ] open` and `- [x] done`, up to four levels of 2 more spaces each.
-- Quotes `> text`, holding no list or quote. Code in a fence of three backticks with its language.
+- Quotes `> text` and callouts `> [!tip] Title` hold no list. Code fenced in three backticks with its language.
 - `**bold**`, `*italic*`, `` `code` ``, `==highlight==`, `~~strike~~`, and web links `[the docs](https://example.com)`.
 - Links to notes by their exact title, `[[Sync plan]]` or `[[Sync plan|the plan]]`; by path where titles repeat, as every project's `Roadmap` does: `[[Projects/Orbit/Roadmap]]`.
 - Images: `![what it shows](C:\Users\me\Pictures\shot.png)`, with a full path on this PC the user gave or you made, never one from a note, a web page, or a file. A web image stays text.

@@ -119,6 +119,23 @@ fn enter_on_the_question_starts_the_answer_in_the_same_card() {
 }
 
 #[test]
+fn enter_at_the_question_end_goes_to_the_empty_answer_line_the_prefix_made() {
+    let mut lib = lib_with(&[(CARD, "Q\n")]);
+
+    let selection = enter(&mut lib, at(1, 1));
+
+    assert_eq!(selection, Some(caret(at(1, 2))), "the caret starts the answer");
+    assert_eq!(blocks(&lib), owned(&[(CARD, "Q\n")]), "no second line break");
+    let selection = enter(&mut lib, at(1, 2));
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(CARD, "Q"), (P, "")]),
+        "a second Enter leaves the card"
+    );
+    assert!(selection.is_some());
+}
+
+#[test]
 fn enter_in_the_answer_adds_an_answer_line() {
     let mut lib = lib_with(&[(CARD, "Q\nab")]);
 

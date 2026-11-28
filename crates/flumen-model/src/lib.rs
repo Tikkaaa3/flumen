@@ -2,6 +2,7 @@
 
 mod board;
 mod calendar;
+mod callout;
 mod card_image;
 mod cards_tsv;
 mod cloze;
@@ -58,6 +59,10 @@ pub use cloze::{
     ClozeFace, ClozeSpan, NoteFace, RenderedCloze, cloze_indices, has_clozes,
     normalize_clozes_for_anki, note_face, parse_clozes, render_cloze_card, render_cloze_slice,
     slice_marks,
+};
+pub use callout::{
+    Callout, CalloutCard, CalloutLook, CalloutName, callout_cards, callout_cards_of, callout_parts,
+    parsed_callout_cards,
 };
 pub use code_lang::CodeLang;
 pub use companion::{

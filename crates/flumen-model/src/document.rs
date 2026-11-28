@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use crate::callout::Callout;
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt};
 use crate::id::{BlockId, BoxId, ConnectionId, ShapeId, SpaceId, StrokeId};
@@ -46,6 +47,10 @@ pub enum BlockKind {
     /// A divider: a line across the column. Its text and marks are empty,
     /// and the caret sits before it.
     Divider,
+    /// A callout: its text is the title, then optionally `'\n'` and body
+    /// lines, which keep marks and links but hold no list or code block.
+    /// A folded one shows only its title.
+    Callout(Callout),
     /// Its text and marks are empty. On a canvas it is the only block of
     /// its box, with `ImageFit::Box`. On Pages it has `ImageFit::Own`.
     Image {
@@ -72,7 +77,22 @@ impl BlockKind {
     /// Only these kinds hold `'\n'` in their text. Text with `'\n'` that
     /// enters any other kind starts new blocks.
     pub fn is_multiline(self) -> bool {
-        matches!(self, BlockKind::Code(_) | BlockKind::Card)
+        matches!(
+            self,
+            BlockKind::Code(_) | BlockKind::Card | BlockKind::Callout(_)
+        )
+    }
+
+    pub fn is_callout(self) -> bool {
+        matches!(self, BlockKind::Callout(_))
+    }
+
+    /// The callout, for a callout block.
+    pub fn callout(self) -> Option<Callout> {
+        match self {
+            BlockKind::Callout(callout) => Some(callout),
+            _ => None,
+        }
     }
 
     /// A list line: bulleted, numbered, or a checklist line, the kinds that
@@ -310,7 +330,7 @@ impl Block {
     pub fn is_blank(&self) -> bool {
         match self.kind {
             BlockKind::Image { .. } | BlockKind::Divider => false,
-            BlockKind::Card => self.text.bytes().all(|b| b == b'\n'),
+            BlockKind::Card | BlockKind::Callout(_) => self.text.bytes().all(|b| b == b'\n'),
             _ => self.text.is_empty(),
         }
     }

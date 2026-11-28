@@ -42,8 +42,9 @@ pub fn horizontal(doc: &Document, at: Point, dir: Dir, unit: Unit) -> Point {
     let Some((ix, block)) = doc.index_of(at.block).zip(doc.block(at.block)) else {
         return at;
     };
-    let text = block.text();
-    let offset = at.offset as usize;
+    // A folded callout shows its title alone, and the caret skips its body.
+    let text = &block.text()[..shown_len(block) as usize];
+    let offset = (at.offset as usize).min(text.len());
     let within = match (dir, unit) {
         (Dir::Back, Unit::Grapheme) => text[..offset]
             .grapheme_indices(true)
@@ -70,13 +71,42 @@ pub fn horizontal(doc: &Document, at: Point, dir: Dir, unit: Unit) -> Point {
     match (dir, neighbour) {
         (Dir::Back, Some(block)) => Point {
             block: block.id(),
-            offset: block.text().len() as u32,
+            offset: shown_len(block),
         },
         (Dir::Forward, Some(block)) => Point {
             block: block.id(),
             offset: 0,
         },
         (_, None) => at,
+    }
+}
+
+/// `at`, kept out of the body a folded callout hides: there it goes to the
+/// title's end, so no caret or selection end edits text nobody sees.
+pub fn shown_point(doc: &Document, at: Point) -> Point {
+    match doc.block(at.block) {
+        Some(block) => Point {
+            block: at.block,
+            offset: at.offset.min(shown_len(block)),
+        },
+        None => at,
+    }
+}
+
+/// Both ends of `selection` kept out of a folded body, as `shown_point`.
+pub fn shown_selection(doc: &Document, selection: flumen_model::Selection) -> flumen_model::Selection {
+    flumen_model::Selection {
+        anchor: shown_point(doc, selection.anchor),
+        head: shown_point(doc, selection.head),
+    }
+}
+
+/// How much of a block's text shows: a folded callout's title, or all of
+/// it.
+pub fn shown_len(block: &flumen_model::Block) -> u32 {
+    match block.kind().callout() {
+        Some(callout) if callout.folded => flumen_model::callout_parts(block.text()).0.end,
+        _ => block.text().len() as u32,
     }
 }
 
@@ -303,6 +333,61 @@ mod tests {
 
     fn where_is(doc: &Document, point: Point) -> (usize, u32) {
         (doc.index_of(point.block).unwrap(), point.offset)
+    }
+
+    #[test]
+    fn the_caret_steps_over_a_folded_callout_body() {
+        let doc = document(&["Title", "Body", "after"]);
+        let callout = flumen_model::Callout::new(flumen_model::CalloutLook::Tip).with_folded(true);
+        let ids: Vec<_> = doc.iter().map(|(b, _)| b.id()).collect();
+        let title_end = Point {
+            block: ids[0],
+            offset: 5,
+        };
+        let shown = flumen_model::Block::from_stored(
+            ids[0],
+            doc.space(),
+            None,
+            doc.get(0).unwrap().order().clone(),
+            BlockKind::Callout(callout),
+            "Title
+Body".into(),
+            flumen_model::Marks::plain(10),
+            None,
+        )
+        .unwrap();
+        assert_eq!(shown_len(&shown), 5, "only the title shows");
+        let folded = flumen_model::Document::pages(
+            doc.space(),
+            vec![shown, doc.get(2).unwrap().clone()],
+            vec![],
+        )
+        .unwrap();
+        let after = Point {
+            block: ids[2],
+            offset: 0,
+        };
+        assert_eq!(horizontal(&folded, title_end, Dir::Forward, Unit::Grapheme), after);
+        assert_eq!(horizontal(&folded, after, Dir::Back, Unit::Grapheme), title_end);
+        assert_eq!(horizontal(&folded, title_end, Dir::Forward, Unit::Word), after);
+        let in_body = Point {
+            block: ids[0],
+            offset: 10,
+        };
+        assert_eq!(
+            shown_point(&folded, in_body),
+            title_end,
+            "a caret placed in the hidden body goes to the title's end"
+        );
+        let selection = shown_selection(
+            &folded,
+            flumen_model::Selection {
+                anchor: after,
+                head: in_body,
+            },
+        );
+        assert_eq!((selection.anchor, selection.head), (after, title_end));
+        assert_eq!(shown_point(&folded, after), after, "other carets stay");
     }
 
     #[test]

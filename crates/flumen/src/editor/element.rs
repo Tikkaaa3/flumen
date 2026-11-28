@@ -126,6 +126,8 @@ impl Element for DocumentElement {
             lines
                 .controls
                 .extend(editor.card_cloze(&frame, focused, window, cx));
+            lines.controls.extend(editor.fold_controls(&frame, cx));
+            lines.bands.extend(editor.face_bands(&frame));
             editor.pin_capture_menu(&lines, bounds.origin, window, cx);
             editor.pin_lang_picker(&lines, bounds.origin, window, cx);
             editor.observe_lines(&frame, &lines, cx);
@@ -558,11 +560,15 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         (Control::Cloze { ready }, _) => {
             return paint_cloze(ready, bounds, pressed, theme, window, cx);
         }
+        (Control::Fold { folded }, _) => return paint_fold(folded, bounds, pressed, theme, window),
     };
     let glyph = match control.kind {
         Control::Track | Control::Mark(_) => GLYPH_LINE,
         Control::Capture => GLYPH_MORE,
-        Control::Lang(_) | Control::CopyCode { .. } | Control::Cloze { .. } => return,
+        Control::Lang(_)
+        | Control::CopyCode { .. }
+        | Control::Cloze { .. }
+        | Control::Fold { .. } => return,
     };
     if let Some(tint) = tint {
         window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
@@ -576,7 +582,8 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
             | Control::Capture
             | Control::Lang(_)
             | Control::CopyCode { .. }
-            | Control::Cloze { .. } => theme.muted,
+            | Control::Cloze { .. }
+            | Control::Fold { .. } => theme.muted,
         },
         background_color: None,
         underline: None,
@@ -598,6 +605,20 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         window,
         cx,
     );
+}
+
+/// A callout's chevron: pointing right while it is folded, down while it
+/// is open, muted, on a tint under the pointer.
+fn paint_fold(folded: bool, bounds: Bounds<Pixels>, pressed: bool, theme: &Theme, window: &mut Window) {
+    if pressed {
+        window.paint_quad(fill(bounds, theme.hover).corner_radii(bounds.size.height / 4.));
+    }
+    let glyph = match folded {
+        true => super::icons::CHEVRON_RIGHT,
+        false => super::icons::CHEVRON_DOWN,
+    };
+    let pen = super::icons::Pen::sized(f32::from(bounds.size.width));
+    super::icons::paint(glyph, pen, theme.muted, bounds, window);
 }
 
 /// A card's Cloze button: in the accent colour on its soft tint once words

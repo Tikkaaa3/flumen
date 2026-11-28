@@ -52,13 +52,17 @@ function Check([bool]$ok, [string]$what) {
 # The spec's buttons, in order, with the tooltip each must show. The main
 # row has the hand only on a canvas.
 $mainRow = [ordered]@{
-    'bar-select' = 'Select'; 'bar-text-tool' = 'Text'; 'bar-draw' = 'Draw (Ctrl+D)'; 'bar-image' = 'Image (paste or drag one in)'
+    'bar-select' = 'Select (Esc)'; 'bar-text-tool' = 'Text'; 'bar-new-card' = 'Flashcard (click to place one, or type ?? )'
+    'bar-draw' = 'Draw (Ctrl+D)'; 'bar-image' = 'Image (paste or drag one in)'
 }
 $canvasRow = [ordered]@{ 'bar-hand' = 'Hand (hold Space)' }
 foreach ($id in $mainRow.Keys) { $canvasRow[$id] = $mainRow[$id] }
 $textRow = [ordered]@{
-    'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'; 'bar-checklist' = 'Checklist (type [ ] )'
-    'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-code' = 'Code (type ```)'; 'bar-card' = 'Flashcard (type ?? )'
+    'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'
+    'bar-checklist' = 'Checklist (type [ ] ; Tab moves a line in)'; 'bar-quote' = 'Quote (type > )'
+    'bar-callout' = 'Callout (type > [!note] )'
+    'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-highlight' = 'Highlight (Ctrl+Shift+H, or type ==text==)'
+    'bar-strike' = 'Strikethrough (Ctrl+Shift+X, or type ~~text~~)'; 'bar-link' = 'Link (Ctrl+Shift+K)'; 'bar-code' = 'Code (type ```)'
     'bar-done' = 'Done (Esc)'
 }
 $drawRow = [ordered]@{
@@ -68,7 +72,7 @@ $drawRow = [ordered]@{
 }
 $inertNote = 'Click in a text box first'
 $codeNote = 'Code has no formatting'
-$marks = @('bar-bold', 'bar-italic')
+$marks = @('bar-bold', 'bar-italic', 'bar-highlight', 'bar-strike', 'bar-link')
 
 function Get-Dump([string]$dir) {
     $dump = & "$examples\dump.exe" $dir 2>$null
@@ -151,7 +155,7 @@ function Space-Lines($dump, [string]$title) {
     $in = $false
     foreach ($line in $dump) {
         if ($line -like 'space *') { $in = $line -like "space `"$title`"*"; continue }
-        if ($in -and $line -match '^\s*(p|h[123]|bullet|number|check|done|code:\S+|card|box|stroke) ') { $line.Trim() }
+        if ($in -and $line -match '^\s*(p|h[123]|bullet|number|check|done|code:\S+|callout:\S+|card|box|stroke) ') { $line.Trim() }
     }
 }
 # Whether every bar drawn shows its row's buttons in the table's order with
@@ -192,7 +196,7 @@ New-Item -ItemType Directory -Force $Data | Out-Null
 $dir = Join-Path $Data 'toolbar'
 
 # What one press of each block button gives a line.
-$kinds = [ordered]@{ heading = 'h1'; list = 'bullet'; checklist = 'check'; code = 'code:plain'; card = 'card' }
+$kinds = [ordered]@{ heading = 'h1'; list = 'bullet'; checklist = 'check'; code = 'code:plain'; callout = 'callout:note' }
 $pages = @(
     Click 'notes-new'; Wait 'new-pages'; Click 'new-pages'; Wait 'note-name'
     Key 'f2'; Text 'Bar'; Pause 300; Key 'enter'; Pause 300
@@ -247,7 +251,7 @@ $strokes = @($lines | Where-Object { $_ -like 'stroke *' })
 Check ($strokes.Count -eq 1 -and $strokes[0] -cmatch '^stroke \d+ (text|margin) \d+ \d+ bold tag-red ') "a pen stroke after Draw takes the thick width and red picked on the bar ($($strokes -join ' | '))"
 
 $text = @($run.Bars | Where-Object Row -eq 'text')
-Check (@($text | Where-Object { $_.Items['bar-heading'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-code'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-card'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-list'].Lit }).Count -ge 1) 'the button of the caret line''s kind is lit'
+Check (@($text | Where-Object { $_.Items['bar-heading'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-code'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-callout'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-list'].Lit }).Count -ge 1) 'the button of the caret line''s kind is lit'
 Check (@($text | Where-Object { (Lit $_) -ceq 'bar-checklist' }).Count -ge 1) 'a selection of three checklist lines lights Checklist alone'
 Check (@($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-bold' }).Count -ge 1 -and @($text | Where-Object { (Lit $_) -ceq 'bar-text,bar-italic' }).Count -ge 1) 'a mark button lights while the text typed next takes its mark'
 $inertOnPages = @($run.Bars | ForEach-Object {

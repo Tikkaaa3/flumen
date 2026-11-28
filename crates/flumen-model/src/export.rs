@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::callout::{Callout, callout_parts};
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel, MAX_DEPTH};
@@ -971,6 +972,7 @@ where
         // Blocks are parted by a blank line, so `---` never sits right
         // under a paragraph, where it would read back as a heading.
         BlockKind::Divider => Some(("---".to_owned(), None)),
+        BlockKind::Callout(callout) => Some((format_callout(callout, text, marks, titles), None)),
         BlockKind::Image { image, .. } => {
             let file_name = image_file_name(image.hash, image_names, assets, ext_of);
             let alt = escape_alt(block.alt());
@@ -1025,6 +1027,23 @@ fn prefixed(prefix: &str, body: &str) -> String {
     } else {
         format!("{prefix} {body}")
     }
+}
+
+/// `> [!type] Title`, with `-` after the type when it is folded, then a
+/// `> ` line for each body line.
+fn format_callout(callout: Callout, text: &str, marks: &Marks, titles: LinkNames<'_>) -> String {
+    let (title, body) = callout_parts(text);
+    let fold = if callout.folded { "-" } else { "" };
+    // The title isn't at a line start: `> [!note] 1. First` stays.
+    let title = format_inline_at(text, marks, title, false, titles);
+    let mut out = prefixed(&format!("> [!{}]{fold}", callout.type_name()), &title);
+    // A body line starts a line, so `#`, `-`, `1.`, or a fence there is
+    // escaped as a paragraph's is, and reads back as the same text.
+    for line in body.into_iter().flat_map(|body| line_ranges(text, body)) {
+        out.push('\n');
+        out.push_str(&prefixed(">", &format_inline(text, marks, line, titles)));
+    }
+    out
 }
 
 fn format_card(text: &str, marks: &Marks, style: Style<'_>) -> String {

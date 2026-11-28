@@ -1396,6 +1396,9 @@ pub struct Overlay {
     pub quotes: std::collections::HashSet<usize>,
     /// The dividers, by block index, which paint a line across.
     pub dividers: std::collections::HashSet<usize>,
+    /// The callouts, by block index, which paint a tinted band with an
+    /// icon before the title.
+    pub callouts: HashMap<usize, flumen_model::Callout>,
     /// Each block's highlighted and struck-through text, by block index.
     pub styled: HashMap<usize, Styled>,
     /// The cards suspended from Study, by block index, which their faces
@@ -2743,16 +2746,54 @@ impl Frame {
         let layout = self.blocks[piece.block].layout()?;
         let rows = layout.face?;
         let (frame, top, bottom) = self.panel(piece)?;
-        let text_top = piece.rows.contains(&rows.first).then(|| {
-            piece.origin.y + layout.line_height() * (rows.first - piece.rows.start) as f32
+        let row_top = |row: usize| {
+            piece.rows.contains(&row).then(|| {
+                piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32
+            })
+        };
+        let band = rows.band.and_then(row_top).map(|top| {
+            Bounds::new(
+                point(frame.left(), top),
+                size(frame.size.width, layout.line_height()),
+            )
         });
         Some(FacePiece {
             frame,
             top,
             bottom,
             rows,
-            text_top,
+            text_top: row_top(rows.first),
+            band,
+            answer_top: rows.answer.and_then(|(first, _)| row_top(first)),
         })
+    }
+
+    /// Each page card's band, by block index, for a replay to press.
+    pub fn face_bands(&self) -> Vec<(usize, PageRect)> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| Some((piece.block, PageRect(self.face_piece(piece)?.band?))))
+            .collect()
+    }
+
+    /// Whether the frame is a note page's sheets, not a canvas.
+    pub fn on_sheets(&self) -> bool {
+        matches!(self.ground, Ground::Sheets(_))
+    }
+
+    /// The card whose band, which shows or hides a page card's answer, is
+    /// under `at`, by block index.
+    pub fn face_band_at(&self, at: PagePoint) -> Option<usize> {
+        let over = |piece: &&Piece| {
+            self.face_piece(piece)
+                .and_then(|face| face.band)
+                .is_some_and(|band| band.contains(&at.0))
+        };
+        let piece = match &self.ground {
+            Ground::Sheets(_) => self.visible(at.0.y, at.0.y).find(over),
+            Ground::Canvas(_) => self.pieces_at(at).iter().find(over),
+        };
+        piece.map(|piece| piece.block)
     }
 
     /// The card whose face is under `at`, by block index.
@@ -2780,8 +2821,9 @@ impl Frame {
                     page: piece.page,
                     rows: piece.rows.clone(),
                     answer: face.rows.side == flumen_model::Side::Answer,
-                    blank: face.rows.blank,
+                    blank: face.rows.answer.map_or(face.rows.blank, |(_, blank)| blank),
                     picked: picked == Some(piece.block),
+                    band: face.rows.band,
                 })
             })
             .collect()
@@ -3215,6 +3257,13 @@ impl Frame {
                     bottom_right: round(last),
                     bottom_left: round(last),
                 };
+                // A callout's band is its look's calm tint, open at a page
+                // break as a code panel is.
+                if let Some(callout) = overlay.callouts.get(&piece.block) {
+                    let (band, _) = super::callout::colors(callout.look, theme);
+                    window.paint_quad(fill(view.rect(bounds), band).corner_radii(corners));
+                    continue;
+                }
                 let hairline = |yes: bool| if yes { px(1.) } else { px(0.) };
                 window.paint_quad(
                     fill(view.rect(bounds), theme.code)
@@ -3312,6 +3361,12 @@ impl Frame {
             }
             if overlay.quotes.contains(&piece.block) {
                 self.paint_quote_bar(piece, &overlay.quotes, view, theme, window);
+            }
+            if let Some(callout) = overlay.callouts.get(&piece.block)
+                && piece.rows.start == 0
+                && text == Text::Glyphs
+            {
+                self.paint_callout_title(piece, *callout, view, theme, window);
             }
             if piece.rows.start == 0 {
                 let pop = overlay.check_pops.get(&piece.block).copied();
@@ -3469,6 +3524,71 @@ impl Frame {
             .text_tint(piece)
             .map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
         window.paint_quad(fill(view.rect(bounds), color).corner_radii(px(1.5) * view.zoom));
+    }
+
+    /// A callout's icon in its look's colour, centred on its title's first
+    /// row, and its type's own word, muted, while its title is empty.
+    fn paint_callout_title(
+        &self,
+        piece: &Piece,
+        callout: flumen_model::Callout,
+        view: &ViewMap,
+        theme: &Theme,
+        window: &mut Window,
+    ) {
+        let Some(layout) = self.blocks[piece.block].layout() else {
+            return;
+        };
+        let style = &layout.style;
+        let (_, ink) = super::callout::colors(callout.look, theme);
+        let side = super::callout::ICON * style.scale;
+        let top = piece.origin.y + (style.line_height - side) / 2.;
+        let rect = view.rect(Bounds::new(
+            point(piece.origin.x + super::callout::ICON_X * style.scale, top),
+            size(side, side),
+        ));
+        let pen = super::icons::Pen::sized(f32::from(rect.size.width));
+        super::icons::paint(super::callout::glyph(callout.look), pen, ink, rect, window);
+        if layout.rows()[0].bytes.is_empty() {
+            let words = label(callout.default_title().into(), style.font_size, window);
+            let at = Place {
+                origin: view.point(point(piece.origin.x + style.inset, piece.origin.y)),
+                line_height: style.line_height,
+                zoom: view.zoom,
+                text_zoom: view.text_zoom,
+            };
+            paint_label(&words, style.font_size, at, theme.muted, window);
+        }
+    }
+
+    /// Each panel whose first row is in view, by block index: its band on
+    /// that piece and the first row, so a callout's chevron sits on its
+    /// title. The caller keeps the callouts.
+    pub fn callout_titles(&self, view: &ViewMap) -> Vec<(usize, PageRect, PageRect)> {
+        let pieces: Vec<&Piece> = match &self.ground {
+            Ground::Sheets(_) => self.visible(view.top, view.top + view.height()).collect(),
+            Ground::Canvas(columns) => self
+                .boxes_in(view)
+                .into_iter()
+                .flat_map(|ix| &self.pieces[columns[ix].blocks.clone()])
+                .collect(),
+        };
+        pieces
+            .into_iter()
+            .filter(|piece| piece.rows.start == 0 && self.settled_block(piece.block))
+            .filter(|piece| {
+                self.blocks[piece.block]
+                    .layout()
+                    .is_some_and(|layout| layout.card.is_none() && layout.face.is_none())
+            })
+            .filter_map(|piece| {
+                let (band, _, _) = self.panel(piece)?;
+                let line = self.blocks[piece.block].style().line_height;
+                let width = band.size.width;
+                let row = Bounds::new(piece.origin, size(width, line));
+                Some((piece.block, PageRect(band), PageRect(row)))
+            })
+            .collect()
     }
 
     /// A divider's line: one window pixel in the border colour across its

@@ -718,6 +718,21 @@ fn emit_column(
         };
         if let Some(card) = frame.block_card(block_ix) {
             emit_card_panel(svg, &card, layout, theme);
+        } else if let BlockKind::Callout(callout) = block.kind()
+            && let Some(panel) = frame.block_panel(block_ix)
+        {
+            let (band, _) = super::callout::colors(callout.look, theme);
+            let (fill, fill_a) = hsla_hex(band);
+            let _ = writeln!(
+                svg,
+                r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{fill}"{}/>"#,
+                fmt_f(f32::from(panel.left())),
+                fmt_f(f32::from(panel.top())),
+                fmt_f(f32::from(panel.size.width)),
+                fmt_f(f32::from(panel.size.height)),
+                fmt_f(f32::from(PANEL_RADIUS)),
+                fill_opacity_attr(fill_a),
+            );
         } else if let BlockKind::Code(lang) = block.kind()
             && let Some(panel) = frame.block_panel(block_ix)
         {
@@ -847,6 +862,9 @@ fn emit_column(
             );
             continue;
         }
+        if let BlockKind::Callout(callout) = block.kind() {
+            emit_callout_title(svg, callout, block.text(), origin, layout, theme);
+        }
         if block.kind() == BlockKind::Quote {
             let (bar, bar_a) = hsla_hex(tint.map_or(theme.border, |tint| tint.opacity(0.5)));
             let rows = layout.rows().len().max(1) as f32;
@@ -869,6 +887,49 @@ fn emit_column(
     for (panel, lang) in code_badges {
         emit_code_badge(svg, panel, lang, text_system, theme);
     }
+}
+
+/// A callout's icon in its look's colour on its title's first row, and
+/// its type's own word, muted, for a title left empty.
+fn emit_callout_title(
+    svg: &mut String,
+    callout: flumen_model::Callout,
+    text: &str,
+    origin: gpui::Point<Pixels>,
+    layout: &BlockLayout,
+    theme: &Theme,
+) {
+    let style = &layout.style;
+    let (_, ink) = super::callout::colors(callout.look, theme);
+    let (ink, ink_a) = hsla_hex(ink);
+    let side = f32::from(super::callout::ICON * style.scale);
+    let x = f32::from(origin.x + super::callout::ICON_X * style.scale);
+    let y = f32::from(origin.y) + (f32::from(style.line_height) - side) / 2.;
+    let glyph = super::callout::glyph(callout.look);
+    let _ = writeln!(
+        svg,
+        r#"    <path d="{}" transform="translate({} {}) scale({})" fill="none" stroke="{ink}"{} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        glyph.stroke,
+        fmt_f(x),
+        fmt_f(y),
+        fmt_f(side / 24.),
+        stroke_opacity_attr(ink_a),
+        fmt_f(super::icons::WEIGHT),
+    );
+    if !flumen_model::callout_parts(text).0.is_empty() {
+        return;
+    }
+    let (muted, muted_a) = hsla_hex(theme.muted);
+    let baseline = (f32::from(style.line_height) + f32::from(style.font_size) * 0.72) / 2.0;
+    let _ = writeln!(
+        svg,
+        r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{}</text>"#,
+        fmt_f(f32::from(origin.x + style.inset)),
+        fmt_f(f32::from(origin.y) + baseline),
+        fmt_f(f32::from(style.font_size)),
+        fill_opacity_attr(muted_a),
+        callout.default_title(),
+    );
 }
 
 fn emit_card_panel(

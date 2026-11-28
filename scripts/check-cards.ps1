@@ -169,7 +169,7 @@ Check ($last.Count -eq 2) "only the card being written draws its pieces, and the
 $again = Invoke-Flumen $dir (Save-Replay 'reopen' @(Pause 1500))
 Check ((Get-Dump $dir) -join "`n" -ceq ($dump -join "`n")) 'a restart shows the same dump'
 $shown = if ($again.Faces.Count) { @($again.Faces[-1]) } else { @() }
-Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=2 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=4 page=2 rows=0\.\.\d+ side=question ' }).Count -eq 1) "a restart shows every card's question as a face ($($shown -join ' / '))"
+Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.2 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=2 page=1 rows=0\.\.2 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=4 page=2 rows=0\.\.\d+ side=question ' }).Count -eq 1) "a restart shows every card's question, with its band, as a face ($($shown -join ' / '))"
 
 Copy-Item -Recurse $dir (Join-Path $Data 'deck')
 $canvas = @(

@@ -1066,7 +1066,7 @@ impl DocumentEditor {
             };
             let end = Caret {
                 block: last.id(),
-                offset: last.text().len() as u32,
+                offset: super::motion::shown_len(last),
             };
             let to = Selected::Text(Selection::caret(end));
             self.leave(&to, window, cx);
@@ -2591,7 +2591,7 @@ impl DocumentEditor {
                 }
                 let end = Caret {
                     block: last.id(),
-                    offset: last.text().len() as u32,
+                    offset: super::motion::shown_len(last),
                 };
                 self.land_canvas(Selected::Text(Selection::caret(end)), cx);
                 if self

@@ -2020,6 +2020,7 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Card => "card",
         BlockKind::Quote => "quote",
         BlockKind::Divider => "divider",
+        BlockKind::Callout(_) => "callout",
         BlockKind::Image { .. } => "image",
     }
 }

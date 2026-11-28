@@ -140,6 +140,23 @@ pub const TEXT_RIGHT: Glyph = glyph("M4 6h16M10 10h10M4 14h16M10 18h10");
 pub const SPEED: Glyph = glyph("M5 16a7 7 0 1 1 14 0M12 16l3.5-4.5");
 pub const CHEVRON_DOWN: Glyph = glyph("M7 10l5 5 5-5");
 pub const CHEVRON_UP: Glyph = glyph("M7 14l5-5 5 5");
+pub const CHEVRON_RIGHT: Glyph = glyph("M10 7l5 5-5 5");
+/// The Callout button: a band with a mark before its title line.
+pub const CALLOUT: Glyph = filled(
+    "M6 5.5h12A1.5 1.5 0 0 1 19.5 7v10a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 17V7A1.5 1.5 0 0 1 6 5.5zM11 10h5.5M8 14.5h8.5",
+    "M7.6 10a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0-2.2 0",
+);
+/// A callout's icon for each look: a note, a tip, a warning, danger, and
+/// a question.
+pub const CALLOUT_NOTE: Glyph = glyph("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 11v5M12 8v.01");
+pub const CALLOUT_TIP: Glyph = glyph(
+    "M9.5 18h5M10.5 21h3M12 3.5a5.5 5.5 0 0 0-3.3 9.9c.5.4.8 1 .8 1.6v.5h5V15c0-.6.3-1.2.8-1.6A5.5 5.5 0 0 0 12 3.5z",
+);
+pub const CALLOUT_WARNING: Glyph = glyph("M12 4.5L3.5 19h17zM12 10v4M12 16.5v.01");
+pub const CALLOUT_DANGER: Glyph = glyph("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.5 9.5l5 5M14.5 9.5l-5 5");
+pub const CALLOUT_QUESTION: Glyph = glyph(
+    "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.7 9.6a2.4 2.4 0 1 1 3.4 2.2c-.7.3-1.1.9-1.1 1.6v.3M12 16.5v.01",
+);
 
 /// How one icon is drawn: its size in pixels, its weight in its 24 units,
 /// and a dash in those units.

@@ -3519,8 +3519,13 @@ impl SpacesPage {
                 (NoteItem::Locate, "note-menu-locate"),
             ];
             let split = self.workspace.read(cx).tabs().is_split();
+            let callout_cards = space.layout() == Layout::Pages
+                && library
+                    .document(id)
+                    .is_some_and(|doc| !flumen_model::callout_cards_of(doc).is_empty());
             let keep = |item: NoteItem| match item {
                 NoteItem::Study => cards,
+                NoteItem::MakeCards => callout_cards,
                 NoteItem::StudyAll => show_study_all,
                 NoteItem::Export => !pdf,
                 NoteItem::Outline => space.layout() == Layout::Pages,
@@ -3545,6 +3550,7 @@ impl SpacesPage {
                 &[
                     (NoteItem::Study, "note-menu-study"),
                     (NoteItem::StudyAll, "note-menu-study-all"),
+                    (NoteItem::MakeCards, "note-menu-make-cards"),
                 ],
                 &[
                     (NoteItem::Outline, "note-menu-outline"),

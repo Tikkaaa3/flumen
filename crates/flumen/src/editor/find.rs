@@ -349,7 +349,16 @@ impl DocumentEditor {
             return;
         };
         find.current = Some(ix);
-        let shows = self.frame.as_ref().is_some_and(|frame| {
+        // A hit in a folded body opens it, and the view goes to it.
+        let opened = self.open_fold_at(
+            Caret {
+                block: hit.block,
+                offset: hit.range.start,
+            },
+            window,
+            cx,
+        );
+        let shows = !opened && self.frame.as_ref().is_some_and(|frame| {
             let Some(block) = frame.index_of(hit.block) else {
                 return false;
             };

@@ -234,7 +234,7 @@ impl EntityInputHandler for DocumentEditor {
                 })
             })
             .unwrap_or(Selection::caret(end));
-        self.selection = Some(selection);
+        self.selection = Some(super::motion::shown_selection(self.document(cx), selection));
         self.marked = (start != end).then_some((start, end));
         cx.notify();
     }

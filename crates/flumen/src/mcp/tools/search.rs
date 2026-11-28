@@ -363,6 +363,7 @@ fn marked(block: &Block, max: usize) -> String {
         BlockKind::Check { done: true } => format!("{indent}- [x] {cut}"),
         BlockKind::Check { done: false } => format!("{indent}- [ ] {cut}"),
         BlockKind::Quote => format!("> {cut}"),
+        BlockKind::Callout(callout) => format!("> [!{}] {cut}", callout.type_name()),
         BlockKind::Card => format!("?? {cut}"),
         _ => cut,
     }

@@ -57,6 +57,9 @@ pub enum NoteItem {
     /// A tab's **Show in notes bar**, which opens the folders down to the
     /// note and picks its row.
     ShowInBar,
+    /// Turns the note's folded question and answer callouts into
+    /// flashcards, as one undo step.
+    MakeCards,
 }
 
 /// A tab's menu picked `item` for `space`. The shell hands it to the notes
@@ -101,6 +104,7 @@ impl NoteItem {
             NoteItem::Locate => "Locate",
             NoteItem::OpenWith => "Open with\u{2026}",
             NoteItem::ShowInBar => "Show in notes bar",
+            NoteItem::MakeCards => "Make cards from callouts",
         }
     }
 
@@ -126,6 +130,7 @@ impl NoteItem {
             NoteItem::Locate => "locate",
             NoteItem::OpenWith => "open-with",
             NoteItem::ShowInBar => "show-in-bar",
+            NoteItem::MakeCards => "make-cards",
         }
     }
 
@@ -149,6 +154,7 @@ impl NoteItem {
             NoteItem::Locate => "row-menu-locate",
             NoteItem::OpenWith => "row-menu-open-with",
             NoteItem::ShowInBar => "row-menu-show-in-bar",
+            NoteItem::MakeCards => "row-menu-make-cards",
         }
     }
 }
@@ -436,7 +442,8 @@ impl SpacesPage {
             | NoteItem::SaveCopy
             | NoteItem::Locate
             | NoteItem::OpenWith
-            | NoteItem::ShowInBar => {
+            | NoteItem::ShowInBar
+            | NoteItem::MakeCards => {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
             }
@@ -506,6 +513,14 @@ impl SpacesPage {
             }
             NoteItem::Link => self.open_link_picker(id, false, window, cx),
             NoteItem::ShowInBar => self.show_in_bar(id, cx),
+            NoteItem::MakeCards => self.edit(cx, |library, now| {
+                library.edit(
+                    id,
+                    flumen_model::Selected::Nothing,
+                    flumen_model::Edit::CardsFromCallouts,
+                    now,
+                );
+            }),
             // The note shows, with its versions beside it.
             NoteItem::History => {
                 self.edit(cx, |library, now| library.open_space(id, now));

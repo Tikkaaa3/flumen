@@ -204,6 +204,10 @@
                 @{ Page = 'Space'; Action = 'Make a flashcard'; Pointer = @()
                     Keys = 'type:?? Question', 'enter', 'enter'
                     Dump = '^card \[\] "Question"$' }
+                # On a page a card's band shows its answer below it; Space on
+                # the picked face is its key, and a second Space hides it.
+                @{ Page = 'Space'; Action = 'Show a flashcard''s answer'; Pointer = 'card-band'
+                    Keys = 'up', 'space', 'space', 'down', 'wait:card-band' }
                 @{ Page = 'Space'; Action = 'Bold'; Pointer = @()
                     Keys = 'ctrl-b', 'type:strong', 'ctrl-b', 'enter'
                     Dump = '^p \[b0-6\] "strong"$' }
@@ -247,6 +251,15 @@
                 @{ Page = 'Space'; Action = 'Copy a code block'; Pointer = 'code-copy'
                     Keys = 'ctrl-p', 'wait:palette-field', 'type:Copy code block', 'enter'
                     Expect = '^clipboard-copy chars=10 text="let x = 1;"$' }
+                @{ Page = 'Space'; Action = 'Make a callout'; Pointer = @()
+                    Keys = 'ctrl-end', 'enter', 'enter', 'type:> [!tip] Mind', 'enter', 'type:the gap'
+                    # The dump is read once the walk ends, by when the next
+                    # action has folded it.
+                    Dump = '^callout:tip-? \[\] "Mind\\nthe gap"$' }
+                # The chevron at a callout's title folds it; Shift+F10 is its key.
+                @{ Page = 'Space'; Action = 'Fold a callout'; Pointer = 'callout-fold'
+                    Keys = 'shift-f10'
+                    Dump = '^callout:tip- \[\] "Mind\\nthe gap"$' }
             )
         }
         @{
@@ -499,7 +512,7 @@
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s floating controls and menu, and F2, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
         @{ Page = 'PDF'; Action = 'Open a PDF, its pane''s buttons, Storage''s Remove, and Delete for good'
             Pointer = 'new-tab-pdf', 'new-pdf', 'storage-remove', 'row-menu-keep-copy', 'row-delete', 'pdf-zoom-in', 'pdf-zoom-out', 'pdf-fit',
-            'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close', 'pdf-app-notice-show'
+            'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close', 'pdf-app-notice-show', 'pdf-app-notice-action'
             Reason = 'They are tab stops, and the PDF pane''s keys are Ctrl+F, Ctrl+C, Ctrl+A, Ctrl+= and Ctrl+-, and Ctrl+0. check-pdfs.ps1 drives them; this inventory catches up with them in M19.' }
         @{ Page = 'Focus'; Action = 'A session''s small timer, its message, and the buttons that change a countdown'
             Pointer = 'session-timer', 'session-add', 'session-dismiss', 'focus-time-less', 'focus-time-more'

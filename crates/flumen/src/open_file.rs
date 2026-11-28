@@ -674,19 +674,22 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 tags.push(tag);
             }
         }
-        Ok((blocks, notes, tags))
+        // Folded question and answer callouts are left as they are, and the
+        // notice offers to make them flashcards.
+        let cards = flumen_model::parsed_callout_cards(&blocks);
+        Ok((blocks, notes, tags, cards))
     });
     cx.spawn(async move |cx| {
         let parsed = read.await;
         cx.update(|cx| {
-            let (blocks, notes, tags) = match parsed {
+            let (blocks, notes, tags, cards) = match parsed {
                 Ok(parsed) => parsed,
                 Err(error) => return say(format!("{name} can't be opened: {error}."), cx),
             };
             let now = Clock::now(cx);
             let withheld = withheld_tags(cx);
             let withheld: Vec<&str> = withheld.iter().map(String::as_str).collect();
-            let (_, left_off) = library.update(cx, |library, cx| {
+            let (space, left_off) = library.update(cx, |library, cx| {
                 let made = library.import_page(Some(&stem(&name)), blocks, &tags, &withheld, now);
                 cx.notify();
                 made
@@ -705,12 +708,56 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 ))),
                 (notice, None) => notice,
             };
+            let notice = card_offer(notice, &name, cards, library.clone(), space);
             if let Some(notice) = notice {
                 crate::pdf::say(notice, cx);
             }
         });
     })
     .detach();
+}
+
+/// The notice with the offer to make `cards` flashcards of the callouts
+/// that read as them, as one undo step, when there are any.
+fn card_offer(
+    notice: Option<Notice>,
+    name: &str,
+    cards: usize,
+    library: Entity<AppLibrary>,
+    space: SpaceId,
+) -> Option<Notice> {
+    if cards == 0 {
+        return notice;
+    }
+    let notice = notice.unwrap_or_else(|| Notice::line(format!("Opened {name}.")));
+    let run = move |cx: &mut App| {
+        let now = Clock::now(cx);
+        library.update(cx, |library, cx| {
+            library.edit(
+                space,
+                flumen_model::Selected::Nothing,
+                flumen_model::Edit::CardsFromCallouts,
+                now,
+            );
+            cx.notify();
+        });
+    };
+    Some(Notice {
+        line: format!("{} {}", notice.line, card_offer_line(cards)),
+        action: Some(crate::pdf::NoticeAction {
+            label: "Make them cards".into(),
+            run: std::rc::Rc::new(run),
+        }),
+        ..notice
+    })
+}
+
+/// How many callouts read as flashcards, as the notice says it.
+fn card_offer_line(cards: usize) -> String {
+    match cards {
+        1 => "1 callout reads as a flashcard.".to_owned(),
+        n => format!("{n} callouts read as flashcards."),
+    }
 }
 
 /// The notice for what an import changed, or `None` when it kept all: a
@@ -775,6 +822,12 @@ mod tests {
         assert_eq!(kind_of(Path::new("todo.txt")), Some(Kind::Text));
         assert_eq!(kind_of(Path::new("song.mp3")), None);
         assert_eq!(kind_of(Path::new("README")), None);
+    }
+
+    #[test]
+    fn the_card_offer_counts_the_callouts_that_read_as_cards() {
+        assert_eq!(card_offer_line(1), "1 callout reads as a flashcard.");
+        assert_eq!(card_offer_line(3), "3 callouts read as flashcards.");
     }
 
     #[test]

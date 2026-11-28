@@ -1185,7 +1185,7 @@ fn preference_rules(call: &Call, args: &Value) -> Result<Vec<String>, String> {
 }
 
 /// The text lines of a page, as Always counts them: its paragraphs, list
-/// lines, and quotes, each line trimmed and none empty.
+/// lines, quotes, and callouts' lines, each line trimmed and none empty.
 fn text_lines(doc: &Document) -> Vec<String> {
     doc.iter()
         .map(|(block, _)| block)
@@ -1197,6 +1197,7 @@ fn text_lines(doc: &Document) -> Vec<String> {
                     | BlockKind::Numbered
                     | BlockKind::Check { .. }
                     | BlockKind::Quote
+                    | BlockKind::Callout(_)
             )
         })
         .flat_map(|block| {

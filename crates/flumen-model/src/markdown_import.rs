@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::callout::{Callout, CalloutName};
 use crate::code_lang::CodeLang;
 use crate::document::{BlockKind, HeadingLevel};
 use crate::document::MAX_DEPTH;
@@ -453,6 +454,10 @@ fn parse_markdown_inner(
                 inner.push(strip_quote(line));
                 i += 1;
             }
+            if let Some(made) = parse_callout(&inner, start, notes) {
+                blocks.extend(made);
+                continue;
+            }
             if nested {
                 notes.add(line_no, "nested quote", "one quote");
             }
@@ -665,6 +670,85 @@ fn strip_quote(trimmed: &str) -> &str {
         rest = next;
     }
     rest
+}
+
+/// A callout's first line without its `>`: `[!type]`, `-` when it starts
+/// folded or `+` when open, then its title. `None` for a quote's line.
+pub(crate) fn callout_header(line: &str) -> Option<(Callout, &str)> {
+    let rest = line.trim_start().strip_prefix("[!")?;
+    let close = rest.find(']')?;
+    let name = &rest[..close];
+    CalloutName::new(name)?;
+    let after = &rest[close + 1..];
+    let (folded, title) = match after.as_bytes().first() {
+        Some(b'-') => (true, &after[1..]),
+        Some(b'+') => (false, &after[1..]),
+        _ => (false, after),
+    };
+    // `[!note]title` with no space is still a callout, as readers take it.
+    Some((Callout::of_type(name, folded), title.trim()))
+}
+
+/// A quote whose first line is `[!type] Title` as one callout block: its
+/// title, then each line of its body as written, with its marks and
+/// links. A list line stays a line of text, markers and all, and a heading
+/// a bold line, since a callout holds no list or heading. A code block
+/// comes out after it, with a note. `inner` is the quote's lines without
+/// their `>`, from input line `start` (counting from 0). `None` for a
+/// quote that isn't a callout.
+fn parse_callout(inner: &[&str], start: usize, notes: &mut Notes) -> Option<Vec<ParsedBlock>> {
+    let (callout, title) = callout_header(inner.first()?)?;
+    let (text, marks, titles) = inline(title, start + 1, notes);
+    let mut block =
+        ParsedBlock::with_marks(BlockKind::Callout(callout), text, marks).with_note_titles(titles);
+    // Blank lines at its end part it from nothing.
+    let end = inner.iter().rposition(|line| !line.trim().is_empty()).unwrap_or(0) + 1;
+    let mut out = vec![];
+    let mut k = 1;
+    while k < end {
+        let line_no = start + k + 1;
+        let raw = inner[k].trim_end();
+        if let Some((fence_ch, fence_len, info)) = parse_fence_open(raw.trim_start()) {
+            k += 1;
+            let mut code = vec![];
+            while k < end {
+                if is_fence_close(inner[k].trim(), fence_ch, fence_len) {
+                    k += 1;
+                    break;
+                }
+                code.push(clean_code_line(inner[k]));
+                k += 1;
+            }
+            let lang = parse_code_lang(info);
+            out.push(ParsedBlock::plain(BlockKind::Code(lang), code.join("\n")));
+            notes.add(line_no, "code in a callout", "a code block after the callout");
+            continue;
+        }
+        let (text, mut marks, titles) = match parse_heading(raw.trim_start()) {
+            Some((_, body)) => inline(body, line_no, notes),
+            None => inline(raw, line_no, notes),
+        };
+        if parse_heading(raw.trim_start()).is_some() {
+            marks.set(0..text.len() as u32, Mark::Bold, true);
+        }
+        join_line(&mut block, text, marks, titles);
+        k += 1;
+    }
+    out.insert(0, block);
+    Some(out)
+}
+
+/// Adds a line to `block` after a line break.
+fn join_line(block: &mut ParsedBlock, text: String, marks: Marks, titles: Vec<Range<u32>>) {
+    let at = block.text.len() as u32 + 1;
+    let mut joined = Marks::plain(1);
+    joined.append(marks);
+    block.text.push('\n');
+    block.text.push_str(&text);
+    block.marks.append(joined);
+    block
+        .note_titles
+        .extend(titles.into_iter().map(|r| r.start + at..r.end + at));
 }
 
 /// Whether line `i` starts a GFM table: a row with a `|`, then a
@@ -1509,6 +1593,7 @@ fn has_closing_delim(rest: &str, ch: char, need: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CalloutLook;
     use crate::Document;
     use crate::export::markdown;
     use crate::id::{BlockId, SpaceId};
@@ -1966,6 +2051,121 @@ Second answer line.
         // A canvas box keeps each line, so it has nothing to note.
         let (_, none) = parse_markdown_report("Single line");
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn callouts_come_in_with_their_type_and_fold_and_go_out_as_they_came() {
+        let md = "> [!success]- Shipped **today**\n> First line\n> - a list line\n> ## Sub\n>\n> Last\n\n> [!NOTE]\n> Plain\n\n> [!faq]+ Why?\n\n> plain quote";
+        let (blocks, notes) = parse_markdown_report(md);
+        assert!(notes.is_empty(), "{notes:?}");
+        let callout = blocks[0].kind.callout().unwrap();
+        assert_eq!(
+            (callout.look, callout.folded, callout.type_name()),
+            (CalloutLook::Tip, true, "success")
+        );
+        assert_eq!(
+            blocks[0].text,
+            "Shipped today\nFirst line\n- a list line\nSub\n\nLast"
+        );
+        assert!(blocks[0].marks.covers(8..13, Mark::Bold));
+        assert!(blocks[0].marks.covers(39..42, Mark::Bold), "a heading is a bold line");
+        let plain = blocks[1].kind.callout().unwrap();
+        assert_eq!((plain.type_name(), plain.folded, blocks[1].text.as_str()), ("NOTE", false, "\nPlain"));
+        let open = blocks[2].kind.callout().unwrap();
+        assert_eq!((open.look, open.folded, blocks[2].text.as_str()), (CalloutLook::Question, false, "Why?"));
+        assert_eq!(blocks[3].kind, BlockKind::Quote);
+
+        let space = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let doc = Document::pages(
+            space,
+            blocks
+                .iter()
+                .enumerate()
+                .map(|(n, b)| {
+                    crate::Block::from_stored(
+                        BlockId::from_bytes(&[n as u8 + 1; 16]).unwrap(),
+                        space,
+                        None,
+                        OrderKey::from_bytes(vec![n as u8 + 1]).unwrap(),
+                        b.kind,
+                        b.text.clone(),
+                        b.marks.clone(),
+                        None,
+                    )
+                    .unwrap()
+                })
+                .collect(),
+            vec![],
+        )
+        .unwrap();
+        let (exported, _) = markdown(&doc, "Test", vec![], |_| "png");
+        assert_eq!(
+            exported,
+            "> [!success]- Shipped **today**\n> First line\n> \\- a list line\n> **Sub**\n>\n> Last\n\n> [!NOTE]\n> Plain\n\n> [!faq] Why?\n\n> plain quote\n"
+        );
+        let back = parse_markdown(&exported);
+        assert_eq!(back[0].text, blocks[0].text);
+        assert_eq!(back[0].kind, blocks[0].kind);
+        assert_eq!(back[1].kind, blocks[1].kind);
+    }
+
+    /// A page of `blocks`, as stored, for an export.
+    fn page_of(blocks: &[(BlockKind, &str)]) -> Document {
+        let space = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let stored = blocks
+            .iter()
+            .enumerate()
+            .map(|(n, (kind, text))| {
+                crate::Block::from_stored(
+                    BlockId::from_bytes(&[n as u8 + 1; 16]).unwrap(),
+                    space,
+                    None,
+                    OrderKey::from_bytes(vec![n as u8 + 1]).unwrap(),
+                    *kind,
+                    (*text).to_owned(),
+                    Marks::plain(text.len() as u32),
+                    None,
+                )
+                .unwrap()
+            })
+            .collect();
+        Document::pages(space, stored, vec![]).unwrap()
+    }
+
+    #[test]
+    fn block_syntax_in_a_callout_body_and_a_callout_word_in_a_quote_read_back_as_text() {
+        let note = BlockKind::Callout(crate::Callout::new(CalloutLook::Note));
+        let body = "Title\n# not a heading\n```\n- not a list\n1. not a number\n> not a quote";
+        let doc = page_of(&[
+            (note, body),
+            (BlockKind::Quote, "[!note] not a callout"),
+            (BlockKind::Paragraph, "after"),
+        ]);
+        let (exported, _) = markdown(&doc, "Test", vec![], |_| "png");
+        let back = parse_markdown(&exported);
+        let got: Vec<(BlockKind, &str)> = back.iter().map(|b| (b.kind, b.text.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (note, body),
+                (BlockKind::Quote, "[!note] not a callout"),
+                (BlockKind::Paragraph, "after"),
+            ],
+            "{exported}"
+        );
+    }
+
+    #[test]
+    fn code_in_a_callout_comes_out_after_it_and_the_cards_it_reads_as_are_counted() {
+        let md = "> [!question]- Two plus two?\n> Four\n> ```\n> x = 1\n> ```\n\nCapital of France\n\n> [!info]- Answer\n> Paris";
+        let (blocks, notes) = parse_markdown_report(md);
+        assert_eq!(blocks[0].text, "Two plus two?\nFour");
+        assert_eq!(blocks[1].kind, BlockKind::Code(CodeLang::Plain));
+        assert_eq!(blocks[1].text, "x = 1");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].line, 3);
+        assert_eq!(crate::parsed_callout_cards(&blocks), 2, "nothing changes yet");
+        assert!(blocks[3].kind.is_callout());
     }
 
     #[test]

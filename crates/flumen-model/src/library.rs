@@ -1189,6 +1189,8 @@ mod quick_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod callout_tests;
+#[cfg(test)]
 mod rich_tests;
 #[cfg(test)]
 mod shape_tests;

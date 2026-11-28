@@ -27,11 +27,12 @@ const FIT_MIN: f32 = 8.;
 /// How far a box's width may be from its text's and still fit it.
 const SLACK: f32 = 0.5;
 
-/// Whether a block of `kind` lets its box fit its text.
+/// Whether a block of `kind` lets its box fit its text. A card, a code
+/// block, and a callout are panels that keep their box's width.
 fn fits_kind(kind: BlockKind) -> bool {
     !matches!(
         kind,
-        BlockKind::Card | BlockKind::Code(_) | BlockKind::Image { .. }
+        BlockKind::Card | BlockKind::Code(_) | BlockKind::Callout(_) | BlockKind::Image { .. }
     )
 }
 
