@@ -380,9 +380,9 @@ impl Surface {
                 frontier = Some((ix, y));
             }
             let style = placed.style();
-            let height = style.line_height;
             let count = placed.rows();
-            let tall = style.pad * 2. + height * count as f32;
+            let units = placed.units();
+            let tall = style.pad * 2. + units.iter().map(|(_, h)| *h).sum::<Pixels>();
             if style.whole && !at_top && y + style.before + tall > paper.content_bottom(page) {
                 page += 1;
                 y = paper.content_top(page);
@@ -390,13 +390,14 @@ impl Surface {
             }
             let mut start = 0;
             let mut top = None;
-            for row in 0..count {
+            for (rows, height) in units {
+                let row = rows.start;
                 let mut above = if row == 0 {
                     (if at_top { px(0.) } else { style.before }) + style.pad
                 } else {
                     px(0.)
                 };
-                let below = if row + 1 == count { style.pad } else { px(0.) };
+                let below = if rows.end == count { style.pad } else { px(0.) };
                 if !at_top && y + above + height + below > paper.content_bottom(page) {
                     if let Some(origin) = top.take() {
                         pieces.push(Piece {
@@ -532,7 +533,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
                 rows: 0..rows,
                 origin: point(x, y),
             });
-            y += style.line_height * rows as f32 + style.pad + style.below;
+            y += placed.span(0..rows) + style.pad + style.below;
         }
         let held = &blocks[run.start..spare.start];
         let image = held.iter().any(|placed| {
@@ -659,6 +660,35 @@ impl Placed {
         match &self.metrics {
             Metrics::Measured(layout) => layout.rows().len(),
             Metrics::Stale { rows, .. } | Metrics::Estimated { rows, .. } => rows.get(),
+        }
+    }
+
+    /// How tall `rows` stand together: a table's by its rows' bands, any
+    /// other block's a line each.
+    fn span(&self, rows: Range<usize>) -> Pixels {
+        match &self.metrics {
+            Metrics::Measured(layout) => layout.span(rows),
+            _ => self.style().line_height * rows.len() as f32,
+        }
+    }
+
+    /// What a page break never cuts, each with its height.
+    fn units(&self) -> Vec<(Range<usize>, Pixels)> {
+        match &self.metrics {
+            Metrics::Measured(layout) => layout.units(),
+            _ => {
+                let height = self.style().line_height;
+                (0..self.rows()).map(|row| (row..row + 1, height)).collect()
+            }
+        }
+    }
+
+    /// How far below the top of a piece that starts at `start` row `row`
+    /// sits.
+    fn row_offset(&self, start: usize, row: usize) -> Pixels {
+        match &self.metrics {
+            Metrics::Measured(layout) => layout.row_offset(start, row),
+            _ => self.style().line_height * (row - start) as f32,
         }
     }
 }
@@ -1557,6 +1587,12 @@ impl Frame {
             .map_or(Marker::None, |placed| placed.marker)
     }
 
+    /// A table's grid on a canvas, where a block is one piece.
+    pub(super) fn block_table_grid(&self, block: usize) -> Option<TableGrid> {
+        let piece = self.pieces_of(block).next()?;
+        self.table_grid(piece)
+    }
+
     pub(super) fn piece_origin(&self, block: usize) -> Option<Point<Pixels>> {
         self.pieces_of(block).next().map(|piece| piece.origin)
     }
@@ -2103,12 +2139,21 @@ impl Frame {
             .take_while(move |piece| piece.block == block)
     }
 
-    fn line_height(&self, piece: &Piece) -> Pixels {
-        self.blocks[piece.block].style().line_height
+    fn piece_height(&self, piece: &Piece) -> Pixels {
+        self.blocks[piece.block].span(piece.rows.clone())
     }
 
-    fn piece_height(&self, piece: &Piece) -> Pixels {
-        self.line_height(piece) * piece.rows.len() as f32
+    /// The row of `piece` nearest a point `dy` below its top and `x` right
+    /// of its text's left edge.
+    fn row_in(&self, piece: &Piece, dy: Pixels, x: Pixels) -> usize {
+        let placed = &self.blocks[piece.block];
+        match placed.layout() {
+            Some(layout) => layout.row_near(piece.rows.clone(), dy, x),
+            None => {
+                let ix = (dy / placed.style().line_height).floor().max(0.) as usize;
+                piece.rows.start + ix.min(piece.rows.len() - 1)
+            }
+        }
     }
 
     /// Whether `piece` is a spare line that ends a canvas box, which takes
@@ -2134,16 +2179,16 @@ impl Frame {
     /// The top of `row` of `block`, from the piece that holds it. A row
     /// past the block's end resolves on its last row.
     fn row_top(&self, block: usize, row: usize) -> Option<Pixels> {
-        let height = self.blocks.get(block)?.style().line_height;
+        let placed = self.blocks.get(block)?;
         let mut last = None;
         for piece in self.pieces_of(block) {
             if piece.rows.contains(&row) {
-                return Some(piece.origin.y + height * (row - piece.rows.start) as f32);
+                return Some(piece.origin.y + placed.row_offset(piece.rows.start, row));
             }
             last = Some(piece);
         }
         let piece = last?;
-        Some(piece.origin.y + height * (piece.rows.len() - 1) as f32)
+        Some(piece.origin.y + placed.row_offset(piece.rows.start, piece.rows.end - 1))
     }
 
     /// The anchor that resolves to `y`: the last row in flow order whose top
@@ -2158,13 +2203,12 @@ impl Frame {
         let Some(piece) = self.pieces.get(after.saturating_sub(1)) else {
             return ScrollAnchor::Start;
         };
-        let height = self.line_height(piece);
-        let below = ((y - piece.origin.y) / height).floor().max(0.) as usize;
-        let k = below.min(piece.rows.len() - 1);
+        let row = self.row_in(piece, y - piece.origin.y, px(0.));
+        let placed = &self.blocks[piece.block];
         ScrollAnchor::Row {
-            block: self.blocks[piece.block].id,
-            row: piece.rows.start + k,
-            dy: y - (piece.origin.y + height * k as f32),
+            block: placed.id,
+            row,
+            dy: y - (piece.origin.y + placed.row_offset(piece.rows.start, row)),
         }
     }
 
@@ -2186,7 +2230,7 @@ impl Frame {
             .find(|piece| piece.rows.contains(&row))?;
         Some(point(
             piece.origin.x + layout.style.inset,
-            piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32,
+            piece.origin.y + layout.row_offset(piece.rows.start, row),
         ))
     }
 
@@ -2375,7 +2419,7 @@ impl Frame {
             }
             let origin = point(
                 piece.origin.x + layout.style.inset,
-                piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32,
+                piece.origin.y + layout.row_offset(piece.rows.start, row),
             );
             let left = layout.x_for(row, lo);
             let right = layout.x_for(row, hi) + if continues { BREAK_WIDTH } else { px(0.) };
@@ -2389,22 +2433,25 @@ impl Frame {
 
     /// The row nearest `y` among `pieces`, which are in flow order: the row
     /// under it, or the nearer of the rows around a margin or a gap.
+    /// `x` gives each piece the point's x from its text's left edge, which
+    /// picks the column in a table.
     fn nearest_row<'a>(
         &self,
         pieces: impl Iterator<Item = &'a Piece>,
         y: Pixels,
+        x: impl Fn(&Piece) -> Pixels,
     ) -> Option<(&'a Piece, usize)> {
         let mut best: Option<(&Piece, usize, Pixels)> = None;
         for piece in pieces {
             let top = piece.origin.y;
             let bottom = top + self.piece_height(piece);
             let (row, distance) = if y < top {
-                (piece.rows.start, top - y)
+                (self.row_in(piece, px(0.), x(piece)), top - y)
             } else if y >= bottom {
-                (piece.rows.end - 1, y - bottom)
+                let last = bottom - top - px(0.5);
+                (self.row_in(piece, last, x(piece)), y - bottom)
             } else {
-                let ix = ((y - top) / self.line_height(piece)).floor() as usize;
-                (piece.rows.start + ix.min(piece.rows.len() - 1), px(0.))
+                (self.row_in(piece, y - top, x(piece)), px(0.))
             };
             if best.is_none_or(|(_, _, d)| distance < d) {
                 best = Some((piece, row, distance));
@@ -2441,7 +2488,8 @@ impl Frame {
             .iter()
             .filter(|piece| self.blocks[piece.block].layout().is_some() && !self.spare(piece));
         let at = at.0;
-        let (piece, row) = self.nearest_row(measured, at.y)?;
+        let inset = |piece: &Piece| self.blocks[piece.block].style().inset;
+        let (piece, row) = self.nearest_row(measured, at.y, |p| at.x - p.origin.x - inset(p))?;
         let layout = self.blocks[piece.block].layout()?;
         let x = at.x - piece.origin.x - layout.style.inset;
         let (offset, affinity) = layout.offset_at(row, x);
@@ -2479,7 +2527,8 @@ impl Frame {
             .partition_point(|piece| piece.block < blocks.end);
         let pieces = &self.pieces[from..to];
         let y = caret.top() + caret.size.height / 2. + distance;
-        let Some((piece, row)) = self.nearest_row(pieces.iter(), y) else {
+        let inset = |piece: &Piece| self.blocks[piece.block].style().inset;
+        let Some((piece, row)) = self.nearest_row(pieces.iter(), y, |p| goal_x - inset(p)) else {
             return Landing::Start;
         };
         let Some(layout) = self.blocks[piece.block].layout() else {
@@ -2654,7 +2703,7 @@ impl Frame {
                     let line = Bounds::new(
                         point(
                             piece.origin.x + layout.style.inset,
-                            piece.origin.y + height * (row - piece.rows.start) as f32,
+                            piece.origin.y + layout.row_offset(piece.rows.start, row),
                         ),
                         size(end, height),
                     );
@@ -2762,7 +2811,7 @@ impl Frame {
         let piece = self
             .pieces_of(at.block)
             .find(|piece| piece.rows.contains(&row))?;
-        let top = piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32;
+        let top = piece.origin.y + layout.row_offset(piece.rows.start, row);
         let x = match spot {
             InkSpot::Margin(_) => self.sheets()?.paper.margin,
             _ => piece.origin.x + layout.style.inset + layout.x_for(row, at.offset),
@@ -3423,6 +3472,10 @@ impl Frame {
         };
         let edge = |block: usize| card_edge(overlay.card_colors.get(&block).copied(), theme);
         for piece in pieces {
+            if let Some(grid) = self.table_grid(piece) {
+                paint_table_grid(&grid, view, theme, window);
+                continue;
+            }
             if let Some(face) = self.face_piece(piece) {
                 let style = self.blocks[piece.block].style();
                 let done = turning(piece);
@@ -3671,8 +3724,8 @@ impl Frame {
         };
         let height = layout.line_height();
         let (top, bottom) = (view.top - height, view.top + view.height() + height);
-        for (k, row) in piece.rows.clone().enumerate() {
-            let y = piece.origin.y + height * k as f32;
+        for row in piece.rows.clone() {
+            let y = piece.origin.y + layout.row_offset(piece.rows.start, row);
             if y + height < top || y > bottom {
                 continue;
             }
@@ -3780,6 +3833,32 @@ impl Frame {
                 Some((piece.block, PageRect(band), PageRect(row)))
             })
             .collect()
+    }
+
+    /// A table's grid on one piece: its rows' bands there, its columns'
+    /// edges, and whether the first band is its header. `None` for a block
+    /// that isn't a measured table.
+    fn table_grid(&self, piece: &Piece) -> Option<TableGrid> {
+        let layout = self.blocks[piece.block].layout()?;
+        let table = layout.table()?;
+        let last = piece.rows.end.max(piece.rows.start + 1) - 1;
+        let (first_band, last_band) = (table.cell(piece.rows.start).0, table.cell(last).0);
+        let left = piece.origin.x + layout.style.inset;
+        let top = piece.origin.y - table.bands[first_band].top;
+        let bands = (first_band..=last_band)
+            .map(|band| {
+                let band = &table.bands[band];
+                Bounds::new(
+                    point(left, top + band.top),
+                    size(table.width(), band.height),
+                )
+            })
+            .collect();
+        Some(TableGrid {
+            bands,
+            cols: table.cols.iter().map(|(x, _)| left + *x).skip(1).collect(),
+            header: table.header && first_band == 0,
+        })
     }
 
     /// A divider's line: one window pixel in the border colour across its
@@ -4066,6 +4145,56 @@ fn paint_card(
 
 /// The dot grid under a note space: a dot every `grid` page units, or
 /// every fifth one where they would crowd at a small zoom.
+/// What a table paints on one piece, in page units: its rows' bands, the
+/// x of each line between two columns, and whether the first band is the
+/// header.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TableGrid {
+    pub bands: Vec<Bounds<Pixels>>,
+    pub cols: Vec<Pixels>,
+    pub header: bool,
+}
+
+/// A table's grid: a faint fill under its header, one window pixel in the
+/// border colour round it, between its rows, and between its columns.
+fn paint_table_grid(grid: &TableGrid, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    let (Some(first), Some(last)) = (grid.bands.first(), grid.bands.last()) else {
+        return;
+    };
+    let whole = view.rect(Bounds::from_corners(first.origin, last.bottom_right()));
+    let snap = |rect: Bounds<Pixels>| {
+        Bounds::from_corners(
+            point(rect.left().round(), rect.top().round()),
+            point(rect.right().round(), rect.bottom().round()),
+        )
+    };
+    let whole = snap(whole);
+    if grid.header {
+        let header = snap(view.rect(*first));
+        window.paint_quad(fill(header, theme.code));
+    }
+    let line = theme.border;
+    for band in grid.bands.iter().skip(1) {
+        let y = view.rect(*band).top().round();
+        window.paint_quad(fill(
+            Bounds::new(point(whole.left(), y), size(whole.size.width, px(1.))),
+            line,
+        ));
+    }
+    for x in &grid.cols {
+        let x = view.point(point(*x, first.top())).x.round();
+        window.paint_quad(fill(
+            Bounds::new(point(x, whole.top()), size(px(1.), whole.size.height)),
+            line,
+        ));
+    }
+    window.paint_quad(
+        fill(whole, transparent_black())
+            .border_widths(px(1.))
+            .border_color(line),
+    );
+}
+
 fn paint_grid(grid: f32, view: &ViewMap, theme: &Theme, window: &mut Window) {
     const CROWDED: f32 = 10.;
     const DOT: f32 = 1.5;

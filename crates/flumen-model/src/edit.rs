@@ -15,6 +15,7 @@ use crate::shape::{
     second_color, within_reach,
 };
 use crate::space::Layout;
+use crate::table::{Plan, Table, TableOp};
 use crate::tag::TagColor;
 use crate::textbox::{BoxFillChange, BoxLookChange, TextBox};
 use crate::time::Timestamp;
@@ -112,6 +113,12 @@ pub enum Edit {
     /// an answer callout's body joins the paragraph before it as its
     /// answer. Nothing to make is no edit.
     CardsFromCallouts,
+    /// A change to the table the caret at `at` is in, at its cell: a move
+    /// between cells, or a row or column added or removed.
+    Table {
+        at: Point,
+        op: TableOp,
+    },
     /// A pen stroke, with its points relative to `anchor`'s origin. It
     /// paints above every stroke drawn before it.
     AddStroke {
@@ -1017,6 +1024,10 @@ impl Edit {
             Edit::CardsFromCallouts => {
                 (!crate::callout_cards_of(doc).is_empty()).then_some(Edit::CardsFromCallouts)?
             }
+            Edit::Table { at, op } => {
+                let block = doc.block(at.block)?;
+                (block.kind().is_table() && at.offset <= block.len()).then_some(Edit::Table { at, op })?
+            }
             Edit::ToggleFold { block: b } => Edit::ToggleFold {
                 block: block(b).filter(|b| doc.block(*b).is_some_and(|b| b.kind().is_callout()))?,
             },
@@ -1040,7 +1051,10 @@ impl Edit {
             } => {
                 // A card or code box starts empty at a click, as the
                 // toolbar's Card and Code place them.
-                let starts_empty = matches!(kind, BlockKind::Card | BlockKind::Code(_));
+                let starts_empty = matches!(
+                    kind,
+                    BlockKind::Card | BlockKind::Code(_) | BlockKind::Table(_)
+                );
                 let fits = doc.layout().is_free()
                     && finite(&origin)
                     && !kind.is_atom()
@@ -1537,6 +1551,17 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             at.text()?;
             let text = clean(text);
             let start = delete(tx, *range);
+            let target = tx.block(tx.ix(start.block)).kind();
+            if *by == InsertBy::Paste
+                && !target.is_multiline()
+                && let Some(table) = pasted_table(&text)
+            {
+                return Some(standalone(caret(place_table(tx, start, &table))));
+            }
+            let text = match target.is_table() {
+                true => text.replace(['\t', '\n'], " "),
+                false => text,
+            };
             let end = place_text(tx, start, &text, *marks);
             Applied {
                 selected: caret(end),
@@ -1565,6 +1590,11 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             if *kind == BlockKind::Card && !text.contains('\n') {
                 let len = tx.block(ix).len();
                 tx.insert_text(ix, len, "\n", MarkSet::EMPTY);
+            }
+            // A table made at a click starts as an empty grid, as the
+            // Table button makes one on a page.
+            if kind.is_table() && text.is_empty() {
+                tx.insert_text(ix, 0, TABLE_GRID, MarkSet::EMPTY);
             }
             Applied {
                 selected: caret(end),
@@ -1809,6 +1839,7 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let first_in_box = ix == 0 || tx.block(ix - 1).textbox() != tx.block(ix).textbox();
             let after_image = !first_in_box && tx.block(ix - 1).kind().is_image();
             let after_divider = !first_in_box && tx.block(ix - 1).kind() == BlockKind::Divider;
+            let after_table = !first_in_box && tx.block(ix - 1).kind().is_table();
             let depth = tx.block(ix).depth();
             standalone(match tx.block(ix).kind() {
                 BlockKind::Image { .. } | BlockKind::Divider => caret(remove_picked(tx, ix)),
@@ -1840,7 +1871,29 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                     }
                     caret(image)
                 }
+                // A line never joins a table's last cell: the caret goes
+                // there, and an empty line goes with it.
+                BlockKind::Paragraph if after_table => {
+                    let table = Point {
+                        block: tx.block(ix - 1).id(),
+                        offset: tx.block(ix - 1).len(),
+                    };
+                    if tx.block(ix).is_blank() {
+                        tx.remove_blocks(ix..ix + 1);
+                    }
+                    caret(table)
+                }
                 BlockKind::Paragraph => caret(merge(tx, ix - 1)),
+                BlockKind::Table(_) if !tx.block(ix).is_blank() => at.clone(),
+                BlockKind::Table(_) => {
+                    let len = tx.block(ix).len();
+                    tx.remove_text(ix, 0..len);
+                    tx.set_kind(ix, BlockKind::Paragraph);
+                    caret(Point {
+                        block: *block,
+                        offset: 0,
+                    })
+                }
                 _ => {
                     set_kind(tx, ix, BlockKind::Paragraph, &mut []);
                     caret(Point {
@@ -1856,6 +1909,9 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let last = tx.ix(range.end().block);
             let ids: Vec<BlockId> = (first..=last).map(|ix| tx.block(ix).id()).collect();
             let mut points = [at.anchor, at.head];
+            if kind.is_table() {
+                return Some(standalone(make_table(tx, first, last, *kind, &mut points)));
+            }
             // Lines made a callout together become one callout: the first
             // its title, the rest its body.
             if kind.is_callout()
@@ -1978,6 +2034,7 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             }
             standalone(at.clone())
         }
+        Edit::Table { at: point, op } => standalone(caret(table_op(tx, *point, *op)?)),
         Edit::ToggleFold { block } => {
             let ix = tx.ix(*block);
             let callout = tx.block(ix).kind().callout()?;
@@ -2331,6 +2388,7 @@ fn continued(kind: BlockKind) -> BlockKind {
         | BlockKind::Code(_)
         | BlockKind::Card
         | BlockKind::Callout(_)
+        | BlockKind::Table(_)
         | BlockKind::Divider
         | BlockKind::Image { .. }
         | BlockKind::NoteCard { .. }
@@ -2339,6 +2397,9 @@ fn continued(kind: BlockKind) -> BlockKind {
 }
 
 const FINITE: &str = "a validated width is finite";
+
+/// The text of a new empty table: three columns, two rows.
+const TABLE_GRID: &str = "\t\t\n\t\t";
 
 /// Removes `range` and returns where the caret goes, which is where the
 /// range started. A range covers an image when it starts at or before it
@@ -2446,7 +2507,21 @@ fn delete_text(tx: &mut Tx, start: Point, end: Point) {
     let first = tx.ix(start.block);
     let last = tx.ix(end.block);
     if first == last {
-        tx.remove_text(first, start.offset..end.offset);
+        clear_text(tx, first, start.offset..end.offset);
+        return;
+    }
+    // A table keeps its cells: a range into or out of one empties what it
+    // covers there, and the blocks either side of it never join.
+    if tx.block(first).kind().is_table() || tx.block(last).kind().is_table() {
+        clear_text(tx, last, 0..end.offset);
+        for ix in (first + 1..last).rev() {
+            let len = tx.block(ix).len();
+            tx.remove_text(ix, 0..len);
+            let emptied = tx.remove(ix);
+            tx.append(first, emptied);
+        }
+        let len = tx.block(first).len();
+        clear_text(tx, first, start.offset..len);
         return;
     }
     tx.remove_text(last, 0..end.offset);
@@ -2577,6 +2652,25 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     let (kind, len, depth) = (block.kind(), block.len(), block.depth());
     let on_empty_last_line = caret.offset == len && block.text().ends_with('\n');
     match kind {
+        BlockKind::Table(_) => table_op(tx, caret, TableOp::Down).unwrap_or(caret),
+        // `|a|b|` then Enter at its end makes a table of that header row,
+        // with an empty row under it to write in.
+        BlockKind::Paragraph if caret.offset == len && crate::typed_row(block.text()).is_some() => {
+            let cells = crate::typed_row(block.text()).unwrap_or_default();
+            let blank = vec![String::new(); cells.len()];
+            let parsed = table_block(&[cells, blank]);
+            tx.remove_text(ix, 0..len);
+            let start = Point {
+                block: caret.block,
+                offset: 0,
+            };
+            place_table(tx, start, &parsed);
+            let row = parsed.text.rfind('\n').map_or(0, |at| at as u32 + 1);
+            Point {
+                block: caret.block,
+                offset: row,
+            }
+        }
         // The caret sits before a divider, so Enter adds a line before it.
         BlockKind::Divider => {
             tx.insert_before(ix, BlockKind::Paragraph);
@@ -2797,6 +2891,44 @@ fn join_callout(tx: &mut Tx, ix: usize, count: usize, kind: BlockKind, points: &
     }
 }
 
+/// Makes the one-line blocks `first..=last` one table, a row each, with
+/// their tabs as its cells, and returns the selection after. An empty line
+/// alone becomes a table of three columns and two rows, the caret in its
+/// first cell. Blocks that aren't one-line text are left as they are.
+fn make_table(
+    tx: &mut Tx,
+    first: usize,
+    last: usize,
+    kind: BlockKind,
+    points: &mut [Point],
+) -> Selected {
+    let one_line = |ix: usize| {
+        let kind = tx.block(ix).kind();
+        !kind.is_atom() && !kind.is_multiline()
+    };
+    let selection = |points: &[Point]| {
+        Selected::Text(Selection {
+            anchor: points[0],
+            head: points[1],
+        })
+    };
+    if !one_line(first) {
+        return selection(points);
+    }
+    let rows = (first..=last).take_while(|ix| one_line(*ix)).count();
+    if rows == 1 && tx.block(first).text().is_empty() {
+        tx.set_kind(first, kind);
+        tx.insert_text(first, 0, TABLE_GRID, MarkSet::EMPTY);
+        let at = Point {
+            block: tx.block(first).id(),
+            offset: 0,
+        };
+        return Selected::Text(Selection::caret(at));
+    }
+    join_callout(tx, first, rows - 1, kind, points);
+    selection(points)
+}
+
 /// Puts a fragment copied inside Flumen at `at` and returns its end. Its
 /// text goes in as a paste of its lines would, then each line takes its
 /// marks and links, and each line after the first its kind and depth, as
@@ -2816,6 +2948,12 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
             from += line.text.len() as u32 + 1;
         }
         return end;
+    }
+    // Into a table cell the lines go as one line, so no cell or row is
+    // made.
+    if kind.is_table() {
+        let flat = clean(&text).replace(['\t', '\n'], " ");
+        return place_text(tx, at, &flat, MarkSet::EMPTY);
     }
     if kind.is_multiline() || kind.is_atom() {
         return place_text(tx, at, &clean(&text), MarkSet::EMPTY);
@@ -2859,6 +2997,130 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
         }
     }
     end
+}
+
+/// Does `op` at `at` in a table and returns where the caret goes. `None`
+/// when it can't, as for a thirteenth column.
+fn table_op(tx: &mut Tx, at: Point, op: TableOp) -> Option<Point> {
+    let ix = tx.ix(at.block);
+    let table = tx.block(ix).kind().table()?;
+    match crate::table::plan(table, tx.block(ix).text(), at.offset, op)? {
+        Plan::Change {
+            splices,
+            table,
+            caret,
+        } => {
+            for splice in splices {
+                if splice.range.end > splice.range.start {
+                    tx.remove_text(ix, splice.range.clone());
+                }
+                if !splice.text.is_empty() {
+                    tx.insert_text(ix, splice.range.start, &splice.text, MarkSet::EMPTY);
+                }
+            }
+            tx.set_kind(ix, BlockKind::Table(table));
+            Some(Point {
+                block: at.block,
+                offset: caret,
+            })
+        }
+        Plan::Leave => Some(leave_table(tx, ix)),
+        Plan::Remove => {
+            let len = tx.block(ix).len();
+            tx.remove_text(ix, 0..len);
+            tx.set_kind(ix, BlockKind::Paragraph);
+            Some(Point {
+                block: at.block,
+                offset: 0,
+            })
+        }
+    }
+}
+
+/// The start of the line after the table at `ix`, which is a new empty
+/// paragraph when the table ends its box or a divider, an image, or
+/// another table follows it.
+fn leave_table(tx: &mut Tx, ix: usize) -> Point {
+    let next = ix + 1;
+    let fits = tx.document().get(next).is_some()
+        && tx.block(next).textbox() == tx.block(ix).textbox()
+        && !tx.block(next).kind().is_atom()
+        && !tx.block(next).kind().is_table();
+    let line = match fits {
+        true => next,
+        false => tx.insert_after(ix, BlockKind::Paragraph),
+    };
+    Point {
+        block: tx.block(line).id(),
+        offset: 0,
+    }
+}
+
+/// Removes `range` of block `ix`. In a table the tabs and line breaks in
+/// it stay, so a cleared range empties cells and never merges them.
+fn clear_text(tx: &mut Tx, ix: usize, range: std::ops::Range<u32>) {
+    if range.is_empty() {
+        return;
+    }
+    let kept: String = match tx.block(ix).kind().is_table() {
+        true => tx.block(ix).text()[range.start as usize..range.end as usize]
+            .chars()
+            .filter(|c| matches!(c, '\t' | '\n'))
+            .collect(),
+        false => String::new(),
+    };
+    tx.remove_text(ix, range.clone());
+    if !kept.is_empty() {
+        tx.insert_text(ix, range.start, &kept, MarkSet::EMPTY);
+    }
+}
+
+/// A table `rows` of plain cells as one parsed block, with a header row.
+fn table_block(rows: &[Vec<String>]) -> crate::ParsedBlock {
+    let (text, cols) = crate::table_text(rows);
+    crate::ParsedBlock::plain(BlockKind::Table(Table::new(cols, true)), text)
+}
+
+/// Puts the table `parsed` at `at`: in place of an empty paragraph, else
+/// after the line, splitting it when `at` is inside. Returns the end of
+/// the table's text.
+fn place_table(tx: &mut Tx, at: Point, parsed: &crate::ParsedBlock) -> Point {
+    let mut ix = tx.ix(at.block);
+    let block = tx.block(ix);
+    let (kind, len) = (block.kind(), block.len());
+    let table = if kind == BlockKind::Paragraph && len == 0 {
+        tx.set_kind(ix, parsed.kind);
+        ix
+    } else if at.offset == 0 && len > 0 && !kind.is_atom() {
+        tx.insert_before(ix, parsed.kind)
+    } else {
+        // Code, a card, a callout, a divider, or an image never splits:
+        // the table goes after it.
+        if at.offset > 0 && at.offset < len && !kind.is_multiline() && !kind.is_atom() {
+            split(tx, at, continued(kind));
+        }
+        ix = tx.ix(at.block);
+        tx.insert_after(ix, parsed.kind)
+    };
+    tx.insert_text(table, 0, &parsed.text, MarkSet::EMPTY);
+    tx.overlay_marks(table, 0, &parsed.marks);
+    Point {
+        block: tx.block(table).id(),
+        offset: parsed.text.len() as u32,
+    }
+}
+
+/// Pasted text a table is made of: tab-separated lines, or a Markdown
+/// table and nothing else.
+fn pasted_table(text: &str) -> Option<crate::ParsedBlock> {
+    if let Some(rows) = crate::tab_separated(text) {
+        return Some(table_block(&rows));
+    }
+    let blocks = crate::markdown_import::parse_markdown(text);
+    match blocks.as_slice() {
+        [one] if one.kind.is_table() => Some(one.clone()),
+        _ => None,
+    }
 }
 
 fn toggle_mark(tx: &mut Tx, range: TextRange, mark: Mark) {

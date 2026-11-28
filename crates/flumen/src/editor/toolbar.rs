@@ -45,6 +45,7 @@ pub enum Shape {
     Card,
     Quote,
     Callout(CalloutLook),
+    Table,
 }
 
 impl Shape {
@@ -60,6 +61,7 @@ impl Shape {
             BlockKind::Card => Shape::Card,
             BlockKind::Quote => Shape::Quote,
             BlockKind::Callout(callout) => Shape::Callout(callout.look),
+            BlockKind::Table(_) => Shape::Table,
             BlockKind::Image { .. }
             | BlockKind::Divider
             | BlockKind::NoteCard { .. }
@@ -94,6 +96,7 @@ impl Shape {
             Shape::Card => BlockKind::Card,
             Shape::Quote => BlockKind::Quote,
             Shape::Callout(look) => BlockKind::Callout(Callout::new(look)),
+            Shape::Table => BlockKind::Table(flumen_model::Table::new(1, true)),
             Shape::Code => {
                 let first = doc.index_of(range.start().block);
                 let last = doc.index_of(range.end().block);
@@ -126,6 +129,7 @@ impl Shape {
             Shape::Card => BlockKind::Card,
             Shape::Quote => BlockKind::Quote,
             Shape::Callout(look) => BlockKind::Callout(Callout::new(look)),
+            Shape::Table => BlockKind::Table(flumen_model::Table::new(1, true)),
             Shape::Code => match current {
                 BlockKind::Code(lang) => BlockKind::Code(lang),
                 _ => BlockKind::Code(CodeLang::Plain),
@@ -346,6 +350,12 @@ const TEXT: &[&[Item]] = &[
             drawn(icons::CALLOUT),
             "Callout (type > [!note] )",
             Does::Cycle(Cycle::Callout),
+        ),
+        item(
+            "bar-table",
+            drawn(icons::TABLE),
+            "Table (type |a|b| then Enter; Tab moves a cell on)",
+            Does::Shape(Shape::Table),
         ),
     ],
     &[

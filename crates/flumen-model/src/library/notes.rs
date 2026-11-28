@@ -157,7 +157,8 @@ pub fn first_line(document: &Document) -> Option<Title> {
     let line = text
         .split(['\n', '\r', '\u{2028}', '\u{2029}'])
         .find(|line| line.chars().any(|c| !c.is_whitespace() && !c.is_control()))?;
-    Title::parse(&cut(line))
+    // A table's first row names it by its cells, a space apart.
+    Title::parse(&cut(&line.replace('\t', " ")))
 }
 
 /// `line` cut to `FIRST_LINE_MAX` characters at the last word that fits,

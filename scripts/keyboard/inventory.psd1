@@ -260,6 +260,19 @@
                 @{ Page = 'Space'; Action = 'Fold a callout'; Pointer = 'callout-fold'
                     Keys = 'shift-f10'
                     Dump = '^callout:tip- \[\] "Mind\\nthe gap"$' }
+                # `|a|b|` then Enter makes a table, and Tab moves a cell on.
+                @{ Page = 'Space'; Action = 'Make a table'; Pointer = @()
+                    Keys = 'ctrl-end', 'enter', 'type:|a|b|', 'enter', 'type:x', 'tab', 'type:y'
+                    Dump = '^table:2h \[\] "a\\tb\\nx\\ty' }
+                # A table's right-click menu adds and removes rows and columns;
+                # the palette's commands are its keys.
+                @{ Page = 'Space'; Action = 'Add a table row'; Pointer = 'menu-table-row-below'
+                    Keys = 'ctrl-p', 'wait:palette-field', 'type:Insert table row below', 'enter'
+                    Dump = '^table:2h \[\] "a\\tb\\nx\\ty\\n\\t"$' }
+                # Shift+F10 in a table opens that menu at the caret.
+                @{ Page = 'Space'; Action = 'Open a table''s menu'; Pointer = 'edit-menu', 'menu-table-row-above', 'menu-table-col-left', 'menu-table-col-right',
+                    'menu-table-remove-row', 'menu-table-remove-col', 'menu-table-align', 'menu-table-header'
+                    Keys = 'shift-f10', 'wait:menu-table-header', 'escape', 'wait:note-name' }
             )
         }
         @{
@@ -513,6 +526,8 @@
     )
     # Actions the keys reach whose press the check leaves to another script.
     Reached = @(
+        @{ Page = 'Space'; Action = 'Cut, copy, paste, and select all from a table''s menu'; Pointer = 'menu-cut', 'menu-copy', 'menu-paste', 'menu-select-all'
+            Reason = 'The table walk opens the menu by Shift+F10 and passes them; their keys are Ctrl+X, Ctrl+C, Ctrl+V, and Ctrl+A, which check-pages.ps1 drives.' }
         @{ Page = 'Tasks'; Action = 'Open a task''s row menu'; Pointer = 'task-more'
             Reason = 'The row shows it while the keys are in the row. check-repeats.ps1 presses it, and M19 adds 2.0''s new controls to these walks.' }
         @{ Page = 'Tasks'; Action = 'A task''s estimate and repeat from its row menu, and the search behind the icon'; Pointer = 'task-menu-estimate', 'task-menu-repeat', 'task-menu-repeat-off', 'tasks-search'

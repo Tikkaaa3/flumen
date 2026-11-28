@@ -1273,7 +1273,10 @@ impl DocumentEditor {
             blocks.all(|ix| {
                 doc.get(ix).is_some_and(|block| {
                     block.is_blank()
-                        && !matches!(block.kind(), BlockKind::Code(_) | BlockKind::Card)
+                        && !matches!(
+                            block.kind(),
+                            BlockKind::Code(_) | BlockKind::Card | BlockKind::Table(_)
+                        )
                 })
             })
         })

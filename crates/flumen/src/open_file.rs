@@ -853,14 +853,14 @@ mod tests {
     fn the_notice_counts_what_changed_and_show_lists_each() {
         let note = |line| ImportNote {
             line,
-            construct: "table",
-            became: "a code block".into(),
+            construct: "nested quote",
+            became: "one quote".into(),
         };
         assert!(changed_notice("a.md", &[]).is_none());
         let notice = changed_notice("a.md", &(1..=3).map(note).collect::<Vec<_>>()).unwrap();
         assert_eq!(notice.line, "Opened a.md. 3 things changed.");
         assert_eq!(notice.details.len(), 3);
-        assert_eq!(notice.details[0], "Line 1: table became a code block");
+        assert_eq!(notice.details[0], "Line 1: nested quote became one quote");
         assert!(!notice.open && notice.action.is_none());
         let one = changed_notice("a.md", &[note(4)]).unwrap();
         assert_eq!(one.line, "Opened a.md. 1 thing changed.");

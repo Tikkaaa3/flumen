@@ -1476,6 +1476,10 @@ fn kind_name(kind: BlockKind) -> String {
             let fold = if callout.folded { "-" } else { "" };
             return format!("callout:{}{fold}", callout.look.key());
         }
+        BlockKind::Table(table) => {
+            let header = if table.header { "h" } else { "" };
+            return format!("table:{}{header}", table.cols());
+        }
     };
     name.to_owned()
 }

@@ -86,6 +86,17 @@ fn kind(kind: BlockKind) -> String {
             };
             return format!("callout:{}{fold}{name}", callout.look.key());
         }
+        // `table:3`, with `h` after it for a header row and the columns'
+        // letters after a `/` when one is aligned.
+        BlockKind::Table(table) => {
+            let header = if table.header { "h" } else { "" };
+            let align = table.align_key();
+            let align = match align.chars().all(|c| c == '-') {
+                true => String::new(),
+                false => format!("/{align}"),
+            };
+            return format!("table:{}{header}{align}", table.cols());
+        }
         BlockKind::Image { image, fit } => {
             let fit = match fit {
                 ImageFit::Box => "box".to_owned(),

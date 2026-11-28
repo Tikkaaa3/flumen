@@ -343,7 +343,11 @@ fn is_list(kind: BlockKind) -> bool {
 /// `block`'s text on one line, at most `max` characters, behind its
 /// kind's Markdown mark.
 fn marked(block: &Block, max: usize) -> String {
-    let flat = block.text().replace('\n', " / ");
+    // A table's cells read apart by bars, as its Markdown parts them.
+    let flat = match block.kind().is_table() {
+        true => block.text().replace('\t', " | ").replace('\n', " / "),
+        false => block.text().replace('\n', " / "),
+    };
     let mut cut: String = flat.chars().take(max).collect();
     if flat.chars().count() > max {
         cut.push('…');
@@ -365,6 +369,7 @@ fn marked(block: &Block, max: usize) -> String {
         BlockKind::Quote => format!("> {cut}"),
         BlockKind::Callout(callout) => format!("> [!{}] {cut}", callout.type_name()),
         BlockKind::Card => format!("?? {cut}"),
+        BlockKind::Table(_) => format!("| {cut}"),
         _ => cut,
     }
 }

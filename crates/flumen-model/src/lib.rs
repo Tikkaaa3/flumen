@@ -33,6 +33,7 @@ mod review;
 mod session;
 mod shape;
 mod space;
+mod table;
 mod tag;
 mod task;
 mod textbox;
@@ -63,6 +64,10 @@ pub use cloze::{
 pub use callout::{
     Callout, CalloutCard, CalloutLook, CalloutName, callout_cards, callout_cards_of, callout_parts,
     parsed_callout_cards,
+};
+pub use table::{
+    ColAlign, Table, TableOp, caret_cell, cell_at, tab_separated, table_cells, table_text, typed_row,
+    widest_row,
 };
 pub use code_lang::CodeLang;
 pub use companion::{

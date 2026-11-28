@@ -16,6 +16,7 @@
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --notes
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --tree <n>
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --pdfs
+//! cargo run --release -p flumen-store --example seed -- <data-dir> --tables
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --details [canvas]
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --note-cards
 //!
@@ -519,6 +520,17 @@ fn main() {
             "seeded export: {blocks} blocks and {strokes} strokes in \"Exported Pages\" and \
              \"Exported Canvas\""
         );
+        return;
+    }
+
+    if what == "--tables" {
+        let page = seed_tables(&mut library);
+        viewed(&mut library, never_viewed);
+        library.open_space(page, Timestamp::now());
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("save the tables");
+        println!("seeded tables in \"Tables\" and \"Table space\"");
         return;
     }
 
@@ -2611,6 +2623,71 @@ fn seed_export_canvas<P: Persist>(
 /// The blocks `--cards` writes, each added as Enter, a kind, and a paste
 /// would. A card or a code block is left with a second Enter on its empty
 /// last line.
+/// `--tables`: a note page "Tables" with a table of three columns and four
+/// rows under a header, its columns aligned left, centre, and right, one
+/// cell long enough to wrap, then lines enough that a second table crosses
+/// the first page break; and a note space "Table space" with a table in a
+/// box. Returns the page.
+fn seed_tables<P: Persist>(library: &mut Library<P>) -> SpaceId {
+    let now = Timestamp::now();
+    let page = library.create_space(Layout::Pages, now);
+    library.rename_space(page, "Tables", now);
+    let edit = |library: &mut Library<P>, make: &dyn Fn(TextRange) -> Edit| {
+        let end = library.document(page).unwrap().end().unwrap();
+        let range = library.document(page).unwrap().range(end, end).unwrap();
+        library
+            .edit(page, Selection::caret(end).into(), make(range), now)
+            .expect("each step changes the page");
+    };
+    let paste = |library: &mut Library<P>, text: &str| {
+        edit(library, &|range| Edit::Insert {
+            range,
+            text: text.to_owned(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        });
+    };
+    let enter = |library: &mut Library<P>| edit(library, &|range| Edit::Break { range });
+    paste(library, "A table with a header, aligned columns, and a cell that wraps.");
+    enter(library);
+    paste(
+        library,
+        "| Item | Qty | Price |\n|:---|:---:|---:|\n| Tea | 2 | 4.50 |\n\
+         | A long name for a coffee blend from the hills above the lake, roasted dark and slow, that needs more than one line to show | 1 | 12.00 |\n\
+         | **Milk** | 10 | 0.99 |",
+    );
+    enter(library);
+    for n in 1..=19 {
+        paste(library, &format!("Line {n} of the text between the two tables."));
+        enter(library);
+    }
+    let mut rows = String::from("| Day | Plan |\n|---|---|\n");
+    for day in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
+        rows.push_str(&format!("| {day} | Rest, read, and write a little |\n"));
+    }
+    paste(library, rows.trim_end());
+    enter(library);
+    paste(library, "After the tables.");
+
+    let space = library.create_space(Layout::Canvas, now);
+    library.rename_space(space, "Table space", now);
+    library
+        .edit(
+            space,
+            Selected::Nothing,
+            Edit::AddBox {
+                origin: [80., 80.],
+                text: "Name\tRole\nAda\tEngineer\nGrace\tRear admiral".into(),
+                kind: BlockKind::Table(flumen_model::Table::new(2, true)),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            },
+            now,
+        )
+        .expect("a box with a table");
+    page
+}
+
 fn seed_cards<P: Persist>(library: &mut Library<P>, space: SpaceId, n: usize) {
     let now = Timestamp::now();
     let mut blocks = vec![(

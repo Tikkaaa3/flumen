@@ -150,6 +150,11 @@ pub const CALLOUT: Glyph = filled(
     "M6 5.5h12A1.5 1.5 0 0 1 19.5 7v10a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 17V7A1.5 1.5 0 0 1 6 5.5zM11 10h5.5M8 14.5h8.5",
     "M7.6 10a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0-2.2 0",
 );
+/// The Table button: a frame with a header line, a row line, and a
+/// column line.
+pub const TABLE: Glyph = glyph(
+    "M5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-11A1.5 1.5 0 0 1 5.5 5zM4 9.5h16M4 14.2h16M10 9.5V19",
+);
 /// A callout's icon for each look: a note, a tip, a warning, danger, and
 /// a question.
 pub const CALLOUT_NOTE: Glyph = glyph("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 11v5M12 8v.01");

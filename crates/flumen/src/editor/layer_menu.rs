@@ -175,6 +175,7 @@ impl DocumentEditor {
                     ));
                 }
                 rows.extend(self.card_rows(card, theme, cx));
+                rows.extend(self.table_rows(cx));
                 rows
             }
             MenuKind::Image(block) => {

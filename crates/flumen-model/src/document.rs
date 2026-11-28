@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::callout::Callout;
+use crate::table::Table;
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt};
 use crate::id::{BlockId, BoxId, ConnectionId, ShapeId, SpaceId, StrokeId};
@@ -51,6 +52,10 @@ pub enum BlockKind {
     /// lines, which keep marks and links but hold no list or code block.
     /// A folded one shows only its title.
     Callout(Callout),
+    /// A table: its text holds the cells, parted by `'\t'`, and the rows,
+    /// parted by `'\n'`, every row with as many cells as the table has
+    /// columns. Marks and links run over the whole text.
+    Table(Table),
     /// Its text and marks are empty. On a canvas it is the only block of
     /// its box, with `ImageFit::Box`. On Pages it has `ImageFit::Own`.
     Image {
@@ -114,8 +119,20 @@ impl BlockKind {
     pub fn is_multiline(self) -> bool {
         matches!(
             self,
-            BlockKind::Code(_) | BlockKind::Card | BlockKind::Callout(_)
+            BlockKind::Code(_) | BlockKind::Card | BlockKind::Callout(_) | BlockKind::Table(_)
         )
+    }
+
+    /// The table, for a table block.
+    pub fn table(self) -> Option<Table> {
+        match self {
+            BlockKind::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    pub fn is_table(self) -> bool {
+        matches!(self, BlockKind::Table(_))
     }
 
     pub fn is_callout(self) -> bool {
@@ -418,6 +435,7 @@ impl Block {
             | BlockKind::NoteCard { .. }
             | BlockKind::LinkCard => false,
             BlockKind::Card | BlockKind::Callout(_) => self.text.bytes().all(|b| b == b'\n'),
+            BlockKind::Table(_) => self.text.bytes().all(|b| b == b'\n' || b == b'\t'),
             _ => self.text.is_empty(),
         }
     }

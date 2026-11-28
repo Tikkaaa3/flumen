@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::callout::{Callout, callout_parts};
+use crate::table::{ColAlign, Table};
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel, MAX_DEPTH};
@@ -1027,6 +1028,7 @@ where
         // under a paragraph, where it would read back as a heading.
         BlockKind::Divider => Some(("---".to_owned(), None)),
         BlockKind::Callout(callout) => Some((format_callout(callout, text, marks, titles), None)),
+        BlockKind::Table(table) => Some((format_table(table, text, marks, titles), None)),
         BlockKind::Image { image, .. } => {
             let file_name = image_file_name(image.hash, image_names, assets, ext_of);
             let alt = escape_alt(block.alt());
@@ -1131,6 +1133,51 @@ fn format_callout(callout: Callout, text: &str, marks: &Marks, titles: LinkNames
         out.push_str(&prefixed(">", &format_inline(text, marks, line, titles)));
     }
     out
+}
+
+/// A GFM table: a header row, the row of dashes with each column's
+/// alignment, then the other rows. A table with no header writes an empty
+/// one, which reads back as no header. A `|` in a cell is escaped.
+fn format_table(table: Table, text: &str, marks: &Marks, titles: LinkNames<'_>) -> String {
+    let rows = crate::table_cells(text);
+    let line = |cells: Vec<String>| {
+        let cells: Vec<String> = cells
+            .iter()
+            .map(|cell| match cell.is_empty() {
+                true => " ".to_owned(),
+                false => format!(" {cell} "),
+            })
+            .collect();
+        format!("|{}|", cells.join("|"))
+    };
+    let cell = |range: Range<u32>| {
+        // A cell isn't at a line start: `| 1. One |` stays.
+        format_inline_at(text, marks, range, false, titles).replace('|', "\\|")
+    };
+    let cols = table.cols().max(rows.iter().map(Vec::len).max().unwrap_or(1));
+    let padded = |row: &Vec<Range<u32>>| {
+        let mut cells: Vec<String> = row.iter().cloned().map(cell).collect();
+        cells.resize(cols, String::new());
+        cells
+    };
+    let mut out = vec![];
+    let mut body = rows.iter();
+    match table.header {
+        true => out.push(line(body.next().map(padded).unwrap_or_default())),
+        false => out.push(line(vec![String::new(); cols])),
+    }
+    let dashes = (0..cols)
+        .map(|col| match table.align(col) {
+            ColAlign::None => "---",
+            ColAlign::Left => ":---",
+            ColAlign::Center => ":---:",
+            ColAlign::Right => "---:",
+        })
+        .map(str::to_owned)
+        .collect();
+    out.push(line(dashes));
+    out.extend(body.map(|row| line(padded(row))));
+    out.join("\n")
 }
 
 fn format_card(text: &str, marks: &Marks, style: Style<'_>) -> String {

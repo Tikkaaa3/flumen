@@ -46,6 +46,7 @@ mod shape_link;
 mod sketch;
 mod snap;
 mod surface;
+mod table;
 mod toolbar;
 
 use std::collections::{HashMap, HashSet};
@@ -281,6 +282,14 @@ actions!(
         WritePick,
         DeletePick,
         AimNewBox,
+        InsertRowAbove,
+        InsertRowBelow,
+        InsertColumnLeft,
+        InsertColumnRight,
+        DeleteTableRow,
+        DeleteTableColumn,
+        StepColumnAlign,
+        ToggleHeaderRow,
         NoteCardPick,
         LinkCardForm,
         OpenPick,
@@ -2601,12 +2610,21 @@ impl DocumentEditor {
     /// A picked image goes to the clipboard as its file. Text copies as
     /// text, which leaves out any image in the span.
     /// `Tab` and `Shift+Tab`: list lines in the selection move a level in
-    /// or out, as one step. Elsewhere `Tab` types a tab, as it always has.
+    /// or out, as one step. In a table they move to the next cell or the
+    /// one before, and `Tab` in the last cell adds a row. Elsewhere `Tab`
+    /// types a tab, as it always has.
     fn indent(&mut self, out: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection else {
             return;
         };
         if self.caret_on_face(cx) || self.marked.is_some() {
+            return;
+        }
+        let op = match out {
+            true => flumen_model::TableOp::Prev,
+            false => flumen_model::TableOp::Next,
+        };
+        if self.table_op(op, window, cx) {
             return;
         }
         let doc = self.document(cx);
@@ -2893,11 +2911,15 @@ impl DocumentEditor {
         let Some(blocks) = self.scope(cx) else {
             return;
         };
-        // Down from the last row of a last card, image, or code block goes
-        // on to a new line after it.
+        // Down from the last row of a last card, image, code block, or
+        // table goes on to a new line after it.
         if !select && dir == Dir::Forward && block + 1 == frame.len() {
+            let goal = self.goal(&frame, at, window, cx);
             let layout = self.layout_of(&frame, block, window, cx);
-            let last_row = layout.row_of(head.offset, self.affinity) + 1 >= layout.rows().len();
+            let row = layout.row_of(head.offset, self.affinity);
+            let last_row = layout
+                .row_step(row, true, goal - layout.style.inset)
+                .is_none();
             if last_row && self.past_end(head, window, cx) {
                 return;
             }
@@ -4023,6 +4045,11 @@ impl Render for DocumentEditor {
         }
         let picking = !self.pdf && self.canvas.is_some() && no_caret && self.pick_now().is_some();
         let writable = picking && self.writable_pick(cx).is_some();
+        // In a table the caret's cell is said with where it is.
+        let in_table = self.selection.map(|at| at.head).and_then(|head| {
+            let block = self.document(cx).block(head.block)?;
+            table::spoken_cell(block, head.offset)
+        });
         let opens = picking && self.card_pick(cx).is_some();
         let caret_block: SharedString = self
             .selection
@@ -4030,7 +4057,10 @@ impl Render for DocumentEditor {
             .or_else(|| self.picked_card(cx))
             .filter(|_| window.is_a11y_active())
             .and_then(|id| self.document(cx).block(id))
-            .map(|block| self.cards.spoken(block).into())
+            .map(|block| match &in_table {
+                Some(cell) => cell.clone().into(),
+                None => self.cards.spoken(block).into(),
+            })
             .or_else(|| {
                 // A box picked alone says its text, as the caret's block does.
                 let id = self.writable_pick(cx).filter(|_| window.is_a11y_active())?;
@@ -4224,10 +4254,41 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))
             .on_action(cx.listener(|e, _: &LineMenu, window, cx| {
-                if !e.open_layer_menu_by_keys(window, cx) {
+                if !e.open_layer_menu_by_keys(window, cx)
+                    && !e.open_table_menu_by_keys(window, cx)
+                {
                     e.press_caret_control(window, cx)
                 }
             }))
+            // Only while the caret is in a table, so the palette offers
+            // them only there.
+            .when(self.caret_table(cx).is_some(), |el| {
+                use flumen_model::TableOp;
+                el.on_action(cx.listener(|e, _: &InsertRowAbove, w, cx| {
+                    e.table_op(TableOp::RowAbove, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &InsertRowBelow, w, cx| {
+                    e.table_op(TableOp::RowBelow, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &InsertColumnLeft, w, cx| {
+                    e.table_op(TableOp::ColLeft, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &InsertColumnRight, w, cx| {
+                    e.table_op(TableOp::ColRight, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &DeleteTableRow, w, cx| {
+                    e.table_op(TableOp::RemoveRow, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &DeleteTableColumn, w, cx| {
+                    e.table_op(TableOp::RemoveCol, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &StepColumnAlign, w, cx| {
+                    e.table_op(TableOp::StepAlign, w, cx);
+                }))
+                .on_action(cx.listener(|e, _: &ToggleHeaderRow, w, cx| {
+                    e.table_op(TableOp::ToggleHeader, w, cx);
+                }))
+            })
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
             .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
                 // On a note space the same keys make a picked box taller or

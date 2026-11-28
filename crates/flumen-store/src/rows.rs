@@ -14,7 +14,7 @@ use flumen_model::{
     TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
     UiState, Viewport,
 };
-use flumen_model::{BoxText, Callout, CalloutLook, CalloutName, TextAlign, TextSize};
+use flumen_model::{BoxText, Callout, CalloutLook, CalloutName, Table, TextAlign, TextSize};
 use flumen_model::{
     Calendar, CalendarEntry, CalendarId, CalendarSource, EventState, GoogleAccount, Synced,
     TaskEvent,
@@ -49,14 +49,16 @@ fn layout_from_key(key: &str, pdf: bool) -> Option<Layout> {
 
 /// The stored `kind`, `lang`, and `done` columns. A quote is a paragraph
 /// with a `block_quote` row, a divider one with a `block_rule` row, a
-/// callout one with a `block_callout` row, a note card one with a
-/// `block_embed` row, and a link card one with a `block_link` row.
+/// callout one with a `block_callout` row, a table one with a
+/// `block_table` row, a note card one with a `block_embed` row, and a link
+/// card one with a `block_link` row.
 fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
     match kind {
         BlockKind::Paragraph
         | BlockKind::Quote
         | BlockKind::Divider
         | BlockKind::Callout(_)
+        | BlockKind::Table(_)
         | BlockKind::NoteCard { .. }
         | BlockKind::LinkCard => ("p", None, false),
         BlockKind::Heading(HeadingLevel::One) => ("h1", None, false),
@@ -515,6 +517,10 @@ commit_statements! {
                  ON CONFLICT (block) DO UPDATE SET look = excluded.look, name = excluded.name,
                  folded = excluded.folded";
     BLOCK_CALLOUT_DELETE = "DELETE FROM block_callout WHERE block = ?1";
+    BLOCK_TABLE_UPSERT = "INSERT INTO block_table (block, cols, header, align) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (block) DO UPDATE SET cols = excluded.cols, header = excluded.header,
+                 align = excluded.align";
+    BLOCK_TABLE_DELETE = "DELETE FROM block_table WHERE block = ?1";
     NOTE_LINK_CLEAR = "DELETE FROM note_link WHERE block = ?1";
     NOTE_LINK_INSERT = "INSERT INTO note_link (block, target) VALUES (?1, ?2)
                  ON CONFLICT (block, target) DO NOTHING";
@@ -952,6 +958,17 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .execute(params![block.id().to_bytes()])?,
             };
             match block.kind() {
+                BlockKind::Table(table) => conn.prepare_cached(BLOCK_TABLE_UPSERT)?.execute(params![
+                    block.id().to_bytes(),
+                    table.cols() as i64,
+                    table.header,
+                    table.align_key()
+                ])?,
+                _ => conn
+                    .prepare_cached(BLOCK_TABLE_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+            };
+            match block.kind() {
                 // The store's CHECK wants a title; one the card never had
                 // stays a word, so the row always fits.
                 BlockKind::NoteCard { target } => {
@@ -1004,6 +1021,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached(BLOCK_RULE_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_CALLOUT_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_TABLE_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_EMBED_DELETE)?
                 .execute(params![id.to_bytes()])?;
@@ -2704,7 +2723,10 @@ pub(crate) fn load_document(
                  (SELECT folded FROM block_callout WHERE block_callout.block = block.id),
                  (SELECT target FROM block_embed WHERE block_embed.block = block.id),
                  (SELECT title FROM block_embed WHERE block_embed.block = block.id),
-                 (SELECT url FROM block_link WHERE block_link.block = block.id)
+                 (SELECT url FROM block_link WHERE block_link.block = block.id),
+                 (SELECT cols FROM block_table WHERE block_table.block = block.id),
+                 (SELECT header FROM block_table WHERE block_table.block = block.id),
+                 (SELECT align FROM block_table WHERE block_table.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -3081,6 +3103,27 @@ fn callout_from_row(
     Ok(Some(Callout { look, folded, name }))
 }
 
+/// A `block_table` row's cols, header, and align columns, `None` when the
+/// block has no row.
+fn table_from_row(
+    cols: Option<i64>,
+    header: Option<i64>,
+    align: Option<String>,
+) -> Result<Option<Table>, String> {
+    let Some(cols) = cols else {
+        return Ok(None);
+    };
+    let header = match header {
+        Some(0) => false,
+        Some(1) => true,
+        other => return Err(format!("table header is {other:?}")),
+    };
+    let align = align.unwrap_or_default();
+    Table::from_stored(cols, header, &align)
+        .map(Some)
+        .ok_or_else(|| format!("table of {cols} columns aligned {align:?}"))
+}
+
 fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     let raw_id: Vec<u8> = row.get(0).map_err(|e| format!("block: {e}"))?;
     let id = BlockId::from_bytes(&raw_id)
@@ -3107,6 +3150,13 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     let rule: bool = row.get(17).map_err(column)?;
     let callout = callout_from_row(row.get(18).map_err(column)?, row.get(19).map_err(column)?, row.get(20).map_err(column)?)
         .map_err(bad)?;
+    // Columns 21 to 23 are a card's, read below.
+    let table = table_from_row(
+        row.get(24).map_err(column)?,
+        row.get(25).map_err(column)?,
+        row.get(26).map_err(column)?,
+    )
+    .map_err(bad)?;
     let depth: Option<u8> = row.get(15).map_err(column)?;
     let kind = kind_from_key(&key, lang.as_deref(), done, image.clone()).ok_or_else(|| {
         bad(if key == "image" || image != NO_IMAGE {
@@ -3118,14 +3168,16 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         })
     })?;
     let text: String = row.get(5).map_err(column)?;
-    let kind = match (kind, quote, rule, callout) {
-        (BlockKind::Paragraph, true, false, None) => BlockKind::Quote,
-        (BlockKind::Paragraph, false, true, None) => BlockKind::Divider,
-        (BlockKind::Paragraph, false, false, Some(callout)) => BlockKind::Callout(callout),
-        (kind, false, false, None) => kind,
-        (kind, true, _, _) => return Err(bad(format!("a quote row on a {kind:?}"))),
-        (kind, false, true, _) => return Err(bad(format!("a divider row on a {kind:?}"))),
-        (kind, false, false, Some(_)) => return Err(bad(format!("a callout row on a {kind:?}"))),
+    let kind = match (kind, quote, rule, callout, table) {
+        (BlockKind::Paragraph, true, false, None, None) => BlockKind::Quote,
+        (BlockKind::Paragraph, false, true, None, None) => BlockKind::Divider,
+        (BlockKind::Paragraph, false, false, Some(callout), None) => BlockKind::Callout(callout),
+        (BlockKind::Paragraph, false, false, None, Some(table)) => BlockKind::Table(table),
+        (kind, false, false, None, None) => kind,
+        (kind, true, _, _, _) => return Err(bad(format!("a quote row on a {kind:?}"))),
+        (kind, false, true, _, _) => return Err(bad(format!("a divider row on a {kind:?}"))),
+        (kind, false, false, Some(_), _) => return Err(bad(format!("a callout row on a {kind:?}"))),
+        (kind, false, false, None, Some(_)) => return Err(bad(format!("a table row on a {kind:?}"))),
     };
     let embed: Option<Vec<u8>> = row.get(21).map_err(column)?;
     let embed_title: Option<String> = row.get(22).map_err(column)?;

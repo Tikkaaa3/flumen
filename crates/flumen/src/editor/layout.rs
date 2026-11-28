@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use flumen_model::{
     Block, BlockId, BlockKind, CardParts, HeadingLevel, Image, ImageFit, ImageHash, Mark, Rev,
-    Side, TextAlign, TextSize,
+    Side, Table, TextAlign, TextSize,
 };
 use gpui::{
     FontId, FontStyle, FontWeight, GlyphId, LineLayout, Pixels, SharedString, Size, TextRun,
@@ -58,6 +58,14 @@ pub const DEPTH_STEP: Pixels = px(24.);
 
 /// A callout's text starts this far in, past its icon.
 pub const CALLOUT_INSET: Pixels = px(38.);
+
+/// The room inside a table's cell, left and right of its text.
+pub const TABLE_PAD_X: Pixels = px(10.);
+/// The room inside a table's row, above and below its tallest cell's text.
+pub const TABLE_PAD_Y: Pixels = px(6.);
+/// The narrowest a table's column's text gets, unless the room is too
+/// narrow for every column to have it.
+const TABLE_MIN_COL: Pixels = px(32.);
 
 impl BlockStyle {
     pub fn of(kind: BlockKind) -> BlockStyle {
@@ -123,6 +131,11 @@ impl BlockStyle {
                 right: px(30.),
                 before: px(10.),
                 pad: px(8.),
+                ..text
+            },
+            // Its rows hold their own padding, so the block has none.
+            BlockKind::Table(_) => BlockStyle {
+                before: px(12.),
                 ..text
             },
             // Room for the bar down its left.
@@ -244,6 +257,72 @@ pub struct BlockLayout {
     /// its ink doesn't, so a painter adds it. Empty when every row is on
     /// the left.
     shifts: Vec<Pixels>,
+    /// Set only for a table: where its columns and its rows sit.
+    table: Option<Box<TableRows>>,
+}
+
+/// A table laid out: one row of the table is a band as tall as its tallest
+/// cell, with each cell's wrapped lines inside it. The block's rows are
+/// its cells' lines in text order, the first cell's lines, then the next
+/// cell's, so a row's bytes stay one run of the text, and each row's band,
+/// column, and top say where it shows. A page break falls between bands.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TableRows {
+    /// Each column's left edge and width from the text's left edge, its
+    /// cell's padding included.
+    pub cols: Vec<(Pixels, Pixels)>,
+    /// Each row of the table, top to bottom.
+    pub bands: Vec<Band>,
+    /// The first band is a header.
+    pub header: bool,
+    /// Each of the block's rows: its line box's top from the block's top.
+    tops: Vec<Pixels>,
+    /// Each of the block's rows: its band and its column.
+    cells: Vec<(usize, usize)>,
+    pad: Pixels,
+}
+
+/// One row of a table: the block's rows its cells hold, and its top from
+/// the block's top and its height, padding included.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Band {
+    pub rows: Range<usize>,
+    pub top: Pixels,
+    pub height: Pixels,
+}
+
+impl TableRows {
+    /// The table's width, every column's padding included.
+    pub fn width(&self) -> Pixels {
+        self.cols.last().map_or(px(0.), |(x, w)| *x + *w)
+    }
+
+    /// The band and column of the block's `row`.
+    pub fn cell(&self, row: usize) -> (usize, usize) {
+        self.cells.get(row).copied().unwrap_or((0, 0))
+    }
+
+    /// The block's rows that cell `band`, `col` holds.
+    fn cell_rows(&self, band: usize, col: usize) -> Range<usize> {
+        let rows = self.bands[band].rows.clone();
+        let start = rows
+            .clone()
+            .find(|row| self.cells[*row].1 == col)
+            .unwrap_or(rows.start);
+        let end = (start..rows.end)
+            .find(|row| self.cells[*row].1 != col)
+            .unwrap_or(rows.end);
+        start..end.max(start + 1)
+    }
+
+    /// The column under `x`, from the text's left edge, or the nearer end
+    /// one beyond them.
+    fn col_at(&self, x: Pixels) -> usize {
+        self.cols
+            .iter()
+            .position(|(left, width)| x < *left + *width)
+            .unwrap_or(self.cols.len().saturating_sub(1))
+    }
 }
 
 /// A card's text shaped without its image tokens, and each image by the
@@ -391,6 +470,7 @@ impl BlockLayout {
             imaged: None,
             face_images: vec![],
             shifts: vec![],
+            table: None,
         }
     }
 
@@ -516,6 +596,7 @@ impl BlockLayout {
             imaged: None,
             face_images: images,
             shifts: vec![],
+            table: None,
         })
     }
 
@@ -610,6 +691,7 @@ impl BlockLayout {
                 .map(|(row, hash)| (row + first, hash))
                 .collect(),
             shifts: vec![],
+            table: None,
         }
     }
 
@@ -652,6 +734,119 @@ impl BlockLayout {
 
     pub fn line_height(&self) -> Pixels {
         self.style.line_height
+    }
+
+    /// A table's columns and rows, for a table.
+    pub fn table(&self) -> Option<&TableRows> {
+        self.table.as_deref()
+    }
+
+    /// The top of `row`'s line box from the block's top.
+    pub fn row_top(&self, row: usize) -> Pixels {
+        match &self.table {
+            Some(table) => table.tops.get(row).copied().unwrap_or_default(),
+            None => self.style.line_height * row as f32,
+        }
+    }
+
+    /// The top of what a page break keeps `row` with: its table row's band,
+    /// or the row itself.
+    fn unit_top(&self, row: usize) -> Pixels {
+        match &self.table {
+            Some(table) => table.bands[table.cell(row).0].top,
+            None => self.row_top(row),
+        }
+    }
+
+    /// How far below the top of a piece that starts at row `start` the line
+    /// box of `row` sits.
+    pub fn row_offset(&self, start: usize, row: usize) -> Pixels {
+        self.row_top(row) - self.unit_top(start)
+    }
+
+    /// How tall the rows of `rows` stand together, as one piece.
+    pub fn span(&self, rows: Range<usize>) -> Pixels {
+        if rows.is_empty() {
+            return px(0.);
+        }
+        match &self.table {
+            Some(table) => {
+                let last = &table.bands[table.cell(rows.end - 1).0];
+                last.top + last.height - self.unit_top(rows.start)
+            }
+            None => self.style.line_height * rows.len() as f32,
+        }
+    }
+
+    /// What a page break never cuts, in order, each with its height: a
+    /// table's rows, or every row on its own.
+    pub fn units(&self) -> Vec<(Range<usize>, Pixels)> {
+        match &self.table {
+            Some(table) => table
+                .bands
+                .iter()
+                .map(|band| (band.rows.clone(), band.height))
+                .collect(),
+            None => (0..self.rows.len())
+                .map(|row| (row..row + 1, self.style.line_height))
+                .collect(),
+        }
+    }
+
+    /// The row among `rows` nearest a point `dy` below the top of the piece
+    /// that starts at `rows.start` and `x` right of the text's left edge.
+    /// In a table the point's band and column pick the cell, and its y the
+    /// line in it.
+    pub fn row_near(&self, rows: Range<usize>, dy: Pixels, x: Pixels) -> usize {
+        let last = rows.end.max(rows.start + 1) - 1;
+        let Some(table) = &self.table else {
+            let ix = (dy / self.style.line_height).floor().max(0.) as usize;
+            return (rows.start + ix).min(last);
+        };
+        let y = dy + self.unit_top(rows.start);
+        let (first_band, last_band) = (table.cell(rows.start).0, table.cell(last).0);
+        let band = (first_band..=last_band)
+            .find(|band| y < table.bands[*band].top + table.bands[*band].height)
+            .unwrap_or(last_band);
+        let cell = table.cell_rows(band, table.col_at(x));
+        let line = ((y - table.bands[band].top - table.pad) / self.style.line_height).floor();
+        (cell.start + line.max(0.) as usize).min(cell.end - 1)
+    }
+
+    /// The row Up or Down goes to from `row`, aiming for `x` from the
+    /// text's left edge: in a table the line above or below in its cell,
+    /// else the cell above or below in that column. `None` past the
+    /// block's first or last row.
+    pub fn row_step(&self, row: usize, forward: bool, x: Pixels) -> Option<usize> {
+        let Some(table) = &self.table else {
+            return match forward {
+                true => (row + 1 < self.rows.len()).then_some(row + 1),
+                false => row.checked_sub(1),
+            };
+        };
+        let (band, col) = table.cell(row);
+        let cell = table.cell_rows(band, col);
+        match forward {
+            true if row + 1 < cell.end => Some(row + 1),
+            false if row > cell.start => Some(row - 1),
+            true => (band + 1 < table.bands.len())
+                .then(|| table.cell_rows(band + 1, table.col_at(x)).start),
+            false => band
+                .checked_sub(1)
+                .map(|above| table.cell_rows(above, table.col_at(x)).end - 1),
+        }
+    }
+
+    /// The row Up or Down lands on coming into the block: its last row
+    /// from below, its first from above, in a table in the column of `x`.
+    pub fn edge_row(&self, from_below: bool, x: Pixels) -> usize {
+        let Some(table) = &self.table else {
+            return if from_below { self.rows.len() - 1 } else { 0 };
+        };
+        match from_below {
+            true => table.cell_rows(table.bands.len() - 1, table.col_at(x)).end - 1,
+            false => table.cell_rows(0, table.col_at(x)).start,
+        }
     }
 
     /// The row a caret at `offset` is drawn on.
@@ -753,6 +948,9 @@ fn cloze_face(
 
 /// A block's text shaped in `room`, without a cloze card's faces.
 fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> BlockLayout {
+    if let Some(table) = block.kind().table() {
+        return shape_table(block, table, room, text_system);
+    }
     let style = room.block_style(block);
     let text = SharedString::from(block.text().to_owned());
     let runs = text_runs(block, &style);
@@ -822,7 +1020,201 @@ fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> Bloc
         imaged: None,
         face_images: vec![],
         shifts,
+        table: None,
     }
+}
+
+/// A table's cells shaped each at its column's width: columns share the
+/// room by how wide their text is, a column that fits keeping its own
+/// width and the rest sharing what is left. Each cell's lines take its
+/// column's alignment, and each table row is as tall as its tallest cell.
+fn shape_table(
+    block: &Block,
+    table: Table,
+    room: Room,
+    text_system: &WindowTextSystem,
+) -> BlockLayout {
+    let style = room.block_style(block);
+    let text = block.text();
+    let runs = text_runs(block, &style);
+    let code = code_spans(block);
+    let glyph_width = |font| text_system.bounding_box(font, style.font_size).size.width;
+    let cells = flumen_model::table_cells(text);
+    let cols = cells.iter().map(Vec::len).max().unwrap_or(1);
+    let (pad_x, pad_y) = (TABLE_PAD_X * style.scale, TABLE_PAD_Y * style.scale);
+    let shape = |range: &Range<u32>, wrap: Option<Pixels>| {
+        if range.is_empty() {
+            return None;
+        }
+        let cell = SharedString::from(text[range.start as usize..range.end as usize].to_owned());
+        let runs = slice_runs(&runs, range.clone());
+        match text_system.shape_text(cell, style.font_size, &runs, wrap, None) {
+            Ok(lines) => lines.into_iter().next(),
+            Err(error) => {
+                log_shape_error_once(&format!("{error:#}"));
+                None
+            }
+        }
+    };
+    let natural: Vec<Vec<_>> = cells
+        .iter()
+        .map(|row| row.iter().map(|range| shape(range, None)).collect())
+        .collect();
+    let mut wants = vec![TABLE_MIN_COL * style.scale; cols];
+    for row in &natural {
+        for (col, line) in row.iter().enumerate() {
+            if let Some(line) = line {
+                wants[col] = wants[col].max(line.unwrapped_layout.width.ceil());
+            }
+        }
+    }
+    let room_for_text = (room.width - pad_x * 2. * cols as f32).max(px(8.) * cols as f32);
+    let widths = shared_widths(&wants, room_for_text);
+    let mut col_geom = Vec::with_capacity(cols);
+    let mut x = px(0.);
+    for width in &widths {
+        col_geom.push((x, *width + pad_x * 2.));
+        x += *width + pad_x * 2.;
+    }
+    let line_height = style.line_height;
+    let (mut rows, mut ink, mut shifts) = (vec![], vec![], vec![]);
+    let (mut tops, mut cell_of, mut bands) = (vec![], vec![], vec![]);
+    let mut top = px(0.);
+    let mut line_id = 0;
+    for (r, row) in cells.iter().enumerate() {
+        let first = rows.len();
+        let mut tallest = 1;
+        for (c, range) in row.iter().enumerate() {
+            let width = widths[c.min(cols - 1)];
+            let wrapped;
+            let shaped = match &natural[r][c] {
+                Some(line) if line.unwrapped_layout.width > width => {
+                    wrapped = shape(range, Some(width));
+                    wrapped.as_ref()
+                }
+                other => other.as_ref(),
+            };
+            let (cell_rows, cell_ink) = match shaped {
+                Some(line) => {
+                    let layout = &line.unwrapped_layout;
+                    let wraps = line.wrap_boundaries();
+                    let cell_rows = crate::rows::line_rows(layout, wraps, line_id, range.start);
+                    let cell_ink = line_ink(
+                        layout,
+                        wraps,
+                        range.start,
+                        line_height,
+                        &code,
+                        false,
+                        &glyph_width,
+                    );
+                    (cell_rows, cell_ink)
+                }
+                None => (
+                    vec![Row {
+                        line: line_id,
+                        bytes: range.start..range.start,
+                        stops: vec![(range.start, px(0.))],
+                    }],
+                    vec![RowInk::default()],
+                ),
+            };
+            tallest = tallest.max(cell_rows.len());
+            let share = table.align(c).share();
+            for (k, (mut cell_row, row_ink)) in cell_rows.into_iter().zip(cell_ink).enumerate() {
+                let reach = cell_row.stops.last().map_or(px(0.), |(_, x)| *x);
+                let shift = col_geom[c.min(cols - 1)].0 + pad_x + ((width - reach) * share).max(px(0.));
+                for (_, x) in &mut cell_row.stops {
+                    *x += shift;
+                }
+                rows.push(cell_row);
+                ink.push(row_ink);
+                shifts.push(shift);
+                tops.push(top + pad_y + line_height * k as f32);
+                cell_of.push((r, c));
+            }
+            line_id += 1;
+        }
+        let height = line_height * tallest as f32 + pad_y * 2.;
+        bands.push(Band {
+            rows: first..rows.len(),
+            top,
+            height,
+        });
+        top += height;
+    }
+    BlockLayout {
+        rows,
+        ink,
+        muted: false,
+        style,
+        card: None,
+        face: None,
+        image: None,
+        cloze: None,
+        imaged: None,
+        face_images: vec![],
+        shifts,
+        table: Some(Box::new(TableRows {
+            cols: col_geom,
+            bands,
+            header: table.header,
+            tops,
+            cells: cell_of,
+            pad: pad_y,
+        })),
+    }
+}
+
+/// Each column's text width: what it wants while every column fits in
+/// `room`, else the columns that want less than an even share keep it and
+/// the others share what is left evenly.
+fn shared_widths(wants: &[Pixels], room: Pixels) -> Vec<Pixels> {
+    let total: f32 = wants.iter().map(|w| f32::from(*w)).sum();
+    if total <= f32::from(room) || wants.is_empty() {
+        return wants.to_vec();
+    }
+    let mut fixed = vec![false; wants.len()];
+    let (mut left, mut count) = (room, wants.len());
+    loop {
+        let share = left / count as f32;
+        let mut changed = false;
+        for (col, want) in wants.iter().enumerate() {
+            if !fixed[col] && *want <= share {
+                fixed[col] = true;
+                left -= *want;
+                count -= 1;
+                changed = true;
+            }
+        }
+        if !changed || count == 0 {
+            break;
+        }
+    }
+    let share = (left / count.max(1) as f32).max(px(8.));
+    wants
+        .iter()
+        .zip(fixed)
+        .map(|(want, fixed)| if fixed { *want } else { share })
+        .collect()
+}
+
+/// The runs of `runs`, which tile a block's text, that cover `range`, cut
+/// to it.
+fn slice_runs(runs: &[TextRun], range: Range<u32>) -> Vec<TextRun> {
+    let mut out = vec![];
+    let mut at = 0u32;
+    for run in runs {
+        let (lo, hi) = (at, at + run.len as u32);
+        at = hi;
+        let (from, to) = (lo.max(range.start), hi.min(range.end));
+        if from < to {
+            let mut cut = run.clone();
+            cut.len = (to - from) as usize;
+            out.push(cut);
+        }
+    }
+    out
 }
 
 /// Moves each row right by its share of the room it leaves in `wrap`, its
@@ -889,6 +1281,7 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
         imaged: None,
         face_images: vec![],
         shifts: vec![],
+        table: None,
     }
 }
 
@@ -1110,10 +1503,18 @@ fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
         underline: None,
         strikethrough: None,
     };
-    // A callout's title is set a little heavier than its body.
+    // A callout's title is set a little heavier than its body, and a
+    // table's header row bold.
     let title_end = match block.kind() {
         BlockKind::Callout(_) => flumen_model::callout_parts(block.text()).0.end,
+        BlockKind::Table(table) if table.header => {
+            block.text().find('\n').unwrap_or(block.text().len()) as u32
+        }
         _ => 0,
+    };
+    let title_weight = match block.kind() {
+        BlockKind::Table(_) => FontWeight::BOLD,
+        _ => FontWeight::SEMIBOLD,
     };
     let runs = block.marks().runs().flat_map(|(range, set)| {
         let cut = title_end.clamp(range.start, range.end);
@@ -1127,7 +1528,7 @@ fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
             run.font.weight = if set.contains(Mark::Bold) {
                 FontWeight::BOLD
             } else if range.start < title_end {
-                FontWeight::SEMIBOLD
+                title_weight
             } else {
                 style.weight
             };
@@ -1868,5 +2269,84 @@ pub(crate) mod tests {
             "halfway between the baseline and half the ascent above it"
         );
         assert_eq!(ink(&[], false)[0].strike, None);
+    }
+
+    /// A table of two bands: the first's left cell wraps to two lines and
+    /// its right cell has one; the second has a line in each cell.
+    fn table_layout() -> BlockLayout {
+        let row = |line: usize, bytes: std::ops::Range<u32>, x: f32| Row {
+            line,
+            stops: vec![(bytes.start, px(x)), (bytes.end, px(x + 20.))],
+            bytes,
+        };
+        let style = BlockStyle::of(BlockKind::Paragraph);
+        let mut layout = BlockLayout::from_rows(
+            vec![
+                row(0, 0..4, 10.),
+                row(0, 4..8, 10.),
+                row(1, 9..12, 110.),
+                row(2, 13..15, 10.),
+                row(3, 16..18, 110.),
+            ],
+            style,
+        );
+        let pad = TABLE_PAD_Y;
+        let line = style.line_height;
+        let first = line * 2. + pad * 2.;
+        layout.table = Some(Box::new(TableRows {
+            cols: vec![(px(0.), px(100.)), (px(100.), px(100.))],
+            bands: vec![
+                Band {
+                    rows: 0..3,
+                    top: px(0.),
+                    height: first,
+                },
+                Band {
+                    rows: 3..5,
+                    top: first,
+                    height: line + pad * 2.,
+                },
+            ],
+            header: true,
+            tops: vec![pad, pad + line, pad, first + pad, first + pad],
+            cells: vec![(0, 0), (0, 0), (0, 1), (1, 0), (1, 1)],
+            pad,
+        }));
+        layout
+    }
+
+    #[test]
+    fn a_table_breaks_between_its_rows_and_each_is_as_tall_as_its_tallest_cell() {
+        let layout = table_layout();
+        let line = layout.line_height();
+        let units = layout.units();
+        assert_eq!(units.len(), 2, "one unit per table row");
+        assert_eq!(units[0], (0..3, line * 2. + TABLE_PAD_Y * 2.));
+        assert_eq!(layout.span(3..5), line + TABLE_PAD_Y * 2.);
+        assert_eq!(layout.row_offset(3, 4), TABLE_PAD_Y, "a piece starts at its band");
+        assert_eq!(layout.row_offset(0, 1), TABLE_PAD_Y + line);
+    }
+
+    #[test]
+    fn a_point_in_a_table_finds_its_cell_and_up_and_down_keep_the_column() {
+        let layout = table_layout();
+        let line = layout.line_height();
+        assert_eq!(layout.row_near(0..5, TABLE_PAD_Y + line + px(2.), px(20.)), 1);
+        assert_eq!(layout.row_near(0..5, TABLE_PAD_Y + line + px(2.), px(150.)), 2, "a short cell's last line");
+        assert_eq!(layout.row_near(0..5, line * 3., px(150.)), 4);
+        assert_eq!(layout.row_step(0, true, px(20.)), Some(1), "the next line in its cell");
+        assert_eq!(layout.row_step(1, true, px(20.)), Some(3), "the cell below");
+        assert_eq!(layout.row_step(2, true, px(150.)), Some(4));
+        assert_eq!(layout.row_step(4, true, px(150.)), None, "past the table");
+        assert_eq!(layout.row_step(3, false, px(20.)), Some(1), "the cell above's last line");
+        assert_eq!(layout.edge_row(true, px(150.)), 4);
+        assert_eq!(layout.edge_row(false, px(150.)), 2);
+    }
+
+    #[test]
+    fn columns_that_fit_keep_their_width_and_the_rest_share_what_is_left() {
+        let wants = [px(50.), px(400.), px(300.)];
+        assert_eq!(shared_widths(&wants, px(800.)), wants.to_vec(), "all fit");
+        assert_eq!(shared_widths(&wants, px(450.)), vec![px(50.), px(200.), px(200.)]);
     }
 }

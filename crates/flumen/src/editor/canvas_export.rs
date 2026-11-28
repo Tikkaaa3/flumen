@@ -961,12 +961,11 @@ fn emit_column(
         let Some(origin) = frame.piece_origin(block_ix) else {
             continue;
         };
-        let line_height = f32::from(layout.line_height());
         let inset = f32::from(layout.style.inset);
         let font_size = layout.style.font_size;
         for row_ix in 0..layout.rows().len() {
             let row_ink = layout.ink(row_ix);
-            let row_y = f32::from(origin.y) + line_height * row_ix as f32;
+            let row_y = f32::from(origin.y) + f32::from(layout.row_top(row_ix));
             for chip in &row_ink.backgrounds {
                 let (xs, top, height) = painter::chip_box(row_ink, chip, font_size);
                 let x = f32::from(origin.x) + inset + f32::from(layout.shift(row_ix) + xs.start);
@@ -1033,6 +1032,9 @@ fn emit_column(
         if let BlockKind::Callout(callout) = block.kind() {
             emit_callout_title(svg, callout, block.text(), origin, layout, theme);
         }
+        if let Some(grid) = frame.block_table_grid(block_ix) {
+            emit_table_grid(svg, &grid, theme);
+        }
         if block.kind() == BlockKind::Quote {
             let (bar, bar_a) = hsla_hex(tint.map_or(theme.border, |tint| tint.opacity(0.5)));
             let rows = layout.rows().len().max(1) as f32;
@@ -1055,6 +1057,55 @@ fn emit_column(
     for (panel, lang) in code_badges {
         emit_code_badge(svg, panel, lang, text_system, theme);
     }
+}
+
+/// A table's grid, as the page paints it: a faint fill under its header,
+/// and one-unit lines round it, between its rows, and between its columns.
+fn emit_table_grid(svg: &mut String, grid: &super::surface::TableGrid, theme: &Theme) {
+    let (Some(first), Some(last)) = (grid.bands.first(), grid.bands.last()) else {
+        return;
+    };
+    let (left, top) = (f32::from(first.left()), f32::from(first.top()));
+    let (width, bottom) = (f32::from(first.size.width), f32::from(last.bottom()));
+    if grid.header {
+        let (fill, fill_a) = hsla_hex(theme.code);
+        let _ = writeln!(
+            svg,
+            r#"    <rect x="{}" y="{}" width="{}" height="{}" fill="{fill}"{}/>"#,
+            fmt_f(left),
+            fmt_f(top),
+            fmt_f(width),
+            fmt_f(f32::from(first.size.height)),
+            fill_opacity_attr(fill_a),
+        );
+    }
+    let (line, line_a) = hsla_hex(theme.border);
+    let mut rule = |x: f32, y: f32, w: f32, h: f32| {
+        let _ = writeln!(
+            svg,
+            r#"    <rect x="{}" y="{}" width="{}" height="{}" fill="{line}"{}/>"#,
+            fmt_f(x),
+            fmt_f(y),
+            fmt_f(w),
+            fmt_f(h),
+            fill_opacity_attr(line_a),
+        );
+    };
+    for band in grid.bands.iter().skip(1) {
+        rule(left, f32::from(band.top()) - 0.5, width, 1.);
+    }
+    for x in &grid.cols {
+        rule(f32::from(*x) - 0.5, top, 1., bottom - top);
+    }
+    let _ = writeln!(
+        svg,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="{line}" stroke-width="1"{}/>"#,
+        fmt_f(left),
+        fmt_f(top),
+        fmt_f(width),
+        fmt_f(bottom - top),
+        stroke_opacity_attr(line_a),
+    );
 }
 
 /// A callout's icon in its look's colour on its title's first row, and
@@ -1444,10 +1495,15 @@ fn emit_text_block(
         _ => block.marks().links().iter().map(|link| link.range()).collect(),
     };
     let text = block.text();
+    // A table's header row is bold, as the page sets it.
+    let header_end = match block.kind() {
+        BlockKind::Table(table) if table.header => text.find('\n').unwrap_or(text.len()) as u32,
+        _ => 0,
+    };
 
     for (row_ix, row) in layout.rows().iter().enumerate() {
         let row_ink = layout.ink(row_ix);
-        let row_y = f32::from(origin.y) + line_height * row_ix as f32;
+        let row_y = f32::from(origin.y) + f32::from(layout.row_top(row_ix));
         let baseline = f32::from(row_ink.baseline);
         let baseline_y = row_y
             + if baseline > 0.0 {
@@ -1519,7 +1575,7 @@ fn emit_text_block(
                     .map(|tok| theme.token(tok))
                     .or(linked.then_some(theme.link));
 
-                let seg_weight = if mark_set.contains(Mark::Bold) {
+                let seg_weight = if mark_set.contains(Mark::Bold) || a < header_end {
                     700
                 } else {
                     base_weight
@@ -2504,6 +2560,27 @@ mod tests {
             badge_pos > code_pos,
             "language badge must emit after code text so its pill masks long first lines"
         );
+    }
+
+    #[test]
+    fn a_table_draws_its_grid_and_its_rows_by_their_bands() {
+        let text_system = test_text_system();
+        let tb = TextBox::from_stored(box_id(1), space_id(), [10.0, 10.0], 300.0, 0).unwrap();
+        let kind = BlockKind::Table(flumen_model::Table::new(2, true));
+        let table = make_block(1, box_id(1), kind, "Name\tRole\nAda\tEngineer", &[]);
+        let doc = Document::canvas(space_id(), None, vec![tb], vec![table], vec![]).unwrap();
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None);
+        assert!(svg.contains(r#"fill="none" stroke="#), "the table's outline");
+        let y_of = |word: &str| {
+            let at = svg.find(&format!(">{word}<")).expect(word);
+            let tag = &svg[svg[..at].rfind("<text").expect("its text tag")..at];
+            let y = tag.split(" y=\"").nth(1).expect("a y").split('"').next().unwrap();
+            y.parse::<f32>().unwrap()
+        };
+        assert_eq!(y_of("Name"), y_of("Role"), "one row's cells sit side by side");
+        assert!(y_of("Ada") > y_of("Name") + 26.0, "the next row is below, past its padding");
+        let bold = &svg[svg.find(">Name<").unwrap().saturating_sub(200)..svg.find(">Name<").unwrap()];
+        assert!(bold.contains("700"), "the header is bold");
     }
 
     #[test]

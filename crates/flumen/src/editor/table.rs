@@ -1,0 +1,134 @@
+//! A table's keys and menu: Tab and Shift+Tab move between its cells, and
+//! the right-click menu, Shift+F10, and the palette add and remove its rows
+//! and columns, step a column's alignment, and turn its header on or off.
+//! Each is one `Edit::Table`, so undo takes it back whole.
+
+use flumen_model::{ColAlign, Edit, Point as Caret, TableOp};
+use gpui::{App, Context, Window};
+
+use super::DocumentEditor;
+use crate::context_menu::MenuRow;
+
+impl DocumentEditor {
+    /// The caret's place, when the caret is in a table and any selection
+    /// stays in it.
+    pub(super) fn caret_table(&self, cx: &App) -> Option<Caret> {
+        let selection = self.selection?;
+        let head = selection.head;
+        let in_table = self
+            .document(cx)
+            .block(head.block)
+            .is_some_and(|block| block.kind().is_table());
+        (in_table && selection.anchor.block == head.block).then_some(head)
+    }
+
+    /// Does `op` at the caret's cell. False when the caret isn't in a
+    /// table.
+    pub(super) fn table_op(
+        &mut self,
+        op: TableOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.caret_table(cx).is_none() || self.marked.is_some() {
+            return false;
+        }
+        self.begin_input();
+        self.layer_menu = None;
+        self.apply(
+            |_, at| Some(Edit::Table { at: at.head, op }),
+            window,
+            cx,
+        )
+    }
+
+    /// `Shift+F10` or the menu key in a table opens the right-click menu
+    /// at the caret, with the table's rows in it. False outside a table.
+    pub(super) fn open_table_menu_by_keys(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(head) = self.caret_table(cx) else {
+            return false;
+        };
+        let frame = self.fresh_frame(window, cx);
+        let Some(block) = frame.index_of(head.block) else {
+            return false;
+        };
+        let spot = super::surface::Spot {
+            block,
+            offset: head.offset,
+        };
+        let Some(caret) = frame.caret_rect(spot, self.affinity) else {
+            return false;
+        };
+        let at = self.view.to_screen(caret);
+        self.layer_menu = Some(super::layer_menu::EditorMenu {
+            at: gpui::point(at.left(), at.bottom()),
+            kind: super::layer_menu::MenuKind::Text,
+        });
+        cx.notify();
+        true
+    }
+
+    /// The table's rows of the right-click menu: rows and columns in and
+    /// out, the column's alignment, and the header. Empty outside a table.
+    pub(super) fn table_rows(&self, cx: &App) -> Vec<MenuRow<Self>> {
+        let Some(head) = self.caret_table(cx) else {
+            return vec![];
+        };
+        let doc = self.document(cx);
+        let Some(block) = doc.block(head.block) else {
+            return vec![];
+        };
+        let Some(table) = block.kind().table() else {
+            return vec![];
+        };
+        let (_, col) = flumen_model::cell_at(block.text(), head.offset);
+        let row = |id: &'static str, name: &'static str, op: TableOp| {
+            MenuRow::new(id, name, move |e: &mut Self, w, cx| {
+                e.table_op(op, w, cx);
+            })
+        };
+        let align = match table.align(col).next() {
+            ColAlign::Center => "Centre column",
+            ColAlign::Right => "Align column right",
+            ColAlign::None | ColAlign::Left => "Align column left",
+        };
+        let header = match table.header {
+            true => "Remove header row",
+            false => "Make first row a header",
+        };
+        let wide = table.cols() < flumen_model::Table::MAX_COLS;
+        vec![
+            row("menu-table-row-above", "Insert row above", TableOp::RowAbove).rule(),
+            row("menu-table-row-below", "Insert row below", TableOp::RowBelow),
+            row("menu-table-col-left", "Insert column left", TableOp::ColLeft).enabled(wide),
+            row("menu-table-col-right", "Insert column right", TableOp::ColRight).enabled(wide),
+            row("menu-table-remove-row", "Delete row", TableOp::RemoveRow),
+            row("menu-table-remove-col", "Delete column", TableOp::RemoveCol),
+            row("menu-table-align", align, TableOp::StepAlign),
+            row("menu-table-header", header, TableOp::ToggleHeader),
+        ]
+    }
+}
+
+/// What a screen reader hears for a caret at `offset` in a table: that it
+/// is a table, where the cell is, and the cell's text.
+pub(super) fn spoken_cell(block: &flumen_model::Block, offset: u32) -> Option<String> {
+    let table = block.kind().table()?;
+    let cells = flumen_model::table_cells(block.text());
+    let (row, col) = flumen_model::cell_at(block.text(), offset);
+    let range = cells.get(row)?.get(col)?.clone();
+    let text = &block.text()[range.start as usize..range.end as usize];
+    let header = match (table.header, row) {
+        (true, 0) => "header row".to_owned(),
+        _ => format!("row {} of {}", row + 1, cells.len()),
+    };
+    Some(format!(
+        "Table, {header}, column {} of {}: {text}",
+        col + 1,
+        table.cols()
+    ))
+}

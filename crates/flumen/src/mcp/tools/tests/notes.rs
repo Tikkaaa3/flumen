@@ -311,6 +311,31 @@ fn a_callout_reads_as_its_markdown_and_markdown_makes_and_changes_one() {
 }
 
 #[test]
+fn a_table_reads_as_gfm_and_markdown_makes_and_changes_one() {
+    let mut bench = Bench::new();
+    let md = "| Item | Qty |\n| :--- | ---: |\n| Tea \\| milk | **2** |\n| | 3 |";
+    let made = bench.ok("create_page", json!({ "title": "Stock", "markdown": md }));
+    assert!(made["converted"].as_array().is_none_or(Vec::is_empty), "{made}");
+    let note = id_of(&made);
+    assert_eq!(markdown(&mut bench, &note.to_string()).trim(), md);
+    let read = bench.ok("read", json!({ "note": note.to_string(), "blocks": true }));
+    let blocks = read["blocks"].as_array().unwrap();
+    let table = blocks.iter().find(|b| b["kind"] == "table").unwrap();
+    bench.ok(
+        "edit_page",
+        json!({ "note": note.to_string(), "ops": [
+            { "op": "change", "block": table["id"].clone(), "markdown": "| a | b |\n|---|---|\n| 1 | 2 |" },
+        ] }),
+    );
+    assert_eq!(
+        markdown(&mut bench, &note.to_string()).trim(),
+        "| a | b |\n| --- | --- |\n| 1 | 2 |"
+    );
+    let found = bench.ok("search", json!({ "query": "1" }));
+    assert!(found.to_string().contains("| a | b / 1 | 2"), "{found}");
+}
+
+#[test]
 fn a_page_round_trips_what_m25_to_m30g_added() {
     let mut bench = Bench::new();
     let text = "# Rust notes\n\n- Errors\n  - Use `anyhow` in apps\n    - And ==context== on every error\n- ~~Panics~~ are for bugs\n\n1. First\n   1. Nested number\n\n> Make illegal states unrepresentable.\n\nSee [the book](https://doc.rust-lang.org/book/) and [[Sync plan]], not [[Hidden idea]].\n\n- [ ] Read chapter 4\n  - [x] Ownership\n\n?? What does the ? operator do?\nIt returns the error early.\n\n?? A Result is either {{c1::Ok}} or {{c2::Err}}.";
@@ -1193,11 +1218,11 @@ fn create_page_takes_a_file_a_quick_note_and_the_default_folder() {
     );
     assert_eq!(empty["path"], "Projects/Flumen/Later");
     // What Markdown Flumen doesn't keep is reported, never dropped quietly.
-    let table = bench.ok(
+    let nested = bench.ok(
         "create_page",
-        json!({ "title": "Table", "markdown": "| a | b |\n|---|---|\n| 1 | 2 |" }),
+        json!({ "title": "Nested", "markdown": "> > deep" }),
     );
-    assert_eq!(table["converted"][0]["construct"], "table");
+    assert_eq!(nested["converted"][0]["construct"], "nested quote");
 
     // Once setup has run, with no project, a new note goes to the top
     // level; with a project, there.

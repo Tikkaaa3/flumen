@@ -181,17 +181,22 @@ pub fn vertical(
 ) -> (Spot, Affinity) {
     let current = layout(at.block);
     let row = current.row_of(at.offset, affinity);
+    // In a table the row above or below is the line above or below in the
+    // caret's column.
+    let x = |layout: &BlockLayout| goal_x - layout.style.inset;
+    let step = current.row_step(row, dir == Dir::Forward, x(&current));
     let target = match dir {
-        Dir::Back if row > 0 => Some((at.block, current.clone(), row - 1)),
-        Dir::Forward if row + 1 < current.rows().len() => {
-            Some((at.block, current.clone(), row + 1))
-        }
+        _ if step.is_some() => step.map(|row| (at.block, current.clone(), row)),
         Dir::Back if at.block > blocks.start => {
             let above = layout(at.block - 1);
-            let last = above.rows().len() - 1;
+            let last = above.edge_row(true, x(&above));
             Some((at.block - 1, above, last))
         }
-        Dir::Forward if at.block + 1 < blocks.end => Some((at.block + 1, layout(at.block + 1), 0)),
+        Dir::Forward if at.block + 1 < blocks.end => {
+            let below = layout(at.block + 1);
+            let first = below.edge_row(false, x(&below));
+            Some((at.block + 1, below, first))
+        }
         _ => None,
     };
     match target {

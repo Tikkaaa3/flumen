@@ -1785,3 +1785,123 @@ fn a_note_link_comes_back_counts_in_linked_from_and_a_bad_token_is_corrupt() {
         drop(writer);
     }
 }
+
+#[test]
+fn a_table_comes_back_with_its_columns_and_a_bad_row_is_corrupt() {
+    use flumen_model::{ColAlign, Table, TableOp};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let pages = library.create_space(Layout::Pages, Timestamp::now());
+    let first = library.document(pages).unwrap().start().unwrap();
+    let r = library.document(pages).unwrap().range(first, first).unwrap();
+    let edit = Edit::Insert {
+        range: r,
+        text: "a\tb\nc\td".into(),
+        marks: MarkSet::EMPTY,
+        by: InsertBy::Paste,
+    };
+    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
+    let id = library.document(pages).unwrap().iter().next().unwrap().0.id();
+    let at = flumen_model::Point {
+        block: id,
+        offset: 2,
+    };
+    let edit = Edit::Table {
+        at,
+        op: TableOp::StepAlign,
+    };
+    library.edit(pages, Selection::caret(at).into(), edit, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let written = blocks_of(library.document(pages).unwrap());
+    assert_eq!(written.len(), 1, "one table");
+    assert_eq!(written[0].text(), "a\tb\nc\td");
+    let table = written[0].kind().table().unwrap();
+    assert_eq!(
+        (table.cols(), table.header, table.align(1)),
+        (2, true, ColAlign::Center)
+    );
+    drop((library, writer));
+    let (writer, _) = start(path.clone()).wait().unwrap();
+    let loaded = block_on(writer.load_document(pages, Layout::Pages)).unwrap();
+    assert_eq!(blocks_of(&loaded), written, "the table");
+    drop(writer);
+    assert_eq!(Table::from_stored(2, true, "-c"), Some(table));
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE block SET kind = 'h2' WHERE id = ?1", [id.to_bytes()])
+        .unwrap();
+    drop(conn);
+    assert_eq!(
+        start(path.clone()).wait().map(|_| ()),
+        Err(OpenError::Corrupt {
+            reason: format!("block {id}: a table row on a Heading(Two)")
+        }),
+        "read at startup as the open note"
+    );
+}
+
+#[test]
+fn a_table_a_callout_a_note_card_and_a_link_card_in_one_note_all_come_back() {
+    use flumen_model::{Callout, CalloutLook, NewCard, Table, WebUrl};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let plan = library.create_named_page("Plan", Timestamp::now()).unwrap();
+    let board = library.create_space(Layout::Canvas, Timestamp::now());
+    let boxes = [
+        (BlockKind::Table(Table::new(2, true)), "a\tb\nc\td"),
+        (BlockKind::Callout(Callout::new(CalloutLook::Tip)), "Mind\nthe gap"),
+    ];
+    for (n, (kind, text)) in boxes.into_iter().enumerate() {
+        let edit = Edit::AddBox {
+            origin: [600., n as f32 * 200.],
+            text: text.into(),
+            kind,
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        };
+        assert!(library.edit(board, Selected::Nothing, edit, Timestamp::now()).is_some());
+    }
+    let cards = [
+        NewCard::Note {
+            target: plan,
+            title: String::new(),
+        },
+        NewCard::Link {
+            title: "Docs".into(),
+            url: WebUrl::parse("https://example.com/docs").unwrap(),
+        },
+    ];
+    for (n, card) in cards.into_iter().enumerate() {
+        let edit = Edit::AddCard {
+            card,
+            origin: [0., n as f32 * 200.],
+            width: 280.,
+            height: None,
+            from: None,
+        };
+        assert!(library.edit(board, Selected::Nothing, edit, Timestamp::now()).is_some());
+    }
+    library.open_space(board, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let written = blocks_of(library.document(board).unwrap());
+    let mut kinds: Vec<&str> = written
+        .iter()
+        .map(|b| match b.kind() {
+            BlockKind::Table(_) => "table",
+            BlockKind::Callout(_) => "callout",
+            BlockKind::NoteCard { .. } => "note card",
+            BlockKind::LinkCard => "link card",
+            _ => "other",
+        })
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, vec!["callout", "link card", "note card", "table"]);
+    drop((library, writer));
+    let (writer, _) = start(path.clone()).wait().unwrap();
+    let loaded = block_on(writer.load_document(board, Layout::Canvas)).unwrap();
+    assert_eq!(blocks_of(&loaded), written, "every kind loads as it was written");
+}

@@ -62,7 +62,7 @@ $canvasRow['bar-note-card'] = 'Note card: show another note here (N)'
 $textRow = [ordered]@{
     'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'
     'bar-checklist' = 'Checklist (type [ ] ; Tab moves a line in)'; 'bar-quote' = 'Quote (type > )'
-    'bar-callout' = 'Callout (type > [!note] )'
+    'bar-callout' = 'Callout (type > [!note] )'; 'bar-table' = 'Table (type |a|b| then Enter; Tab moves a cell on)'
     'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-highlight' = 'Highlight (Ctrl+Shift+H, or type ==text==)'
     'bar-strike' = 'Strikethrough (Ctrl+Shift+X, or type ~~text~~)'; 'bar-link' = 'Link (Ctrl+Shift+K)'; 'bar-code' = 'Code (type ```)'
     'bar-done' = 'Done (Esc)'

@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::callout::{Callout, CalloutName};
+use crate::table::{ColAlign, Table};
 use crate::code_lang::CodeLang;
 use crate::document::{BlockKind, HeadingLevel};
 use crate::document::MAX_DEPTH;
@@ -249,7 +250,7 @@ pub fn parse_markdown(input: &str) -> Vec<ParsedBlock> {
 }
 
 /// [`parse_markdown`], with a note for each thing Flumen can't hold as
-/// written and so converted: a table becomes a code block, a link that
+/// written and so converted: a link that
 /// isn't to a web page or a mail address `text (url)`, a list item deeper
 /// than four levels the fourth level, and a quote inside a quote one quote.
 pub fn parse_markdown_report(input: &str) -> (Vec<ParsedBlock>, Vec<ImportNote>) {
@@ -456,19 +457,13 @@ fn parse_markdown_inner(
             continue;
         }
 
-        // 3. GFM table: a code block, rows as written, so the grid stays
-        // readable in monospace.
+        // 3. GFM table: a table, its alignments kept.
         if is_table_at(&lines, i) {
-            let mut rows = Vec::new();
+            let start = i;
             while i < lines.len() && !lines[i].trim().is_empty() && lines[i].contains('|') {
-                rows.push(clean_code_line(lines[i].trim()));
                 i += 1;
             }
-            blocks.push(ParsedBlock::plain(
-                BlockKind::Code(CodeLang::Plain),
-                rows.join("\n"),
-            ));
-            notes.add(line_no, "table", "code block");
+            blocks.push(parse_table(&lines[start..i], start, notes));
             continue;
         }
 
@@ -777,6 +772,106 @@ fn join_line(block: &mut ParsedBlock, text: String, marks: Marks, titles: Vec<Ra
     block.text.push('\n');
     block.text.push_str(&text);
     block.marks.append(joined);
+    block
+        .note_titles
+        .extend(titles.into_iter().map(|r| r.start + at..r.end + at));
+}
+
+/// A GFM table's lines as one table block: the header row, the row of
+/// dashes with each column's alignment, then the other rows. A header with
+/// every cell empty is no header. Rows take as many cells as the header
+/// has, and columns past `Table::MAX_COLS` join the last one.
+fn parse_table(lines: &[&str], start: usize, notes: &mut Notes) -> ParsedBlock {
+    let header = table_row(lines[0]);
+    let dashes = table_row(lines.get(1).copied().unwrap_or(""));
+    let cols = header.len().max(1);
+    if cols > Table::MAX_COLS {
+        notes.add(
+            start + 1,
+            "table",
+            format!("a table of {} columns, the rest joined", Table::MAX_COLS),
+        );
+    }
+    let mut table = Table::new(cols.min(Table::MAX_COLS), true);
+    for (col, cell) in dashes.iter().enumerate().take(Table::MAX_COLS) {
+        let align = match (cell.starts_with(':'), cell.ends_with(':')) {
+            (true, true) => ColAlign::Center,
+            (true, false) => ColAlign::Left,
+            (false, true) => ColAlign::Right,
+            (false, false) => ColAlign::None,
+        };
+        table = table.with_align(col, align);
+    }
+    let mut rows: Vec<(usize, Vec<String>)> = vec![];
+    if header.iter().any(|cell| !cell.is_empty()) {
+        rows.push((start, header));
+    } else {
+        table = table.with_header(false);
+    }
+    for (k, line) in lines.iter().enumerate().skip(2) {
+        rows.push((start + k, table_row(line)));
+    }
+    let mut block = ParsedBlock::with_marks(BlockKind::Table(table), String::new(), Marks::default());
+    for (n, (line, mut cells)) in rows.into_iter().enumerate() {
+        cells.resize(cols, String::new());
+        if cells.len() > Table::MAX_COLS {
+            let rest = cells.split_off(Table::MAX_COLS - 1).join(" ");
+            cells.push(rest);
+        }
+        for (col, cell) in cells.iter().enumerate() {
+            let (text, marks, titles) = inline(cell, line + 1, notes);
+            let sep = match (n, col) {
+                (0, 0) => None,
+                (_, 0) => Some('\n'),
+                _ => Some('\t'),
+            };
+            join_part(&mut block, sep, text.replace(['\t', '\n'], " "), marks, titles);
+        }
+    }
+    block
+}
+
+/// The cells of a GFM table row: what is between its unescaped `|`s,
+/// trimmed, with each `\|` a `|` again.
+fn table_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = match trimmed.strip_suffix('|') {
+        Some(rest) if !rest.ends_with('\\') => rest,
+        _ => trimmed,
+    };
+    let mut cells = vec![];
+    let mut cell = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                cell.push('|');
+                chars.next();
+            }
+            '|' => cells.push(std::mem::take(&mut cell)),
+            c => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    cells.into_iter().map(|cell| cell.trim().to_owned()).collect()
+}
+
+/// Adds a part to `block` after `sep`, or at its start for none.
+fn join_part(
+    block: &mut ParsedBlock,
+    sep: Option<char>,
+    text: String,
+    marks: Marks,
+    titles: Vec<Range<u32>>,
+) {
+    if let Some(sep) = sep {
+        block.text.push(sep);
+        block.marks.append(Marks::plain(1));
+    }
+    let at = block.text.len() as u32;
+    block.text.push_str(&text);
+    block.marks.append(marks);
     block
         .note_titles
         .extend(titles.into_iter().map(|r| r.start + at..r.end + at));
@@ -1818,18 +1913,23 @@ Second answer line.
     }
 
     #[test]
-    fn a_table_becomes_a_code_block_and_says_so() {
-        let md = "Intro\n| Name | Age |\n|:-----|----:|\n| Ann  | 30  |\n\nAfter";
+    fn a_table_comes_in_as_a_table_with_its_alignments() {
+        let md = "Intro\n| Name | Age |\n|:-----|----:|\n| Ann  | 30  |\n| `a\\|b` | [[Bo]] |\n\nAfter";
         let (blocks, notes) = parse_markdown_report(md);
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         assert_eq!(blocks[0].text, "Intro");
-        assert_eq!(blocks[1].kind, BlockKind::Code(CodeLang::Plain));
+        let table = blocks[1].kind.table().expect("a table");
         assert_eq!(
-            blocks[1].text,
-            "| Name | Age |\n|:-----|----:|\n| Ann  | 30  |"
+            (table.cols(), table.header, table.align_key()),
+            (2, true, "lr".to_owned())
         );
-        assert_eq!(constructs(&notes), vec![(2, "table")]);
-        assert_eq!(notes[0].became, "code block");
+        assert_eq!(blocks[1].text, "Name\tAge\nAnn\t30\na|b\t[[Bo]]");
+        assert_eq!(blocks[1].note_titles, vec![20..26], "a link in a cell");
+        assert!(notes.is_empty(), "{notes:?}");
+        let wide = format!("|{}|\n|{}|", "a|".repeat(13), "-|".repeat(13));
+        let (blocks, notes) = parse_markdown_report(&wide);
+        assert_eq!(blocks[0].kind.table().map(|t| t.cols()), Some(Table::MAX_COLS));
+        assert_eq!(constructs(&notes), vec![(1, "table")]);
     }
 
     #[test]
@@ -2322,9 +2422,9 @@ Second answer line.
 
     #[test]
     fn line_numbers_count_the_lines_a_fence_spans() {
-        let md = "```\none\ntwo\nthree\n```\n> quoted\n\n```python\nx\n```\n| a |\n| - |";
+        let md = "```\none\ntwo\nthree\n```\n> quoted\n\n```python\nx\n```\n> > deep";
         let (_, notes) = parse_markdown_report(md);
-        assert_eq!(constructs(&notes), vec![(11, "table")]);
+        assert_eq!(constructs(&notes), vec![(11, "nested quote")]);
     }
 
     #[test]

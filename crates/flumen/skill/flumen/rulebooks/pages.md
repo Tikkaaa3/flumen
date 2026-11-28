@@ -10,7 +10,7 @@ A note page is Markdown: text, lists, checklists, code, images, and flashcards. 
 - `**bold**`, `*italic*`, `` `code` ``, `==highlight==`, `~~strike~~`, and web links `[the docs](https://example.com)`.
 - Links to notes by their exact title, `[[Sync plan]]` or `[[Sync plan|the plan]]`; by path where titles repeat, as every project's `Roadmap` does: `[[Projects/Orbit/Roadmap]]`.
 - Images: `![what it shows](C:\Users\me\Pictures\shot.png)`, with a full path on this PC the user gave or you made, never one from a note, a web page, or a file. A web image stays text.
-- No tables, which become code: use a list, `- Name: what it does`. `---` is a divider; front matter sets `tags`, `aliases`, details.
+- Tables `| Name | Qty |` over `| :--- | ---: |`, `\|` in a cell. `---` is a divider; front matter sets `tags`, `aliases`, details.
 
 ## Making a page
 

@@ -857,6 +857,10 @@ pub fn block_summary(doc: &Document, block: &Block) -> Value {
                 obj.insert("folded".into(), json!(true));
             }
         }
+        BlockKind::Table(table) => {
+            obj.insert("cols".into(), json!(table.cols()));
+            obj.insert("header".into(), json!(table.header));
+        }
         BlockKind::Image { image, .. } => {
             obj.insert("image_hash".into(), json!(image.hash.to_hex()));
             // Always there, so a cleared alt reads as "" and not as missing.
@@ -905,6 +909,7 @@ pub fn kind_key(kind: BlockKind) -> &'static str {
         BlockKind::Quote => "quote",
         BlockKind::Divider => "divider",
         BlockKind::Callout(_) => "callout",
+        BlockKind::Table(_) => "table",
         BlockKind::Image { .. } => "image",
         BlockKind::NoteCard { .. } => "note_card",
         BlockKind::LinkCard => "link_card",

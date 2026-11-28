@@ -1612,6 +1612,50 @@ impl<'d> Tx<'d> {
     /// Removes any line left without the box or shape at one of its ends.
     /// Every edit keeps them joined, so this only guards a stored note from
     /// a bug.
+    /// Every table this transaction touched has as many cells in each row
+    /// as it has columns, and as many columns as its widest row, up to
+    /// `Table::MAX_COLS`: a short row gets empty cells at its end, and a
+    /// row's tabs past the last column become spaces.
+    fn fit_tables(&mut self) {
+        let ids: Vec<BlockId> = self
+            .before
+            .iter()
+            .filter_map(|record| match record {
+                Record::Block(id, _) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            let Some(ix) = self.doc.index_of(id) else {
+                continue;
+            };
+            let Some(table) = self.block(ix).kind().table() else {
+                continue;
+            };
+            let text = self.block(ix).text().to_owned();
+            let cols = table
+                .cols()
+                .max(crate::widest_row(&text))
+                .min(crate::Table::MAX_COLS);
+            for cells in crate::table_cells(&text).iter().rev() {
+                if cells.len() > cols {
+                    for cell in cells[cols..].iter().rev() {
+                        let tab = cell.start - 1;
+                        self.remove_text(ix, tab..tab + 1);
+                        self.insert_text(ix, tab, " ", MarkSet::EMPTY);
+                    }
+                } else if cells.len() < cols {
+                    let end = cells[cells.len() - 1].end;
+                    let tabs = "\t".repeat(cols - cells.len());
+                    self.insert_text(ix, end, &tabs, MarkSet::EMPTY);
+                }
+            }
+            if cols != table.cols() {
+                self.set_kind(ix, BlockKind::Table(table.with_cols(cols)));
+            }
+        }
+    }
+
     fn drop_loose_connections(&mut self) {
         let loose: Vec<ConnectionId> = self
             .doc
@@ -1673,6 +1717,7 @@ impl<'d> Tx<'d> {
     /// transaction broke a box's run of blocks or emptied a Pages document,
     /// which is a bug.
     pub(crate) fn finish(mut self) -> Records {
+        self.fit_tables();
         self.drop_loose_connections();
         let Tx {
             doc,
