@@ -56,8 +56,4 @@ Decisions, ticked steps, plans, research, and diagrams log themselves. Log only 
 
 - Link a note of the project by its path, since every project has a `Roadmap` and a `Log`: `[[Projects/Flumen/Roadmap|the roadmap]]`.
 - No line for reads, small fixes, or tidying, unless the user asks. `log=false` leaves out a call's own line.
-
-## A finished project
-
-Ask the user to drag its folder into `Archive` in Flumen's notes bar: no tool moves a folder.
 <!-- end -->

@@ -322,14 +322,20 @@ impl SpacesPage {
         };
         let mut done = Err(flumen_model::Refused);
         self.edit(cx, |library, now| {
-            done = library.set_folder_shared(id, shared, now);
+            done = library
+                .set_folder_shared(id, shared, now)
+                .map(|()| library.last_ai_tagging());
         });
-        if done.is_err() {
+        let Ok(tagging) = done else {
             return;
-        }
+        };
         if shared {
             let text = format!("Shared \u{201c}{name}\u{201d} with AI apps.");
-            self.offer_undo(text, TreeUndo::Share { folder: id }, cx);
+            let undo = TreeUndo::Share {
+                folder: id,
+                tagging,
+            };
+            self.offer_undo(text, undo, cx);
             return;
         }
         let library = self.library.read(cx);
@@ -532,17 +538,18 @@ mod tests {
     #[test]
     fn putting_a_note_back_asks_when_ai_apps_dont_see_it_now() {
         // An Undo into a shared folder asks as a drag does, even for a note
-        // AI apps saw before the move: here its #ai tag came off since.
+        // AI apps saw before the move: moving it out took its #ai tag off.
         let mut lib = open();
         let shared = folder(&mut lib, "Projects", None, true);
         let private = folder(&mut lib, "Diary", None, false);
         let n = note(&mut lib, Some(shared));
-        tag_ai(&mut lib, n);
         let s = scope();
+        assert!(
+            note_mark(&lib, n, &s).is_some(),
+            "the shared folder tagged it"
+        );
         lib.set_space_folder(n, Some(private)).unwrap();
-        assert!(note_mark(&lib, n, &s).is_some(), "the tag still shares it");
-        let tag = lib.ai_tag_id("ai").unwrap();
-        lib.untag_space(n, tag).unwrap();
+        assert!(note_mark(&lib, n, &s).is_none(), "the move out untagged it");
         assert!(note_move_shares(&lib, n, Some(shared), &s));
 
         let moved = folder(&mut lib, "Plans", Some(shared), false);

@@ -107,11 +107,10 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
                         shown_tags(lib, note, call.tag()).join(", ")
                     ));
                 }
-                // Outside a shared folder the tag is what shares the note,
-                // and a move in this call could only take it there.
-                if Some(name.key()) == allow && (!lib.ai_tag_removable(*id) || move_to.is_some()) {
+                // The tag is what shares the note, in a shared folder too.
+                if Some(name.key()) == allow {
                     return Err(format!(
-                        "remove_tags: #{} is what shares \"{path}\" with AI apps, since its folder isn't shared, so it stays; the user can take it off in Flumen; nothing was changed",
+                        "remove_tags: #{} is what shares \"{path}\" with AI apps, so it stays; the user can take it off in Flumen; nothing was changed",
                         call.tag()
                     ));
                 }

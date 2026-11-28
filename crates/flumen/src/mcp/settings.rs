@@ -174,6 +174,9 @@ pub struct McpSettings {
     /// took as connected without writing a file. Connect leaves their files
     /// as they are until the user switches, updates, or disconnects one.
     pub adopted: BTreeSet<String>,
+    /// The one pass that tags every note already in a shared folder ran
+    /// (M31c), so it never runs again.
+    pub shared_notes_tagged: bool,
 }
 
 impl Default for McpSettings {
@@ -189,6 +192,7 @@ impl Default for McpSettings {
             connected: BTreeMap::new(),
             connected_home: None,
             adopted: BTreeSet::new(),
+            shared_notes_tagged: false,
         }
     }
 }
@@ -303,6 +307,10 @@ impl McpSettings {
                 .filter(|home| !home.trim().is_empty())
                 .map(str::to_owned),
             adopted,
+            shared_notes_tagged: value
+                .get("shared_notes_tagged")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -326,6 +334,7 @@ impl McpSettings {
                 .collect::<serde_json::Map<String, Value>>(),
             "connected_home": self.connected_home,
             "adopted": self.adopted,
+            "shared_notes_tagged": self.shared_notes_tagged,
         })
     }
 
@@ -421,6 +430,7 @@ mod tests {
             ]),
             connected_home: Some(r"C:\Users\me".into()),
             adopted: BTreeSet::from(["claude-desktop".to_owned()]),
+            shared_notes_tagged: true,
         };
         let bytes = serde_json::to_vec(&original.to_json_value()).unwrap();
         assert_eq!(McpSettings::from_json_bytes(&bytes), original);

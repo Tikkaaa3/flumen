@@ -409,6 +409,11 @@ impl<P: Persist> Library<P> {
                 .map_or_else(|| "Untitled".to_owned(), |t| t.as_str().to_owned());
             self.spaces.insert(id, space.clone());
             batch.push(Change::Space(space));
+            // Shared with AI apps while the notes came in: they take its
+            // tag, as a note moved in would.
+            if self.folder_shared(at) {
+                self.put_ai_tag(id, now, &mut batch);
+            }
             build.made.notes.push(id);
             match body {
                 BuiltBody::Page(built) => {

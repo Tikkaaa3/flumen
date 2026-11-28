@@ -144,7 +144,6 @@ impl Naming {
 pub(super) struct Places {
     pub projects: String,
     pub topics: String,
-    pub archive: String,
     pub quick: Quick,
     pub roadmap: String,
     pub log: String,
@@ -163,7 +162,6 @@ impl Default for Places {
         Places {
             projects: "Projects".into(),
             topics: "Topics".into(),
-            archive: "Archive".into(),
             quick: Quick::Scratch,
             roadmap: "Roadmap".into(),
             log: "Log".into(),
@@ -211,7 +209,6 @@ impl Places {
             match name.as_str() {
                 "projects" if top => set(&mut self.projects, folder),
                 "topics" if top => set(&mut self.topics, folder),
-                "archive" if top => set(&mut self.archive, folder),
                 "quick notes" if top => {
                     self.quick = match value.to_lowercase().contains("scratch") {
                         true => Quick::Scratch,
@@ -525,11 +522,7 @@ pub(super) fn context_places(
     };
     let mut paths = Map::new();
     if !scope.strict {
-        for (key, value) in [
-            ("projects", &places.projects),
-            ("topics", &places.topics),
-            ("archive", &places.archive),
-        ] {
+        for (key, value) in [("projects", &places.projects), ("topics", &places.topics)] {
             paths.insert(key.into(), json!(value));
         }
     }
@@ -673,7 +666,8 @@ mod tests {
             Lines::All,
         );
         assert_eq!(places.topics, "Notes");
-        assert_eq!(places.archive, "AI/Archive");
+        // An `Archive` line from an Index setup wrote before M31c changes
+        // nothing.
         assert_eq!(places.quick, Quick::Folder("Inbox/Quick".into()));
         assert_eq!((places.roadmap.as_str(), places.log.as_str()), ("Plan", "Journal"));
         assert_eq!(places.decisions, "ADR");

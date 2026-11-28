@@ -151,35 +151,55 @@ impl<P: Persist> Library<P> {
     }
 
     /// Moves a folder into `parent`, or to the top level. Refused into
-    /// itself or a folder inside it, or beside a folder of its name.
+    /// itself or a folder inside it, or beside a folder of its name. Each
+    /// note below it that comes into a shared folder takes the AI tag, and
+    /// each one that leaves the shared folders loses it; `last_ai_tagging`
+    /// says which, for `undo_move_folder`.
     pub fn move_folder(
         &mut self,
         id: FolderId,
         parent: Option<FolderId>,
         now: Timestamp,
     ) -> Result<(), Refused> {
-        let folder = self.folder(id).ok_or(Refused)?;
-        if folder.parent() == parent {
+        self.start_ai_tagging();
+        if self.folder(id).ok_or(Refused)?.parent() == parent {
             return Ok(());
         }
-        let name = folder.name().to_owned();
+        self.check_folder_move(id, parent)?;
+        let before = self.shared_below(id);
+        let folder = self.folders.get_mut(&id).ok_or(Refused)?;
+        folder.set_parent(parent, now);
+        let mut batch = vec![Change::Folder(folder.clone())];
+        self.follow_shared(before, now, &mut batch);
+        self.commit(batch);
+        Ok(())
+    }
+
+    /// Refuses moving folder `id` into `parent`: into itself or a folder
+    /// inside it, into a folder that is gone, or beside a folder of its
+    /// name.
+    pub(super) fn check_folder_move(
+        &self,
+        id: FolderId,
+        parent: Option<FolderId>,
+    ) -> Result<(), Refused> {
+        let name = self.folder(id).ok_or(Refused)?.name().to_owned();
         if parent.is_some_and(|p| self.folder(p).is_none() || self.folder_within(p, id))
             || self.sibling_named(parent, &name, Some(id)).is_some()
         {
             return Err(Refused);
         }
-        let folder = self.folders.get_mut(&id).ok_or(Refused)?;
-        folder.set_parent(parent, now);
-        let folder = folder.clone();
-        self.commit(vec![Change::Folder(folder)]);
         Ok(())
     }
 
     /// Deletes a folder. What it holds, notes and folders, moves up into
     /// its parent; a folder that would clash with a name there keeps its
-    /// own with a number. No note is deleted.
+    /// own with a number. No note is deleted. A note that no longer sits in
+    /// a shared folder loses the AI tag.
     pub fn delete_folder(&mut self, id: FolderId, now: Timestamp) -> Result<(), Refused> {
+        self.start_ai_tagging();
         let parent = self.folder(id).ok_or(Refused)?.parent();
+        let before = self.shared_below(id);
         let mut batch = Vec::new();
         let children: Vec<FolderId> = self
             .folders()
@@ -210,14 +230,38 @@ impl<P: Persist> Library<P> {
         for note in notes {
             self.change(note, &mut batch, |space| space.set_folder(parent));
         }
+        self.follow_shared(before, now, &mut batch);
         self.commit(batch);
         Ok(())
     }
 
     /// Puts a note in `folder`, or at the top level. Refused for the Inbox,
-    /// a note in the Trash, or a folder that is gone.
+    /// a note in the Trash, or a folder that is gone. Into a shared folder
+    /// from outside the shared folders, the note takes the AI tag; from a
+    /// shared folder to one that isn't, it loses it; `last_ai_tagging` says
+    /// which, for `undo_space_folder`.
     pub fn set_space_folder(
         &mut self,
+        space: SpaceId,
+        folder: Option<FolderId>,
+    ) -> Result<(), Refused> {
+        self.start_ai_tagging();
+        self.check_note_folder(space, folder)?;
+        let before = self.shared_before([space]);
+        let mut batch = Vec::new();
+        self.change(space, &mut batch, |space| space.set_folder(folder));
+        // A tag the AI tag makes takes the note's time, as this verb is
+        // given none.
+        let now = self.note_time(space);
+        self.follow_shared(before, now, &mut batch);
+        self.commit(batch);
+        Ok(())
+    }
+
+    /// Refuses putting `space` in `folder`: the Inbox, a note in the Trash,
+    /// or a folder that is gone.
+    pub(super) fn check_note_folder(
+        &self,
         space: SpaceId,
         folder: Option<FolderId>,
     ) -> Result<(), Refused> {
@@ -228,9 +272,6 @@ impl<P: Persist> Library<P> {
         if folder.is_some_and(|f| self.folder(f).is_none()) {
             return Err(Refused);
         }
-        let mut batch = Vec::new();
-        self.change(space, &mut batch, |space| space.set_folder(folder));
-        self.commit(batch);
         Ok(())
     }
 

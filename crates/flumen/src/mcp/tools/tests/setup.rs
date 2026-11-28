@@ -52,6 +52,14 @@ impl Bench {
         }
     }
 
+    /// Every folder's path, by path.
+    fn folder_paths(&mut self) -> Vec<String> {
+        let lib = self.host.library();
+        let mut paths: Vec<String> = lib.folders().map(|f| lib.folder_path(f.id())).collect();
+        paths.sort();
+        paths
+    }
+
     /// The text of each block of the note at `path`, as AI apps see it.
     fn blocks_of(&mut self, path: &str) -> Vec<String> {
         let lib = self.host.library();
@@ -85,11 +93,11 @@ const ROOT_INDEX: &str = "How my notes are laid out for AI apps. Read this befor
 ## Where notes go
 - Put your notes beside mine, in the folders below.
 - Projects: one folder per project in Projects, named after its repo folder, e.g. Projects/Orbit.
-- Topic notes: one folder per topic in Topics, e.g. Topics/Rust/Error handling.
+- Topic notes: one folder per topic in Topics, e.g. Topics/Rust/Error handling. A note tied to one project goes in that project's folder.
 - Quick notes (\"note this\"): a scratch note at the top level, tagged scratch, titled by its first line.
 - Preferences: Preferences/Index for every task, at most 10 lines, and one note per topic beside it.
-- Skills: one folder per skill in Skills, e.g. Skills/Release.
-- Finished projects: moved whole to Archive, e.g. Archive/Old site.
+- Skills: one folder per skill in Skills, e.g. Skills/Release. Its Index is the skill, and its first line says when to use it.
+- A folder named here is made with the first note that goes in it.
 
 ## Projects
 - At the top of a project folder: Index, Roadmap, Architecture, Log.
@@ -109,7 +117,6 @@ const ROOT_INDEX: &str = "How my notes are laid out for AI apps. Read this befor
 ## Places
 - Projects: Projects
 - Topics: Topics
-- Archive: Archive
 - Quick notes: scratch
 - In a project: Index, Roadmap, Architecture, Log
 - Plans: Plans
@@ -154,7 +161,7 @@ fn the_rounds_carry_this_pcs_names_and_what_the_other_apps_files_hold() {
     }
     assert!(rounds[1].contains("Projects/<repo folder name>. For this repo: Projects/Orbit.\n"));
     assert!(rounds[1].contains("\"- 2026-11-26: Saved the sync plan. (Claude Code)\""));
-    assert!(rounds[1].contains("e.g. Archive/Orbit."));
+    assert!(!rounds.iter().any(|round| round.contains("Archive")));
     assert!(rounds[2].contains("not \"2026-11-26 sync plan v2\""));
     assert!(rounds[2].contains("2. Dates: 2026-11-26.\n"));
     assert!(
@@ -165,7 +172,7 @@ fn the_rounds_carry_this_pcs_names_and_what_the_other_apps_files_hold() {
     // Round 1 is the rulebook's, word for word.
     assert!(
         rounds[0]
-            .contains("\n2. Top-level folders: Projects, Topics, Preferences, Skills, Archive.\n")
+            .contains("\n2. Top-level folders: Projects, Topics, Preferences, Skills. Setup makes Preferences and this repo's project folder; the others come with their first note.\n")
     );
     assert!(
         rounds[0]
@@ -207,7 +214,6 @@ fn a_fresh_folder_gets_the_notes_the_rulebook_makes_in_one_call() {
         out,
         json!({
             "made": [
-                "Projects/Index", "Topics/Index", "Skills/Index", "Archive/Index",
                 "Preferences/Index", "Preferences/Git", "Projects/Orbit/Index", "Index"
             ],
             "always": 7
@@ -227,29 +233,11 @@ fn a_fresh_folder_gets_the_notes_the_rulebook_makes_in_one_call() {
             "Run the tests before saying a change works. (2026-11-26, from AGENTS.md in this repo)"
         ]
     );
+    // Setup makes only Preferences and the project folder: Topics and
+    // Skills come with their first note, and Archive is gone.
     assert_eq!(
-        bench.blocks_of("Projects/Index"),
-        [
-            "One folder per project, named after its repo folder, e.g. Projects/Orbit. Each project has its own Index."
-        ]
-    );
-    assert_eq!(
-        bench.blocks_of("Topics/Index"),
-        [
-            "Topic notes, one folder per topic, e.g. Topics/Rust. A note tied to one project goes in that project's folder instead."
-        ]
-    );
-    assert_eq!(
-        bench.blocks_of("Skills/Index"),
-        [
-            "The user's own skills, one folder per skill. A skill folder's Index is the skill, and its first line says when to use it."
-        ]
-    );
-    assert_eq!(
-        bench.blocks_of("Archive/Index"),
-        [
-            "Finished projects, moved here whole. Read them only when the user asks about an old project."
-        ]
+        bench.folder_paths(),
+        ["Preferences", "Projects", "Projects/Orbit"]
     );
 
     // The app sees setup as done, with its project and Always lines.
@@ -294,20 +282,12 @@ fn changed_lines_rename_folders_and_set_the_formats_flumen_then_uses() {
     );
     assert_eq!(
         out["made"],
-        json!([
-            "AI/Projects/Index",
-            "AI/Notes/Index",
-            "Skills/Index",
-            "AI/Archive/Index",
-            "Preferences/Index",
-            "AI/Projects/Orbit/Index",
-            "Index"
-        ])
+        json!(["Preferences/Index", "AI/Projects/Orbit/Index", "Index"])
     );
     let root = bench.blocks_of("Index");
     for line in [
-        "Put your notes under AI/, in AI/Projects, AI/Notes, and AI/Archive; Preferences and Skills stay at the top level.",
-        "Topic notes: one folder per topic in AI/Notes, e.g. AI/Notes/Rust/Error handling.",
+        "Put your notes under AI/, in AI/Projects and AI/Notes; Preferences and Skills stay at the top level.",
+        "Topic notes: one folder per topic in AI/Notes, e.g. AI/Notes/Rust/Error handling. A note tied to one project goes in that project's folder.",
         "Quick notes (\"note this\"): one note each in Inbox, titled by its first line.",
         "Decisions: one numbered page each, e.g. Decisions/D-0003 Store versions in SQLite.",
         "Quick note: my words, tidied into full sentences.",
@@ -360,8 +340,8 @@ fn answers_that_dont_fit_say_what_to_send_and_make_nothing() {
             "answers.4.5: the preferences the user picked go in picks",
         ),
         (
-            json!({ "1.2": "Top-level folders: Projects, Notes." }),
-            "answers.1.2: give the five top-level folders in order",
+            json!({ "1.2": "Top-level folders: Projects." }),
+            "answers.1.2: give the four top-level folders in order",
         ),
         (
             json!({ "1.2": "rename Preferences to Prefs" }),
@@ -435,18 +415,21 @@ fn a_private_folder_with_a_name_setup_needs_stops_it_before_anything_is_made() {
         "{err}"
     );
     assert!(
-        err.contains("answers={\"1.2\": \"Top-level folders: AI projects, Topics, Preferences, Skills, Archive.\"}"),
+        err.contains(
+            "answers={\"1.2\": \"Top-level folders: AI projects, Topics, Preferences, Skills.\"}"
+        ),
         "{err}"
     );
     assert_eq!(bench.host.library().folders().count(), folders);
     assert_eq!(bench.ok("context", json!({}))["setup"], "not run");
 
     // With the name the user picks, setup goes on and leaves theirs alone.
+    // An Archive an app still lists from before M31c is left out.
     let out = bench.ok(
         "setup",
         json!({ "answers": { "1.2": "Top-level folders: AI projects, Topics, Preferences, Skills, Archive." } }),
     );
-    assert_eq!(out["made"][0], "AI projects/Index");
+    assert_eq!(out["made"][0], "Preferences/Index");
     assert!(
         out["made"]
             .as_array()
@@ -902,4 +885,31 @@ fn a_link_in_the_repo_or_above_it_is_never_followed() {
     // A network path is never touched.
     let found = find_preferences(Some(Path::new("\\\\server\\share\\me")), None);
     assert!(found.files.is_empty());
+}
+
+#[test]
+fn without_a_repo_setup_makes_only_preferences() {
+    let mut bench = Bench::fresh();
+    bench.client = json!({ "app": "claude", "via": "command", "cwd": "\\\\server\\share\\Orbit" });
+    let out = bench.ok("setup", json!({ "answers": {} }));
+    assert_eq!(out["made"], json!(["Preferences/Index", "Index"]));
+    assert_eq!(bench.folder_paths(), ["Preferences"]);
+    // The top-level Index still says where topic notes and skills go.
+    let root = bench.blocks_of("Index");
+    for line in ["- Topics: Topics", "Skills: one folder per skill in Skills"] {
+        let line = line.trim_start_matches("- ");
+        assert!(
+            root.iter().any(|block| block.starts_with(line)),
+            "{line:?} in {root:#?}"
+        );
+    }
+    // The first topic note makes Topics and its topic's folder.
+    bench.ok(
+        "create_page",
+        json!({ "kind": "topic", "topic": "Rust", "title": "Error handling", "summary": "How errors are handled." }),
+    );
+    assert_eq!(
+        bench.folder_paths(),
+        ["Preferences", "Topics", "Topics/Rust"]
+    );
 }

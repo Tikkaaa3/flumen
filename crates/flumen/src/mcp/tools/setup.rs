@@ -68,7 +68,7 @@ const NEEDS_OPEN: &str = "Setup needs an AI app that isn't limited to one projec
 const FOUND_INTO: &str = "Before you show round 4, replace {found} with the found lines worth keeping (at most 15), numbered, each one short sentence with its place and file, like \"1. Use PowerShell, not bash. -> Always (from .claude/CLAUDE.md)\"";
 
 /// How many items each round has.
-const ITEMS: [u8; 4] = [7, 7, 9, 4];
+const ITEMS: [u8; 4] = [6, 6, 9, 4];
 
 pub(super) async fn setup<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     if !call.settings.notes_access.can_write() {
@@ -373,12 +373,11 @@ fn round_texts(here: &Here, found: bool) -> [String; 4] {
     let one = format!(
         "Flumen setup, round 1 of 4: where things go.\n\n\
          1. AI apps' notes go beside yours, in the folders below. (Or all under AI/, apart from Preferences and Skills.)\n\
-         2. Top-level folders: Projects, Topics, Preferences, Skills, Archive.\n\
+         2. Top-level folders: Projects, Topics, Preferences, Skills. Setup makes Preferences and this repo's project folder; the others come with their first note.\n\
          3. Quick notes (\"note this\", from any topic): one scratch note each, tagged scratch, titled by its first line. You find them under the Scratch filter.\n\
          4. Topic notes (what we learn or look up, not tied to one project): Topics/<topic>/<title>, e.g. Topics/Rust/Error handling.\n\
          5. Preferences: Preferences/Index holds the ones for every task, at most 10 lines. Each other topic gets one note beside it, e.g. Preferences/Git.\n\
-         6. Your own skills: Skills/<skill name>, one folder per skill, e.g. Skills/Release.\n\
-         7. Finished projects: moved to Archive, e.g. Archive/Old site.\n\n\
+         6. Your own skills: Skills/<skill name>, one folder per skill, e.g. Skills/Release.\n\n\
          {ask}, e.g. \"2: rename Topics to Notes\"."
     );
     let project = here
@@ -389,10 +388,6 @@ fn round_texts(here: &Here, found: bool) -> [String; 4] {
         Some(path) => format!("For this repo: {path}."),
         None => "This chat has no repo, so I make no project folder now.".to_owned(),
     };
-    let archived = match &project {
-        Some(path) => format!("Archive/{}", path.rsplit('/').next().unwrap_or(path)),
-        None => "Archive/Old site".to_owned(),
-    };
     let two = format!(
         "Flumen setup, round 2 of 4: projects.\n\n\
          1. One folder per project, named after its repo folder: Projects/<repo folder name>. {this}\n\
@@ -400,8 +395,7 @@ fn round_texts(here: &Here, found: bool) -> [String; 4] {
          3. Folders made when the first note needs one: Plans, Decisions, Research, Diagrams.\n\
          4. Decisions: one numbered page each, e.g. Decisions/0003 Store versions in SQLite.\n\
          5. Roadmap: one page, a heading per milestone, its steps as a checklist, e.g. \"## M2. Sync\" and then \"- [ ] Upload changes\".\n\
-         6. Log: one line per change, newest last, e.g. \"- {today}: Saved the sync plan. ({app})\".\n\
-         7. A finished project moves whole to Archive, e.g. {archived}.\n\n\
+         6. Log: one line per change, newest last, e.g. \"- {today}: Saved the sync plan. ({app})\".\n\n\
          {ask}.",
         app = here.app,
     );
@@ -924,7 +918,7 @@ impl Answers {
     }
 }
 
-const ANSWERS_HELP: &str = "give the changed lines by round and item, like {\"1.2\": \"Top-level folders: Projects, Notes, Preferences, Skills, Archive.\"}, with picks and about; {} takes the defaults";
+const ANSWERS_HELP: &str = "give the changed lines by round and item, like {\"1.2\": \"Top-level folders: Projects, Notes, Preferences, Skills.\"}, with picks and about; {} takes the defaults";
 
 fn parse_answers(raw: &Value) -> Result<Answers, String> {
     let Some(fields) = raw.as_object() else {
@@ -944,7 +938,7 @@ fn parse_answers(raw: &Value) -> Result<Answers, String> {
                         "answers.4.5: the preferences the user picked go in picks, like \"picks\": [{\"text\": \"Use PowerShell, not bash.\", \"to\": \"always\", \"from\": \".claude/CLAUDE.md\"}]".to_owned()
                     } else {
                         format!(
-                            "answers: {key:?} isn't a line; rounds 1 and 2 have items 1 to 7, round 3 has 1 to 9, round 4 has 1 to 4; {ANSWERS_HELP}"
+                            "answers: {key:?} isn't a line; rounds 1 and 2 have items 1 to 6, round 3 has 1 to 9, round 4 has 1 to 4; {ANSWERS_HELP}"
                         )
                     }
                 })?;
@@ -1054,7 +1048,6 @@ struct Plan {
     under_ai: bool,
     projects: String,
     topics: String,
-    archive: String,
     /// `None` is scratch notes.
     quick: Option<String>,
     /// The project folder's path, when there is one.
@@ -1089,10 +1082,6 @@ impl Plan {
         self.top(&self.topics)
     }
 
-    fn archive(&self) -> String {
-        self.top(&self.archive)
-    }
-
     /// The project an example names: this one's, or a made-up one.
     fn example_project(&self) -> String {
         self.project
@@ -1108,7 +1097,6 @@ fn plan(answers: &Answers, here: &Here) -> Result<Plan, String> {
         under_ai: false,
         projects: "Projects".into(),
         topics: "Topics".into(),
-        archive: "Archive".into(),
         quick: None,
         project: None,
         pages: ["Index", "Roadmap", "Architecture", "Log"].map(str::to_owned),
@@ -1123,8 +1111,7 @@ fn plan(answers: &Answers, here: &Here) -> Result<Plan, String> {
         plan.under_ai = lower.contains("under ai") && !lower.contains("beside");
     }
     if let Some(line) = answers.line(1, 2) {
-        let [projects, topics, archive] = top_folders(line, &plan)?;
-        (plan.projects, plan.topics, plan.archive) = (projects, topics, archive);
+        [plan.projects, plan.topics] = top_folders(line, &plan)?;
     }
     if let Some(line) = answers.line(1, 3) {
         plan.quick = quick_notes(line)?;
@@ -1196,18 +1183,15 @@ fn list_names(line: &str) -> Vec<String> {
     names
 }
 
-/// Projects, Topics, and Archive from line 1.2: the five folders as a
-/// list, or renames like "rename Topics to Notes".
-fn top_folders(line: &str, plan: &Plan) -> Result<[String; 3], String> {
+/// Projects and Topics from line 1.2: the four folders as a list, or
+/// renames like "rename Topics to Notes". An `Archive` an app still lists
+/// from before M31c is left out, as setup makes none.
+fn top_folders(line: &str, plan: &Plan) -> Result<[String; 2], String> {
     let fixed = |name: &str| {
         name.eq_ignore_ascii_case(PREFERENCES_FOLDER) || name.eq_ignore_ascii_case(SKILLS_FOLDER)
     };
     let keep = "Preferences and Skills keep their names, since Flumen reads them by name";
-    let mut names = [
-        plan.projects.clone(),
-        plan.topics.clone(),
-        plan.archive.clone(),
-    ];
+    let mut names = [plan.projects.clone(), plan.topics.clone()];
     let lower = line.to_lowercase();
     if !line.contains(':') && (lower.contains(" to ") || line.contains("->")) {
         for part in line.split([',', ';']).flat_map(|part| part.split(" and ")) {
@@ -1222,14 +1206,14 @@ fn top_folders(line: &str, plan: &Plan) -> Result<[String; 3], String> {
             let (from, to) = (from.trim(), clean_name(to));
             if fixed(from) {
                 return Err(format!(
-                    "answers.1.2: {keep}; rename only Projects, Topics, or Archive"
+                    "answers.1.2: {keep}; rename only Projects or Topics"
                 ));
             }
             let slot = names
                 .iter()
                 .position(|name| name.eq_ignore_ascii_case(from))
                 .ok_or_else(|| {
-                    format!("answers.1.2: {from:?} isn't one of the folders; rename Projects, Topics, or Archive, like \"rename Topics to Notes\"")
+                    format!("answers.1.2: {from:?} isn't one of the folders; rename Projects or Topics, like \"rename Topics to Notes\"")
                 })?;
             names[slot] = to.ok_or_else(|| format!("answers.1.2: give {from} a new name"))?;
         }
@@ -1237,14 +1221,14 @@ fn top_folders(line: &str, plan: &Plan) -> Result<[String; 3], String> {
     }
     let listed: Vec<String> = list_names(line)
         .into_iter()
-        .filter(|name| !fixed(name))
+        .filter(|name| !fixed(name) && !name.eq_ignore_ascii_case("archive"))
         .collect();
-    let [projects, topics, archive] = listed.as_slice() else {
+    let [projects, topics] = listed.as_slice() else {
         return Err(format!(
-            "answers.1.2: give the five top-level folders in order, like \"Top-level folders: Projects, Notes, Preferences, Skills, Archive.\"; {keep}"
+            "answers.1.2: give the four top-level folders in order, like \"Top-level folders: Projects, Notes, Preferences, Skills.\"; {keep}"
         ));
     };
-    for (slot, name) in [projects, topics, archive].into_iter().enumerate() {
+    for (slot, name) in [projects, topics].into_iter().enumerate() {
         names[slot] =
             clean_name(name).ok_or_else(|| format!("answers.1.2: {name:?} isn't a folder name"))?;
     }
@@ -1392,15 +1376,6 @@ impl Note {
     }
 }
 
-fn index(folder: String, line: String) -> Note {
-    Note {
-        folder: Some(folder),
-        title: "Index".into(),
-        markdown: line,
-        add: vec![],
-    }
-}
-
 /// The lines setup itself saves in `Preferences/Index`, from rounds 3 and
 /// 4.
 fn setup_preferences(answers: &Answers, plan: &Plan) -> Vec<String> {
@@ -1456,7 +1431,7 @@ fn pick_from(pick: &Pick) -> &str {
 /// The top-level `Index`: the answers of rounds 1 and 2, the formats of
 /// round 3, and `## Places`, which Flumen reads.
 fn root_index(answers: &Answers, plan: &Plan, today: &str) -> String {
-    let (p, t, a) = (plan.projects(), plan.topics(), plan.archive());
+    let (p, t) = (plan.projects(), plan.topics());
     let or = |round: u8, item: u8, default: String| answers.line(round, item).map_or(default, said);
     let mut out = vec![
         "How my notes are laid out for AI apps. Read this before you save a note.".to_owned(),
@@ -1464,7 +1439,7 @@ fn root_index(answers: &Answers, plan: &Plan, today: &str) -> String {
         "## Where notes go".into(),
         match plan.under_ai {
             true => format!(
-                "- Put your notes under {AI_FOLDER}/, in {p}, {t}, and {a}; Preferences and Skills stay at the top level."
+                "- Put your notes under {AI_FOLDER}/, in {p} and {t}; Preferences and Skills stay at the top level."
             ),
             false => "- Put your notes beside mine, in the folders below.".into(),
         },
@@ -1472,14 +1447,14 @@ fn root_index(answers: &Answers, plan: &Plan, today: &str) -> String {
             "- Projects: one folder per project in {p}, named after its repo folder, e.g. {p}/{}.",
             plan.example_project()
         ),
-        or(1, 4, format!("- Topic notes: one folder per topic in {t}, e.g. {t}/Rust/Error handling.")),
+        or(1, 4, format!("- Topic notes: one folder per topic in {t}, e.g. {t}/Rust/Error handling. A note tied to one project goes in that project's folder.")),
         match &plan.quick {
             None => "- Quick notes (\"note this\"): a scratch note at the top level, tagged scratch, titled by its first line.".into(),
             Some(folder) => format!("- Quick notes (\"note this\"): one note each in {folder}, titled by its first line."),
         },
         or(1, 5, "- Preferences: Preferences/Index for every task, at most 10 lines, and one note per topic beside it.".into()),
-        or(1, 6, "- Skills: one folder per skill in Skills, e.g. Skills/Release.".into()),
-        or(1, 7, format!("- Finished projects: moved whole to {a}, e.g. {a}/Old site.")),
+        or(1, 6, "- Skills: one folder per skill in Skills, e.g. Skills/Release. Its Index is the skill, and its first line says when to use it.".into()),
+        "- A folder named here is made with the first note that goes in it.".into(),
         String::new(),
         "## Projects".into(),
         format!("- At the top of a project folder: {}.", plan.pages.join(", ")),
@@ -1494,9 +1469,6 @@ fn root_index(answers: &Answers, plan: &Plan, today: &str) -> String {
         or(2, 5, format!("- {}: one page, a heading per milestone, its steps as a checklist.", plan.pages[1])),
         or(2, 6, format!("- {}: one line per change, newest last: the date, what changed, and which app.", plan.pages[3])),
     ];
-    if let Some(line) = answers.line(2, 7) {
-        out.push(said(line));
-    }
     out.extend([String::new(), "## Kinds of notes".into()]);
     let kinds = [
         "- Plan: Goal, Steps (a checklist), Open questions.",
@@ -1518,7 +1490,6 @@ fn root_index(answers: &Answers, plan: &Plan, today: &str) -> String {
         "## Places".into(),
         format!("- Projects: {p}"),
         format!("- Topics: {t}"),
-        format!("- Archive: {a}"),
         format!(
             "- Quick notes: {}",
             plan.quick.as_deref().unwrap_or("scratch")
@@ -1561,31 +1532,9 @@ fn saved_always(lib: &AppLibrary, scope: &AiScope) -> Saved {
 }
 
 fn notes(answers: &Answers, plan: &Plan, today: &str, saved: &Saved) -> Result<Vec<Note>, String> {
-    let mut notes = vec![
-        index(
-            plan.projects(),
-            format!(
-                "One folder per project, named after its repo folder, e.g. {}/{}. Each project has its own Index.",
-                plan.projects(),
-                plan.example_project()
-            ),
-        ),
-        index(
-            plan.topics(),
-            format!(
-                "Topic notes, one folder per topic, e.g. {}/Rust. A note tied to one project goes in that project's folder instead.",
-                plan.topics()
-            ),
-        ),
-        index(
-            SKILLS_FOLDER.into(),
-            "The user's own skills, one folder per skill. A skill folder's Index is the skill, and its first line says when to use it.".into(),
-        ),
-        index(
-            plan.archive(),
-            "Finished projects, moved here whole. Read them only when the user asks about an old project.".into(),
-        ),
-    ];
+    // Setup makes only Preferences and the project folder; the top-level
+    // Index names the other places, made with their first note.
+    let mut notes = vec![];
     let mut always: Vec<String> = setup_preferences(answers, plan)
         .iter()
         .map(|line| dated(line, today, None))
@@ -1746,10 +1695,9 @@ fn private_refusal(plan: &Plan, private: &str) -> String {
                 false => n.to_owned(),
             };
             format!(
-                "{{\"1.2\": \"Top-level folders: {}, {}, Preferences, Skills, {}.\"}}",
+                "{{\"1.2\": \"Top-level folders: {}, {}, Preferences, Skills.\"}}",
                 swap(&plan.projects),
-                swap(&plan.topics),
-                swap(&plan.archive)
+                swap(&plan.topics)
             )
         }
     };

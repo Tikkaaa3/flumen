@@ -102,7 +102,7 @@ pub use layout::{
     LayoutRequest, LayoutResult, RELATIVE_GAP, Relative, lay_out,
 };
 pub use library::{
-    AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTopic, INDEX_LINE_MAX, INDEX_TITLE,
+    AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTagging, AiTopic, INDEX_LINE_MAX, INDEX_TITLE,
     PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
     Added, AddedCards, AiNoteError, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,

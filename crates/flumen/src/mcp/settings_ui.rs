@@ -69,6 +69,8 @@ impl LocalAiSettings {
             cx.subscribe_in(&tag_field, window, |this, _, _: &Submitted, _, cx| {
                 this.apply_tag(cx);
             }),
+            // The line on the notes a new tag would share follows typing.
+            cx.observe(&tag_field, |_, _, cx| cx.notify()),
         ];
         let clients = detect_clients(&mcp_command(), mcp.read(cx).settings());
         LocalAiSettings {
@@ -437,6 +439,28 @@ fn icon_button(
 }
 
 /// A line under the rows: a problem, or what the last connect did.
+/// What saving `typed` as the AI tag would share besides what is shared
+/// now: the notes that carry a tag of that name already, as the AI tag
+/// moves onto it. `None` when there are none.
+fn joining_line<P: flumen_model::Persist>(
+    library: &flumen_model::Library<P>,
+    typed: &str,
+) -> Option<String> {
+    let count = library.notes_joining_ai_tag(typed);
+    let name = parse_allowlist_tag(typed)?;
+    match count {
+        0 => None,
+        1 => Some(format!(
+            "1 note already has #{} and will be shared when you save.",
+            name.as_str()
+        )),
+        n => Some(format!(
+            "{n} notes already have #{} and will be shared when you save.",
+            name.as_str()
+        )),
+    }
+}
+
 fn message(text: impl Into<SharedString>, problem: bool, theme: &Theme) -> AnyElement {
     div()
         .mt(px(10.))
@@ -1009,6 +1033,11 @@ impl Render for LocalAiSettings {
 
         if let Some(msg) = self.tag_error {
             container = container.child(message(msg, true, &theme));
+        } else if enabled {
+            let typed = self.tag_field.read(cx).text().to_owned();
+            if let Some(line) = joining_line(self.mcp.read(cx).library().read(cx), &typed) {
+                container = container.child(message(line, false, &theme));
+            }
         }
 
         container = container
@@ -1080,5 +1109,37 @@ impl Render for LocalAiSettings {
         }
 
         container
+    }
+}
+
+#[cfg(test)]
+mod joining_tests {
+    use flumen_model::{Change, Layout, Library, Page, Snapshot, TagName, Timestamp, UiState};
+
+    use super::joining_line;
+
+    #[test]
+    fn a_new_tag_other_notes_carry_says_how_many_it_shares() {
+        let t = Timestamp::from_millis;
+        let mut lib: Library<Vec<Vec<Change>>> = Library::open(
+            Snapshot {
+                ui: UiState::new(Page::Spaces, None),
+                ..Snapshot::default()
+            },
+            vec![],
+            t(0),
+        );
+        let work = TagName::parse("work").unwrap();
+        for at in [1, 2] {
+            let note = lib.new_note(Layout::Pages, t(at)).unwrap();
+            lib.tag_space(note, &work, t(at)).unwrap();
+        }
+        assert_eq!(
+            joining_line(&lib, "#Work").as_deref(),
+            Some("2 notes already have #Work and will be shared when you save.")
+        );
+        assert_eq!(joining_line(&lib, "ai"), None, "the AI tag itself");
+        assert_eq!(joining_line(&lib, "fresh"), None, "no note carries it");
+        assert_eq!(joining_line(&lib, "  "), None);
     }
 }

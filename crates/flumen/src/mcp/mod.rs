@@ -77,6 +77,75 @@ pub struct McpBridge {
 /// copies, so typing in Preferences writes once.
 const PUBLISH_DELAY: Duration = Duration::from_secs(3);
 
+/// How long the first start after M31c waits for the one-time pass's tags
+/// to reach the disk before it records the pass.
+const TAG_PASS_FLUSH: Duration = Duration::from_secs(5);
+
+/// Gives the library the AI tag from `settings`, and on the first start
+/// after M31c tags every note already in a shared folder, once. The pass
+/// is recorded in `mcp.json`, so a tag the user takes off later stays off.
+fn tag_shared_notes_once(
+    library: &Entity<AppLibrary>,
+    store: &Writer,
+    settings: &mut McpSettings,
+    data_dir: &std::path::Path,
+    cx: &mut App,
+) {
+    let now = crate::clock::Clock::now(cx);
+    library.update(cx, |library, cx| {
+        let flush = || store.flush(TAG_PASS_FLUSH).is_ok();
+        if tag_pass(library, settings, data_dir, now, flush) != TagPass::NotRun {
+            cx.notify();
+        }
+    });
+}
+
+/// What `tag_pass` did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TagPass {
+    /// It ran before, or couldn't be recorded, so it didn't run.
+    NotRun,
+    /// It ran, but its tags didn't reach the disk, so it isn't recorded
+    /// and runs again next time.
+    Unrecorded,
+    /// It ran and is recorded, after its tags reached the disk; how many
+    /// notes took the tag.
+    Recorded(usize),
+}
+
+/// `tag_shared_notes_once` on the library itself. The pass runs only when
+/// its record can be saved: a `mcp.json` that didn't load as written is
+/// never saved over, and one that can't be written (read-only, say) would
+/// let the pass run on every start and tag again the notes the user hid.
+/// The record is saved only after `flush` says the tags are on disk, so a
+/// crash between the two runs the pass again rather than never.
+fn tag_pass<P: flumen_model::Persist>(
+    library: &mut flumen_model::Library<P>,
+    settings: &mut McpSettings,
+    data_dir: &std::path::Path,
+    now: flumen_model::Timestamp,
+    flush: impl FnOnce() -> bool,
+) -> TagPass {
+    library.set_ai_tag(&settings.allowlist_tag);
+    if settings.shared_notes_tagged
+        || !McpSettings::safe_to_save_loaded(data_dir)
+        || settings.save(data_dir).is_err()
+    {
+        return TagPass::NotRun;
+    }
+    let tagged = library.tag_shared_notes(now);
+    if tagged > 0 && !flush() {
+        return TagPass::Unrecorded;
+    }
+    settings.shared_notes_tagged = true;
+    if settings.save(data_dir).is_err() {
+        // Written a moment ago, so this is rare; it runs again next time.
+        settings.shared_notes_tagged = false;
+        return TagPass::Unrecorded;
+    }
+    TagPass::Recorded(tagged)
+}
+
 impl McpBridge {
     pub fn init(
         library: Entity<AppLibrary>,
@@ -99,6 +168,7 @@ impl McpBridge {
         {
             let _ = settings.save(&data_dir);
         }
+        tag_shared_notes_once(&library, &store, &mut settings, &data_dir, cx);
         let memory = Arc::new(tools::ModelMemory::in_folder(&data_dir));
         let entity = cx.new(|cx| {
             // A change to the notes may change Preferences or `Skills/`.
@@ -176,6 +246,17 @@ impl McpBridge {
             || self.settings.allowlist_tag != next.allowlist_tag
             || self.settings.connections != next.connections
             || self.settings.connected != next.connected;
+        if self.settings.allowlist_tag != next.allowlist_tag {
+            // The AI tag moves: every note that carried the old one carries
+            // the new one instead, and the old one is gone, so no note
+            // keeps a tag that would share it again under the old name.
+            let tag = next.allowlist_tag.clone();
+            self.library.update(cx, |library, cx| {
+                if library.move_ai_tag(&tag) {
+                    cx.notify();
+                }
+            });
+        }
         self.settings = next;
         self.save_error = self
             .settings
@@ -485,4 +566,146 @@ pub fn mcp_jobs(data_dir: &std::path::Path) -> String {
 /// Global lookup helper.
 pub fn get(cx: &App) -> Option<Entity<McpBridge>> {
     cx.try_global::<McpHandle>().map(|h| h.0.clone())
+}
+
+#[cfg(test)]
+mod tag_pass_tests {
+    use std::path::{Path, PathBuf};
+
+    use flumen_model::{Change, Layout, Library, Page, Snapshot, SpaceId, Timestamp, UiState};
+
+    use super::{McpSettings, TagPass, tag_pass};
+
+    type Lib = Library<Vec<Vec<Change>>>;
+
+    fn t(millis: i64) -> Timestamp {
+        Timestamp::from_millis(millis)
+    }
+
+    /// A data folder of its own for each test, removed when it ends.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir =
+                std::env::temp_dir().join(format!("flumen-tag-pass-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let file = McpSettings::file_path(&self.0);
+            if let Ok(meta) = std::fs::metadata(&file) {
+                let mut perms = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&file, perms);
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A library as one from before M31c looks to a pass for `agents`: a
+    /// shared folder whose note doesn't carry `#agents`.
+    fn before_m31c() -> (Lib, SpaceId) {
+        let mut lib: Lib = Library::open(
+            Snapshot {
+                ui: UiState::new(Page::Spaces, None),
+                ..Snapshot::default()
+            },
+            vec![],
+            t(0),
+        );
+        let shared = lib.create_folder("Shared", None, t(1)).unwrap();
+        lib.set_folder_shared(shared, true, t(2)).unwrap();
+        let note = lib.new_note(Layout::Pages, t(3)).unwrap();
+        lib.set_space_folder(note, Some(shared)).unwrap();
+        (lib, note)
+    }
+
+    fn agents() -> McpSettings {
+        McpSettings {
+            allowlist_tag: "agents".into(),
+            ..McpSettings::default()
+        }
+    }
+
+    #[test]
+    fn the_pass_tags_shared_notes_once_and_records_it_after_the_flush() {
+        let dir = Dir::new("once");
+        let (mut lib, note) = before_m31c();
+        let mut settings = agents();
+        let mut flushed = false;
+        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), || {
+            flushed = true;
+            true
+        });
+        assert_eq!(pass, TagPass::Recorded(1));
+        assert!(flushed, "the tags reached the disk before the record");
+        assert_eq!(lib.ai_tag().as_str(), "agents");
+        assert!(lib.is_ai_note(note, "agents"));
+        assert!(McpSettings::load(dir.path()).shared_notes_tagged);
+        // Taken off by hand, it stays off: the pass never runs again.
+        let tag = lib.ai_tag_id("agents").unwrap();
+        lib.untag_space(note, tag).unwrap();
+        let mut again = McpSettings::load(dir.path());
+        let pass = tag_pass(&mut lib, &mut again, dir.path(), t(5), || true);
+        assert_eq!(pass, TagPass::NotRun);
+        assert!(!lib.is_ai_note(note, "agents"));
+    }
+
+    #[test]
+    fn a_pass_whose_tags_dont_reach_the_disk_isnt_recorded() {
+        let dir = Dir::new("flush");
+        let (mut lib, note) = before_m31c();
+        let mut settings = agents();
+        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), || false);
+        assert_eq!(pass, TagPass::Unrecorded);
+        assert!(lib.is_ai_note(note, "agents"), "tagged in memory");
+        assert!(!settings.shared_notes_tagged);
+        assert!(
+            !McpSettings::load(dir.path()).shared_notes_tagged,
+            "runs again"
+        );
+    }
+
+    #[test]
+    fn a_pass_that_cant_be_recorded_doesnt_run() {
+        // Read-only: the pass would run on every start.
+        let dir = Dir::new("readonly");
+        let (mut lib, note) = before_m31c();
+        let file = McpSettings::file_path(dir.path());
+        std::fs::write(&file, b"{\"enabled\": false}").unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+        let mut settings = agents();
+        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), || true);
+        assert_eq!(pass, TagPass::NotRun);
+        assert!(!lib.is_ai_note(note, "agents"));
+        assert_eq!(
+            lib.ai_tag().as_str(),
+            "agents",
+            "the tag is set all the same"
+        );
+
+        // Not loaded as written: never saved over.
+        let dir = Dir::new("broken");
+        let (mut lib, note) = before_m31c();
+        let file = McpSettings::file_path(dir.path());
+        std::fs::write(&file, b"not json").unwrap();
+        let mut broken = McpSettings::load(dir.path());
+        broken.allowlist_tag = "agents".into();
+        let pass = tag_pass(&mut lib, &mut broken, dir.path(), t(4), || true);
+        assert_eq!(pass, TagPass::NotRun);
+        assert!(!lib.is_ai_note(note, "agents"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+    }
 }

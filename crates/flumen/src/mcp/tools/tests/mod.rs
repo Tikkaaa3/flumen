@@ -327,7 +327,7 @@ impl Bench {
     }
 
     /// A page as the user would have made it: titled, in `folder`, with the
-    /// allowlist tag only when `tagged`.
+    /// allowlist tag when `tagged` or when `folder` is shared, which tags it.
     fn page(
         &mut self,
         title: &str,
@@ -341,7 +341,6 @@ impl Bench {
         let (id, _) = lib
             .create_ai_page(Some(title), parse_markdown(markdown), "ai", &[], now)
             .unwrap();
-        lib.set_space_folder(id, folder).unwrap();
         for tag in tags {
             let name = flumen_model::parse_allowlist_tag(tag).unwrap();
             lib.tag_space(id, &name, now).unwrap();
@@ -350,6 +349,7 @@ impl Bench {
             let tag = lib.ai_tag_id("ai").unwrap();
             lib.untag_space(id, tag).unwrap();
         }
+        lib.set_space_folder(id, folder).unwrap();
         id
     }
 

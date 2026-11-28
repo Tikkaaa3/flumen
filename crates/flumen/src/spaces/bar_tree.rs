@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flumen_model::{FolderId, Layout, NoteFilter, Page, SpaceId};
+use flumen_model::{AiTagging, FolderId, Layout, NoteFilter, Page, SpaceId};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
     MouseButton, Role, SharedString, Toggled, Window, div, prelude::*, px, uniform_list,
@@ -140,22 +140,29 @@ impl Render for FolderGhost {
     }
 }
 
-/// What Undo on the bar's notice line puts back.
+/// What Undo on the bar's notice line puts back. A move or a share keeps
+/// what it did to the AI tag, so Undo puts back exactly that and leaves a
+/// tag set or taken off by hand as it was.
 pub(super) enum TreeUndo {
     /// A note's folder before it moved.
     Note {
         space: SpaceId,
         before: Option<FolderId>,
+        tagging: AiTagging,
     },
     /// A folder's parent before it moved.
     Folder {
         folder: FolderId,
         before: Option<FolderId>,
+        tagging: AiTagging,
     },
     /// A note just brought back from the Trash.
     Restore { space: SpaceId },
     /// A folder just shared with AI apps from its menu.
-    Share { folder: FolderId },
+    Share {
+        folder: FolderId,
+        tagging: AiTagging,
+    },
 }
 
 /// Where a drop lands: in a folder, or at the top level.
@@ -292,20 +299,28 @@ impl SpacesPage {
         let Some(title) = library.space(id).map(super::display_title) else {
             return;
         };
-        let mut moved = false;
+        let mut moved = None;
         self.edit(cx, |library, _| {
-            moved = library.set_space_folder(id, target).is_ok();
+            moved = library
+                .set_space_folder(id, target)
+                .ok()
+                .map(|()| library.last_ai_tagging());
         });
-        if !moved {
+        let Some(tagging) = moved else {
             return;
-        }
+        };
         self.open_down_to(target, cx);
         self.flash(Some(id), None, cx);
         let text = format!(
             "Moved \u{201c}{title}\u{201d} to {}.",
             self.place_name(target, cx)
         );
-        self.offer_undo(text, TreeUndo::Note { space: id, before }, cx);
+        let undo = TreeUndo::Note {
+            space: id,
+            before,
+            tagging,
+        };
+        self.offer_undo(text, undo, cx);
     }
 
     /// Puts folder `id` in `target`, and offers Undo. A folder can't go into
@@ -360,11 +375,13 @@ impl SpacesPage {
         if before == target || target == Some(id) {
             return;
         }
-        let mut moved = Ok(());
+        let mut moved = Err(flumen_model::Refused);
         self.edit(cx, |library, now| {
-            moved = library.move_folder(id, target, now);
+            moved = library
+                .move_folder(id, target, now)
+                .map(|()| library.last_ai_tagging());
         });
-        if moved.is_err() {
+        let Ok(tagging) = moved else {
             let why = match target {
                 Some(t) if self.library.read(cx).folder_within(t, id) => {
                     format!("\u{201c}{name}\u{201d} can't go into a folder inside it.")
@@ -377,14 +394,19 @@ impl SpacesPage {
             self.notice = Some(Notice::Brief(why));
             cx.notify();
             return;
-        }
+        };
         self.open_down_to(target, cx);
         self.flash(None, Some(id), cx);
         let text = format!(
             "Moved the folder \u{201c}{name}\u{201d} to {}.",
             self.place_name(target, cx)
         );
-        self.offer_undo(text, TreeUndo::Folder { folder: id, before }, cx);
+        let undo = TreeUndo::Folder {
+            folder: id,
+            before,
+            tagging,
+        };
+        self.offer_undo(text, undo, cx);
     }
 
     /// Says where a note just restored from the Trash went, with Undo.
@@ -431,7 +453,7 @@ impl SpacesPage {
         let scope = ai_share::bar_scope(cx);
         let library = self.library.read(cx);
         let asks = match &undo {
-            TreeUndo::Note { space, before }
+            TreeUndo::Note { space, before, .. }
                 if ai_share::note_move_shares(library, *space, *before, &scope) =>
             {
                 library
@@ -439,7 +461,7 @@ impl SpacesPage {
                     .map(super::display_title)
                     .map(|title| (title.to_string(), *before, true))
             }
-            TreeUndo::Folder { folder, before }
+            TreeUndo::Folder { folder, before, .. }
                 if !ai_share::folder_move_shares(library, *folder, *before, &scope).is_empty() =>
             {
                 library
@@ -463,16 +485,24 @@ impl SpacesPage {
     /// `undo_tree` once it may.
     pub(super) fn undo_tree_now(&mut self, undo: TreeUndo, cx: &mut Context<Self>) {
         match undo {
-            TreeUndo::Note { space, before } => {
+            TreeUndo::Note {
+                space,
+                before,
+                tagging,
+            } => {
                 self.edit(cx, |library, _| {
-                    let _ = library.set_space_folder(space, before);
+                    let _ = library.undo_space_folder(space, before, &tagging);
                 });
                 self.open_down_to(before, cx);
                 self.flash(Some(space), None, cx);
             }
-            TreeUndo::Folder { folder, before } => {
+            TreeUndo::Folder {
+                folder,
+                before,
+                tagging,
+            } => {
                 self.edit(cx, |library, now| {
-                    let _ = library.move_folder(folder, before, now);
+                    let _ = library.undo_move_folder(folder, before, &tagging, now);
                 });
                 self.open_down_to(before, cx);
                 self.flash(None, Some(folder), cx);
@@ -480,9 +510,9 @@ impl SpacesPage {
             TreeUndo::Restore { space } => {
                 self.edit(cx, |library, now| library.trash_space(space, now));
             }
-            TreeUndo::Share { folder } => {
+            TreeUndo::Share { folder, tagging } => {
                 self.edit(cx, |library, now| {
-                    let _ = library.set_folder_shared(folder, false, now);
+                    let _ = library.undo_folder_shared(folder, false, &tagging, now);
                 });
             }
         }

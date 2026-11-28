@@ -676,7 +676,7 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
             "setup": "not run", "app": "Claude Code", "project": null,
             "always": [], "save_to": "AI",
             "access": { "notes": "edit", "tasks": true, "timer": true, "trash": true },
-            "places": { "projects": "Projects", "topics": "Topics", "archive": "Archive", "quick": "scratch notes at the top level" }
+            "places": { "projects": "Projects", "topics": "Topics", "quick": "scratch notes at the top level" }
         })
     );
     // A private top-level note titled Index is no setup.

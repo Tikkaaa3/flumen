@@ -334,6 +334,12 @@ pub struct Library<P: Persist> {
     card_study: study::CardStudy,
     /// What links to each note, and the titles note links last showed.
     note_links: note_links::NoteLinks,
+    /// The tag that lets AI apps see a note, from Local AI settings; the
+    /// app sets it with `set_ai_tag`. Folders shared with AI apps put it on
+    /// their notes.
+    ai_tag: crate::tag::TagName,
+    /// What the last folder or sharing verb did to the AI tag, for Undo.
+    ai_tagging: ai_tagging::AiTagging,
     sink: P,
 }
 
@@ -427,6 +433,8 @@ impl<P: Persist> Library<P> {
                 .collect(),
             card_study: study::CardStudy::new(snapshot.card_schedules, snapshot.card_suspended),
             note_links: note_links::NoteLinks::default(),
+            ai_tag: parse_allowlist_tag(DEFAULT_AI_TAG).expect("the default AI tag is a tag name"),
+            ai_tagging: ai_tagging::AiTagging::default(),
             sink,
         };
         library.note_links =
@@ -1078,6 +1086,7 @@ fn touch(
 
 mod ai;
 mod ai_scope;
+mod ai_tagging;
 mod board;
 mod calendars;
 mod capture;
@@ -1098,6 +1107,7 @@ mod versions;
 pub use versions::VersionCard;
 
 pub(crate) use ai::label_room;
+pub use ai_tagging::AiTagging;
 pub use ai_scope::{
     AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTopic, INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER,
     PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
@@ -1129,6 +1139,8 @@ pub use vault::{KnownTitles, VaultBody, VaultBuild, VaultFile, VaultImported};
 
 #[cfg(test)]
 mod ai_scope_tests;
+#[cfg(test)]
+mod ai_tagging_tests;
 #[cfg(test)]
 mod board_tests;
 #[cfg(test)]

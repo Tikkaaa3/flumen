@@ -48,7 +48,7 @@ fn context_gives_every_place_and_the_next_decision() {
     assert_eq!(
         context["places"],
         json!({
-            "projects": "Projects", "topics": "Topics", "archive": "Archive",
+            "projects": "Projects", "topics": "Topics",
             "plans": "Projects/Flumen/Plans", "decisions": "Projects/Flumen/Decisions",
             "research": "Projects/Flumen/Research", "diagrams": "Projects/Flumen/Diagrams",
             "roadmap": "Projects/Flumen/Roadmap", "log": "Projects/Flumen/Log",
@@ -78,7 +78,7 @@ fn context_gives_every_place_and_the_next_decision() {
     assert!(context.get("next_decision").is_none());
     assert_eq!(
         context["places"],
-        json!({ "projects": "Projects", "topics": "Notes", "archive": "Archive", "quick": "scratch notes at the top level" })
+        json!({ "projects": "Projects", "topics": "Notes", "quick": "scratch notes at the top level" })
     );
     bench.assert_nothing_private();
 }

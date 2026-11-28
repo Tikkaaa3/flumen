@@ -266,12 +266,13 @@ fn a_page_round_trips_what_m25_to_m30g_added() {
     assert!(made["first_block"].is_string() && made["last_block"].is_string());
     assert!(made.get("converted").is_none(), "{made}");
     let note = id_of(&made);
-    // A folder an agent makes is shared, so the note needs no tag.
+    // A folder an agent makes is shared, and the note carries the tag,
+    // which alone shares it.
     {
         let lib = bench.host.library();
         let folder = lib.space_folder(note).unwrap();
         assert!(lib.folder_shared(folder));
-        assert!(!lib.is_ai_note(note, "ai"));
+        assert!(lib.is_ai_note(note, "ai"));
     }
     bench.host.reopen();
     let read = bench.ok(
@@ -937,14 +938,16 @@ fn organize_moves_renames_and_tags_several_notes_and_the_trash_takes_them_back()
     );
     assert_eq!(renamed["notes"][0]["path"], "Archive/2026/Sync plan (old)");
     assert_eq!(renamed["notes"][0]["tags"], json!(["done"]));
-    // In a shared folder the tag that shared a note may come off.
-    bench.ok(
+    // The tag that shares a note never comes off through a tool, in a
+    // shared folder too, as the note would hide.
+    let kept = bench.err(
         "organize",
         json!({ "notes": ["Archive/2026/Loose note"], "remove_tags": ["ai"] }),
     );
-    assert!(!bench.host.library().is_ai_note(bench.world.loose, "ai"));
+    assert!(kept.contains("#ai is what shares"), "{kept}");
+    assert!(bench.host.library().is_ai_note(bench.world.loose, "ai"));
     bench.ok("read", json!({ "note": "Archive/2026/Loose note" }));
-    // To the top level, where it takes the tag again.
+    // An agent's move to the top level keeps the tag.
     let top = bench.ok(
         "organize",
         json!({ "notes": ["Archive/2026/Loose note"], "move_to": "" }),

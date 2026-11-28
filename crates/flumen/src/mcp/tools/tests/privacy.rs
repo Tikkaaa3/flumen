@@ -417,10 +417,11 @@ fn no_tool_shares_a_folder_or_makes_a_private_note_visible() {
     ] {
         assert!(!visible.contains(&hidden));
     }
-    // Out of a shared folder a note keeps showing by taking the tag.
+    // Out of a shared folder a note an agent moves keeps the tag, and one
+    // in a shared folder carries it, as the tag alone shares a note.
     assert!(lib.is_ai_note(bench.world.roadmap, "ai"));
-    assert!(!lib.is_ai_note(bench.world.sync_plan, "ai"));
-    // The tag that shares a note can't come off outside a shared folder.
+    assert!(lib.is_ai_note(bench.world.sync_plan, "ai"));
+    // The tag that shares a note never comes off through a tool.
     let err = bench.err(
         "organize",
         json!({ "notes": ["Diary/Roadmap"], "remove_tags": ["ai"] }),
@@ -690,4 +691,30 @@ fn access_that_is_off_refuses_and_isnt_listed() {
     let reply = bench.request("tools/call", json!({ "name": "browse", "arguments": {} }));
     assert_eq!(reply["ok"], false);
     let _ = parse_markdown("");
+}
+
+#[test]
+fn an_agent_finds_a_shared_note_in_the_trash_and_restores_it() {
+    let mut bench = Bench::new();
+    // `Roadmap` is in the shared `Projects/Flumen`, which tagged it.
+    let trashed = bench.ok("trash", json!({ "notes": ["Projects/Flumen/Roadmap"] }));
+    assert_eq!(trashed["trashed"][0]["path"], "Projects/Flumen/Roadmap");
+    let trash = bench.ok("browse", json!({ "trash": true })).to_string();
+    assert!(trash.contains("Roadmap"), "{trash}");
+    bench.ok("restore", json!({ "notes": ["Projects/Flumen/Roadmap"] }));
+    bench.ok("read", json!({ "note": "Projects/Flumen/Roadmap" }));
+    // Trashed again and then unshared by the user, it drops out of sight
+    // in the Trash too.
+    bench.ok("trash", json!({ "notes": ["Projects/Flumen/Roadmap"] }));
+    let now = bench.host.now;
+    let flumen = bench.world.flumen;
+    let lib = bench.host.library();
+    assert!(lib.is_ai_note(bench.world.sync_plan, "ai"));
+    lib.set_folder_shared(flumen, false, now).unwrap();
+    assert!(!lib.is_ai_note(bench.world.sync_plan, "ai"));
+    let trash = bench.ok("browse", json!({ "trash": true })).to_string();
+    assert!(!trash.contains("Roadmap"), "{trash}");
+    let err = bench.err("restore", json!({ "notes": ["Projects/Flumen/Roadmap"] }));
+    assert!(err.contains("no visible note"), "{err}");
+    bench.assert_nothing_private();
 }

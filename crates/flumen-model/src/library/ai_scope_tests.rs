@@ -33,7 +33,7 @@ fn scope() -> AiScope {
 }
 
 /// A page titled `title` holding `markdown`, in `folder`, carrying the
-/// allowlist tag only when `tagged`.
+/// allowlist tag when `tagged` or when `folder` is shared, which tags it.
 fn page(
     lib: &mut Lib,
     title: &str,
@@ -44,11 +44,11 @@ fn page(
     let (id, _) = lib
         .create_ai_page(Some(title), parse_markdown(markdown), TAG, &[], t(10))
         .unwrap();
-    lib.set_space_folder(id, folder).unwrap();
     if !tagged {
         let tag = lib.ai_tag_id(TAG).unwrap();
         lib.untag_space(id, tag).unwrap();
     }
+    lib.set_space_folder(id, folder).unwrap();
     id
 }
 
@@ -582,7 +582,7 @@ fn an_agent_makes_shared_folders_and_stops_at_a_private_one() {
 }
 
 #[test]
-fn a_new_or_moved_note_is_tagged_only_outside_a_shared_folder() {
+fn a_new_or_moved_note_from_an_agent_is_always_tagged() {
     let mut w = world();
     let s = scope();
     let tag = w.lib.ai_tag_id(TAG).unwrap();
@@ -592,8 +592,11 @@ fn a_new_or_moved_note_is_tagged_only_outside_a_shared_folder() {
         .create_ai_page_in(Some("Shared one"), vec![], Some(w.plans), &s, &extra, t(60))
         .unwrap();
     let note = w.lib.space(in_shared).unwrap();
-    assert!(!note.tags().contains(&tag), "a shared folder needs no tag");
-    assert_eq!(note.tags().len(), 1, "the extra tag is on");
+    assert!(
+        note.tags().contains(&tag),
+        "the tag decides, in a shared folder too"
+    );
+    assert_eq!(note.tags().len(), 2, "the extra tag is on");
     assert_eq!(w.lib.space_folder(in_shared), Some(w.plans));
     assert!(w.lib.ai_visible(in_shared, &s));
 
@@ -630,14 +633,13 @@ fn a_new_or_moved_note_is_tagged_only_outside_a_shared_folder() {
         .unwrap();
     assert!(w.lib.ai_visible(canvas.space_id, &strict));
 
-    // Moved out of the shared folder, it takes the tag and stays visible.
+    // An agent's move out of the shared folder keeps the tag, so the note
+    // stays visible to it.
     w.lib
         .ai_move_note(in_shared, Some(w.diary), &s, t(64))
         .unwrap();
     assert!(w.lib.space(in_shared).unwrap().tags().contains(&tag));
     assert!(w.lib.ai_visible(in_shared, &s));
-    assert!(!w.lib.ai_tag_removable(in_shared));
-    assert!(w.lib.ai_tag_removable(w.roadmap));
     // A note it can't see doesn't move, and none moves into a private folder.
     assert_eq!(
         w.lib.ai_move_note(w.hidden_day, Some(w.flumen), &s, t(65)),
@@ -654,11 +656,6 @@ fn a_new_or_moved_note_is_tagged_only_outside_a_shared_folder() {
 fn scoped_edits_reach_shared_notes_and_never_private_ones() {
     let mut w = world();
     let s = scope();
-    // `Roadmap` is untagged, so the tag-only functions don't reach it.
-    assert_eq!(
-        w.lib.find_ai_block(w.roadmap, TAG, "one"),
-        Err(AiNoteError::NotFound)
-    );
     let block = w.lib.ai_find_block(w.roadmap, &s, "one").unwrap();
     let ops = vec![PageOp::ReplaceText {
         block_id: Some(block),
@@ -697,6 +694,8 @@ fn scoped_edits_reach_shared_notes_and_never_private_ones() {
 
 #[test]
 fn sharing_a_folder_is_saved_and_stopping_hides_its_notes_again() {
+    // Sharing tags the notes and unsharing takes the tag off; more cases
+    // are in `ai_tagging_tests.rs`.
     let mut w = world();
     let s = scope();
     w.lib.sink.clear();
@@ -997,11 +996,12 @@ fn a_title_link_an_app_writes_names_the_nearest_visible_note() {
         let (id, _) = lib
             .create_ai_page(Some(title), vec![], TAG, &[], t(millis))
             .unwrap();
-        lib.set_space_folder(id, folder).unwrap();
         if !tagged {
             let tag = lib.ai_tag_id(TAG).unwrap();
             lib.untag_space(id, tag).unwrap();
         }
+        // A shared folder tags it.
+        lib.set_space_folder(id, folder).unwrap();
         id
     };
     // Flumen's Roadmap is the oldest, as setup makes the first project.

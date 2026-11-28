@@ -3,9 +3,10 @@
 //! context an agent reads at the start of a task.
 //!
 //! A note is visible to an AI app when it is not deleted and carries the
-//! allowlist tag or sits in a shared folder, at any depth; with `strict`, it
-//! must also sit in the connection's project folder. A folder shows when it
-//! is shared, or a folder or note below it shows, so a private folder never
+//! allowlist tag, in the Trash too; with `strict`, it must also sit in the
+//! connection's project folder. A shared folder gives its notes the tag
+//! (`ai_tagging.rs`), so the tag alone decides. A folder shows when it is
+//! shared, or a folder or note below it shows, so a private folder never
 //! shows, not even its name. Every function here answers only from what
 //! shows, and its errors read the same for a private note or folder as for
 //! one that doesn't exist.
@@ -320,23 +321,24 @@ impl<P: Persist> Library<P> {
         false
     }
 
-    /// Shares a folder with AI apps, or stops sharing it. Only the Flumen UI
-    /// calls it; no tool or command does. Refused for a folder that is gone.
+    /// Shares a folder with AI apps, which tags every note in it at any
+    /// depth, trashed ones too, or stops sharing it, which takes the tag
+    /// off every note in it that no longer sits in a shared folder;
+    /// `last_ai_tagging` says which, for `undo_folder_shared`. Only the
+    /// Flumen UI calls it; no tool or command does. Refused for a folder
+    /// that is gone.
     pub fn set_folder_shared(
         &mut self,
         id: FolderId,
         shared: bool,
         now: Timestamp,
     ) -> Result<(), Refused> {
-        let folder = self
-            .folders
-            .get_mut(&id)
-            .filter(|f| f.is_live())
-            .ok_or(Refused)?;
+        self.start_ai_tagging();
+        let folder = self.folder(id).ok_or(Refused)?;
         if folder.shared_with_ai() != shared {
-            folder.set_shared_with_ai(shared, now);
-            let folder = folder.clone();
-            self.commit(vec![Change::Folder(folder)]);
+            let mut batch = vec![];
+            self.share_and_tag(id, shared, now, &mut batch);
+            self.commit(batch);
         }
         Ok(())
     }
@@ -354,16 +356,12 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Whether `note` is visible by its tag and folder, in the Trash or not.
+    /// Whether `note` is visible by its tag, in the Trash or not.
     fn sees(&self, note: &Space, sight: &Sight) -> bool {
-        if note.is_inbox() {
+        if note.is_inbox() || !sight.tag.is_some_and(|tag| note.tags().contains(&tag)) {
             return false;
         }
         let folder = self.space_folder(note.id());
-        let tagged = sight.tag.is_some_and(|tag| note.tags().contains(&tag));
-        if !tagged && !folder.is_some_and(|f| self.folder_shared(f)) {
-            return false;
-        }
         if !sight.strict {
             return true;
         }
@@ -379,8 +377,8 @@ impl<P: Persist> Library<P> {
     }
 
     /// Whether an AI app with `scope` may see `space`: an active note, not
-    /// the Inbox, that carries the allowlist tag or sits in a shared folder,
-    /// inside the project when `strict`.
+    /// the Inbox, that carries the allowlist tag, inside the project when
+    /// `strict`.
     pub fn ai_visible(&self, space: SpaceId, scope: &AiScope) -> bool {
         self.spaces
             .get(&space)
@@ -738,13 +736,6 @@ impl<P: Persist> Library<P> {
         Ok(at)
     }
 
-    /// Whether a note an agent puts in `folder` needs the allowlist tag to
-    /// stay visible: it does outside a shared folder, and in one it needs
-    /// none.
-    pub fn ai_place_new_note(&self, folder: Option<FolderId>) -> bool {
-        !folder.is_some_and(|f| self.folder_shared(f))
-    }
-
     /// Whether `scope` may put a note in `folder`: the top level unless
     /// strict, else a folder that shows, inside the project when strict.
     fn ai_may_place(&self, folder: Option<FolderId>, scope: &AiScope) -> bool {
@@ -754,8 +745,9 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Puts a new note in `folder` and tags it as `ai_place_new_note` says,
-    /// with `extra_tags` too.
+    /// Puts a note an agent made or moves in `folder` and gives it the
+    /// allowlist tag, with `extra_tags` too. The tag goes on wherever the
+    /// note lands, so an agent's note never hides from it.
     fn place_ai_note(
         &mut self,
         space: SpaceId,
@@ -768,25 +760,13 @@ impl<P: Persist> Library<P> {
         let allow_name = super::parse_allowlist_tag(&scope.allowlist_tag)
             .ok_or_else(|| AiNoteError::InvalidOp("invalid allowlist tag".into()))?;
         self.change(space, batch, |s| s.set_folder(folder));
-        if self.ai_place_new_note(folder) {
-            self.apply_ai_tags(space, &allow_name, extra_tags, now, batch);
-        } else {
-            let extra: Vec<TagName> = extra_tags
-                .iter()
-                .filter(|t| t.key() != allow_name.key())
-                .cloned()
-                .collect();
-            if let Some((first, rest)) = extra.split_first() {
-                self.apply_ai_tags(space, first, rest, now, batch);
-            }
-        }
+        self.apply_ai_tags(space, &allow_name, extra_tags, now, batch);
         Ok(())
     }
 
     /// `create_ai_page` for a scope: the page goes in `folder`, which must
-    /// show to it (the top level unless strict), and gets the allowlist tag
-    /// only outside a shared folder. `[[Title]]` links only notes the scope
-    /// sees.
+    /// show to it (the top level unless strict), and gets the allowlist tag.
+    /// `[[Title]]` links only notes the scope sees.
     pub fn create_ai_page_in(
         &mut self,
         title: Option<&str>,
@@ -833,8 +813,9 @@ impl<P: Persist> Library<P> {
     }
 
     /// Moves a note `scope` sees into `folder`, which must show to it (the
-    /// top level unless strict). Moved outside a shared folder, it gets the
-    /// allowlist tag, so it stays visible.
+    /// top level unless strict). It keeps the allowlist tag wherever it
+    /// goes, so an agent's move never hides a note from it; only the user's
+    /// moves out of a shared folder take the tag off.
     pub fn ai_move_note(
         &mut self,
         space: SpaceId,
@@ -852,13 +833,6 @@ impl<P: Persist> Library<P> {
         }
         self.commit(batch);
         Ok(())
-    }
-
-    /// Whether the allowlist tag may come off `space`: only when it sits in
-    /// a shared folder, so taking it off never hides the note.
-    pub fn ai_tag_removable(&self, space: SpaceId) -> bool {
-        self.space_folder(space)
-            .is_some_and(|folder| self.folder_shared(folder))
     }
 
     /// The page directly in `folder`, or at the top level, titled `Index`
