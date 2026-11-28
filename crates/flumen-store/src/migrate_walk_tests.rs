@@ -1130,6 +1130,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("text"),
             vt("m"),
             vt("left"),
+            // Migration 40 gives every box the card frame and no least
+            // height.
+            vt("card"),
+            vn(),
         ]);
         textboxes.push(vec![
             vb(&id(0xd0, 2)),
@@ -1144,6 +1148,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("text"),
             vt("m"),
             vt("left"),
+            // Migration 40 gives every box the card frame and no least
+            // height.
+            vt("card"),
+            vn(),
         ]);
     }
     if v >= 11 {
@@ -1160,6 +1168,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("text"),
             vt("m"),
             vt("left"),
+            // Migration 40 gives every box the card frame and no least
+            // height.
+            vt("card"),
+            vn(),
         ]);
     }
     tables.insert("textbox", textboxes);
@@ -1447,6 +1459,20 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     // Migration 38's note history, and no seeded note has a version.
     tables.insert("note_version", Vec::new());
     tables.insert("note_version_image", Vec::new());
+    // Migration 40's dividers, callouts, tables, note cards, and link
+    // cards, which no seeded block is, and other names and details, which
+    // no seeded note has.
+    for table in [
+        "block_rule",
+        "block_callout",
+        "block_table",
+        "block_embed",
+        "block_link",
+        "space_name",
+        "space_detail",
+    ] {
+        tables.insert(table, Vec::new());
+    }
 
     tables
 }

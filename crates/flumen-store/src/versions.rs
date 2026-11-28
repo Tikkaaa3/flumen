@@ -90,6 +90,11 @@ const MAGIC: &[u8; 4] = b"FNV1";
 
 /// The tables a version holds, each with the query that reads a note's
 /// rows in a fixed order, so the same note always gives the same bytes.
+///
+/// A table or column added here changes every note's bytes, so each note
+/// keeps one more version, once, at its next change. A version kept before
+/// it holds no rows of a new table, and a new column takes its default when
+/// it is read back, as migration 40's tables and box frame do.
 const TABLES: &[(&str, &str)] = &[
     ("block", "SELECT * FROM block WHERE space = ?1 ORDER BY id"),
     (
@@ -110,6 +115,31 @@ const TABLES: &[(&str, &str)] = &[
     (
         "block_quote",
         "SELECT t.* FROM block_quote AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_rule",
+        "SELECT t.* FROM block_rule AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_callout",
+        "SELECT t.* FROM block_callout AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_table",
+        "SELECT t.* FROM block_table AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_embed",
+        "SELECT t.* FROM block_embed AS t JOIN block ON block.id = t.block
+         WHERE block.space = ?1 ORDER BY t.block",
+    ),
+    (
+        "block_link",
+        "SELECT t.* FROM block_link AS t JOIN block ON block.id = t.block
          WHERE block.space = ?1 ORDER BY t.block",
     ),
     (
@@ -862,5 +892,142 @@ mod tests {
         );
         bytes.push(0);
         assert!(decode(&bytes).is_none());
+    }
+
+    /// Migration 40's tables, which a version kept before it never holds.
+    const SINCE_40: &[&str] = &[
+        "block_rule",
+        "block_callout",
+        "block_table",
+        "block_embed",
+        "block_link",
+    ];
+
+    fn encode(tables: &[Table]) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        put_u32(&mut bytes, tables.len() as u32);
+        for (name, columns, rows) in tables {
+            put_str(&mut bytes, name);
+            put_u32(&mut bytes, columns.len() as u32);
+            for column in columns {
+                put_str(&mut bytes, column);
+            }
+            put_u32(&mut bytes, rows.len() as u32);
+            for row in rows {
+                for value in row {
+                    put_value(&mut bytes, ValueRef::from(value));
+                }
+            }
+        }
+        bytes
+    }
+
+    /// A file at the latest version holding one note space with one box.
+    fn one_box() -> (Connection, SpaceId) {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::migrate::migrate(&mut conn, crate::migrate::MIGRATIONS).unwrap();
+        let mut bytes = [0u8; 16];
+        bytes[0] = 0x01;
+        bytes[1] = 0x90;
+        bytes[15] = 0x0b;
+        let space = SpaceId::from_bytes(&bytes).unwrap();
+        let mut textbox = bytes;
+        textbox[14] = 0xd0;
+        let mut block = bytes;
+        block[14] = 0xb0;
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        conn.execute(
+            "INSERT INTO space (id, layout, title, created_at, updated_at)
+             VALUES (?1, 'canvas', 'Plan', 1000, 2000)",
+            params![space.to_bytes()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO textbox (id, space, x, y, width, seq) VALUES (?1, ?2, 10.0, 20.0, 300.0, 0)",
+            params![textbox.to_vec(), space.to_bytes()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO block (id, space, ord, kind, done, text, marks, textbox)
+             VALUES (?1, ?2, X'80', 'p', 0, 'Ship it', '', ?3)",
+            params![block.to_vec(), space.to_bytes(), textbox.to_vec()],
+        )
+        .unwrap();
+        (conn, space)
+    }
+
+    #[test]
+    fn a_version_holds_the_new_block_tables_and_a_box_frame() {
+        let (conn, space) = one_box();
+        let kept = decode(&dump(&conn, space).unwrap().bytes).unwrap();
+        for table in SINCE_40 {
+            assert!(
+                kept.iter().any(|(name, _, _)| name == table),
+                "a version holds {table}"
+            );
+        }
+        let (_, columns, rows) = kept.iter().find(|(name, _, _)| name == "textbox").unwrap();
+        let at = |column: &str| columns.iter().position(|c| c == column).unwrap();
+        assert_eq!(rows[0][at("frame")], Value::Text("card".into()));
+        assert_eq!(rows[0][at("min_height")], Value::Null);
+    }
+
+    #[test]
+    fn a_version_kept_before_migration_40_reads_back_with_its_defaults() {
+        let (conn, space) = one_box();
+        // The version as Flumen kept it at schema 39: none of migration 40's
+        // tables, and a box with no frame or least height.
+        let mut tables = decode(&dump(&conn, space).unwrap().bytes).unwrap();
+        tables.retain(|(name, _, _)| !SINCE_40.contains(&name.as_str()));
+        for (name, columns, rows) in &mut tables {
+            if name != "textbox" {
+                continue;
+            }
+            let keep: Vec<bool> = columns
+                .iter()
+                .map(|c| c != "frame" && c != "min_height")
+                .collect();
+            columns.retain(|c| c != "frame" && c != "min_height");
+            for row in rows.iter_mut() {
+                let mut flags = keep.iter();
+                row.retain(|_| *flags.next().unwrap());
+            }
+        }
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&encode(&tables)).unwrap();
+        let body = encoder.finish().unwrap();
+        conn.execute(
+            "INSERT INTO note_version (space, at, schema, hash, size, body)
+             VALUES (?1, 1500, 39, ?2, ?3, ?4)",
+            params![space.to_bytes(), vec![7u8; 32], body.len() as i64, body],
+        )
+        .unwrap();
+        let version = VersionId(conn.last_insert_rowid());
+
+        let mut scratch = None;
+        let (document, card) = read(&conn, &mut scratch, space, version, Layout::Canvas).unwrap();
+        assert_eq!(document.boxes().count(), 1, "the box comes back");
+        assert_eq!(
+            document.iter().map(|(b, _)| b.text()).collect::<Vec<_>>(),
+            vec!["Ship it"]
+        );
+        assert_eq!(card.and_then(|card| card.title).as_deref(), Some("Plan"));
+        let mem = scratch.as_ref().unwrap();
+        let (frame, min_height): (String, Option<f64>) = mem
+            .query_row("SELECT frame, min_height FROM textbox", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (frame.as_str(), min_height),
+            ("card", None),
+            "an old box takes the card frame and no least height"
+        );
+        for table in SINCE_40 {
+            let rows: i64 = mem
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "an old version holds no {table} rows");
+        }
     }
 }
