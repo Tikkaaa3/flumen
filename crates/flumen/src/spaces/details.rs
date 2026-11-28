@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::SpacesPage;
-use super::tags::Control;
+use super::tags::{Control, Dismiss};
 
 use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE};
 use crate::replay::probe;
@@ -29,6 +29,9 @@ actions!(spaces, [ShowDetails]);
 /// The details line with the keys, where `Shift+F10` opens its panel as
 /// `Enter` does.
 const LINE: &str = "NoteDetailsLine";
+/// The line and its panel, where `Esc` closes the panel however it was
+/// opened.
+const DETAILS: &str = "NoteDetails";
 /// The panel's width, as the Linked panel's.
 const PANEL_WIDTH: f32 = 300.;
 /// How many other names the line names; it counts the rest.
@@ -40,6 +43,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("shift-f10", ShowDetails, Some(LINE)),
         KeyBinding::new("menu", ShowDetails, Some(LINE)),
+        KeyBinding::new("escape", Dismiss, Some(DETAILS)),
     ]);
 }
 
@@ -315,10 +319,23 @@ impl SpacesPage {
                 } else {
                     let by_key = matches!(event, ClickEvent::Keyboard(_));
                     page.open_details(id, by_key, window, cx);
+                    // Opened by a press, the line takes the keys, so `Esc`
+                    // closes the panel as it does after `Enter`.
+                    if !by_key {
+                        page.controls.focus(Control::DetailsLine, window, cx);
+                    }
                 }
             }));
         let panel = open.then(|| self.details_panel(space, linked, theme, cx));
         div()
+            .key_context(DETAILS)
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
+                if page.details.open.is_some() {
+                    page.close_details(true, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .relative()
             .flex()
             .max_w_full()

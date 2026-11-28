@@ -548,6 +548,10 @@ impl DocumentEditor {
         }
         let pending = !frame.measured();
 
+        // The zoom label is drawn before the paint that fits, clamps, or
+        // reveals, from the view the last paint left: when this paint moved
+        // the zoom, one more frame shows it.
+        let zoomed = self.view.zoom() != view.zoom();
         self.view = view;
         if placing.is_some() && self.layouts.len() > frame.len() {
             let live: HashSet<BlockId> = (0..frame.len()).map(|ix| frame.id(ix)).collect();
@@ -573,8 +577,11 @@ impl DocumentEditor {
             if revealed {
                 self.view_moved(cx);
             }
-            self.wants_next_frame =
-                pending || self.cards.animating() || tween_running || self.check_pops_animating();
+            self.wants_next_frame = pending
+                || zoomed
+                || self.cards.animating()
+                || tween_running
+                || self.check_pops_animating();
             if self.wants_next_frame {
                 let editor = cx.entity();
                 window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));

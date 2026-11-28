@@ -138,6 +138,10 @@ pub struct Notice {
     pub open: bool,
     /// A button after Show, which closes the notice once pressed.
     pub action: Option<NoticeAction>,
+    /// The note it was raised for, such as the one a file just opened as:
+    /// it shows only while that note holds the keys, and comes back with
+    /// it. `None` shows over every tab.
+    pub note: Option<SpaceId>,
 }
 
 /// The notice's one button: its words and what a press does.
@@ -155,6 +159,15 @@ impl Notice {
             details: vec![],
             open: false,
             action: None,
+            note: None,
+        }
+    }
+
+    /// The notice, shown only while `note` holds the keys.
+    pub fn for_note(self, note: SpaceId) -> Notice {
+        Notice {
+            note: Some(note),
+            ..self
         }
     }
 
@@ -444,9 +457,17 @@ pub fn remove_copy_file(hash: ImageHash, library: Entity<AppLibrary>, cx: &mut A
 /// The quiet line over the content while a PDF couldn't open or a file
 /// opened with changes: its line, **Show** when it has more to list, its
 /// one button when it has one, and the close button. Show opens the list
-/// under the line.
-pub fn notice_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + use<>> {
+/// under the line. A notice raised for a note shows only while `keyed`,
+/// the note that holds the keys, is that note.
+pub fn notice_bar(
+    theme: &Theme,
+    keyed: Option<SpaceId>,
+    cx: &mut App,
+) -> Option<impl IntoElement + use<>> {
     let notice = cx.global::<PdfNotice>().0.clone()?;
+    if notice.note.is_some_and(|note| keyed != Some(note)) {
+        return None;
+    }
     let hover = theme.hover;
     let button = |id: &'static str, label: SharedString, theme: &Theme| {
         keys::tab_stop(div().id(id), Role::Button, label.clone(), theme)

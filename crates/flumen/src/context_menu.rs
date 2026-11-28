@@ -145,7 +145,10 @@ pub fn menu<V: 'static>(
                     .border_1()
                     .border_color(color.unwrap_or(muted))
                     .when_some(color, |dot, color| dot.bg(color));
-                keys::tab_stop(div().id(id), Role::MenuItemRadio, name, theme)
+                // A press leaves the keys where they were, as the menu
+                // closes with the row.
+                let swatch = keys::keep_keys_on_click(div().id(id));
+                keys::tab_stop(swatch, Role::MenuItemRadio, name, theme)
                     .relative()
                     .p(px(2.))
                     .rounded_full()
@@ -181,7 +184,10 @@ pub fn menu<V: 'static>(
                         .child(probe(id, 0)),
                 );
         }
-        let line = keys::tab_stop(div().id(id), Role::MenuItem, label, theme)
+        // A press leaves the keys with what opened the menu, so a row
+        // that edits a note leaves Ctrl+Z and typing with it.
+        let line = keys::keep_keys_on_click(div().id(id));
+        let line = keys::tab_stop(line, Role::MenuItem, label, theme)
             .relative()
             .flex()
             .justify_between()

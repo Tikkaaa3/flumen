@@ -1220,6 +1220,7 @@ impl Render for Shell {
             FocusReport::observe_search(cx, SearchSnapshot::default());
         }
         let view = self.workspace.read(cx).view(cx);
+        let keyed_note = self.workspace.read(cx).keyed_note(cx);
         // A tab shown since Settings opened, even the one that showed, goes
         // back to the tabs.
         if self.settings.is_some() && self.workspace.read(cx).switches() != self.settings_switches {
@@ -1366,7 +1367,7 @@ impl Render for Shell {
             .child(replay::frame_start())
             .child(title_bar)
             .children(self.banner(&theme))
-            .children(crate::pdf::notice_bar(&theme, cx))
+            .children(crate::pdf::notice_bar(&theme, keyed_note, cx))
             .children(crate::open_file::folder_ask_bar(&theme, cx))
             .child(
                 div()

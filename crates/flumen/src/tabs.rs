@@ -543,7 +543,7 @@ impl Workspace {
     }
 
     /// The note in the pane that holds the keys, while the tabs show.
-    fn keyed_note(&self, cx: &App) -> Option<SpaceId> {
+    pub fn keyed_note(&self, cx: &App) -> Option<SpaceId> {
         if !self.tabs_shown(cx) {
             return None;
         }

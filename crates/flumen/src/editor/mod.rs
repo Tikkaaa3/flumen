@@ -2043,28 +2043,47 @@ impl DocumentEditor {
 
     /// The caret, or a canvas's pick, after an edit, an undo, or a redo.
     /// `None` when the model refused the edit or had no step. Pages always
-    /// keeps a caret.
+    /// keeps a caret. A step on Pages that held no caret, such as **Make
+    /// them cards** from the import notice or a fold with nothing selected,
+    /// still changed the page: the caret stays where it was, kept inside
+    /// what is left, and the page paints again, but the result is `false`
+    /// as no caret landed.
     fn land(
         &mut self,
         selected: Option<Selected>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(selected) = selected.filter(|s| self.canvas.is_some() || s.text().is_some())
-        else {
+        let Some(selected) = selected else {
             self.input_at = None;
             return false;
         };
         self.undrawn.extend(self.input_at.take());
-        match self.canvas {
-            Some(_) => self.land_canvas(selected, cx),
-            None => self.selection = selected.text(),
-        }
+        let landed = match (self.canvas.is_some(), selected.text()) {
+            (true, _) => {
+                self.land_canvas(selected, cx);
+                true
+            }
+            (false, Some(selection)) => {
+                self.selection = Some(selection);
+                true
+            }
+            (false, None) => false,
+        };
         let doc = self
             .library
             .read(cx)
             .shown(self.space)
             .expect("the editor's document stays loaded");
+        if !landed {
+            self.selection = self.selection.and_then(|selection| {
+                let start = doc.start()?;
+                Some(Selection {
+                    anchor: doc.clamp(selection.anchor).unwrap_or(start),
+                    head: doc.clamp(selection.head).unwrap_or(start),
+                })
+            });
+        }
         self.selection = self
             .selection
             .map(|selection| motion::shown_selection(doc, selection));
@@ -2073,11 +2092,11 @@ impl DocumentEditor {
         self.goal_x = None;
         self.marked = None;
         self.typing_marks = None;
-        self.reveal = true;
+        self.reveal = landed;
         self.leave_end_line(cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
-        true
+        landed
     }
 
     /// Undo and redo land on what the step had selected: on Pages a caret

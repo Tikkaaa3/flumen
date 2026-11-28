@@ -729,7 +729,7 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             };
             let notice = card_offer(notice, &name, cards, library.clone(), space);
             if let Some(notice) = notice {
-                crate::pdf::say(notice, cx);
+                crate::pdf::say(notice.for_note(space), cx);
             }
         });
     })
